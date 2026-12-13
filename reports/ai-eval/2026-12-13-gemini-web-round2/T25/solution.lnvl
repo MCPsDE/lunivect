@@ -1,0 +1,16 @@
+--! lnvl 1
+{ Column;
+    id = "notesRoot";
+    width = 480;
+    gap = 8;
+
+    { Text;
+        id = "heading";
+        text = "Notes v1";
+    };
+    { TextField;
+        id = "noteInput";
+        width = "100%";
+        height = 36;
+    };
+}
