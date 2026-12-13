@@ -47,7 +47,7 @@
 | GPU | RHI 公共层 T1-GPU-01：`gpu.h` Phase 1 子集、后端 SPI、句柄表、描述与录制校验、帧编号与完成跟踪（后端或宿主上报）、延迟销毁、帧环形上传、回读、交换链语义、设备丢失状态、调试名、泄漏报告、诊断计数器 | done (CI)（CPU 测试后端） | 1 |
 | GPU | D3D11 后端 T1-GPU-02：设备创建（硬件/WARP，硬件不可用时回退 WARP）、缓冲/纹理/采样器/DXBC 着色器/管线/渲染通道、上传（含常量缓冲 D3D11.1 偏移）、回读、event query 帧完成、DXGI flip-discard 交换链（等待对象、sRGB 视图、调整尺寸、最小化）、调试名、设备移除检测 | done (CI, WARP)；本机另在 NVIDIA RTX 4070 Laptop 上通过（调试层零警告） | 1 |
 | GPU | D3D11 导入宿主设备（Embedded）与宿主管线状态保存/恢复 | done (CI)（`gpu.d3d11.embed_state`） | 1 |
-| GPU | D3D11：低功耗适配器选择、`IMMEDIATE`（tearing）与 `FIFO` 呈现模式 | implemented (untested)：测试只用了 `MAILBOX` 与默认适配器 | 1 |
+| GPU | D3D11：低功耗适配器选择、`IMMEDIATE`（tearing）与 `FIFO` 呈现模式 | `FIFO`、WARP 回退路径 `done (CI)`；`IMMEDIATE`（WARP 按 `caps.tearing_supported` 走 `DXGI_PRESENT_ALLOW_TEARING` 呈现或校验 `LNV_ERR_UNSUPPORTED`）`done (CI, WARP)`；多 GPU 机器上的低功耗适配器选择 `implemented (untested on 多 GPU 硬件)`（T4S-TEST-01：`gpu.d3d11.low_power_adapter` 在无硬件 GPU 的托管 CI 上仅覆盖回退 WARP 路径，在本机单独显笔记本 NVIDIA GeForce RTX 4070 Laptop 上实测输出 `low_power: 'NVIDIA GeForce RTX 4070 Laptop GPU' (hardware)` 并通过离屏清空回读，核显+独显混合多 GPU 尚未实测；`gpu.d3d11.present_modes` 在本机 WARP 实测 `FIFO=pass IMMEDIATE=pass(tearing=1)`，真实 `tearing_supported=false` 驱动分支仅做代码路径兜底未单独实测） | 1 / 4S |
 | GPU | D3D11 导入宿主纹理（`lnv_gpu_texture_import_d3d11`，RFC-0001） | done（PR #12，CI）：`gpu.d3d11.texture_import` 在 WARP 上把宿主纹理当渲染目标和采样源、核对像素与错误情况 | 1 |
 | GPU | 帧节拍等待 `lnv_gpu_swapchain_wait`（RFC-0003）：帧外等交换链名额，D3D11 用帧延迟可等待对象，Vulkan 用 `VK_KHR_present_wait`（设备没有时立即返回），Metal 在属主线程按在途呈现命令缓冲节拍（`caps.present_wait = false`） | done（PR #16、#41，CI：公共层规则 `gpu.frames`；`gpu.d3d11.swapchain`（WARP）、`gpu.vulkan.swapchain`（lavapipe）与 `gpu.metal.swapchain`（macOS）每帧前等待；本机另在 RTX 4070 上开验证层） | 1 |
 | GPU | Vulkan 后端 T1-GPU-03：实例/设备创建（硬件优先，`SOFTWARE` 选 lavapipe）、VMA 内存、缓冲/纹理/采样器/SPIR-V 着色器/管线、动态渲染、每帧描述符池、按 mip 跟踪布局与批量屏障、上传与回读、每帧 fence、调试名、验证层与同步验证 | done（PR #8，CI）：Linux 与 Windows 上在 lavapipe 运行，Linux 普通构建开验证层（含同步验证）、sanitizer 构建不开；Golden 7 个场景与 D3D11 一致。本机另在 RTX 4070 上开验证层通过；Android 小米 14 Pro（Adreno 750）上离屏渲染测试与 Golden 通过（T1-AND-01，不开验证层，不在 CI） | 1 |
@@ -77,7 +77,7 @@
 | Text | 彩色字形（`LNV_GLYPH_RASTER_COLOR`、`lnv_font_face_has_color`、COLRv1 全节点/28 合成模式/3 渐变×3 延伸/Var 节点/ClipBox 与防环超限保护、> 4 MiB 临时缓冲自动释放、COLRv0、CBDT/sbix 经 HarfBuzz 子字体 + 可选 `Lunivect::Image`、UTS #51 Emoji 呈现方式与系统 Emoji 字体、字体面引擎归属校验，T2-TEXT-02 PR 1，RFC-0008 §4/§7） | done（PR #70、#71、#72，CI：Windows 4 配置含 ASan、Linux 4 配置含 ASan/TSan、macOS、Android arm64 构建、`LNV_ENABLE_IMAGE=OFF`、`LNV_BUILD_SHARED=ON`、`fuzz_font` 与 `seguiemj.ttf` 51 字形全过；Release 实测 32 px 0.148 ms/字形、128 px 1.284 ms/字形，见 `reports/2026-12-07-text-colrv1-bench.md`；未在 Android 实机上运行） | 2 |
 | Text | 竖排、断字、Ruby、SVG-in-OT | not planned (1.0) | — |
 | UI | 核心与基础控件 | done（PR #83–#94，CI：节点树、8 层属性与动画层、主题样式缓存、两遍布局、事件/焦点/命令/手势、绑定/弹出层/语义树与 14 个 Phase 2 基础控件） | 2 |
-| UI | Phase 3 扩展控件：`ListView`（`LnvListModel`）、`SplitView`（`LNV_WIDGETS_EXTENDED`、`LNV_POPUP_SCRIM`） | done（PR #107，CI；100 万行等高/变高虚拟化与 `B-LIST-1M`、三后端 Golden 通过；`SplitView` 分隔条虚拟语义子节点 `LNV_ROLE_SPLITTER` 留 Phase 4，见 KI-050） | 3 |
+| UI | Phase 3 扩展控件：`ListView`（`LnvListModel`）、`SplitView`（`LNV_WIDGETS_EXTENDED`、`LNV_POPUP_SCRIM`） | done (CI)（PR #107、#152、#156；100 万行等高/变高虚拟化与 `B-LIST-1M`、三后端 Golden 通过；`SplitView` 分隔条虚拟语义子节点 `LNV_ROLE_SPLITTER` 与 `ListView` `SizeOfSet`/`PositionInSet` 已在无障碍 PR 中闭环） | 3 |
 | UI | Phase 3 扩展控件：`Menu`/`ContextMenu`、`Dialog`、`TabView` 与 Gallery 页 | done（PR #110，CI；级联子菜单、模态焦点陷阱、非模态 Esc 关闭、TabView 与三后端 Golden 通过；逐页签语义节点留 Phase 4） | 3 |
 | UI | 无障碍（Windows UIA） | implemented（PR #150、#152 与 #156，RFC-0017：完整 11 项 UIA 控件模式、虚拟子节点 `SplitView` 分隔条/`TabView` 页签、`ListView` `SizeOfSet`/`PositionInSet`、增量语义事件与 `NODE_DESTROYED` 按节点断开、`ITextProvider`/`ITextRangeProvider` `Character`/`Word`/`Document` 文本单位（密码字段将 `Word`/`Line`/`Paragraph` 视作 `Document` 避免暴露明文结构）、`FindText`（正向/反向/ASCII 大小写折叠；密码字段返回 `NULL`）、`GetAttributeValue`/`FindAttribute` 支持 `IsReadOnly`（不支持属性返回 `UiaGetReservedNotSupportedValue` / `E_NOTIMPL`）、150% DPI 往返与全 Gallery `IUIAutomation` 客户端自动化测试；`ITextRangeProvider` 的 `Line`/`Paragraph` 单位、`GetBoundingRectangles`、`RangeFromPoint` 及除 `IsReadOnly` 外的富文本属性返回 `E_NOTIMPL` 留 Phase 5；NVDA 人工听读待负责人） | 4 |
 | Layout | 词法、语法、无损 Green-Red CST、增量解析、格式化与 `specs/layout.ebnf` v1.0 Normative（`Lunivect::LayoutSyntax`，Core-only，T3-LAY-01，RFC-0015） | done（PR #116，CI；`layout.syntax` 333 正例 + 320+ 负例 + 120 步增量等价 + 格式化幂等 + 60 步 OOM 零泄漏、`fuzz_layout_syntax` 与 CI Lua 5.4/5.5.1 `load()` 校验） | 3 |
@@ -102,13 +102,13 @@
 | Audio | Android `BITPERFECT`（API 34+ Java `AudioMixerAttributes`，仅限 USB 设备） | not started（Phase 3 Android 上 `LNV_AUDIO_MODE_BITPERFECT` 返回 `LNV_ERR_UNSUPPORTED`，因 AAudio 独占不等于 bit-perfect；RFC-0012 §3.2） | 4+ |
 | Media | 音频解码（Layer 1–3：`dr_libs`、`xiph`、平台框架）、自研只读元数据解析器与 `LnvMediaAudioFeeder` 供流桥接（T3-MED-01，RFC-0013、ADR-0015） | done（PR #117，CI：Layer 1 WAV/RF64/FLAC/MP3、Layer 2 Ogg Opus/Vorbis 仅解码器、`MEDIA=ON + AUDIO=OFF` 独立构建、Layer 3 Win MF 延迟加载每入口 MTA/macOS AudioToolbox/Android 探测、自研 ID3v2/v1/FLAC/Ogg/MP4 元数据、异步零 IO Seek + 无缝 `take_finished`、9 个 libFuzzer 与三桌面 `MEDIA=OFF` 零链接门禁） | 3 |
 | Media | 视频解码、GPU 零拷贝视频帧、`LnvMediaPlayer`、字幕与 `VideoView`（T4-MED-02/03/04，RFC-0019、ADR-0008） | done (CI)（Windows MF+D3D11 零拷贝与 `dav1d 1.5.5` PR #153/#154/#155、SRT/WebVTT 字幕与 `VideoView` PR #157/#158/#161、macOS AVFoundation+VideoToolbox+`CVMetalTextureCache` 零拷贝与软解回退、Linux `dav1d` 基线与三后端 BT.709/BT.601 离屏 Golden、Android `AMediaCodec`+`AHardwareBuffer` Vulkan 平面导入交叉编译与 `shared.exports`、三桌面 `LNV_ENABLE_MEDIA=OFF` 零链接与 `ON --expect-present` 反证守卫；Android/macOS 真机硬件解码标 `manual`） | 4 |
-| Media | 可选动态 FFmpeg 后端（Layer 4、`LNV_MEDIA_FFMPEG` 默认 `OFF`，ADR-0008 / ADR-0015） | 60/58 done (CI)；59/57、61/59 implemented (untested)（视频路径已实现运行时 `dlopen` / `LoadLibraryExW`（`LOAD_LIBRARY_SEARCH_APPLICATION_DIR \| LOAD_LIBRARY_SEARCH_SYSTEM32`）加载 `libavcodec`+`libavutil` 59/57、60/58、61/59 主 ABI 校验，零静态链接、零分发二进制；未开启或缺少共享库时优雅返回 `LNV_ERR_UNSUPPORTED`；Linux 桌面 AAC/ALAC 音频扩展留 Phase 5） | 4–5 |
-| Game2D | 全部 | not started | 4 |
+| Media | 可选动态 FFmpeg 后端（Layer 4、`LNV_MEDIA_FFMPEG` 默认 `OFF`，ADR-0008 / ADR-0015） | 60/58 done (CI)；59/57、61/59 done (CI, ABI 桩共享库) / implemented (untested on 真实 FFmpeg 5.1/7.1 共享库)（视频路径已实现运行时 `dlopen` / `LoadLibraryExW`（`LOAD_LIBRARY_SEARCH_APPLICATION_DIR \| LOAD_LIBRARY_SEARCH_SYSTEM32`）加载 `libavcodec`+`libavutil` 59/57、60/58、61/59 主 ABI 校验，零静态链接、零分发二进制；Linux CI 用真实 FFmpeg 6.1（60/58）验证，Windows/Linux/macOS CI 通过 `media.ffmpeg_abi.{59_57,61_59,version_mismatch}` 桩共享库验证动态加载、主版本核对、15 符号解析、`AVPacket`/`AVFrame` 偏移、`I420`/`I420_10LE`/`NV12`/`P010` 解码、快/精 Seek 与错版拒载；Linux 桌面 AAC/ALAC 音频扩展留 Phase 5） | 4–5 |
+| Game2D | `Lunivect::Game2D`（固定步长循环、输入映射、2D 精灵与图集/九宫格、瓦片地图、粒子、碰撞、资源管理器 + `.lnvpak` 集成、三后端 Golden 与 `apps/rhythm` 验证应用，T4-G2D-01 / T4-VAL-03，RFC-0020） | done (CI)（PR #143、#147、#148、#149、#160：Core CRC32C 与 `.lnvpak` + `LnvFileSystem::seek`/`map`、`fuzz_lnvpak`、`fuzz_rhythm_chart`、`game2d.*`、三后端离屏 Golden 与三桌面 `LNV_ENABLE_GAME2D=OFF` 零链接守卫全部通过；实机 1000 Hz 键盘抖动 `manual` 留负责人验收） | 4 |
 | Render3D / Scene3D | 全部 | not started | 6 |
 | Inspect | 全部 | not started | 4+ |
 | Studio | 独立项目（Layout v1 冻结后按独立计划开工） | not started | 独立 |
 | 工具 | 合并发行版生成器 `tools/amalgamate`（T1-AMAL-01）：配置档 `core`、`render2d`（Core + GPU），`lunivect.h`/`lunivect.c`/`lunivect_config.h`、每个 GPU 后端一个文件（`d3d11.c`/`vulkan.c`/`metal.m` 与 `lunivect_gpu_{d3d11,vulkan,metal}.h`）、第三方依赖与声明、可复现 | done（PR #18、#40、#42，CI：`amal.*` 在 Windows（MSVC、clang-cl）、Linux（gcc、clang、ASan/UBSan、TSan）与 macOS（clang）上通过：Core 13 组、GPU validate/frames 与 D3D11/Vulkan/Metal（含嵌入接口）渲染、可复现；C 源码 C17 与 C++17 双编译） | 1 |
-| 工具 | 合并发行版的 `ui`、`full` 配置档 | not started | 4+ |
+| 工具 | 合并发行版的 `ui`、`full` 配置档（T4S-SDK-01，ADR-0018 §4.1） | done (CI)（PR #197：`tools/amalgamate/amalgamate.py` 支持 `core`/`render2d`/`ui`/`full` 四档，附 `THIRD_PARTY_NOTICES.txt`，C17/C++17 双编译与 `amal.reproducible.{core,ui,full}`、`amal.full.smoke` 在三桌面 CI 全绿） | 4S |
 | 工具 | 元数据生成管线 `tools/metagen`（控件表、Schema、文档、`SKILL.md`/`llms.txt`）、`tools/layoutc` CLI（`check`/`build`/`fmt`）与 `tools/lnvl-ls` LSP | `metagen`（PR #81/#96）、`layoutc`（PR #118）、`lnvl-ls`（PR #139/#141/#171）均 done (CI)（Windows/Linux/macOS 全绿）；`lunivect` CLI `not started` | 2–4 |
 | 工具 | 仓库守卫 `tools/checks/check_repo.py`：编码/行尾、越界 include、poc 隔离、公共头不含 OS 头、TODO 编号、SPDX | done (CI) | 1 |
 | 工具 | 仓库守卫：模块依赖图（`modules.json` 无环；源码/公共头/CMake 链接只用已声明依赖）、生成物一致性框架、每项检查的违规自测 | done (CI) | 1 |
@@ -125,6 +125,20 @@
 | 构建 | Android arm64 预设（NDK r30，API 26）与 CI 交叉编译任务；配置时检查 NDK 版本 | done (CI, NDK r30 交叉编译) | 1 |
 | 构建 | Android 设备上的测试：`ctest --preset android-arm64-*` 经 `tools/android/adb_run.py` 在连接的设备上运行全部测试，Golden 参考图推送、输出拉回 | done（PR #11；运行器自测在 CI）。设备测试本身在本机运行：小米 14 Pro 上 Release 24/24、Debug 22/22，Golden 7 个场景与 lavapipe 参考图相比 0 个超差像素，最大差 1/255。设备测试不在 CI（KI-010）；MuMu 模拟器的结果只作参考（KI-023） | 1 |
 | 绑定 | C++/Rust/Zig/Python/Lua | not started | 8 |
+
+## 1.0 无法由 CI 覆盖的硬件与工具限制（T4S-TEST-01）
+
+以下条目受限于托管 CI 虚拟环境、缺少专有硬件/商业工具，或属于明确延后至 Phase 5+ 的接口子集，不在 CI 自动化范围内，1.0 按已知限制透明登记：
+
+| 类别 | 项目 / 编号 | 限制说明 |
+|---|---|---|
+| GPU / Vulkan | Vulkan 1.1/1.2 `VK_KHR_dynamic_rendering` 与 Linux 真实显卡驱动交换链（`KI-021`） | CI 的 lavapipe 与本机验证环境均为 Vulkan 1.3+；Linux 真实 AMD/NVIDIA/Intel 驱动与 Xlib/Wayland/Android 实机交换链依赖硬件；XCB surface 未实现（`not started`） |
+| GPU / Golden | 非 NVIDIA 独立/核显硬件 Golden 对比（`KI-018`） | 硬件 Golden 已在 NVIDIA RTX 4070 Laptop 验证，AMD/Intel 桌面 GPU 与 Apple Silicon 真机待实机核对 |
+| GPU / 着色器工具 | `tools/shaderc` 依赖 DXC/FXC 外部工具链与调试名（`KI-020`） | CI 在 Windows 校验重生成产物一致性，Linux/macOS 直接消费已生成的 SPIR-V/MSL 头文件 |
+| GPU / Metal | Metal GPU 计时（`KI-038`）与半虚拟化设备 `MTL_SHADER_VALIDATION=1`（`KI-039`） | 托管 macOS runner 为 `Apple Paravirtual device`，无硬件计数器且着色器校验会静默采样零值；Apple Silicon 真机留 `T4S-VAL-01` 人工核对 |
+| Render2D | 嵌套圆角/旋转裁剪内部重叠 `SCREEN`/`MULTIPLY` 图元行为差异（`KI-042`） | 设计已知边界（R8 路径裁剪不受影响），留 1.x 评估 |
+| UI / 无障碍 | Windows UIA `ITextRangeProvider` 富文本扩展（`#156`）与 NVDA 人工听读 | `Line`/`Paragraph` 单位、`GetBoundingRectangles`、`RangeFromPoint` 及除 `IsReadOnly` 外的富文本属性返回 `E_NOTIMPL` 留 Phase 5；NVDA 人工听读归负责人验收 |
+| Core / 平台 | 跨平台硬件与系统环境限制（`KI-014`、`KI-015`、`KI-028`、`KI-049`、`KI-051`） | 包括特定驱动/系统版本、物理高刷/多屏、系统输入法交互与音频硬件回采等无法由无头 CI 替代的项目，详见 `KNOWN_ISSUES.md` |
 
 ## 未实现登记（`LNV_ERR_NOT_IMPLEMENTED`）
 
