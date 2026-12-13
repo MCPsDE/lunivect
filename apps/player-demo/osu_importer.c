@@ -2,19 +2,32 @@
  * Lunivect Player Demo - Read-only osu! beatmap/storyboard/directory importer (T4-VAL-03).
  * SPDX-License-Identifier: MIT
  */
-#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
-#  define _POSIX_C_SOURCE 200809L
+#if !defined(_WIN32)
+#  if defined(__linux__) && !defined(_GNU_SOURCE)
+#    define _GNU_SOURCE
+#  endif
+#  if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#    define _DARWIN_C_SOURCE
+#  endif
+#  if !defined(_POSIX_C_SOURCE)
+#    define _POSIX_C_SOURCE 200809L
+#  endif
 #endif
 #include "osu_importer.h"
 
 #include "lunivect/core/text.h"
+#include "lunivect/core/thread.h"
 
 #include <ctype.h>
 #include <errno.h>
+#include <locale.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__APPLE__)
+#  include <xlocale.h>
+#endif
 
 #if defined(_WIN32)
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -99,6 +112,106 @@ static bool osu_parse_i64_strict_(const char *s, size_t len, int64_t *out_v)
     return true;
 }
 
+#if defined(_WIN32)
+static LnvOnce   osu_c_locale_once_ = LNV_ONCE_INIT;
+static _locale_t osu_c_locale_      = NULL;
+
+static void osu_c_locale_atexit_(void)
+{
+    if (osu_c_locale_ != NULL) {
+        _free_locale(osu_c_locale_);
+        osu_c_locale_ = NULL;
+    }
+}
+
+static void osu_c_locale_init_(void *user)
+{
+    (void)user;
+    osu_c_locale_ = _create_locale(LC_NUMERIC, "C");
+    if (osu_c_locale_ != NULL) (void)atexit(osu_c_locale_atexit_);
+}
+
+static _locale_t osu_get_c_locale_(void)
+{
+    lnv_once(&osu_c_locale_once_, osu_c_locale_init_, NULL);
+    return osu_c_locale_;
+}
+#elif !(defined(__ANDROID__) && __ANDROID_API__ < 26)
+static LnvOnce  osu_c_locale_once_ = LNV_ONCE_INIT;
+static locale_t osu_c_locale_      = (locale_t)0;
+
+static void osu_c_locale_atexit_(void)
+{
+    if (osu_c_locale_ != (locale_t)0) {
+        freelocale(osu_c_locale_);
+        osu_c_locale_ = (locale_t)0;
+    }
+}
+
+static void osu_c_locale_init_(void *user)
+{
+    (void)user;
+    osu_c_locale_ = newlocale(LC_NUMERIC_MASK, "C", (locale_t)0);
+    if (osu_c_locale_ != (locale_t)0) (void)atexit(osu_c_locale_atexit_);
+}
+
+static locale_t osu_get_c_locale_(void)
+{
+    lnv_once(&osu_c_locale_once_, osu_c_locale_init_, NULL);
+    return osu_c_locale_;
+}
+#endif
+
+static double osu_strtod_c_(const char *s, char **out_end)
+{
+    int saved_errno = errno;
+#if defined(_WIN32)
+    _locale_t loc = osu_get_c_locale_();
+    errno = saved_errno;
+    return (loc != NULL) ? _strtod_l(s, out_end, loc) : strtod(s, out_end);
+#elif defined(__ANDROID__) && __ANDROID_API__ < 26
+    const struct lconv *lc = localeconv();
+    char dp = (lc != NULL && lc->decimal_point != NULL && lc->decimal_point[0] != '\0')
+                  ? lc->decimal_point[0] : '.';
+    errno = saved_errno;
+    if (dp == '.') return strtod(s, out_end);
+    {
+        char tmp[128];
+        char *tmp_end = NULL;
+        size_t i = 0u;
+        bool seen_dot = false;
+        double v;
+        if ((s[i] == '+' || s[i] == '-') && i + 1u < sizeof(tmp)) {
+            tmp[i] = s[i];
+            i++;
+        }
+        while (s[i] != '\0' && i + 1u < sizeof(tmp)) {
+            char c = s[i];
+            if ((c >= '0' && c <= '9') || c == 'e' || c == 'E' || c == '+' || c == '-') {
+                tmp[i] = c;
+            } else if (c == '.' && !seen_dot) {
+                tmp[i] = dp;
+                seen_dot = true;
+            } else {
+                break;
+            }
+            i++;
+        }
+        tmp[i] = '\0';
+        v = strtod(tmp, &tmp_end);
+        if (out_end != NULL) {
+            size_t consumed = (tmp_end != NULL) ? (size_t)(tmp_end - tmp) : 0u;
+            *out_end = (char *)(uintptr_t)((uintptr_t)s + consumed);
+        }
+        return v;
+    }
+#else
+    locale_t loc = osu_get_c_locale_();
+    errno = saved_errno;
+    return (loc != (locale_t)0) ? strtod_l(s, out_end, loc) : strtod(s, out_end);
+#endif
+}
+
 static bool osu_parse_f64_strict_(const char *s, size_t len, double *out_v)
 {
     char buf[64];
@@ -108,7 +221,7 @@ static bool osu_parse_f64_strict_(const char *s, size_t len, double *out_v)
     if (len == 0u || len >= sizeof(buf)) return false;
     memcpy(buf, s, len);
     buf[len] = '\0';
-    v = strtod(buf, &end);
+    v = osu_strtod_c_(buf, &end);
     if (end != buf + len || !isfinite(v)) return false;
     *out_v = v;
     return true;

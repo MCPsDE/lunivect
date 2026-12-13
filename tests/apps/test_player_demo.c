@@ -21,6 +21,7 @@
 #include "lunivect/ui.h"
 #include "lunivect/ui_widgets.h"
 
+#include <locale.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -868,10 +869,68 @@ static void test_endurance_short(void)
     lnv_tracking_allocator_destroy(&trk);
 }
 
+static void test_locale_numeric_osu(void)
+{
+    static const char *const k_cands[] = {
+#if defined(_WIN32)
+        "de-DE", "de_DE.UTF-8", "German_Germany.1252", "fr-FR"
+#else
+        "de_DE.UTF-8", "de_DE.utf8", "de_DE", "fr_FR.UTF-8"
+#endif
+    };
+    char saved[256];
+    const char *orig = setlocale(LC_ALL, NULL);
+    bool active = false;
+    size_t i;
+    if (orig == NULL || strlen(orig) >= sizeof(saved)) {
+        fprintf(stdout, "[SKIP] app.player_demo.locale_numeric_osu: failed to snapshot current locale\n");
+        return;
+    }
+    memcpy(saved, orig, strlen(orig) + 1u);
+    for (i = 0u; i < sizeof(k_cands) / sizeof(k_cands[0]); i++) {
+        if (setlocale(LC_ALL, k_cands[i]) != NULL) {
+            const struct lconv *lc = localeconv();
+            if (lc != NULL && lc->decimal_point != NULL && lc->decimal_point[0] == ',') {
+                active = true;
+                break;
+            }
+        }
+    }
+    if (!active) {
+        (void)setlocale(LC_ALL, saved);
+        fprintf(stdout, "[SKIP] app.player_demo.locale_numeric_osu: no comma-decimal locale installed\n");
+        return;
+    }
+
+    {
+        static const char k_osu[] =
+            "osu file format v14\n"
+            "[General]\nAudioFilename: audio.wav\nMode: 3\n"
+            "[Metadata]\nTitle: LocaleOsu\n"
+            "[Events]\n"
+            "Sprite,Background,Centre,\"bg.png\",320,240\n"
+            " F,0,0,1000,0.25,0.75\n"
+            "[TimingPoints]\n0,333.333333,4,1,0,100,1,0\n"
+            "[HitObjects]\n64,192,1500,1,0,0:0:0:0:\n";
+        LnvOsuBeatmap bm;
+        memset(&bm, 0, sizeof(bm));
+        LNV_CHECK_EQ_INT(lnv_osu_parse_beatmap_mem((const uint8_t *)k_osu, strlen(k_osu), &bm), LNV_OK);
+        LNV_CHECK(fabs(bm.bpm - 180.0) < 0.05);
+        LNV_CHECK_EQ_U64(bm.sb_command_count, 1u);
+        if (bm.sb_command_count >= 1u) {
+            LNV_CHECK(fabsf(bm.sb_commands[0].start_val[0] - 0.25f) < 1e-5f);
+            LNV_CHECK(fabsf(bm.sb_commands[0].end_val[0] - 0.75f) < 1e-5f);
+        }
+    }
+
+    (void)setlocale(LC_ALL, saved);
+}
+
 LNV_TEST_SUITE(player_demo_all) = {
     { "app.player_demo.functional", test_player_demo_functional },
     { "app.player_demo.opus_bg_storyboard_osu", test_opus_bg_storyboard_osu },
     { "app.player_demo.osu_audit_regressions", test_osu_audit_regressions },
+    { "app.player_demo.locale_numeric_osu", test_locale_numeric_osu },
     { "app.player_demo.endurance_short", test_endurance_short },
 #if defined(LNV_GOLDEN_D3D11)
     { "app.player_demo.golden.d3d11", test_player_golden_d3d11 },

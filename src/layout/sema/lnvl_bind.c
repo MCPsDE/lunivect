@@ -23,7 +23,7 @@ bool lnvl_bind_format_double(double value, char *out_buf, size_t cap, size_t *ou
     if (!isfinite(value)) return false;
     if (value == 0.0) value = 0.0; /* canonicalize -0.0 -> 0.0 */
 
-    n = snprintf(tmp, sizeof(tmp), "%.14g", value);
+    n = lnvl_format_f64_g14_c(value, tmp, sizeof(tmp));
     if (n <= 0 || (size_t)n >= sizeof(tmp)) return false;
 
     /* Copy while forcing '.' decimal separator, lowercase 'e', and stripping leading '0' from

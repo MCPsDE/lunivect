@@ -272,7 +272,7 @@ static bool parse_f64_slice_(const char *s, size_t len, double *out)
     if (len == 0u || len >= sizeof(tmp)) return false;
     memcpy(tmp, s, len);
     tmp[len] = '\0';
-    d = strtod(tmp, &endp);
+    d = lnvl_strtod_c(tmp, &endp);
     if (endp != tmp + len || !isfinite(d)) return false;
     *out = d;
     return true;

@@ -317,6 +317,11 @@ LNV_INLINE LnvlFormatOptions lnvl_format_options_default(void)
 LnvResult lnvl_format_cst(const LnvlCst *cst, const LnvlFormatOptions *opts,
                           const LnvAllocator *alloc, char **out_buf, size_t *out_len);
 
+/* Locale-independent C-locale floating-point helpers (OQ-7, specs/1.0-stable-scope.md).
+ * Never mutate the process global locale; safe across threads under arbitrary LC_NUMERIC. */
+double lnvl_strtod_c(const char *s, char **out_end);
+int    lnvl_format_f64_g14_c(double value, char *buf, size_t cap);
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_LAYOUT_SYNTAX_H */

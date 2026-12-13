@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "lnvl_json.h"
+#include "lnvl_syntax.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -304,7 +305,7 @@ static LnvlJsonVal *jp_parse_number_(JsonParser_ *p)
             num_cstr = lnv_strbuf_cstr(&p->scratch);
         }
         errno = 0;
-        dval = strtod(num_cstr, &endp);
+        dval = lnvl_strtod_c(num_cstr, &endp);
         if (endp == num_cstr || (size_t)(endp - num_cstr) != num_len || !isfinite(dval)) {
             p->err = LNV_ERR_PARSE;
             return NULL;

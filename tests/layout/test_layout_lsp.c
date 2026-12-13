@@ -15,6 +15,8 @@
 #include "lnvl_lsp_server.h"
 
 #include <limits.h>
+#include <locale.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -843,6 +845,65 @@ static void test_server_exit_codes(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+static void test_locale_numeric_json(void)
+{
+    static const char *const k_cands[] = {
+#if defined(_WIN32)
+        "de-DE", "de_DE.UTF-8", "German_Germany.1252", "fr-FR"
+#else
+        "de_DE.UTF-8", "de_DE.utf8", "de_DE", "fr_FR.UTF-8"
+#endif
+    };
+    char saved[256];
+    const char *orig = setlocale(LC_ALL, NULL);
+    bool active = false;
+    size_t i;
+    if (orig == NULL || strlen(orig) >= sizeof(saved)) {
+        fprintf(stdout, "[SKIP] layout.lsp.locale_numeric_json: failed to snapshot current locale\n");
+        return;
+    }
+    memcpy(saved, orig, strlen(orig) + 1u);
+    for (i = 0u; i < sizeof(k_cands) / sizeof(k_cands[0]); i++) {
+        if (setlocale(LC_ALL, k_cands[i]) != NULL) {
+            const struct lconv *lc = localeconv();
+            if (lc != NULL && lc->decimal_point != NULL && lc->decimal_point[0] == ',') {
+                active = true;
+                break;
+            }
+        }
+    }
+    if (!active) {
+        (void)setlocale(LC_ALL, saved);
+        fprintf(stdout, "[SKIP] layout.lsp.locale_numeric_json: no comma-decimal locale installed\n");
+        return;
+    }
+
+    {
+        static const char k_json[] = "{\"a\":0.5,\"b\":-12.75,\"c\":1.5e-3}";
+        LnvTrackingAllocator tr;
+        LnvlJsonDoc doc;
+        LnvAllocStats st;
+        if (lnv_tracking_allocator_init(&tr, NULL) == LNV_OK) {
+            if (lnvl_json_parse(&tr.iface, k_json, strlen(k_json), &doc) == LNV_OK) {
+                const LnvlJsonVal *va = lnvl_json_obj_get(doc.root, "a");
+                const LnvlJsonVal *vb = lnvl_json_obj_get(doc.root, "b");
+                const LnvlJsonVal *vc = lnvl_json_obj_get(doc.root, "c");
+                LNV_CHECK(va != NULL && va->kind == LNVL_JSON_DOUBLE && fabs(va->u.f64 - 0.5) < 1e-12);
+                LNV_CHECK(vb != NULL && vb->kind == LNVL_JSON_DOUBLE && fabs(vb->u.f64 - (-12.75)) < 1e-12);
+                LNV_CHECK(vc != NULL && vc->kind == LNVL_JSON_DOUBLE && fabs(vc->u.f64 - 0.0015) < 1e-12);
+                lnvl_json_doc_destroy(&doc);
+            } else {
+                LNV_CHECK(0);
+            }
+            lnv_tracking_allocator_stats(&tr, &st);
+            LNV_CHECK_EQ_U64(st.live_bytes, 0u);
+            lnv_tracking_allocator_destroy(&tr);
+        }
+    }
+
+    (void)setlocale(LC_ALL, saved);
+}
+
 LNV_TEST_SUITE(layout_lsp) = {
     { "layout.lsp.json_rfc8259",      test_json_rfc8259 },
     { "layout.lsp.position_encoding", test_position_encoding_emoji },
@@ -851,5 +912,6 @@ LNV_TEST_SUITE(layout_lsp) = {
     { "layout.lsp.incremental_10k",   test_incremental_10k_lines },
     { "layout.lsp.ide_features",      test_ide_features },
     { "layout.lsp.exit_codes",        test_server_exit_codes },
+    { "layout.lsp.locale_numeric_json", test_locale_numeric_json },
 };
 LNV_TEST_SUITE_COUNT(layout_lsp);
