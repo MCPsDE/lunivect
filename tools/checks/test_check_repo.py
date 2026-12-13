@@ -342,6 +342,25 @@ class CheckRepoTest(unittest.TestCase):
         self.assertEqual(res.errors, [], res.errors)
         self.assertGreaterEqual(res.testsRun, 6)
 
+    # ---- check 13: Markdown relative link existence (T4S-DOC-01) -------------------------------
+
+    def test_markdown_relative_links(self):
+        self.t.write("docs/target.md", "# Target\n")
+        self.t.write(
+            "docs/index.md",
+            "See [target](target.md), [sec](target.md#s1), [ext](https://example.com/nope), "
+            "[anchor](#local), and `[inline](missing_inline.md)`.\n"
+            "```md\n[fenced](missing_fenced.md)\n```\n",
+        )
+        self.assertEqual(self.t.errors(), [])
+
+        self.t.write("docs/broken.md", "Broken [link](does_not_exist.md#top).\n")
+        self.assertFlags("docs/broken.md:1: broken relative link (does_not_exist.md#top)")
+        (self.t.root / "docs/broken.md").unlink()
+
+        self.t.write("docs/escape.md", "Escape [out](../../../../etc/passwd).\n")
+        self.assertFlags("docs/escape.md:1: relative link escapes repository")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

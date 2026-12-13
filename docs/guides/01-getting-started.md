@@ -1,0 +1,83 @@
+# 1. 快速开始：构建、SDK 与合并发行版
+
+本教程说明如何通过三种受支持的方式把 Lunivect 接入你的 C17 或 C++17 项目，并运行第一个原生窗口。
+
+## 1.1 前置要求
+
+- CMake ≥ 3.25、Ninja
+- 编译器：Windows（MSVC 2022 或 clang-cl）、Linux（GCC 或 Clang）、macOS（AppleClang / Xcode）、Android（NDK r30，API 26+）
+
+## 1.2 从源码构建并运行示例
+
+```sh
+# Windows（在 x64 Native Tools 命令行中执行）
+cmake --preset win-msvc-release
+cmake --build --preset win-msvc-release
+ctest --preset win-msvc-release --output-on-failure
+
+# Linux
+cmake --preset linux-gcc-release
+cmake --build --preset linux-gcc-release
+ctest --preset linux-gcc-release --output-on-failure
+
+# macOS (arm64)
+cmake --preset macos-clang-release
+cmake --build --preset macos-clang-release
+ctest --preset macos-clang-release --output-on-failure
+```
+
+构建完成后，可直接运行示例程序：
+- 最小 GPU 四边形：[`examples/hello-quad/main.c`](../../examples/hello-quad/main.c)
+- 独立 UI 应用（自定义标题栏 + 内置控件）：[`examples/hello-ui/main.c`](../../examples/hello-ui/main.c)
+- 声明式 `.lnvl` 布局应用：[`examples/layout-demo/main.c`](../../examples/layout-demo/main.c)
+
+## 1.3 通过已安装的 SDK（`find_package`）接入
+
+先安装到目标前缀（例如 `dist/`）：
+
+```sh
+cmake --install build/win-msvc-release --prefix dist
+```
+
+在你的外部 CMake 工程中二选一：
+
+1. **推荐（共享库单一目标，涵盖 1.0 全部稳定模块）**：
+   当你的应用本身也链接 SDL3、FreeType 或 HarfBuzz 时，**请优先链接共享库** `Lunivect::Lunivect`（仅导出 `lnv_*` 符号，避免私有静态依赖与宿主冲突，详见 [ADR-0018](../adr/0018-abi-gate-sdk-and-amalgamation.md)）：
+
+   ```cmake
+   find_package(Lunivect REQUIRED)
+   add_executable(my_app main.c)
+   target_link_libraries(my_app PRIVATE Lunivect::Lunivect)
+   ```
+
+2. **按需链接静态模块**（仅引入需要的子集）：
+
+   ```cmake
+   find_package(Lunivect REQUIRED)
+   add_executable(my_app main.c)
+   target_link_libraries(my_app PRIVATE Lunivect::App Lunivect::Layout)
+   ```
+
+   静态目标会自动传递已安装的私有静态依赖（如 `Lunivect::Platform` 依赖私有 SDL3，`Lunivect::Text` 在 Linux 上需要 `fontconfig` 开发包）。
+
+## 1.4 通过合并发行版（Amalgamation，无 CMake）接入
+
+运行 [`tools/amalgamate/amalgamate.py`](../../tools/amalgamate/amalgamate.py) 生成自包含目录，共提供四个配置档（`core`、`render2d`、`ui`、`full`）：
+
+```sh
+python tools/amalgamate/amalgamate.py --profile ui --out out/
+```
+
+生成的 `lunivect-<version>-ui/` 包含：
+- `lunivect.h` / `lunivect.c`（纯 C17，可直接以 C++17 编译）与 `lunivect_config.h`；
+- `backends/`：平台或图形后端源码（`d3d11.c` / `vulkan.c` / `metal.m` / `platform_sdl3.c` / `text_win.cpp` / `app_a11y_win32.cpp`）；
+- `third_party/` 与自动生成的 `THIRD_PARTY_NOTICES.txt`；
+- `AMALGAMATION.txt`：各平台精确的编译宏与系统库链接清单。
+
+## 1.5 基本编程铁律
+
+1. **检查每一个 `LnvResult`**：所有可能失败的调用均返回 `LnvResult`，出错时调用 `lnv_context_last_error(ctx)` 读取当前线程的详细错误消息。
+2. **用 `*_desc_default()` / `*_init()` 初始化描述符与宿主接口表**：1.0 的全部描述符与宿主接口表均以 `uint32_t size` 开头，严禁把未设 `.size` 的零初始化结构体传给库函数（详见 [0.x 到 1.0 迁移指南](../migration/0.x-to-1.0.md)）。
+3. **显式上下文与零隐式全局状态**：所有对象归属于 `LnvContext`，销毁前 `lnv_context_live_objects(ctx)` 应归零（详见 [Core API 参考](../api/reference/core.md)）。
+
+下一步：[2. Render2D 与 Text 绘制](02-render2d-and-text.md)。

@@ -33,7 +33,14 @@ EVAL_DIR = pathlib.Path(__file__).resolve().parent
 REPO_ROOT = EVAL_DIR.parent.parent
 
 SKILL_MAX_OVERLAP = 0.80
-CONTAMINATION_THRESHOLD = 0.95
+CONTAMINATION_THRESHOLD = 0.97
+CONTAMINATION_COMBO_SIM = 0.95
+CONTAMINATION_COMBO_FREE_HIT = 0.70
+
+FREE_CHOICE_RE = re.compile(
+    r'\b(padding|gap|cornerRadius|fontSize|width|height|minWidth|maxWidth|minHeight|maxHeight|background|color)\s*=\s*'
+    r'("?#?[A-Za-z0-9_.%-]+"?)'
+)
 
 
 def git_head_commit():
@@ -144,6 +151,32 @@ def compile_c_snippet(cc_path, include_dir, c_file, tmp_dir, sol_dir, tid):
     if proc.returncode != 0:
         return False, sanitize_detail(proc.stdout + proc.stderr, sol_dir, tid)
     return True, ""
+
+
+def compute_free_choice_hit_rate(task, sol_dir, ref_root, skill_text):
+    """Measure overlap on 'free-choice' style literals (present in reference, absent from prompt & SKILL.md)."""
+    tid = task["id"]
+    ref_dir = ref_root / tid
+    prompt_text = task.get("prompt", "")
+    ref_choices = set()
+    cand_choices = set()
+    for fname in task.get("deliverables", ["solution.lnvl"]):
+        if not fname.endswith(".lnvl"):
+            continue
+        ref_p = ref_dir / fname
+        cand_p = sol_dir / fname
+        if not (ref_p.is_file() and cand_p.is_file()):
+            continue
+        for key, val in FREE_CHOICE_RE.findall(ref_p.read_text(encoding="utf-8", errors="replace")):
+            tok = f"{key}={val}"
+            val_clean = val.strip('"')
+            if val_clean and val_clean not in prompt_text and f"{key} = {val}" not in skill_text:
+                ref_choices.add(tok)
+        for key, val in FREE_CHOICE_RE.findall(cand_p.read_text(encoding="utf-8", errors="replace")):
+            cand_choices.add(f"{key}={val}")
+    if not ref_choices:
+        return None
+    return round(len(ref_choices & cand_choices) / len(ref_choices), 4)
 
 
 def compute_ref_similarity(task, sol_dir, ref_root):
@@ -305,7 +338,8 @@ def render_markdown(report):
         f"| failed | {s['failed']} |",
         f"| median_ref_similarity | {s['median_ref_similarity']:.4f} |",
         f"| max_ref_similarity | {s['max_ref_similarity']:.4f} |",
-        f"| contamination_flagged (>= {CONTAMINATION_THRESHOLD:.2f}) | {s['contamination_flagged_count']} ({flagged_str}) |",
+        f"| median_free_choice_hit_rate | {s.get('median_free_choice_hit_rate', 0.0):.4f} |",
+        f"| contamination_flagged (>= {CONTAMINATION_THRESHOLD:.2f} or sim >= {CONTAMINATION_COMBO_SIM:.2f} & free_hit >= {CONTAMINATION_COMBO_FREE_HIT:.2f}) | {s['contamination_flagged_count']} ({flagged_str}) |",
         "",
         "## Results by Category",
         "",
@@ -325,15 +359,17 @@ def render_markdown(report):
         "",
         "## Per-Task Results",
         "",
-        "| ID | Category | Title | Difficulty | Result | Stage | Ref Sim | Detail |",
-        "|---|---|---|---|---|---|---|---|",
+        "| ID | Category | Title | Difficulty | Result | Stage | Ref Sim | Free Hit | Detail |",
+        "|---|---|---|---|---|---|---|---|---|",
     ]
     for r in report["results"]:
         mark = "PASS" if r["passed"] else "FAIL"
         sim_str = f"{r['ref_similarity']:.2f}" + (" [SUSPECT]" if r["contamination_suspect"] else "")
+        fh = r.get("free_choice_hit_rate")
+        fh_str = f"{fh:.2f}" if fh is not None else "n/a"
         det = r["detail"].replace("\n", " ").replace("|", "\\|")[:120]
         lines.append(
-            f"| {r['id']} | {r['category']} | {r['title']} | {r['difficulty']} | {mark} | `{r['stage']}` | {sim_str} | {det} |"
+            f"| {r['id']} | {r['category']} | {r['title']} | {r['difficulty']} | {mark} | `{r['stage']}` | {sim_str} | {fh_str} | {det} |"
         )
     lines.append("")
     return "\n".join(lines)
@@ -415,18 +451,26 @@ def main(argv=None):
     fail_stages = {}
     passed = 0
     sims = []
+    free_hits = []
     flagged_ids = []
+    skill_text = a.skill.read_text(encoding="utf-8", errors="replace") if a.skill.is_file() else ""
     for t in tasks:
         sol_sub = a.solutions / t["id"]
         r = evaluate_one(t, sol_sub, a.layoutc, a.harness, a.cc, a.include)
         sim = compute_ref_similarity(t, sol_sub, ref_root)
-        suspect = sim >= CONTAMINATION_THRESHOLD
+        fhit = compute_free_choice_hit_rate(t, sol_sub, ref_root, skill_text)
+        suspect = sim >= CONTAMINATION_THRESHOLD or (
+            sim >= CONTAMINATION_COMBO_SIM and fhit is not None and fhit >= CONTAMINATION_COMBO_FREE_HIT
+        )
         r["category"] = t["category"]
         r["title"] = t["title"]
         r["difficulty"] = t["difficulty"]
         r["ref_similarity"] = sim
+        r["free_choice_hit_rate"] = fhit
         r["contamination_suspect"] = suspect
         sims.append(sim)
+        if fhit is not None:
+            free_hits.append(fhit)
         if suspect:
             flagged_ids.append(t["id"])
         results.append(r)
@@ -460,6 +504,7 @@ def main(argv=None):
             "pass_rate_pct": round(100.0 * passed / len(tasks), 2) if tasks else 0.0,
             "median_ref_similarity": round(statistics.median(sims), 4) if sims else 0.0,
             "max_ref_similarity": round(max(sims), 4) if sims else 0.0,
+            "median_free_choice_hit_rate": round(statistics.median(free_hits), 4) if free_hits else 0.0,
             "contamination_threshold": CONTAMINATION_THRESHOLD,
             "contamination_flagged_count": len(flagged_ids),
             "contamination_flagged_ids": flagged_ids,

@@ -23,7 +23,9 @@ Checks:
  11. src/ and include/ never compare `.size`/`->size` of the 6 RFC-0021 versioned structs against
      `sizeof(<Type>)` — validations must use the frozen `LNV_*_SIZE_1_0` constants instead;
  12. 1.0 C ABI gate (tools/checks/check_abi.py): schemas/api.schema.json matches specs/abi-1.0.json
-     with zero deleted/mutated stable symbols or constants and zero stable->experimental type back-refs.
+     with zero deleted/mutated stable symbols or constants and zero stable->experimental type back-refs;
+ 13. Markdown files (.md) contain no broken local relative links (ignoring external URLs,
+     same-file #anchors, fenced code blocks, and inline code spans).
 Each check has a deliberately violating case in test_check_repo.py.
 Exit code 0 = clean, 1 = violations found.
 SPDX-License-Identifier: MIT
@@ -55,6 +57,9 @@ CMAKE_TARGET = re.compile(r"\bLunivect::([A-Za-z0-9_]+)")
 TODO = re.compile(r"\b(TODO|FIXME)\b")
 TODO_OK = re.compile(r"\b(TODO|FIXME)\(T\d+-[A-Z0-9]+(-[A-Z0-9]+)*\)")
 CONFLICT_MARKER = re.compile(r"^(<{7}|\|{7}|>{7})(?: |$)")
+MD_LINK = re.compile(r'!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)')
+MD_INLINE_CODE = re.compile(r"`[^`]*`")
+MD_EXTERNAL_PREFIXES = ("http://", "https://", "mailto:", "file:", "#", "<")
 # RFC-0021 §3.3: frozen 1.0 versioned structs whose `.size`/`->size` must never be compared against sizeof(T).
 RFC0021_SIZE_TYPES = (
     "LnvAllocator",
@@ -267,6 +272,38 @@ def check_fuzz_ci(root, errors):
         )
 
 
+def check_markdown_links(root, path, rel_str, lines, errors):
+    """Check 13: local relative Markdown links must resolve to an existing file or directory in root."""
+    in_fence = False
+    fence_char = ""
+    for lineno, line in enumerate(lines, 1):
+        stripped = line.lstrip()
+        if not in_fence and (stripped.startswith("```") or stripped.startswith("~~~")):
+            in_fence = True
+            fence_char = stripped[:3]
+            continue
+        if in_fence:
+            if stripped.startswith(fence_char):
+                in_fence = False
+            continue
+        clean = MD_INLINE_CODE.sub("", line)
+        for m in MD_LINK.finditer(clean):
+            raw = m.group(1)
+            if raw.startswith(MD_EXTERNAL_PREFIXES):
+                continue
+            target_part = raw.split("#", 1)[0].split("?", 1)[0]
+            if not target_part:
+                continue
+            dest = (path.parent / target_part).resolve()
+            try:
+                dest.relative_to(root)
+            except ValueError:
+                errors.append(f"{rel_str}:{lineno}: relative link escapes repository ({raw})")
+                continue
+            if not dest.exists():
+                errors.append(f"{rel_str}:{lineno}: broken relative link ({raw})")
+
+
 # ---- all checks ------------------------------------------------------------------------------
 
 def run_checks(root):
@@ -312,6 +349,9 @@ def run_checks(root):
         for lineno, line in enumerate(lines, 1):
             if CONFLICT_MARKER.match(line):
                 errors.append(f"{rel(path)}:{lineno}: unresolved merge conflict marker")
+
+        if suffix == ".md":
+            check_markdown_links(root, path, rel(path), lines, errors)
 
         # Code and build files only: documents legitimately talk *about* the TODO rule.
         if suffix in CODE_SUFFIXES or suffix in {".py", ".cmake"} or name == "CMakeLists.txt":
