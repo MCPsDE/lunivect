@@ -10,6 +10,7 @@
 #include "lnvl_sema_internal.h"
 #include "lnvl_syntax.h"
 
+#include <locale.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1268,6 +1269,148 @@ static void test_incremental_sema_cache_equivalence(void)
     lnv_tracking_allocator_destroy(&trk);
 }
 
+static bool enable_comma_locale_(char *saved, size_t saved_cap, const char *test_name)
+{
+    static const char *const k_cands[] = {
+#if defined(_WIN32)
+        "de-DE", "de_DE.UTF-8", "German_Germany.1252", "fr-FR"
+#else
+        "de_DE.UTF-8", "de_DE.utf8", "de_DE", "fr_FR.UTF-8"
+#endif
+    };
+    const char *orig = setlocale(LC_ALL, NULL);
+    size_t i;
+    if (orig == NULL || strlen(orig) >= saved_cap) {
+        fprintf(stdout, "[SKIP] %s: failed to snapshot current locale\n", test_name);
+        return false;
+    }
+    memcpy(saved, orig, strlen(orig) + 1u);
+    for (i = 0u; i < sizeof(k_cands) / sizeof(k_cands[0]); i++) {
+        if (setlocale(LC_ALL, k_cands[i]) != NULL) {
+            const struct lconv *lc = localeconv();
+            if (lc != NULL && lc->decimal_point != NULL && lc->decimal_point[0] == ',') {
+                return true;
+            }
+        }
+    }
+    (void)setlocale(LC_ALL, saved);
+    fprintf(stdout, "[SKIP] %s: no comma-decimal locale installed (tried de_DE.UTF-8 / de-DE)\n", test_name);
+    return false;
+}
+
+static void test_locale_numeric_independence(void)
+{
+    char saved[256];
+    char raw_crt[32];
+    if (!enable_comma_locale_(saved, sizeof(saved), "layout.sema.locale_numeric_independence")) {
+        return;
+    }
+
+    /* Confirm CRT really formats decimals with ',' under the active German locale. */
+    (void)snprintf(raw_crt, sizeof(raw_crt), "%.1f", 0.5);
+    LNV_CHECK_EQ_STR(raw_crt, "0,5");
+
+    /* 1. Direct Core C-locale parser rejects locale comma and accepts '.' strictly. */
+    {
+        double v_dot = 0.0, v_comma = 0.0;
+        size_t consumed = 0u;
+        LNV_CHECK_EQ_INT(lnv_parse_f64("0.5", 3u, &v_dot, &consumed), LNV_OK);
+        LNV_CHECK_EQ_U64(consumed, 3u);
+        LNV_CHECK(fabs(v_dot - 0.5) < 1e-12);
+
+        LNV_CHECK_EQ_INT(lnv_parse_f64("0,5", 3u, &v_comma, &consumed), LNV_OK);
+        LNV_CHECK_EQ_U64(consumed, 1u);
+        LNV_CHECK(fabs(v_comma - 0.0) < 1e-12);
+    }
+
+    /* 2. .lnvl lexer + semantic value parsers (float, dp/%, cornerRadius) under German locale. */
+    {
+        static const char k_doc[] =
+            "--! lnvl 1\n"
+            "{ Panel;\n"
+            "  opacity = 0.5;\n"
+            "  width = \"12.5dp\";\n"
+            "  height = \"50.5%\";\n"
+            "  cornerRadius = 4.5;\n"
+            "}\n";
+        LnvTrackingAllocator trk;
+        LnvlCst *cst = NULL;
+        LnvlSemaDoc *doc = NULL;
+        LnvlSemaDiagList *diags = NULL;
+        LnvlSemaOptions opts;
+        memset(&opts, 0, sizeof(opts));
+        opts.source_name = "locale_de.lnvl";
+        if (lnv_tracking_allocator_init(&trk, NULL) == LNV_OK) {
+            LNV_CHECK_EQ_INT(lnvl_parse(&trk.iface, k_doc, strlen(k_doc), LNVL_PARSE_DEFAULT, &cst), LNV_OK);
+            if (cst != NULL) {
+                LNV_CHECK_EQ_INT(lnvl_sema_analyze(&trk.iface, cst, &opts, &doc, &diags), LNV_OK);
+                if (diags != NULL) {
+                    LNV_CHECK_EQ_U64(diags->error_count, 0u);
+                }
+                if (doc != NULL && doc->node_count >= 1u) {
+                    const LnvlSemaNode *root = &doc->nodes[0];
+                    uint32_t pi;
+                    bool got_op = false, got_w = false, got_h = false, got_cr = false;
+                    for (pi = 0u; pi < root->prop_count; pi++) {
+                        const LnvlSemaPropAssign *ps = &doc->prop_assigns[root->prop_start + pi];
+                        const LnvlSemaSym *sym = &doc->syms[ps->sym_prop];
+                        const char *pname = doc->strings[sym->name_str];
+                        const LnvlSemaVal *val = &doc->vals[ps->val_or_bcod];
+                        if (strcmp(pname, "opacity") == 0) {
+                            LNV_CHECK_EQ_INT(val->kind, LNVL_VALP_FLOAT);
+                            LNV_CHECK(fabsf(val->u.f32 - 0.5f) < 1e-6f);
+                            got_op = true;
+                        } else if (strcmp(pname, "width") == 0) {
+                            LNV_CHECK_EQ_INT(val->kind, LNVL_VALP_LENGTH);
+                            LNV_CHECK(fabsf(val->u.length.value - 12.5f) < 1e-5f);
+                            LNV_CHECK_EQ_INT(val->u.length.unit, LNVL_UNIT_DP);
+                            got_w = true;
+                        } else if (strcmp(pname, "height") == 0) {
+                            LNV_CHECK_EQ_INT(val->kind, LNVL_VALP_LENGTH);
+                            LNV_CHECK(fabsf(val->u.length.value - 50.5f) < 1e-5f);
+                            LNV_CHECK_EQ_INT(val->u.length.unit, LNVL_UNIT_PERCENT);
+                            got_h = true;
+                        } else if (strcmp(pname, "cornerRadius") == 0) {
+                            LNV_CHECK_EQ_INT(val->kind, LNVL_VALP_CORNER_RADII);
+                            LNV_CHECK(fabsf(val->u.quad[0] - 4.5f) < 1e-5f);
+                            got_cr = true;
+                        }
+                    }
+                    LNV_CHECK(got_op);
+                    LNV_CHECK(got_w);
+                    LNV_CHECK(got_h);
+                    LNV_CHECK(got_cr);
+                }
+            }
+            lnvl_sema_diag_list_destroy(diags);
+            lnvl_sema_doc_destroy(doc);
+            lnvl_cst_destroy(cst);
+            {
+                LnvAllocStats st;
+                lnv_tracking_allocator_stats(&trk, &st);
+                LNV_CHECK_EQ_U64(st.live_bytes, 0u);
+            }
+            lnv_tracking_allocator_destroy(&trk);
+        }
+    }
+
+    /* 3. fmt() float formatting always emits '.' (never ',') and normalized 2-digit exponent. */
+    {
+        char out[64];
+        size_t len = 0u;
+        LNV_CHECK(lnvl_bind_format_double(0.5, out, sizeof(out), &len));
+        LNV_CHECK_EQ_STR(out, "0.5");
+        LNV_CHECK(lnvl_bind_format_double(-12.345, out, sizeof(out), &len));
+        LNV_CHECK_EQ_STR(out, "-12.345");
+        LNV_CHECK(lnvl_bind_format_double(1.25e-7, out, sizeof(out), &len));
+        LNV_CHECK_EQ_STR(out, "1.25e-07");
+        LNV_CHECK(lnvl_bind_format_double(1.5e21, out, sizeof(out), &len));
+        LNV_CHECK_EQ_STR(out, "1.5e+21");
+    }
+
+    (void)setlocale(LC_ALL, saved);
+}
+
 LNV_TEST_SUITE(layout_sema) = {
     { "layout.sema.bind_compiler_and_verifier", test_bind_compiler_and_verifier },
     { "layout.sema.all_types_and_diagnostics",  test_sema_all_types_and_diagnostics },
@@ -1275,5 +1418,6 @@ LNV_TEST_SUITE(layout_sema) = {
     { "layout.sema.perf_10k_lines",             test_perf_10k_lines },
     { "layout.sema.review_blocking_fixes",      test_review_blocking_fixes },
     { "layout.sema.incremental_cache_equivalence", test_incremental_sema_cache_equivalence },
+    { "layout.sema.locale_numeric_independence", test_locale_numeric_independence },
 };
 LNV_TEST_SUITE_COUNT(layout_sema);

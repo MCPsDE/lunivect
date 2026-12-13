@@ -266,14 +266,12 @@ static bool sema_parse_color_val_(SemaCtx_ *S, LnvlValueView v, uint8_t out_rgba
 
 static bool parse_f64_slice_(const char *s, size_t len, double *out)
 {
-    char tmp[64];
-    char *endp = NULL;
-    double d;
-    if (len == 0u || len >= sizeof(tmp)) return false;
-    memcpy(tmp, s, len);
-    tmp[len] = '\0';
-    d = strtod(tmp, &endp);
-    if (endp != tmp + len || !isfinite(d)) return false;
+    double d = 0.0;
+    size_t consumed = 0u;
+    if (s == NULL || len == 0u || len >= 64u) return false;
+    if (lnv_parse_f64(s, len, &d, &consumed) != LNV_OK || consumed != len || !isfinite(d)) {
+        return false;
+    }
     *out = d;
     return true;
 }

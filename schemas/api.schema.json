@@ -2037,6 +2037,16 @@
           "signature": "LNV_API uint32_t lnv_str_intern_count(const LnvStrIntern *in);"
         },
         {
+          "name": "lnv_parse_f64",
+          "header": "lunivect/core/text.h",
+          "signature": "LNV_API LnvResult lnv_parse_f64(const char *str, size_t len, double *out_value, size_t *out_consumed);"
+        },
+        {
+          "name": "lnv_format_f64",
+          "header": "lunivect/core/text.h",
+          "signature": "LNV_API LnvResult lnv_format_f64(double value, int significant_digits, char *buf, size_t cap, size_t *out_len);"
+        },
+        {
           "name": "lnv_mutex_init",
           "header": "lunivect/core/thread.h",
           "signature": "LNV_API LnvResult lnv_mutex_init(LnvMutex *mutex);"
