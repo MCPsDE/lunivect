@@ -1,6 +1,6 @@
 # Lunivect 路线图
 
-> 状态：Phase 0 草案 · 2026-12-01
+> 状态：进行中（当前进入 **Phase 4S 1.0 稳定化**；Phase 1–4 全部开发任务已合并 `main` 且 CI 全绿，更新：2026-12-13）
 > 阶段编号沿用任务书 §31；按真实依赖做了以下调整（理由见 `docs/architecture/00-requirements-review.md`）：
 > - Linux/Vulkan 提前到 Phase 1，Metal 提前到 Phase 2（尽早验证可移植性）；
 > - Opus 需要的控件（虚拟化列表、菜单、对话框、TabView、SplitView）放在 Phase 3；原先为 Studio 前移的 TreeView、PropertyGrid、DockSpace、CodeEditor 随 Studio 改为独立项目，回到 Phase 5（2026-12-06）；
@@ -16,9 +16,9 @@
 | Phase 1 | Core、Image、Platform（SDL3+Host）、GPU（D3D11+Vulkan）、App 最小版、CI、基准框架、合并发行版雏形、Android 无头构建 | 0.1 | 任务书 DoD |
 | Phase 2 | Render2D、Text、Animation（基础）、UI 核心与基础控件、Metal 后端、元数据管线、Gallery v1、Android 窗口 PoC | 0.2 | 见下 |
 | Phase 3 | **Opus 路线**（2026-12-06 调整）：Audio（播放、Hi-Fi 直通、变速变调）、Media 的音频部分（解码与元数据）、Opus 所需控件（虚拟化列表、菜单、对话框、TabView、SplitView）、Layout v1 冻结、`layoutc`、`.lnvlb`、热重载；Opus 开始迁移 | 0.3 | 见下 |
-| Phase 4 | Animation 时间线、Windows 无障碍（UIA）、LSP、背景视频（Media 的视频部分）、Game2D、Lunivect Rhythm；Opus 迁移完成 | 0.4 | 见下 |
-| Phase 4S | 1.0 稳定化：1.0 范围模块 API/ABI 冻结、文档、安全审计、SDK、macOS 升 Tier 1 | **1.0** | 见下 |
-| Phase 5 | 专业控件、Binary Viewer | 1.1 | 见下 |
+| Phase 4 | Animation 时间线、Windows 无障碍（UIA）、LSP、背景视频（Media 的视频部分）、Game2D、Lunivect Rhythm；Opus 迁移准备（**开发任务已全部完成，CI 全绿；实机验收归 `T4S-VAL-01`**） | 0.4 | 见下 |
+| **Phase 4S（当前）** | 1.0 稳定化：1.0 范围模块 API/ABI 冻结、文档、安全审计、SDK、macOS 升 Tier 1（`docs/tasks/phase4s-taskbook.md`，PR #173） | **1.0** | 见下 |
+| Phase 5 | 专业控件、Binary Viewer（Studio MVP 随 Phase 5 顺延至 1.x，不在 1.0 范围，依据 R-01） | 1.1 | 见下 |
 | 独立项目 | **Lunivect Studio**（可视化设计器）：不在框架的关键路径上；框架只保证它需要的架构（元数据、Layout 格式、原生预览用的同一套渲染与布局） | — | Layout v1 冻结之后开工 |
 | Phase 6 | Render3D、Scene3D、Viewport3D、Model Viewer；D3D12 决策 | 1.2 | 见下 |
 | Phase 7 | 移动端完整适配（Android/iOS）、Windows ARM64、兼容性测试 | 1.3 | 见下 |
@@ -46,10 +46,9 @@
 - `.lnvl` v1 文法冻结（`specs/layout.ebnf` 标记 Normative）；`layoutc`、二进制格式规范与加载器完成且 fuzz 通过；热重载可用；
 - AI 评测集建立并给出首轮结果。
 
-## Phase 4 DoD
-- Game2D 文档 §5 的验收项；Lunivect Rhythm 可玩并通过验收；
-- Gallery 全部控件可被讲述人/NVDA 操作；
-- Opus 迁移完成：01-reference-apps §3 全部验收项（含背景视频、osu! 导入、72 小时长稳）。
+## Phase 4 DoD（开发任务全部 `done (CI)`，2026-12-13；实机项转入 `T4S-VAL-01`）
+- [x] Game2D 核心模块（`T4-G2D-01`）、Lunivect Rhythm（`T4-VAL-02`）、Animation 时间线（`T4-ANIM-02`）、独立 Raw Input（`T4-PLAT-04`）、LSP `lnvl-ls`（`T4-LSP-01`，`B-LSP-INC` P95 4.1 ms ≤ 20 ms）、Media 视频/字幕/`VideoView`/四平台解码（`T4-MED-02/03/04`）、Windows UIA 无障碍桥（`T4-A11Y-01`）、Opus 迁移仓库内验证（`T4-VAL-03`）与 Phase 4 基准（`T4-BENCH-04`）全部合并至 `main` 且 CI 全绿；
+- [ ] 待负责人实机验收项（共 10 项，涵盖 Phase 2–4 遗留：Gallery 30 分钟含输入法、R2 设备性能、BITPERFECT 硬件回环、变速变调听感、`player-demo` 体验、Narrator/NVDA、1 小时视频硬解、Rhythm 240 Hz、Opus 72 小时长稳、Android/macOS 真机视频硬解；明细见 `PROJECT_STATUS.md` 与 `TASKS.md`）。
 
 ## Phase 4S（1.0）DoD
 - 1.0 范围模块全部 `Stable`；ABI 检查进入 CI 门禁；

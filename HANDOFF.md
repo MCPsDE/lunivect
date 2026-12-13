@@ -5,6 +5,28 @@
 
 ---
 
+## 2026-12-13 · Neon · 汇总：Phase 4 全部开发完成、Phase 4S 启动与当前真实状态
+
+### 当前 `main` 已合并里程碑（截至 `3ea653f`）
+- **Phase 4 全部开发任务完成（`done (CI)`）**：
+  - 核心实现：`T4-ANIM-02`（#132）、`T4-PLAT-04` Raw Input（#138）、`T4-LSP-01` `lnvl-ls` 与增量性能优化 `B-LSP-INC` P95 4.1 ms（#139/#141/#171）、`T4-G2D-01` Core `lnv_crc32c`/`.lnvpak`/`seek` 与 Game2D（#143/#147/#148/#149）、`T4-A11Y-01` Windows UIA 桥（#150/#152/#156）、`T4-MED-02/03/04` 四平台视频/零拷贝/字幕/`VideoView`（#153–#155/#157–#158/#161–#162）、`T4-VAL-02` Lunivect Rhythm 4K 音游（#160）、`T4-BENCH-04` 基准与 `KI-058` 帧等待优化（#163/#164）、`T4-VAL-03` Opus 迁移仓库内验证（#167）；
+  - 安全与稳定性收尾：`KI-056` Wayland 死锁（#159）、26 目标 fuzz 列表守卫（#165）、`KI-059` 工作流合并提示（#166）、`KI-060` 播放器首帧跳帧（#168）、`KI-061` macOS `shared.exports`（#169）、`KI-062`–`KI-064` 高危解析器修复（#170）、`T4-AUDIT-01` 中低危加固（#172）、`KI-058` macOS 计时阈值修正（#174）、`KI-065` D3D11On12 WARP 线程池 UAF 修复（#175）；
+  - AI 评测增补：`T3-AI-02` Gemini 网页版 3 轮盲测入库（#176，30/30，附隔离与相似度说明）。
+- **Phase 4S（1.0 稳定化）已启动**：
+  - `T4S-PLAN-01`：Phase 4S 任务书 `docs/tasks/phase4s-taskbook.md`（v1.0 已审定，PR #173；本 PR 同步补齐两处任务书修订：明确 Studio MVP 随 Phase 5 顺延到 1.x、明确列出 `基础 Audio`）；
+  - `T4S-SPEC-01`：1.0 稳定范围清单 `specs/1.0-stable-scope.md`（Accepted，PR #177，`DECISIONS.md` 已记）：41 份公共文件 896 处 `LNV_API` 定案为 **699 `stable` + 197 `experimental`**（含 OQ-2 Audio 拆分、OQ-5 跨头零反向引用、OQ-6 6 处 GPU `NOT_IMPLEMENTED` 合法保留、OQ-7 全仓 7 处 `LC_NUMERIC` 无关解析/格式化）；
+  - `T4S-RFC-01`：`RFC-0021`（PR #178，宿主接口表演进机制 `TD-004` + `LnvGlyphRasterDesc` 加 `size` + 1.0 C ABI 规则）已按 Claude 审定意见转 `Accepted` 并更新 `DECISIONS.md`，待复核打标签。
+
+### 待负责人实机验收项（共 10 项，归口 `T4S-VAL-01`，`blocked (待负责人验收)`）
+1. Gallery 30 分钟体验（含真机中/日/韩输入法，`KI-025`）；2. R2 设备性能核对（`RK-04`/`KI-029`/`KI-030`）；3. `BITPERFECT` 硬件回环；4. 变速变调听感；5. `apps/player-demo` 体验；6. Narrator / NVDA 真机听读；7. 1 小时视频硬解长稳；8. Rhythm 240 Hz（含 1000 Hz 键盘抖动与 1h 游玩）；9. Opus 72 小时长稳与外部仓库迁移决定（R-18）；10. Android / macOS 真机视频硬解（含 Apple Silicon Metal 核对 `KI-039`）。
+
+### 接下来顺序
+1. 起草 `ADR-0018`（`T4S-ADR-01`：1.0 ABI 门禁工具、`KI-024` 静态安装与 SDK/合并发行版方案）；
+2. 补齐 `#171` 留下的语义缓存差分 fuzz 目标；
+3. `RFC-0021` 与 `ADR-0018` 合并后，开工 `T4S-API-01`（落地 `RFC-0021`、`@stability` 标注、OQ-6 报错文案、OQ-7 locale 无关解析/格式化与德语 locale 单测、`TD-017` 及 `gpu_d3d11.h` 宿主生命周期契约注释）。
+
+---
+
 ## 2026-12-10 · Neon · 汇总（第 2 轮）：当前真实状态、已定案决策（R-01 / #146）与待审/排队 PR
 
 ### 当前 `main` 已合并里程碑（截至 `bda7f4e`）

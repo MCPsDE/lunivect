@@ -920,9 +920,10 @@ if(TARGET Lunivect::Media)
     endforeach()
 endif()
 if(TARGET Lunivect::LayoutSyntax)
-    list(APPEND LNV_FUZZ_TARGETS layout_syntax layout_bind)  # T3-LAY-01, T3-LAY-02
+    list(APPEND LNV_FUZZ_TARGETS layout_syntax layout_bind layout_sema_inc)  # T3-LAY-01, T3-LAY-02, T4-LSP-01
     set(LNV_FUZZ_LIB_layout_syntax Lunivect::LayoutSyntax)
     set(LNV_FUZZ_LIB_layout_bind Lunivect::LayoutSyntax)
+    set(LNV_FUZZ_LIB_layout_sema_inc Lunivect::LayoutSyntax)
 endif()
 if(TARGET lnvl_ls_core)
     list(APPEND LNV_FUZZ_TARGETS lnvl_lsp)                   # T4-LSP-01

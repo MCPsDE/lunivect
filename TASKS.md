@@ -1,6 +1,6 @@
 # 任务看板
 
-> 任务规格在 `docs/tasks/phase1-taskbook.md`（Phase 0b、1）、`docs/tasks/phase2-taskbook.md`（Phase 2）、`docs/tasks/phase3-taskbook.md`（Phase 3）与 `docs/tasks/phase4-taskbook.md`（Phase 4，v1.0 已审定）。本文件只记录状态。状态值：`not started` / `in progress (<名字>, 日期)` / `review` / `done (PR)` / `blocked (原因)`。
+> 任务规格在 `docs/tasks/phase1-taskbook.md`（Phase 0b、1）、`docs/tasks/phase2-taskbook.md`（Phase 2）、`docs/tasks/phase3-taskbook.md`（Phase 3）、`docs/tasks/phase4-taskbook.md`（Phase 4，v1.0）与 `docs/tasks/phase4s-taskbook.md`（Phase 4S 1.0 稳定化，v1.0 已审定，PR #173）。本文件只记录状态。状态值：`not started` / `in progress (<名字>, 日期)` / `review` / `done (PR)` / `blocked (原因)`。
 
 ## Phase 0（架构，Claude）
 
@@ -118,7 +118,7 @@
 | T3-LAY-02 | Layout v1 语义、绑定字节码、`.lnvlb` 与 `layoutc` | LAY-01 | done（PR #118、#121，CI；KI-053 10k 行解析已降至 16.87 ms 并结项） |
 | T3-LAY-03 | Layout v1 运行时加载器、绑定 VM 与差量热重载 | LAY-02, UI-04 | done（PR #119，CI） |
 | T3-VAL-01 | `apps/player-demo` 与 Phase 3 基准套件（`T3-BENCH-03`） | AUD-02, MED-01, UI-04, LAY-03 | done（PR #120，CI）；`player-demo` 体验验收 `blocked (待负责人验收)` |
-| T3-AI-02 | `SKILL.md` v1 与 30 任务 AI 评测集 | LAY-03, AUD-02 | done（PR #122、#129，CI；外部付费多模型额度待负责人决定） |
+| T3-AI-02 | `SKILL.md` v1 与 30 任务 AI 评测集 | LAY-03, AUD-02 | done（PR #122、#129、#176，CI；agy、Claude Code 29/30 及 Gemini 网页版 3 轮 30/30（附隔离与相似度说明）已入库；外部付费多模型额度待负责人决定） |
 
 ### Phase 3 待负责人验收项
 
@@ -129,9 +129,9 @@
 | `player-demo` 体验验收 | `blocked (待负责人验收)` | 2 万首曲库、波形/频谱、信号链展示与播放控制实机体验（`apps/player-demo/`） |
 | Opus 迁移 | `blocked (待负责人验收)` | Opus 为负责人独立项目（`DECISIONS.md` R-18），待负责人决定仓库位置与迁移方式 |
 
-## Phase 4（Animation 时间线、Windows UIA、LSP、背景视频、Game2D、Lunivect Rhythm、Opus 迁移完成）
+## Phase 4（Animation 时间线、Windows UIA、LSP、背景视频、Game2D、Lunivect Rhythm、Opus 迁移准备——全部开发任务已完成）
 
-> 规格与执行顺序见 `docs/tasks/phase4-taskbook.md`（v1.0 已审定，2026-12-10；**R-01 已定案（PR #145）**：Phase 4 之后插入 Phase 4S 1.0 稳定化，Phase 4 主要开发完成后起草 `docs/tasks/phase4s-taskbook.md`）。
+> 规格与执行顺序见 `docs/tasks/phase4-taskbook.md`（v1.0）。全部开发任务已合并至 `main` 且 CI 全绿（截至 2026-12-13）；实机/硬件验收项单列于下方“Phase 4 待负责人验收项”并归口至 Phase 4S `T4S-VAL-01`。
 
 | ID | 任务 | 依赖 | 状态 |
 |---|---|---|---|
@@ -143,15 +143,58 @@
 | T4-RFC-02 | `RFC-0017`：无障碍平台桥与语义树增补 | — | done（PR #128，Accepted 2026-12-10） |
 | T4-RFC-03 | `RFC-0018`：精确输入时间戳与 Raw Input 通道 | T4-POC-01 | done（PR #134，Accepted 2026-12-10） |
 | T4-RFC-04 | `RFC-0019`：Media 视频解码、`LnvMediaPlayer`、字幕与 `VideoView` 公共 API | T4-ADR-01 | done（PR #135，Accepted 2026-12-10） |
-| T4-RFC-05 | `RFC-0020`：Game2D 核心模块公共 API 与 `specs/lnvpak-format.md` | T4-ADR-02, T4-RFC-03 | done（PR #137，Accepted 2026-12-10；#146 `seek`/`map`/`const` 修订已通过待合并） |
+| T4-RFC-05 | `RFC-0020`：Game2D 核心模块公共 API 与 `specs/lnvpak-format.md` | T4-ADR-02, T4-RFC-03 | done（PR #137、#146，Accepted 2026-12-10） |
+| T4-DEP-01 | 入库 `dav1d 1.5.5` 纯 C AV1 软件解码器依赖 | T4-ADR-01 | done（PR #131，CI） |
 | T4-ANIM-02 | Animation 时间线（Storyboard 多轨道编排与标记事件） | T4-RFC-01 | done（PR #132，CI） |
-| T4-A11Y-01 | Windows 无障碍桥（UI Automation Provider）与语义树完善 | T4-RFC-02 | implemented (PR 1 #150 + PR 2 #152 已合入；PR 3 Windows UIA 全控件模式/文本单位/150% DPI/客户端自动化待审；NVDA 人工听读待负责人) |
-| T4-LSP-01 | Layout v1 语言服务器 `lnvl-ls`（LSP） | T4-ADR-02 | done（PR #139、#141，CI；`B-LSP-INC` ≤ 20 ms 归 `T4-BENCH-04`） |
-| T4-PLAT-04 | 独立 Raw Input / HID 精确输入时间戳后端 | T4-POC-01, T4-RFC-03 | review（PR #138，已通过待合并） |
-| T4-MED-02 | Windows 视频解码（MF + D3D11 零拷贝/软解回退）与 `LnvMediaPlayer` 核心 | T4-ADR-01, T4-RFC-04 | implemented (untested on Linux/macOS/Android; PR 1 #153 已合入 + PR 2 #154 + PR 3 `LnvMediaPlayer` 待审) |
-| T4-MED-03 | 字幕解析（SRT/WebVTT）与 `VideoView` 控件 | T4-MED-02 | implemented (untested on Linux/macOS/Android; PR 1 #157 SRT/WebVTT + PR 2 `VideoView`/`media_ui.h`/Golden 待审) |
-| T4-MED-04 | macOS、Android 与 Linux 视频解码路径 | T4-MED-02 | in progress (Neon, 2026-12-10; Android/macOS 真机硬件解码 `manual`) |
-| T4-G2D-01 | Game2D 核心模块（固定步长、输入映射、Sprite、Camera2D、TileMap、粒子、碰撞、`.lnvpak`） | T4-ADR-02, T4-RFC-05, T4-RFC-03 | in progress（Neon, 2026-12-10；PR 1–3 #143/#147/#148 已合并，PR 4/4 #149 待审） |
-| T4-VAL-02 | Lunivect Rhythm 原创 4K 下落式音游验证应用与谱面编辑器 | T4-G2D-01, T4-ANIM-02, T4-PLAT-04 | implemented (CI 自动化就绪；240 Hz 实机/1h 游玩/外测校准 blocked (待负责人实机验收)) |
-| T4-VAL-03 | Opus 迁移收尾（背景视频、Storyboard、osu! 只读导入与 72h 长稳） | T4-MED-02, T4-MED-03, T4-MED-04, T4-ANIM-02, T4-A11Y-01 | implemented (untested on Linux/macOS; 仓库内背景视频/Storyboard/osu! 只读导入/fuzz/10k 帧长稳就绪；72h 实机长稳与外部 Opus 仓库迁移 blocked (待负责人验收/决定)) |
-| T4-BENCH-04 | Phase 4 性能与长稳基准套件（`B-LSP-INC`/`B-G2D-RHYTHM`/`B-MEDIA-VIDEO`） | T4-LSP-01, T4-MED-02, T4-VAL-02 | implemented (untested on Linux/macOS; Release 报告待审；硬件真机/72h 长稳待负责人) |
+| T4-A11Y-01 | Windows 无障碍桥（UI Automation Provider）与语义树完善 | T4-RFC-02 | done（PR #150、#152、#156，CI；Narrator/NVDA 人工听读 `blocked (待负责人验收)`） |
+| T4-LSP-01 | Layout v1 语言服务器 `lnvl-ls`（LSP）与增量性能优化 | T4-ADR-02 | done（PR #139、#141、#171，CI；`B-LSP-INC` P95 4.1 ms ≤ 20 ms；语义缓存差分 fuzz 留下一 PR） |
+| T4-PLAT-04 | 独立 Raw Input / HID 精确输入时间戳后端 | T4-POC-01, T4-RFC-03 | done（PR #138，CI；1000 Hz 实机键盘抖动 `blocked (待负责人验收)`） |
+| T4-MED-02 | Windows 视频解码（MF + D3D11 零拷贝/软解回退）与 `LnvMediaPlayer` 核心 | T4-ADR-01, T4-RFC-04 | done（PR #153、#154、#155，CI；1 小时视频硬解长稳 `blocked (待负责人验收)`） |
+| T4-MED-03 | 字幕解析（SRT/WebVTT）与 `VideoView` 控件 | T4-MED-02 | done（PR #157、#158、#161，CI） |
+| T4-MED-04 | macOS、Android 与 Linux 视频解码路径 | T4-MED-02 | done（PR #162，CI；Android/macOS 真机硬件解码 `blocked (待负责人验收)`） |
+| T4-G2D-01 | Game2D 核心模块（固定步长、输入映射、Sprite、Camera2D、TileMap、粒子、碰撞、`.lnvpak`） | T4-ADR-02, T4-RFC-05, T4-RFC-03 | done（PR #143、#147、#148、#149，CI） |
+| T4-VAL-02 | Lunivect Rhythm 原创 4K 下落式音游验证应用与谱面编辑器 | T4-G2D-01, T4-ANIM-02, T4-PLAT-04 | done（PR #160，CI；240 Hz 实机/1h 游玩/外测校准 `blocked (待负责人验收)`） |
+| T4-VAL-03 | Opus 迁移准备（背景视频、Storyboard、osu! 只读导入与 10k 帧长稳） | T4-MED-02, T4-MED-03, T4-MED-04, T4-ANIM-02, T4-A11Y-01 | done（PR #167，CI；72h 实机长稳与外部 Opus 仓库迁移 `blocked (待负责人验收)`） |
+| T4-BENCH-04 | Phase 4 性能与长稳基准套件（`B-LSP-INC`/`B-G2D-RHYTHM`/`B-MEDIA-VIDEO`） | T4-LSP-01, T4-MED-02, T4-VAL-02 | done（PR #163、#164、#171，CI；R2 设备与硬件长稳 `blocked (待负责人验收)`） |
+| T4-AUDIT-01 | 解析器静态审查中低危修复与 `KI-056`–`KI-065` 收尾 | — | done（PR #159、#164–#166、#168–#170、#172、#174、#175，CI） |
+
+### Phase 2–4 汇总待负责人验收项（归口至 `T4S-VAL-01`）
+
+| 项 | 来源阶段 | 状态 | 说明 |
+|---|---|---|---|
+| Gallery 30 分钟体验（含真机中/日/韩输入法） | Phase 2 | `blocked (待负责人验收)` | `T2-GAL-01`、`KI-025` |
+| R2 参考设备性能核对（及无虚拟适配器启动/PresentMon） | Phase 2 | `blocked (待负责人验收)` | `T2-BENCH-02`、`RK-04`、`KI-029`/`KI-030` |
+| `BITPERFECT` 硬件回采 | Phase 3 | `blocked (待负责人验收)` | `T3-AUD-01`，SPDIF / USB 16/24-bit 逐样本校验 |
+| 变速变调听感评估 | Phase 3 | `blocked (待负责人验收)` | `T3-AUD-02`，0.5×–2.0× / ±12 半音 |
+| `apps/player-demo` 体验验收 | Phase 3 | `blocked (待负责人验收)` | `T3-VAL-01`，2 万首曲库与播放体验 |
+| Narrator / NVDA 真机听读验收 | Phase 4 | `blocked (待负责人验收)` | `T4-A11Y-01`，Gallery 全控件屏幕阅读器 |
+| 1 小时视频硬解长稳验收 | Phase 4 | `blocked (待负责人验收)` | `T4-MED-02`，Windows MF + D3D11 零拷贝 |
+| Lunivect Rhythm 240 Hz 实机验收 | Phase 4 | `blocked (待负责人验收)` | `T4-PLAT-04` / `T4-VAL-02`，含 1000 Hz 键盘抖动与 1h 游玩 |
+| Opus 72 小时长稳与外部仓库迁移 | Phase 3–4 | `blocked (待负责人验收)` | `T4-VAL-03`、`DECISIONS.md` R-18 |
+| Android / macOS 真机视频硬解验收 | Phase 4 | `blocked (待负责人验收)` | `T4-MED-04`（含 Apple Silicon Metal 真机核对 `KI-039`） |
+
+## Phase 4S（1.0 稳定化：API/ABI 冻结、文档、安全审计、SDK 与 macOS 升 Tier 1）
+
+> 规格与执行顺序见 `docs/tasks/phase4s-taskbook.md`（v1.0 已审定，PR #173；依据 `DECISIONS.md` R-01）。
+
+| ID | 任务 | 依赖 | 状态 |
+|---|---|---|---|
+| T4S-PLAN-01 | 起草并审定 Phase 4S 任务书 `docs/tasks/phase4s-taskbook.md` | — | done（PR #173，v1.0 已审定） |
+| T4S-SPEC-01 | 1.0 稳定范围清单（`specs/1.0-stable-scope.md`） | — | done（PR #177，Accepted：699 `stable` / 197 `experimental`） |
+| T4S-RFC-01 | `RFC-0021`：宿主接口表演进机制（`TD-004`）与 1.0 C ABI 规则 | T4S-SPEC-01 | review（PR #178，Claude 已定案转 Accepted 待合并） |
+| T4S-ADR-01 | `ADR-0018`：1.0 ABI 门禁工具、静态安装依赖（`KI-024`）与 SDK/合并发行版方案 | T4S-SPEC-01 | not started |
+| T4S-API-01 | 1.0 范围模块公共 API 审阅、冻结、`@stability` 标注、OQ-6/OQ-7 与 `TD-004`/`TD-017` | T4S-SPEC-01, T4S-RFC-01 | not started |
+| T4S-ABI-01 | 1.0 C ABI 兼容性基线与 CI 门禁 | T4S-ADR-01, T4S-API-01 | not started |
+| T4S-MAC-01 | macOS `Core Text` 系统字体发现与 `CFStringTokenizer` SA 断行 | — | not started |
+| T4S-MAC-02 | macOS Tier 1 能力补齐（APFS 大小写、Core 线程 CI、反证检查与 CI 对齐） | T4S-MAC-01 | not started |
+| T4S-PLAT-01 | 跨平台已知缺陷清理（`KI-008`、`#164`、`KI-009`/`TD-009`、`KI-011`/`012`/`013`/`016`、`#166`） | — | not started |
+| T4S-SEC-01 | 不可信输入解析器加固（含 osu! 设备名变体与自审）与 26 目标长时间 Fuzz 门禁 | T4S-PLAT-01 | not started |
+| T4S-SEC-02 | 第三方安全审计与高危问题清零 | T4S-SEC-01 | `blocked (待负责人选定并启动第三方安全审计)` |
+| T4S-LIC-01 | 许可证审计、`THIRD_PARTY_NOTICES.txt`（含 `KI-031`）与 `LICENSE`/`TRADEMARK.md` | — | not started |
+| T4S-BRAND-01 | 名称/商标正式核验（`KI-001`）与品牌资产收尾（`KI-006`/`KI-007`） | — | `blocked (待负责人完成商标库正式检索)` |
+| T4S-PERF-01 | 1.0 性能回归门槛建立与基准复测 | — | not started |
+| T4S-TEST-01 | 未测路径补测与 `docs/status/feature-matrix.md` 全量收敛 | T4S-MAC-02 | not started |
+| T4S-SDK-01 | SDK 打包、静态安装修复（`KI-024`）与合并发行版 `ui`/`full` 配置档 | T4S-ADR-01, T4S-ABI-01, T4S-MAC-02 | not started |
+| T4S-DOC-01 | 1.0 完整文档包（API 参考、教程、`SKILL.md` `#152`、迁移指南 `0.x-to-1.0.md`） | T4S-API-01 | not started |
+| T4S-VAL-01 | 负责人全量实机与硬件验收清单（汇总上述 10 项实机验收） | T4S-SDK-01, T4S-PERF-01 | `blocked (待负责人实机验收)` |
+| T4S-REL-01 | 1.0 RC 冻结、全门禁复核与 `v1.0.0` 正式发布 | 全部 4S 任务 | not started |
