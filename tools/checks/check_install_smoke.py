@@ -90,9 +90,13 @@ def run_consumer(mode, prefix, work_dir, cache, build_type):
     run([exe])
 
 
-def run_negative_config_checks(prefix, cfg_path, work_dir):
+def run_negative_config_checks(prefix, cfg_path, work_dir, cache):
     """Verify LunivectConfig.cmake guards: SDL3 version mismatch & missing Fontconfig for static Text."""
     cfg_text = cfg_path.read_text(encoding="utf-8")
+    extra_args = ["-G", "Ninja"]
+    c_compiler = cache.get("CMAKE_C_COMPILER")
+    if c_compiler:
+        extra_args.append(f"-DCMAKE_C_COMPILER={c_compiler}")
 
     # 1. Pre-existing SDL3::SDL3-static with wrong version must FATAL_ERROR.
     if "find_dependency(SDL3 3.4.22 EXACT" in cfg_text and "if(ON)\n    if(NOT TARGET SDL3::SDL3-static)" in cfg_text.replace("\r\n", "\n"):
@@ -101,14 +105,14 @@ def run_negative_config_checks(prefix, cfg_path, work_dir):
         src_dir.mkdir(parents=True, exist_ok=True)
         (src_dir / "CMakeLists.txt").write_text(
             "cmake_minimum_required(VERSION 3.25)\n"
-            "project(NegSdl3 LANGUAGES NONE)\n"
+            "project(NegSdl3 LANGUAGES C)\n"
             "add_library(SDL3::SDL3-static STATIC IMPORTED)\n"
             "set_target_properties(SDL3::SDL3-static PROPERTIES VERSION \"3.2.0\")\n"
             "find_package(Lunivect CONFIG REQUIRED COMPONENTS Platform)\n",
             encoding="utf-8",
         )
         res = subprocess.run(
-            ["cmake", "-S", str(src_dir), "-B", str(bld_dir), f"-DCMAKE_PREFIX_PATH={prefix}"],
+            ["cmake", "-S", str(src_dir), "-B", str(bld_dir), *extra_args, f"-DCMAKE_PREFIX_PATH={prefix}"],
             capture_output=True, text=True,
         )
         combined = res.stdout + res.stderr
@@ -126,13 +130,14 @@ def run_negative_config_checks(prefix, cfg_path, work_dir):
         src_dir.mkdir(parents=True, exist_ok=True)
         (src_dir / "CMakeLists.txt").write_text(
             "cmake_minimum_required(VERSION 3.25)\n"
-            "project(NegFc LANGUAGES NONE)\n"
+            "project(NegFc LANGUAGES C)\n"
             "find_package(Lunivect CONFIG REQUIRED COMPONENTS App)\n",
             encoding="utf-8",
         )
         res = subprocess.run(
             [
                 "cmake", "-S", str(src_dir), "-B", str(bld_dir),
+                *extra_args,
                 f"-DCMAKE_PREFIX_PATH={prefix}",
                 "-DCMAKE_DISABLE_FIND_PACKAGE_Fontconfig=ON",
             ],
@@ -203,7 +208,7 @@ def main(argv=None):
             print("install smoke: LNV_BUILD_SHARED=OFF in build dir; skipping shared mode")
 
         # Negative config guards (SDL3 version mismatch, Linux Fontconfig missing for static Text).
-        run_negative_config_checks(prefix, cfg, work_dir)
+        run_negative_config_checks(prefix, cfg, work_dir, cache)
     except RuntimeError as e:
         print(f"install smoke: ERROR: {e}", file=sys.stderr)
         return 1
