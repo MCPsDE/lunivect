@@ -279,9 +279,9 @@
       "stat": "value",
       "op": "<=",
       "unit": "bytes",
-      "release_limit": 4194304,
+      "release_limit": 4718592,
       "ci_limit": 8388608,
-      "budget_ref": "01-budget.md: basic desktop executable <= 4 MiB review limit (target <= 3 MiB)"
+      "budget_ref": "01-budget.md §2/§3 (target <= 3 MiB, §3 estimate 2.5-4.8 MB); DECISIONS.md 2026-12-14 (1.0 accepts 4.24 MiB for dual-backend D3D11+Vulkan+UIA, release gate 4.5 MiB)"
     },
     {
       "id": "B-MEM.framework_increment_mib",
