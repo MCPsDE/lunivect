@@ -770,18 +770,22 @@ static LnvResult mp4_build_video_samples_(LnvContext *ctx, const LnvAllocator *a
                 }
             }
 
-            memset(&smp, 0, sizeof(smp));
-            smp.offset = cur_off;
-            smp.size = sz;
-            smp.dts_ns = lnv_muldiv_i64_(dts_ticks, 1000000000LL, ts);
-            {
-                int64_t pts_ticks = lnv_add_sat_i64_(dts_ticks, (int64_t)cto);
-                if (pts_ticks < 0) pts_ticks = 0;
-                smp.pts_ns = lnv_muldiv_i64_(pts_ticks, 1000000000LL, ts);
+            /* Strip 0-byte samples at demux time so decoders (notably Debug dav1d) never receive
+             * empty packets (KI-069), while preserving timestamp progression across skipped slots. */
+            if (sz > 0u) {
+                memset(&smp, 0, sizeof(smp));
+                smp.offset = cur_off;
+                smp.size = sz;
+                smp.dts_ns = lnv_muldiv_i64_(dts_ticks, 1000000000LL, ts);
+                {
+                    int64_t pts_ticks = lnv_add_sat_i64_(dts_ticks, (int64_t)cto);
+                    if (pts_ticks < 0) pts_ticks = 0;
+                    smp.pts_ns = lnv_muldiv_i64_(pts_ticks, 1000000000LL, ts);
+                }
+                smp.duration_ns = lnv_muldiv_i64_((int64_t)delta, 1000000000LL, ts);
+                smp.is_keyframe = is_kf;
+                out_tbl->samples[out_tbl->count++] = smp;
             }
-            smp.duration_ns = lnv_muldiv_i64_((int64_t)delta, 1000000000LL, ts);
-            smp.is_keyframe = is_kf;
-            out_tbl->samples[out_tbl->count++] = smp;
 
             cur_off += sz;
             dts_ticks = lnv_add_sat_i64_(dts_ticks, (int64_t)delta);
