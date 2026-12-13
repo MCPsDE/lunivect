@@ -16,6 +16,7 @@ import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import bench  # noqa: E402
+import check_regression  # noqa: E402
 
 import jsonschema  # noqa: E402
 import psutil  # noqa: E402
@@ -543,6 +544,179 @@ class SuitesTest(unittest.TestCase):
         md = bench.render_md(rep)
         self.assertIn("Environment interference warning", md)
         self.assertIn("ENV WARNING:", noisy_suite[0]["metrics"][0]["note"])
+
+
+class RegressionGateTest(unittest.TestCase):
+    """Tests for tools/bench/check_regression.py and specs/perf-thresholds-1.0.json (T4S-PERF-01, G-06)."""
+
+    def setUp(self):
+        self.thresholds = json.loads(check_regression.DEFAULT_THRESHOLDS.read_text(encoding="utf-8"))
+
+    def _full_passing_report(self, quick=False):
+        rep = copy.deepcopy(minimal_report())
+        rep["generator"]["quick"] = quick
+        rep["suites"] = [
+            {
+                "id": "B-LSP-INC",
+                "subject": {"program": "bench-lsp-inc"},
+                "metrics": [
+                    {"name": "incremental_diag_ms", "unit": "ms", "stats": bench.stats([3.5, 4.0, 4.1, 4.2]), "source": "t"},
+                    {"name": "min_reused_green_nodes", "unit": "count", "value": 1200, "source": "t"},
+                ],
+            },
+            {
+                "id": "B-START",
+                "subject": {"program": "hello-quad"},
+                "metrics": [
+                    {"name": "framework_increment_warm_start_ms", "unit": "ms", "value": 18.5, "source": "t"},
+                ],
+            },
+            {
+                "id": "B-LAYOUT-PARSE",
+                "subject": {"program": "bench-layout-parse"},
+                "metrics": [
+                    {"name": "parse_sema_10k_lines_ms", "unit": "ms", "stats": bench.stats([16.5, 16.8, 17.0]), "source": "t"},
+                    {"name": "lnvlb_instantiate_1000_nodes_ms", "unit": "ms", "stats": bench.stats([1.5, 1.6, 1.7]), "source": "t"},
+                ],
+            },
+            {
+                "id": "B-R2D-UI",
+                "subject": {"program": "bench-render2d"},
+                "metrics": [
+                    {"name": "batches", "unit": "count", "value": 10, "source": "t"},
+                    {"name": "steady_state_heap_allocs", "unit": "count", "value": 0, "source": "t"},
+                    {"name": "cpu_total_ms", "unit": "ms", "stats": bench.stats([0.9, 1.0, 1.1]), "source": "t"},
+                ],
+            },
+            {
+                "id": "B-R2D-UI",
+                "subject": {"program": "bench-gallery-ui"},
+                "metrics": [
+                    {"name": "batches", "unit": "count", "value": 18, "source": "t"},
+                    {"name": "steady_state_heap_allocs", "unit": "count", "value": 0, "source": "t"},
+                    {"name": "frame_cpu_ms", "unit": "ms", "stats": bench.stats([1.2, 1.5, 1.8]), "source": "t"},
+                ],
+            },
+            {
+                "id": "B-LIST-1M",
+                "subject": {"program": "bench-list-1m (fixed)"},
+                "metrics": [
+                    {"name": "frame_ms", "unit": "ms", "stats": bench.stats([0.2, 0.3, 0.4]), "source": "t"},
+                    {"name": "live_heap_mib", "unit": "MiB", "value": 4.2, "source": "t"},
+                ],
+            },
+            {
+                "id": "B-LIST-1M",
+                "subject": {"program": "bench-list-1m (variable)"},
+                "metrics": [
+                    {"name": "frame_ms", "unit": "ms", "stats": bench.stats([0.3, 0.4, 0.5]), "source": "t"},
+                    {"name": "live_heap_mib", "unit": "MiB", "value": 12.0, "source": "t"},
+                ],
+            },
+            {
+                "id": "B-AUDIO-DSP",
+                "subject": {"program": "bench-audio-dsp"},
+                "metrics": [
+                    {"name": "rt_callback_heap_allocs", "unit": "count", "value": 0, "source": "t"},
+                    {"name": "callback_cpu_pct", "unit": "%", "stats": bench.stats([2.5, 3.0, 3.5]), "source": "t"},
+                ],
+            },
+            {
+                "id": "B-G2D-RHYTHM",
+                "subject": {"program": "bench-g2d-rhythm"},
+                "metrics": [
+                    {"name": "steady_state_heap_allocs", "unit": "count", "value": 0, "source": "t"},
+                    {"name": "frame_cpu_ms", "unit": "ms", "stats": bench.stats([0.2, 0.25, 0.3]), "source": "t"},
+                ],
+            },
+            {
+                "id": "B-MEDIA-VIDEO",
+                "subject": {"program": "bench-media-video"},
+                "metrics": [
+                    {"name": "first_frame_ms", "unit": "ms", "stats": bench.stats([1.0, 1.1, 1.2]), "source": "t"},
+                    {"name": "exact_seek_ms", "unit": "ms", "stats": bench.stats([2.0, 2.5, 3.0]), "source": "t"},
+                    {"name": "av_sync_deterministic_residual_ms", "unit": "ms", "stats": bench.stats([0.0, 0.1, 0.2]), "source": "t"},
+                ],
+            },
+            {
+                "id": "B-SIZE",
+                "subject": {"program": "hello-quad"},
+                "metrics": [{"name": "file_bytes", "unit": "bytes", "value": 1800000, "source": "t"}],
+            },
+            {
+                "id": "B-MEM",
+                "subject": {"program": "hello-quad"},
+                "metrics": [{"name": "framework_increment_mib", "unit": "MiB", "value": 6.5, "source": "t"}],
+            },
+            {
+                "id": "B-IDLE",
+                "subject": {"program": "hello-quad"},
+                "metrics": [
+                    {"name": "cpu_percent_one_core", "unit": "%", "value": 0.02, "source": "t"},
+                    {"name": "app_loop_wakeups_whole_run", "unit": "count", "value": 1, "source": "t"},
+                ],
+            },
+        ]
+        return rep
+
+    def test_thresholds_cover_all_g06_suites(self):
+        expected = {
+            "B-LSP-INC", "B-START", "B-LAYOUT-PARSE", "B-R2D-UI", "B-LIST-1M",
+            "B-AUDIO-DSP", "B-G2D-RHYTHM", "B-MEDIA-VIDEO", "B-SIZE", "B-MEM", "B-IDLE",
+        }
+        covered = {r["suite_id"] for r in self.thresholds["rules"]}
+        self.assertTrue(expected.issubset(covered), f"missing suites: {expected - covered}")
+
+    def test_release_and_ci_pass_on_clean_report(self):
+        rep = self._full_passing_report(quick=False)
+        v_rel = check_regression.evaluate(rep, self.thresholds, profile="release", require_all=True)
+        self.assertTrue(v_rel["passed"], v_rel["reasons"])
+        self.assertEqual(v_rel["failed"], 0)
+        self.assertEqual(v_rel["skipped"], 0)
+        v_ci = check_regression.evaluate(rep, self.thresholds, profile="ci", require_all=True)
+        self.assertTrue(v_ci["passed"], v_ci["reasons"])
+
+    def test_quick_report_rejected_for_release_allowed_for_ci(self):
+        rep = self._full_passing_report(quick=True)
+        v_rel = check_regression.evaluate(rep, self.thresholds, profile="release")
+        self.assertFalse(v_rel["passed"])
+        self.assertTrue(any("quick-mode" in r for r in v_rel["reasons"]))
+        v_ci = check_regression.evaluate(rep, self.thresholds, profile="ci")
+        self.assertTrue(v_ci["passed"])
+
+    def test_profile_separation_and_regressions(self):
+        rep = self._full_passing_report(quick=False)
+        # B-LSP-INC P95 = 25 ms: fails strict release (<= 20 ms) but passes loose CI (<= 60 ms).
+        rep["suites"][0]["metrics"][0]["stats"] = bench.stats([24.0, 25.0, 26.0])
+        v_rel = check_regression.evaluate(rep, self.thresholds, profile="release")
+        self.assertFalse(v_rel["passed"])
+        self.assertTrue(any("B-LSP-INC.incremental_diag_p95" in r for r in v_rel["reasons"]))
+        v_ci = check_regression.evaluate(rep, self.thresholds, profile="ci")
+        self.assertTrue(v_ci["passed"])
+
+        # Real-time audio heap allocation must fail BOTH release and CI.
+        rep2 = self._full_passing_report(quick=False)
+        for s in rep2["suites"]:
+            if s["id"] == "B-AUDIO-DSP":
+                s["metrics"][0]["value"] = 1
+        self.assertFalse(check_regression.evaluate(rep2, self.thresholds, profile="release")["passed"])
+        self.assertFalse(check_regression.evaluate(rep2, self.thresholds, profile="ci")["passed"])
+
+    def test_baseline_relative_regression_and_interference_warning(self):
+        base = self._full_passing_report(quick=False)
+        cand = self._full_passing_report(quick=False)
+        # Still under 20 ms absolute, but regressed +100% vs 4 ms baseline -> caught by --baseline!
+        cand["suites"][0]["metrics"][0]["stats"] = bench.stats([8.0, 8.2, 8.4])
+        cand["suites"][0]["metrics"][0]["note"] = "ENV WARNING: half-split median drift +30%"
+        verdict = check_regression.evaluate(
+            cand, self.thresholds, profile="release", baseline=base, max_regression_pct=25.0
+        )
+        self.assertFalse(verdict["passed"])
+        self.assertTrue(any("regressed +" in r for r in verdict["reasons"]))
+        self.assertEqual(len(verdict["interference_warnings"]), 1)
+        summary = check_regression.format_summary(verdict)
+        self.assertIn("Environment interference warnings:", summary)
+        self.assertIn("FAIL", summary)
 
 
 if __name__ == "__main__":
