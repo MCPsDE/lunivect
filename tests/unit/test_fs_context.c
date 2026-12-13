@@ -221,6 +221,127 @@ static void test_dir_exact_names(void)
     (void)remove(path);
 }
 
+#if defined(LNV_PLATFORM_APPLE)
+/* Cold-cache APFS case-sensitivity test (T4S-MAC-02): create a case-insensitive APFS disk image
+ * via hdiutil, populate files, detach to evict every vnode/name-cache entry, re-attach, and
+ * perform the VERY FIRST lookup with wrong casing. Must return LNV_ERR_NOT_FOUND. */
+static void test_dir_exact_names_apfs_cold_cache(void)
+{
+    char base[128], dmg[192], mnt[192], sub_dir[256], f1[256], f2[256], cmd[640];
+    unsigned long pid = (unsigned long)getpid();
+    LnvDirFileSystem dfs;
+    void *data = NULL;
+    size_t size = 0;
+    LnvResult r;
+    int rc;
+
+    (void)snprintf(base, sizeof(base), "/tmp/lnv_apfs_cold_%lu", pid);
+    (void)snprintf(dmg, sizeof(dmg), "%s/case.dmg", base);
+    (void)snprintf(mnt, sizeof(mnt), "%s/mnt", base);
+    (void)snprintf(sub_dir, sizeof(sub_dir), "%s/lnv_CaseSub", mnt);
+    (void)snprintf(f1, sizeof(f1), "%s/lnv_Case_Test.txt", mnt);
+    (void)snprintf(f2, sizeof(f2), "%s/lnv_CaseSub/Nested_Case.txt", mnt);
+
+    (void)mkdir(base, 0755);
+    (void)mkdir(mnt, 0755);
+
+    (void)snprintf(cmd, sizeof(cmd),
+                   "hdiutil create -size 16m -fs APFS -volname LnvCase%lu -ov -quiet \"%s\"", pid, dmg);
+    rc = system(cmd);
+    LNV_REQUIRE(rc == 0);
+
+    (void)snprintf(cmd, sizeof(cmd),
+                   "hdiutil attach -nobrowse -mountpoint \"%s\" -quiet \"%s\"", mnt, dmg);
+    rc = system(cmd);
+    if (rc != 0) {
+        (void)remove(dmg);
+        (void)rmdir(mnt);
+        (void)rmdir(base);
+        LNV_REQUIRE(rc == 0);
+    }
+
+    {
+        char tmp_out[256];
+        bool ok_write = write_temp_file(f1, "cold_case", tmp_out, sizeof(tmp_out)) != NULL
+                        && mkdir(sub_dir, 0755) == 0
+                        && write_temp_file(f2, "cold_nested", tmp_out, sizeof(tmp_out)) != NULL;
+        LNV_CHECK(ok_write);
+    }
+
+    /* Detach completely to evict all vnode and name-cache entries for this volume. */
+    (void)snprintf(cmd, sizeof(cmd), "hdiutil detach -quiet \"%s\"", mnt);
+    rc = system(cmd);
+    if (rc != 0) {
+        (void)snprintf(cmd, sizeof(cmd), "hdiutil detach -force -quiet \"%s\"", mnt);
+        rc = system(cmd);
+    }
+    if (rc != 0) {
+        (void)remove(dmg);
+        (void)rmdir(mnt);
+        (void)rmdir(base);
+        LNV_REQUIRE(rc == 0);
+    }
+
+    /* Re-attach cold and immediately test wrong-case lookups FIRST before any exact-case lookup. */
+    (void)snprintf(cmd, sizeof(cmd),
+                   "hdiutil attach -nobrowse -mountpoint \"%s\" -quiet \"%s\"", mnt, dmg);
+    rc = system(cmd);
+    if (rc != 0) {
+        (void)remove(dmg);
+        (void)rmdir(mnt);
+        (void)rmdir(base);
+        LNV_REQUIRE(rc == 0);
+    }
+
+    LNV_CHECK_OK(lnv_dir_file_system_init(&dfs, mnt));
+
+    r = lnv_fs_read_all(&dfs.iface, "lnv_case_test.txt", NULL, 1024, &data, &size);
+    if (r == LNV_OK) lnv_free(lnv_default_allocator(), data, size + 1u, 1u);
+    LNV_CHECK_EQ_INT(r, LNV_ERR_NOT_FOUND);
+
+    r = lnv_fs_read_all(&dfs.iface, "lnv_casesub/Nested_Case.txt", NULL, 1024, &data, &size);
+    if (r == LNV_OK) lnv_free(lnv_default_allocator(), data, size + 1u, 1u);
+    LNV_CHECK_EQ_INT(r, LNV_ERR_NOT_FOUND);
+
+    r = lnv_fs_read_all(&dfs.iface, "lnv_CaseSub/nested_case.txt", NULL, 1024, &data, &size);
+    if (r == LNV_OK) lnv_free(lnv_default_allocator(), data, size + 1u, 1u);
+    LNV_CHECK_EQ_INT(r, LNV_ERR_NOT_FOUND);
+
+    /* Prove the mounted APFS volume is actually case-insensitive via native OS open. */
+    {
+        char native_wrong[256];
+        (void)snprintf(native_wrong, sizeof(native_wrong), "%s/lnv_case_test.txt", mnt);
+        r = lnv_fs_read_all(lnv_native_file_system(), native_wrong, NULL, 1024, &data, &size);
+        LNV_CHECK_OK(r);
+        if (r == LNV_OK) lnv_free(lnv_default_allocator(), data, size + 1u, 1u);
+    }
+
+    /* Exact casing still succeeds on the same cold-mounted volume. */
+    r = lnv_fs_read_all(&dfs.iface, "lnv_Case_Test.txt", NULL, 1024, &data, &size);
+    LNV_CHECK_OK(r);
+    if (r == LNV_OK) {
+        LNV_CHECK(size == 9u && memcmp(data, "cold_case", 9u) == 0);
+        lnv_free(lnv_default_allocator(), data, size + 1u, 1u);
+    }
+    r = lnv_fs_read_all(&dfs.iface, "lnv_CaseSub/Nested_Case.txt", NULL, 1024, &data, &size);
+    LNV_CHECK_OK(r);
+    if (r == LNV_OK) {
+        LNV_CHECK(size == 11u && memcmp(data, "cold_nested", 11u) == 0);
+        lnv_free(lnv_default_allocator(), data, size + 1u, 1u);
+    }
+
+    (void)snprintf(cmd, sizeof(cmd), "hdiutil detach -quiet \"%s\"", mnt);
+    if (system(cmd) != 0) {
+        (void)snprintf(cmd, sizeof(cmd), "hdiutil detach -force -quiet \"%s\"", mnt);
+        (void)system(cmd);
+    }
+    (void)remove(dmg);
+    (void)rmdir(mnt);
+    (void)rmdir(base);
+    printf("  fs.dir_exact_names_apfs_cold_cache: verified cold APFS mount via hdiutil\n");
+}
+#endif
+
 static void test_fs_seek(void)
 {
     char path[256];
@@ -437,6 +558,9 @@ LNV_TEST_SUITE(fs) = {
     {"fs.dir_file_system", test_dir_file_system},
     {"fs.file_view", test_file_view},
     {"fs.dir_exact_names", test_dir_exact_names},
+#if defined(LNV_PLATFORM_APPLE)
+    {"fs.dir_exact_names_apfs_cold_cache", test_dir_exact_names_apfs_cold_cache},
+#endif
     {"fs.seek", test_fs_seek},
     {"fs.dir_symlink_escape", test_dir_symlink_escape},
     {"fs.dir_symlink_intra_root_rejected", test_dir_symlink_intra_root_rejected},

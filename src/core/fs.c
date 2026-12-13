@@ -13,6 +13,7 @@
 #  if defined(LNV_PLATFORM_LINUX) || defined(LNV_PLATFORM_ANDROID)
 #    include <sys/syscall.h>
 #  elif defined(LNV_PLATFORM_APPLE)
+#    include <dirent.h>
 #    include <sys/param.h>
 #  endif
 #endif
@@ -410,6 +411,44 @@ static LnvResult lnv_fs_native_seek_(void *user, LnvFile *file, uint64_t offset)
     return LNV_OK;
 }
 
+#if defined(LNV_PLATFORM_APPLE)
+/* Verify that `dir_fd` contains a directory entry whose on-disk catalog name matches `name`
+ * byte-for-byte. Reads directory entries directly via fdopendir/readdir rather than the vnode
+ * name cache (F_GETPATH/vn_getpath), so strict case-sensitivity holds even on cold-cache
+ * case-insensitive APFS volumes. */
+static LnvResult lnv_fs_apple_dir_has_exact_(int dir_fd, const char *name, size_t name_len)
+{
+    int dup_fd = fcntl(dir_fd, F_DUPFD_CLOEXEC, 0);
+    DIR *dir;
+    struct dirent *ent;
+    bool found = false;
+    if (dup_fd < 0) return lnv_fs_errno_(errno);
+    (void)lseek(dup_fd, 0, SEEK_SET);
+    dir = fdopendir(dup_fd);
+    if (dir == NULL) {
+        int e = errno;
+        (void)close(dup_fd);
+        return lnv_fs_errno_(e);
+    }
+    for (;;) {
+        errno = 0;
+        ent = readdir(dir);
+        if (ent == NULL) {
+            int e = errno;
+            (void)closedir(dir);
+            if (e != 0) return lnv_fs_errno_(e);
+            break;
+        }
+        if (strlen(ent->d_name) == name_len && memcmp(ent->d_name, name, name_len) == 0) {
+            found = true;
+            (void)closedir(dir);
+            break;
+        }
+    }
+    return found ? LNV_OK : LNV_ERR_NOT_FOUND;
+}
+#endif
+
 /*
  * KI-008: POSIX directory-rooted open must refuse any symlink inside the root (whether pointing
  * outside or inside the root, multi-hop, or cyclic) with LNV_ERR_NOT_FOUND, matching the Windows
@@ -434,6 +473,15 @@ static LnvResult lnv_fs_dir_open_walk_(int root_fd, const char *rel, int *out_fd
         }
         memcpy(seg, p, seg_len);
         seg[seg_len] = '\0';
+#if defined(LNV_PLATFORM_APPLE)
+        {
+            LnvResult cr = lnv_fs_apple_dir_has_exact_(cur_fd, seg, seg_len);
+            if (cr != LNV_OK) {
+                if (cur_fd != root_fd) (void)close(cur_fd);
+                return cr;
+            }
+        }
+#endif
         if (!is_last) {
             do {
                 next_fd = openat(cur_fd, seg, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
@@ -459,14 +507,11 @@ static LnvResult lnv_fs_dir_open_walk_(int root_fd, const char *rel, int *out_fd
 }
 
 #if defined(LNV_PLATFORM_APPLE)
-/* Defense-in-depth & APFS strict case-sensitivity on macOS: verify the opened file's canonical
- * kernel path stays strictly beneath root AND its relative suffix matches `rel` byte-for-byte
- * (APFS is case-insensitive by default; F_GETPATH returns the exact on-disk catalog casing). */
-static bool lnv_fs_apple_verify_exact_(int root_fd, int file_fd, const char *rel, size_t rel_len)
+/* Defense-in-depth on macOS: verify the opened file's canonical kernel path stays beneath root. */
+static bool lnv_fs_apple_path_within_(int root_fd, int file_fd)
 {
     char root_real[MAXPATHLEN];
     char file_real[MAXPATHLEN];
-    const char *sub;
     size_t rlen;
     if (fcntl(root_fd, F_GETPATH, root_real) != 0) return false;
     if (fcntl(file_fd, F_GETPATH, file_real) != 0) return false;
@@ -474,13 +519,10 @@ static bool lnv_fs_apple_verify_exact_(int root_fd, int file_fd, const char *rel
     while (rlen > 1u && root_real[rlen - 1u] == '/') --rlen;
     if (rlen == 0u) return false;
     if (rlen == 1u && root_real[0] == '/') {
-        if (file_real[0] != '/' || file_real[1] == '\0') return false;
-        sub = file_real + 1u;
-    } else {
-        if (strncmp(file_real, root_real, rlen) != 0 || file_real[rlen] != '/') return false;
-        sub = file_real + rlen + 1u;
+        return file_real[0] == '/' && file_real[1] != '\0';
     }
-    return strlen(sub) == rel_len && memcmp(sub, rel, rel_len) == 0;
+    if (strncmp(file_real, root_real, rlen) != 0) return false;
+    return file_real[rlen] == '/' && file_real[rlen + 1u] != '\0';
 }
 #endif
 
@@ -494,14 +536,11 @@ typedef struct LnvOpenHow_ {
 LNV_STATIC_ASSERT(sizeof(LnvOpenHow_) == 24u, "Linux openat2 open_how ABI size");
 #endif
 
-static LnvResult lnv_fs_dir_open_posix_(const char *root, const char *rel, size_t rel_len, LnvFile **out_file)
+static LnvResult lnv_fs_dir_open_posix_(const char *root, const char *rel, LnvFile **out_file)
 {
     int root_fd, fd = -1;
     struct stat st;
     LnvResult r = LNV_OK;
-#if !defined(LNV_PLATFORM_APPLE)
-    LNV_UNUSED(rel_len);
-#endif
     *out_file = NULL;
     do {
         root_fd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -542,7 +581,7 @@ static LnvResult lnv_fs_dir_open_posix_(const char *root, const char *rel, size_
             r = LNV_ERR_NOT_FOUND;
         }
 #if defined(LNV_PLATFORM_APPLE)
-        else if (!lnv_fs_apple_verify_exact_(root_fd, fd, rel, rel_len)) {
+        else if (!lnv_fs_apple_path_within_(root_fd, fd)) {
             (void)close(fd);
             fd = -1;
             r = LNV_ERR_NOT_FOUND;
@@ -601,7 +640,7 @@ static LnvResult lnv_fs_dir_open_(void *user, const char *path, LnvFile **out_fi
         }
     }
 #else
-    r = lnv_fs_dir_open_posix_(fs->root_, rel, rel_len, out_file);
+    r = lnv_fs_dir_open_posix_(fs->root_, rel, out_file);
 #endif
     return r;
 }

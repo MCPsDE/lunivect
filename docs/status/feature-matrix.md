@@ -26,12 +26,12 @@
 | Core | 对象调试名 | not started（随 GPU-01 资源与 UI 节点实现；Core 不单独提供） | 1–2 |
 | Core | 线程、互斥、条件变量、once | done (CI)（Windows、Linux、macOS `thread.*` 全部通过） | 1 / 4S |
 | Core | 信号量、CPU 核数查询 | done (CI)（Windows、Linux、macOS `thread.semaphore` 与 `thread.cpu_info` `physical_cores >= 1` 通过） | 1 / 4S |
-| Core | 线程优先级提示（Windows 含 MMCSS、Linux nice/SCHED_FIFO、macOS QoS `pthread_set_qos_class_self_np`、Android nice） | done (CI)（Windows/Linux/macOS `thread.priority` 通过；Android 真机 `core.thread` 通过、不在 CI） | 1 / 4S |
+| Core | 线程优先级提示（Windows 含 MMCSS、Linux nice/SCHED_FIFO、macOS QoS `pthread_set_qos_class_self_np`、Android nice） | done (CI)（Windows/Linux/macOS `thread.priority` 通过；Android 真机 `core.thread` 通过、不在 CI；**注**：macOS 上 `LNV_THREAD_PRIORITY_AUDIO` 映射到 `QOS_CLASS_USER_INTERACTIVE` 调度等级，并非实时 Mach `THREAD_TIME_CONSTRAINT_POLICY`，不等价于 Windows MMCSS 实时音频类） | 1 / 4S |
 | Core | 任务执行器：`LnvJobExecutor` 接口、工作线程池、内联执行器、`lnv_job_parallel_for`、Context 集成 | done (CI)（含 TSan、100 万任务压测）；工作窃取 not started（TECH_DEBT TD-005） | 1 |
 | Core | 单调时钟、`LnvClockMap`（稳健拟合、预热、限速修正） | done (CI) | 1 |
 | Core | 路径规范化、原生/目录文件系统、`lnv_fs_read_all` | done (CI) | 1 |
 | Core | 文件内存映射与 `LnvFileView` | done (CI) | 1 |
-| Core | `res://` 目录文件系统大小写严格（Windows 最终路径比对、macOS APFS `F_GETPATH` 精确盘面比对、Linux 原生区分大小写） | done (CI)（Windows NTFS、Linux、macOS APFS `fs.dir_exact_names` 均严格拒绝单层及嵌套子目录大小写不匹配） | 1 / 4S |
+| Core | `res://` 目录文件系统大小写严格（Windows 最终路径比对、macOS APFS 逐级 `fdopendir`/`readdir` 目录项比对、Linux 原生区分大小写） | done (CI)（Windows NTFS、Linux、macOS APFS `fs.dir_exact_names` 与冷缓存 `hdiutil` 镜像挂载测试 `fs.dir_exact_names_apfs_cold_cache` 均严格拒绝单层及嵌套子目录大小写不匹配） | 1 / 4S |
 | Core | `LnvContext`（注入、线程归属、每线程错误、泄漏报告、描述结构按 `size` 演进、任务执行器、`lnv_context_next_id` 每上下文原子递增编号） | done（PR #1、#2、#67，CI） | 1 / 2 |
 | Core | 原生窗口描述 `LnvNativeSurface`（Win32/Cocoa/UIKit/Android/Wayland/Xlib/XCB，纯数据） | done (CI) | 1 |
 | Core | 输入事件结构 `LnvEvent`（`lunivect/core/event.h`，RFC-0002）：键盘（USB HID 键码方案）、文本与组合、鼠标/触摸/笔统一指针、窗口、拖放、文件对话框结果、用户事件 | done（PR #15，CI） | 1 |
