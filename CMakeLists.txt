@@ -25,6 +25,7 @@ option(LNV_BUILD_SHARED "Also build liblunivect, one shared library with every e
 option(LNV_BUILD_TESTS "Build unit tests" ${_lnv_dev})
 option(LNV_FUZZ "Build libFuzzer targets (Clang only)" OFF)
 option(LNV_WARNINGS_AS_ERRORS "Treat warnings as errors" OFF)
+option(LNV_REPRODUCIBLE_BUILD "Enable deterministic compiler and linker flags (ADR-0018)" ON)
 set(LNV_SANITIZE "" CACHE STRING "Sanitizers: e.g. 'address;undefined' or 'thread'")
 
 # Modules (docs/architecture/04-modules.md). Only Core and the GPU common layer exist so far.
@@ -79,6 +80,7 @@ endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(LunivectCompilerOptions)
+lnv_configure_reproducible_build()
 include(GNUInstallDirs)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
@@ -101,6 +103,7 @@ endif()
 if(LNV_ENABLE_IMAGE)
     add_subdirectory(src/image)
 endif()
+set(LNV_CONFIG_HAS_FONTCONFIG OFF)
 if(LNV_ENABLE_TEXT)
     add_subdirectory(src/text)
 endif()
@@ -226,6 +229,11 @@ if(LNV_BUILD_POC)
 endif()
 
 # ---- Install / package ----------------------------------------------------------
+if(LNV_ENABLE_PLATFORM AND TARGET SDL3::SDL3-static)
+    set(LNV_CONFIG_HAS_SDL3 ON)
+else()
+    set(LNV_CONFIG_HAS_SDL3 OFF)
+endif()
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 install(EXPORT LunivectTargets NAMESPACE Lunivect:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/Lunivect)
 include(CMakePackageConfigHelpers)
@@ -236,4 +244,8 @@ write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/LunivectConfigVers
     COMPATIBILITY SameMinorVersion)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/LunivectConfig.cmake" "${CMAKE_CURRENT_BINARY_DIR}/LunivectConfigVersion.cmake"
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/Lunivect)
-install(FILES LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/lunivect)
+set(_lnv_install_docs LICENSE THIRD_PARTY_NOTICES.txt)
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/TRADEMARK.md")
+    list(APPEND _lnv_install_docs TRADEMARK.md)
+endif()
+install(FILES ${_lnv_install_docs} DESTINATION ${CMAKE_INSTALL_DATADIR}/doc/lunivect)

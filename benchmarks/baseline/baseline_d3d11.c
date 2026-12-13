@@ -21,7 +21,7 @@
 #endif
 #include <windows.h>
 #include <d3d11.h>
-#include <dxgi1_4.h>
+#include <dxgi1_6.h>
 #include "bench_vram_win.h"
 
 #include <stdbool.h>
@@ -47,12 +47,21 @@ static int64_t qpc_now_ns(void)
     return whole * 1000000000LL + (rem * 1000000000LL) / g_qpc_freq;
 }
 
+typedef enum AdapterMode {
+    ADAPTER_MODE_NULL = 0,
+    ADAPTER_MODE_HIGH_PERF = 1,
+    ADAPTER_MODE_WARP = 2
+} AdapterMode;
+
 typedef struct StartupTimings {
     bool enabled;
     bool has_proc_create;
+    AdapterMode adapter_mode;
     int64_t proc_to_main_ns;
     int64_t t_main;
     int64_t t_window;
+    int64_t t_dxgi_factory;
+    int64_t t_adapter_enum;
     int64_t t_gpu_device;
     int64_t t_swapchain;
     int64_t t_present;
@@ -97,16 +106,27 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
 }
 
-static bool create(bool software)
+static const char *adapter_mode_name(AdapterMode mode)
+{
+    switch (mode) {
+    case ADAPTER_MODE_HIGH_PERF: return "high-perf";
+    case ADAPTER_MODE_WARP: return "warp";
+    default: return "null";
+    }
+}
+
+static bool create(AdapterMode mode)
 {
     WNDCLASSW wc;
     RECT r = {0, 0, 640, 480};
     IDXGIDevice *dxgi = NULL;
     IDXGIAdapter *adapter = NULL;
+    IDXGIAdapter *chosen = NULL;
     IDXGIFactory2 *factory = NULL;
+    IDXGIFactory6 *factory6 = NULL;
     DXGI_SWAP_CHAIN_DESC1 sd;
     ID3D11Texture2D *back = NULL;
-    HRESULT hr;
+    HRESULT hr = S_OK;
     memset(&wc, 0, sizeof(wc));
     wc.lpfnWndProc = wndproc;
     wc.hInstance = GetModuleHandleW(NULL);
@@ -121,8 +141,30 @@ static bool create(bool software)
     g_b.width = (UINT)(r.right - r.left);
     g_b.height = (UINT)(r.bottom - r.top);
     g_st.t_window = qpc_now_ns();
-    hr = D3D11CreateDevice(NULL, software ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE, NULL, 0, NULL, 0,
-                           D3D11_SDK_VERSION, &g_b.device, NULL, &g_b.context);
+    g_st.t_dxgi_factory = g_st.t_window;
+    g_st.t_adapter_enum = g_st.t_window;
+    if (mode == ADAPTER_MODE_HIGH_PERF) {
+        hr = CreateDXGIFactory2(0u, &IID_IDXGIFactory6, (void **)&factory6);
+        g_st.t_dxgi_factory = qpc_now_ns();
+        if (SUCCEEDED(hr)) {
+            hr = IDXGIFactory6_EnumAdapterByGpuPreference(
+                factory6, 0u, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, &IID_IDXGIAdapter, (void **)&chosen);
+        }
+        g_st.t_adapter_enum = qpc_now_ns();
+        if (SUCCEEDED(hr) && chosen != NULL) {
+            hr = D3D11CreateDevice(chosen, D3D_DRIVER_TYPE_UNKNOWN, NULL, 0, NULL, 0,
+                                   D3D11_SDK_VERSION, &g_b.device, NULL, &g_b.context);
+        } else {
+            hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, NULL, 0,
+                                   D3D11_SDK_VERSION, &g_b.device, NULL, &g_b.context);
+        }
+    } else {
+        D3D_DRIVER_TYPE drv = (mode == ADAPTER_MODE_WARP) ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE;
+        hr = D3D11CreateDevice(NULL, drv, NULL, 0, NULL, 0,
+                               D3D11_SDK_VERSION, &g_b.device, NULL, &g_b.context);
+    }
+    if (chosen != NULL) IDXGIAdapter_Release(chosen);
+    if (factory6 != NULL) IDXGIFactory6_Release(factory6);
     if (SUCCEEDED(hr)) hr = ID3D11Device_QueryInterface(g_b.device, &IID_IDXGIDevice, (void **)&dxgi);
     if (SUCCEEDED(hr)) hr = IDXGIDevice_GetAdapter(dxgi, &adapter);
     if (SUCCEEDED(hr)) hr = IDXGIAdapter_GetParent(adapter, &IID_IDXGIFactory2, (void **)&factory);
@@ -183,6 +225,14 @@ static bool render(void)
                    "app_setup_ms=0.000 window_create_ms=%.3f swapchain_create_ms=%.3f "
                    "first_present_ms=%.3f main_to_present_ms=%.3f total_ms=%.3f\n",
                    proc_ms, dev_ms, win_ms, sc_ms, pres_ms, main_to_pres_ms, total_ms);
+            {
+                double fac_ms = (double)(g_st.t_dxgi_factory - g_st.t_window) * 1e-6;
+                double enum_ms = (double)(g_st.t_adapter_enum - g_st.t_dxgi_factory) * 1e-6;
+                double d3d_ms = (double)(g_st.t_gpu_device - g_st.t_adapter_enum) * 1e-6;
+                printf("adapter_timings: mode=%s dxgi_factory_ms=%.3f adapter_enum_ms=%.3f "
+                       "d3d11_create_ms=%.3f total_gpu_ms=%.3f\n",
+                       adapter_mode_name(g_st.adapter_mode), fac_ms, enum_ms, d3d_ms, dev_ms);
+            }
         }
         printf("baseline: first frame presented\n");
         fflush(stdout);
@@ -195,7 +245,7 @@ int main(int argc, char **argv)
 {
     unsigned long long max_frames = 0;
     double seconds = 0.0;
-    bool software = false;
+    AdapterMode adapter_mode = ADAPTER_MODE_NULL;
     int arg, code = 0;
     memset(&g_st, 0, sizeof(g_st));
     g_st.t_main = qpc_now_ns();
@@ -210,16 +260,27 @@ int main(int argc, char **argv)
         }
     }
     for (arg = 1; arg < argc; ++arg) {
-        if (strcmp(argv[arg], "--software") == 0) software = true;
+        if (strcmp(argv[arg], "--software") == 0) adapter_mode = ADAPTER_MODE_WARP;
+        else if (strcmp(argv[arg], "--adapter-mode") == 0 && arg + 1 < argc) {
+            const char *m = argv[++arg];
+            if (strcmp(m, "null") == 0) adapter_mode = ADAPTER_MODE_NULL;
+            else if (strcmp(m, "high-perf") == 0) adapter_mode = ADAPTER_MODE_HIGH_PERF;
+            else if (strcmp(m, "warp") == 0) adapter_mode = ADAPTER_MODE_WARP;
+            else {
+                fprintf(stderr, "baseline: unknown --adapter-mode '%s' (expected null|high-perf|warp)\n", m);
+                return 2;
+            }
+        }
         else if (strcmp(argv[arg], "--startup-timings") == 0) g_st.enabled = true;
         else if (strcmp(argv[arg], "--frames") == 0 && arg + 1 < argc) max_frames = strtoull(argv[++arg], NULL, 10);
         else if (strcmp(argv[arg], "--seconds") == 0 && arg + 1 < argc) seconds = strtod(argv[++arg], NULL);
         else {
-            fprintf(stderr, "usage: baseline-d3d11 [--frames N | --seconds N] [--software] [--startup-timings]\n");
+            fprintf(stderr, "usage: baseline-d3d11 [--frames N | --seconds N] [--software | --adapter-mode null|high-perf|warp] [--startup-timings]\n");
             return 2;
         }
     }
-    if (!create(software)) {
+    g_st.adapter_mode = adapter_mode;
+    if (!create(adapter_mode)) {
         fprintf(stderr, "baseline: could not create the window, device or swapchain\n");
         return 1;
     }

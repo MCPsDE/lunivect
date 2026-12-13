@@ -155,8 +155,8 @@ static float os2_width_class_to_percent(uint16_t width_class)
     return (width_class >= 1u && width_class <= 9u) ? table[width_class] : 100.0f;
 }
 
-static bool sfnt_extract_name_id(const uint8_t *tbl, uint32_t tbl_len, uint16_t want_id,
-                                 char *out_utf8, size_t out_cap)
+bool lnv_text_sfnt_extract_name_id_(const uint8_t *tbl, uint32_t tbl_len, uint16_t want_id,
+                                    char *out_utf8, size_t out_cap)
 {
     uint16_t count, str_off, i;
     int best_score = -1;
@@ -261,8 +261,8 @@ static void sfnt_parse_metadata_and_metrics(LnvFontFace *face, const char *overr
     } else {
         b_name = hb_face_reference_table(hf, HB_TAG('n', 'a', 'm', 'e'));
         p = (const uint8_t *)hb_blob_get_data(b_name, &len);
-        if (!sfnt_extract_name_id(p, len, 16u, face->family, sizeof(face->family))) {
-            (void)sfnt_extract_name_id(p, len, 1u, face->family, sizeof(face->family));
+        if (!lnv_text_sfnt_extract_name_id_(p, len, 16u, face->family, sizeof(face->family))) {
+            (void)lnv_text_sfnt_extract_name_id_(p, len, 1u, face->family, sizeof(face->family));
         }
         hb_blob_destroy(b_name);
     }

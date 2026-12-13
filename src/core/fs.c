@@ -13,6 +13,7 @@
 #  if defined(LNV_PLATFORM_LINUX) || defined(LNV_PLATFORM_ANDROID)
 #    include <sys/syscall.h>
 #  elif defined(LNV_PLATFORM_APPLE)
+#    include <dirent.h>
 #    include <sys/param.h>
 #  endif
 #endif
@@ -410,6 +411,44 @@ static LnvResult lnv_fs_native_seek_(void *user, LnvFile *file, uint64_t offset)
     return LNV_OK;
 }
 
+#if defined(LNV_PLATFORM_APPLE)
+/* Verify that `dir_fd` contains a directory entry whose on-disk catalog name matches `name`
+ * byte-for-byte. Reads directory entries directly via fdopendir/readdir rather than the vnode
+ * name cache (F_GETPATH/vn_getpath), so strict case-sensitivity holds even on cold-cache
+ * case-insensitive APFS volumes. */
+static LnvResult lnv_fs_apple_dir_has_exact_(int dir_fd, const char *name, size_t name_len)
+{
+    int dup_fd = fcntl(dir_fd, F_DUPFD_CLOEXEC, 0);
+    DIR *dir;
+    struct dirent *ent;
+    bool found = false;
+    if (dup_fd < 0) return lnv_fs_errno_(errno);
+    (void)lseek(dup_fd, 0, SEEK_SET);
+    dir = fdopendir(dup_fd);
+    if (dir == NULL) {
+        int e = errno;
+        (void)close(dup_fd);
+        return lnv_fs_errno_(e);
+    }
+    for (;;) {
+        errno = 0;
+        ent = readdir(dir);
+        if (ent == NULL) {
+            int e = errno;
+            (void)closedir(dir);
+            if (e != 0) return lnv_fs_errno_(e);
+            break;
+        }
+        if (strlen(ent->d_name) == name_len && memcmp(ent->d_name, name, name_len) == 0) {
+            found = true;
+            (void)closedir(dir);
+            break;
+        }
+    }
+    return found ? LNV_OK : LNV_ERR_NOT_FOUND;
+}
+#endif
+
 /*
  * KI-008: POSIX directory-rooted open must refuse any symlink inside the root (whether pointing
  * outside or inside the root, multi-hop, or cyclic) with LNV_ERR_NOT_FOUND, matching the Windows
@@ -434,6 +473,15 @@ static LnvResult lnv_fs_dir_open_walk_(int root_fd, const char *rel, int *out_fd
         }
         memcpy(seg, p, seg_len);
         seg[seg_len] = '\0';
+#if defined(LNV_PLATFORM_APPLE)
+        {
+            LnvResult cr = lnv_fs_apple_dir_has_exact_(cur_fd, seg, seg_len);
+            if (cr != LNV_OK) {
+                if (cur_fd != root_fd) (void)close(cur_fd);
+                return cr;
+            }
+        }
+#endif
         if (!is_last) {
             do {
                 next_fd = openat(cur_fd, seg, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);

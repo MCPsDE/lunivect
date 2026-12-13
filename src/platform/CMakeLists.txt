@@ -16,8 +16,10 @@ list(TRANSFORM LNV_PLATFORM_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 set(LNV_PLATFORM_SOURCES ${LNV_PLATFORM_SOURCES} PARENT_SCOPE)   # also compiled into liblunivect (LNV_BUILD_SHARED)
 
 # Settings of the Platform sources, for the static module library and for liblunivect.
-# `sdl_link` is how SDL3 is linked: the static module library links it build-only (an installed
-# static Lunivect::Platform needs SDL3 from its user, KNOWN_ISSUES KI-024); liblunivect contains it.
+# `sdl_link` is how SDL3 is linked: the static module library links SDL3::SDL3-static across both
+# build and install interfaces (ADR-0018 §3.2, KI-024: LunivectConfig.cmake loads the private
+# pinned SDL3 3.4.22 from lib/lunivect-deps/sdl3 before importing LunivectTargets.cmake);
+# liblunivect embeds SDL3 statically with all SDL symbols hidden.
 function(lnv_platform_setup target sdl_link)
     target_compile_definitions(${target} PUBLIC LNV_HAS_PLATFORM=1)
     if(TARGET SDL3::SDL3-static)
@@ -33,7 +35,7 @@ add_library(lunivect_platform STATIC ${LNV_PLATFORM_SOURCES})
 add_library(Lunivect::Platform ALIAS lunivect_platform)
 set_target_properties(lunivect_platform PROPERTIES EXPORT_NAME Platform OUTPUT_NAME lunivect_platform)
 target_link_libraries(lunivect_platform PUBLIC Lunivect::Core)
-lnv_platform_setup(lunivect_platform "$<BUILD_INTERFACE:SDL3::SDL3-static>")
+lnv_platform_setup(lunivect_platform "$<BUILD_INTERFACE:SDL3::SDL3-static>;$<INSTALL_INTERFACE:SDL3::SDL3-static>")
 lnv_apply_defaults(lunivect_platform)
 
 install(TARGETS lunivect_platform EXPORT LunivectTargets

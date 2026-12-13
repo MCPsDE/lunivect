@@ -367,17 +367,22 @@ def sbom(root, modules=None, version=None):
         lic_concluded = d["spdx"]
         if d.get("license_choice") and d["license_choice"] in ("MIT", "FTL", "MIT-0", "Apache-2.0", "BSD-3-Clause"):
             lic_concluded = d["license_choice"]
+        dl_url = d["upstream"]
+        if not dl_url.startswith("git+"):
+            dl_url = f"git+{dl_url}"
         pkg = {
             "SPDXID": pkg_id,
             "name": d["name"],
             "versionInfo": d["version"],
-            "downloadLocation": f"{d['upstream']}@{d['commit']}",
+            "downloadLocation": f"{dl_url}@{d['commit']}",
             "filesAnalyzed": False,
-            "checksums": [{"algorithm": "SHA256", "checksumValue": d["tree_sha256"]}],
             "licenseConcluded": lic_concluded,
             "licenseDeclared": d["spdx"],
             "copyrightText": "NOASSERTION",
-            "comment": f"third_party/{d['dir']} (tag {d['tag']}); used by: {', '.join(d['modules'])}",
+            "comment": (
+                f"third_party/{d['dir']} (tag {d['tag']}, tree_sha256={d['tree_sha256']}); "
+                f"used by: {', '.join(d['modules'])}"
+            ),
         }
         packages.append(pkg)
         relationships.append({

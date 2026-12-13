@@ -801,7 +801,8 @@ static bool sema_compile_bind_intrinsic_(SemaCtx_ *S, LnvlIntrinsicView iv, uint
     LnvlBindProg prog;
     LnvlBindError berr;
     LnvResult br;
-    LnvlRange span = lnvl_value_range((LnvlValueView){ iv.cst, iv.index });
+    LnvlValueView iv_val = { iv.cst, iv.index };
+    LnvlRange span = lnvl_value_range(iv_val);
 
     if (argc != 1u) {
         sema_diag_(S, "LNVL4001", LNVL_SEMA_DIAG_ERROR, span,
@@ -1750,7 +1751,7 @@ static bool sema_parse_rule_body_(SemaCtx_ *S, LnvlTableView body, int32_t widge
                 if (sug != NULL) {
                     snprintf(hint, sizeof(hint), "did you mean '%s'?", sug);
                     sema_diag_fix_(S, "LNVL3002", LNVL_SEMA_DIAG_ERROR, lnvl_field_range(fv), msg, hint,
-                                   (LnvlRange){ lnvl_field_range(fv).offset, (uint32_t)raw_key.len }, sug);
+                                   lnvl_range_make_(lnvl_field_range(fv).offset, (uint32_t)raw_key.len), sug);
                 } else {
                     sema_diag_(S, "LNVL3002", LNVL_SEMA_DIAG_ERROR, lnvl_field_range(fv), msg, NULL);
                 }

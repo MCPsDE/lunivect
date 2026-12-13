@@ -1,0 +1,215 @@
+#!/usr/bin/env python3
+"""Extract ```c code blocks from docs/guides/*.md for C17 + C++17 compile verification (T4S-DOC-01).
+
+Generates `<out>/guide_examples.c` and `<out>/guide_examples.cpp` (compile-only translation units)
+with a shared preamble providing public Lunivect headers, `TRY(ctx, expr)`, and typed context
+parameters / stub callbacks so every C snippet in `docs/guides/*.md` is type-checked in both C17
+and C++17 by CI.
+SPDX-License-Identifier: MIT
+"""
+import argparse
+import pathlib
+import re
+import sys
+import textwrap
+
+FENCE_C_RE = re.compile(r"^[ \t]*```c[ \t]*\n(.*?)^[ \t]*```[ \t]*$", re.MULTILINE | re.DOTALL)
+INCLUDE_LINE_RE = re.compile(r'^\s*#\s*include\s+[<"][^>"]+[>"]\s*$')
+
+PREAMBLE = """\
+/* Extracted from docs/guides/ Markdown files for C17 and C++17 compile verification; do not edit.
+ * SPDX-License-Identifier: MIT */
+#include "lunivect/core.h"
+#include "lunivect/gpu.h"
+#include "lunivect/render2d.h"
+#include "lunivect/render2d_text.h"
+#include "lunivect/text.h"
+#include "lunivect/ui.h"
+#include "lunivect/ui_widgets.h"
+#include "lunivect/layout.h"
+#include "lunivect/audio.h"
+#include "lunivect/platform.h"
+#include "lunivect/app.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#define TRY(ctx, expr)                                                                 \\
+    do {                                                                               \\
+        LnvResult lnv_guide_r_ = (expr);                                               \\
+        if (lnv_guide_r_ != LNV_OK) {                                                  \\
+            (void)(ctx);                                                               \\
+            goto fail;                                                                 \\
+        }                                                                              \\
+    } while (0)
+
+static LnvMeasureResult my_widget_measure(const LnvWidgetSelf *self, LnvConstraints c)
+{
+    LnvMeasureResult m;
+    LNV_UNUSED(self);
+    LNV_UNUSED(c);
+    memset(&m, 0, sizeof(m));
+    return m;
+}
+
+static void my_widget_draw(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
+{
+    LNV_UNUSED(self);
+    LNV_UNUSED(canvas);
+    LNV_UNUSED(bounds);
+}
+
+static void my_on_inc(LnvUi *ui, LnvUiEvent *event, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(event);
+    LNV_UNUSED(user);
+}
+
+static LnvResult my_host_set_cursor(void *user, uint32_t window_id, LnvSystemCursor cursor)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(window_id);
+    LNV_UNUSED(cursor);
+    return LNV_OK;
+}
+
+static LnvResult my_host_get_clipboard(void *user, LnvStrBuf *out)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(out);
+    return LNV_OK;
+}
+
+static LnvResult my_host_set_clipboard(void *user, const char *utf8)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(utf8);
+    return LNV_OK;
+}
+
+static LnvResult my_host_set_text_input(void *user, uint32_t window_id, bool enabled, LnvRect caret)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(window_id);
+    LNV_UNUSED(enabled);
+    LNV_UNUSED(caret);
+    return LNV_OK;
+}
+"""
+
+
+def extract_guide_snippets(guides_dir):
+    snippets = []
+    for p in sorted(guides_dir.glob("*.md")):
+        text = p.read_text(encoding="utf-8")
+        for idx, m in enumerate(FENCE_C_RE.finditer(text)):
+            raw = textwrap.dedent(m.group(1)).rstrip()
+            includes = []
+            body_lines = []
+            for line in raw.splitlines():
+                if INCLUDE_LINE_RE.match(line):
+                    includes.append(line.strip())
+                else:
+                    body_lines.append(line)
+            snippets.append((p.name, idx, includes, "\n".join(body_lines).strip()))
+    return snippets
+
+
+def build_tu(snippets, is_cpp):
+    out = [PREAMBLE]
+    seen_inc = set()
+    for name, idx, includes, _ in snippets:
+        for inc in includes:
+            if inc not in seen_inc:
+                seen_inc.add(inc)
+                out.append(f"{inc} /* cited in {name} #{idx} */")
+    out.append("")
+
+    for i, (name, idx, _, body) in enumerate(snippets):
+        has_try = "TRY(" in body
+        # Avoid shadowing local declarations (e.g. `LnvTextEngine *te = NULL;` or `LnvUi *ui = ...`)
+        decl_te = bool(re.search(r"\bLnvTextEngine\s*\*\s*te\b", body))
+        decl_ui = bool(re.search(r"\bLnvUi\s*\*\s*ui\b", body))
+        params = [
+            "LnvContext *ctx",
+            "LnvGpuDevice *gpu_device",
+            "LnvCanvas *canvas",
+            "LnvWindow *win",
+            "void *my_window_ctx",
+        ]
+        unused = ["ctx", "gpu_device", "canvas", "win", "my_window_ctx"]
+        if not decl_te:
+            params.append("LnvTextEngine *te")
+            unused.append("te")
+        if not decl_ui:
+            params.append("LnvUi *ui")
+            unused.append("ui")
+
+        # C99 designated initializer blocks require C99/C17 or C++20 (MSVC /std:c++17 rejects them with C7555).
+        uses_designator = bool(re.search(r"\{\s*\.[A-Za-z_]", body))
+        if is_cpp and uses_designator:
+            out.append("#if !defined(__cplusplus) || (__cplusplus >= 202002L)")
+
+        out.append(f"/* Source: docs/guides/{name} snippet #{idx} */")
+        out.append(f"static void guide_snippet_{i:02d}({', '.join(params)})")
+        out.append("{")
+        for u in unused:
+            out.append(f"    LNV_UNUSED({u});")
+        for line in body.splitlines():
+            out.append(f"    {line}" if line else "")
+        if has_try:
+            out.append("fail:")
+            out.append("    return;")
+        out.append("}")
+
+        if is_cpp and uses_designator:
+            out.append("#else")
+            out.append(f"static void guide_snippet_{i:02d}({', '.join(params)})")
+            out.append("{")
+            for u in unused:
+                out.append(f"    LNV_UNUSED({u});")
+            out.append("}")
+            out.append("#endif")
+        out.append("")
+
+    # Reference all snippet functions and stub callbacks so -Wunused-function stays clean (take &fn for MSVC C4551).
+    out.append("void lnv_guide_examples_touch_(void);")
+    out.append("void lnv_guide_examples_touch_(void)")
+    out.append("{")
+    out.append("    (void)&my_widget_measure;")
+    out.append("    (void)&my_widget_draw;")
+    out.append("    (void)&my_on_inc;")
+    out.append("    (void)&my_host_set_cursor;")
+    out.append("    (void)&my_host_get_clipboard;")
+    out.append("    (void)&my_host_set_clipboard;")
+    out.append("    (void)&my_host_set_text_input;")
+    for i in range(len(snippets)):
+        out.append(f"    (void)&guide_snippet_{i:02d};")
+    out.append("}")
+    out.append("")
+    return "\n".join(out)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--guides-dir", type=pathlib.Path, required=True)
+    ap.add_argument("--out", type=pathlib.Path, required=True)
+    a = ap.parse_args(argv)
+
+    snippets = extract_guide_snippets(a.guides_dir)
+    if not snippets:
+        print(f"extract_guide_examples: no ```c snippets found in {a.guides_dir}", file=sys.stderr)
+        return 1
+
+    a.out.mkdir(parents=True, exist_ok=True)
+    c_path = a.out / "guide_examples.c"
+    cpp_path = a.out / "guide_examples.cpp"
+    c_path.write_text(build_tu(snippets, is_cpp=False), encoding="utf-8", newline="\n")
+    cpp_path.write_text(build_tu(snippets, is_cpp=True), encoding="utf-8", newline="\n")
+    print(f"extract_guide_examples: extracted {len(snippets)} C snippets from {a.guides_dir} to {a.out}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

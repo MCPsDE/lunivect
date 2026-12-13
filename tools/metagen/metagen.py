@@ -1310,6 +1310,8 @@ def gen_builtin_themes_c(model):
         lines.append("")
 
     lines += [
+        "#ifndef LNV_META_BUILTIN_THEME_DEFINED_",
+        "#define LNV_META_BUILTIN_THEME_DEFINED_",
         "typedef struct LnvMetaBuiltinTheme_ {",
         "    LnvBuiltinTheme id;",
         "    const char *name;",
@@ -1320,6 +1322,7 @@ def gen_builtin_themes_c(model):
         "    const LnvStyleRule *rules;",
         "    uint32_t rule_count;",
         "} LnvMetaBuiltinTheme_;",
+        "#endif",
         "",
         "const LnvMetaBuiltinTheme_ lnv_meta_builtin_themes_[] = {",
     ]
