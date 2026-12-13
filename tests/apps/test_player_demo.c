@@ -645,13 +645,16 @@ static void test_opus_bg_storyboard_osu(void)
     {
         static const char *const k_rejected[] = {
             "CON", "con", "Con.ogg", "NUL", "sub/nul.mp4", "AUX.wav", "prn.txt",
-            "COM1", "com9.mp3", "sub/LPT1/bg.png", "lpt9.tar.gz", "con .ogg",
+            "COM0", "COM0.png", "COM1", "com9.mp3", "LPT0", "LPT0.png",
+            "sub/LPT1/bg.png", "lpt9.tar.gz", "con .ogg",
+            "CONIN$", "conin$.ogg", "CONOUT$", "sub/ConOut$.mp4",
+            "COM\xC2\xB9", "com\xC2\xB2.mp3", "LPT\xC2\xB3.png", "sub/lpt\xC2\xB9/bg.png",
             "dir./file.png", "dir /file.png", "\"file.png.\"", "\"file.png \"",
-            "sub/aux.bg.png", "PRN\\audio.ogg"
+            "sub/aux.bg.png", "PRN\\audio.ogg", "bad\x7F.ogg"
         };
         static const char *const k_allowed[] = {
-            "audio.wav", "CONSOLE.ogg", "null_check.mp4", "COM0.png", "COM10.wav",
-            "LPT0.png", "LPT10.mp4", "my_con/sub.v2.png", "bg/cover.png"
+            "audio.wav", "CONSOLE.ogg", "null_check.mp4", "COM10.wav",
+            "LPT10.mp4", "my_con/sub.v2.png", "bg/cover.png"
         };
         char san[256];
         size_t k;

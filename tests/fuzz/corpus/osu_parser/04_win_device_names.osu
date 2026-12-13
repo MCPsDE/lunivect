@@ -1,0 +1,12 @@
+osu file format v14
+[General]
+AudioFilename: CONIN$.ogg
+[Metadata]
+Title: Reserved Device Probe
+[Events]
+0,0,"CONOUT$.png"
+0,0,"COM0.png"
+0,0,"LPT0.png"
+0,0,"COM¹.png"
+0,0,"LPT².png"
+Video,0,"sub/LPT³/clip.mp4"
