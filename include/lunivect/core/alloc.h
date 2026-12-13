@@ -30,7 +30,7 @@ typedef struct LnvAllocator {
 } LnvAllocator;
 
 /** Frozen 1.0 minimum byte size of LnvAllocator (RFC-0021 §3.3). Never update when appending 1.1+ fields. */
-#if !defined(LNV_ALLOCATOR_SIZE_1_0)
+#if !defined(LNV_TEST_ALLOW_SIZE_1_0_OVERRIDE_) || !defined(LNV_ALLOCATOR_SIZE_1_0)
 #  define LNV_ALLOCATOR_SIZE_1_0 ((uint32_t)LNV_SIZE_THROUGH(LnvAllocator, user))
 #endif
 

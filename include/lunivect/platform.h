@@ -49,7 +49,7 @@ typedef struct LnvPlatformHostServices {
 } LnvPlatformHostServices;
 
 /** Frozen 1.0 minimum byte size of LnvPlatformHostServices (RFC-0021 §3.3). Never update when appending 1.1+ fields. */
-#if !defined(LNV_PLATFORM_HOST_SERVICES_SIZE_1_0)
+#if !defined(LNV_TEST_ALLOW_SIZE_1_0_OVERRIDE_) || !defined(LNV_PLATFORM_HOST_SERVICES_SIZE_1_0)
 #  define LNV_PLATFORM_HOST_SERVICES_SIZE_1_0 ((uint32_t)LNV_SIZE_THROUGH(LnvPlatformHostServices, set_text_input))
 #endif
 

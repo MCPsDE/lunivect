@@ -7,6 +7,7 @@
  * If the inline wrappers ever compared against sizeof(LnvAllocator), this test fails.
  * SPDX-License-Identifier: MIT
  */
+#define LNV_TEST_ALLOW_SIZE_1_0_OVERRIDE_ 1
 #define LNV_ALLOCATOR_SIZE_1_0 16u
 #include "lunivect/core.h"
 
