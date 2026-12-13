@@ -81,10 +81,71 @@ def run_consumer(mode, prefix, work_dir, cache, build_type):
         cxx_compiler = cache.get("CMAKE_CXX_COMPILER")
         if cxx_compiler:
             cmd.append(f"-DCMAKE_CXX_COMPILER={cxx_compiler}")
+    elif mode == "shared":
+        # Shared Lunivect::Lunivect consumers must not require Fontconfig dev files (PR #196 review).
+        cmd.append("-DCMAKE_DISABLE_FIND_PACKAGE_Fontconfig=ON")
     run(cmd)
     run(["cmake", "--build", str(bdir)])
     exe = bdir / ("lnv_install_smoke.exe" if os.name == "nt" else "lnv_install_smoke")
     run([exe])
+
+
+def run_negative_config_checks(prefix, cfg_path, work_dir):
+    """Verify LunivectConfig.cmake guards: SDL3 version mismatch & missing Fontconfig for static Text."""
+    cfg_text = cfg_path.read_text(encoding="utf-8")
+
+    # 1. Pre-existing SDL3::SDL3-static with wrong version must FATAL_ERROR.
+    if "find_dependency(SDL3 3.4.22 EXACT" in cfg_text and "if(ON)\n    if(NOT TARGET SDL3::SDL3-static)" in cfg_text.replace("\r\n", "\n"):
+        src_dir = work_dir / "neg-sdl3-src"
+        bld_dir = work_dir / "neg-sdl3-bld"
+        src_dir.mkdir(parents=True, exist_ok=True)
+        (src_dir / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.25)\n"
+            "project(NegSdl3 LANGUAGES NONE)\n"
+            "add_library(SDL3::SDL3-static STATIC IMPORTED)\n"
+            "set_target_properties(SDL3::SDL3-static PROPERTIES VERSION \"3.2.0\")\n"
+            "find_package(Lunivect CONFIG REQUIRED COMPONENTS Platform)\n",
+            encoding="utf-8",
+        )
+        res = subprocess.run(
+            ["cmake", "-S", str(src_dir), "-B", str(bld_dir), f"-DCMAKE_PREFIX_PATH={prefix}"],
+            capture_output=True, text=True,
+        )
+        combined = res.stdout + res.stderr
+        if res.returncode == 0 or "3.4.22" not in combined or "Lunivect::Lunivect" not in combined:
+            raise RuntimeError(
+                f"expected SDL3 version mismatch to FATAL_ERROR mentioning 3.4.22 and Lunivect::Lunivect; "
+                f"rc={res.returncode}\n{combined}"
+            )
+        print("install smoke: SDL3::SDL3-static version mismatch guard PASS")
+
+    # 2. When built with Fontconfig (Linux), missing Fontconfig must fail static Text/App with helpful message.
+    if "if(ON)\n    find_package(Fontconfig QUIET)" in cfg_text.replace("\r\n", "\n"):
+        src_dir = work_dir / "neg-fc-src"
+        bld_dir = work_dir / "neg-fc-bld"
+        src_dir.mkdir(parents=True, exist_ok=True)
+        (src_dir / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.25)\n"
+            "project(NegFc LANGUAGES NONE)\n"
+            "find_package(Lunivect CONFIG REQUIRED COMPONENTS App)\n",
+            encoding="utf-8",
+        )
+        res = subprocess.run(
+            [
+                "cmake", "-S", str(src_dir), "-B", str(bld_dir),
+                f"-DCMAKE_PREFIX_PATH={prefix}",
+                "-DCMAKE_DISABLE_FIND_PACKAGE_Fontconfig=ON",
+            ],
+            capture_output=True, text=True,
+        )
+        combined = res.stdout + res.stderr
+        expected_msg = "static Lunivect::Text needs fontconfig development files; install them or link Lunivect::Lunivect"
+        if res.returncode == 0 or expected_msg not in combined:
+            raise RuntimeError(
+                f"expected missing Fontconfig for static App to fail with '{expected_msg}'; "
+                f"rc={res.returncode}\n{combined}"
+            )
+        print("install smoke: missing Fontconfig static Text/App guard PASS")
 
 
 def main(argv=None):
@@ -140,6 +201,9 @@ def main(argv=None):
             run_consumer("shared", prefix, work_dir, cache, build_type)
         else:
             print("install smoke: LNV_BUILD_SHARED=OFF in build dir; skipping shared mode")
+
+        # Negative config guards (SDL3 version mismatch, Linux Fontconfig missing for static Text).
+        run_negative_config_checks(prefix, cfg, work_dir)
     except RuntimeError as e:
         print(f"install smoke: ERROR: {e}", file=sys.stderr)
         return 1

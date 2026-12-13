@@ -18,8 +18,12 @@ if(NOT WIN32)
     find_dependency(Threads)
 endif()
 
+set(_lnv_missing_fontconfig FALSE)
 if(@LNV_CONFIG_HAS_FONTCONFIG@)
-    find_dependency(Fontconfig)
+    find_package(Fontconfig QUIET)
+    if(NOT TARGET Fontconfig::Fontconfig)
+        set(_lnv_missing_fontconfig TRUE)
+    endif()
 endif()
 
 if(@LNV_CONFIG_HAS_SDL3@)
@@ -27,6 +31,22 @@ if(@LNV_CONFIG_HAS_SDL3@)
         find_dependency(SDL3 3.4.22 EXACT
             PATHS "${CMAKE_CURRENT_LIST_DIR}/../../lunivect-deps/sdl3/cmake"
             NO_DEFAULT_PATH)
+    else()
+        set(_lnv_sdl_ver "")
+        get_target_property(_lnv_sdl_ver SDL3::SDL3-static SDL_FULL_VERSION)
+        if(NOT _lnv_sdl_ver)
+            get_target_property(_lnv_sdl_ver SDL3::SDL3-static VERSION)
+        endif()
+        if(NOT _lnv_sdl_ver AND DEFINED SDL3_VERSION)
+            set(_lnv_sdl_ver "${SDL3_VERSION}")
+        endif()
+        if(NOT _lnv_sdl_ver STREQUAL "3.4.22")
+            message(FATAL_ERROR
+                "Lunivect static Platform requires SDL3 3.4.22, but an existing SDL3::SDL3-static target "
+                "has version '${_lnv_sdl_ver}'. Link the shared library Lunivect::Lunivect instead "
+                "(it hides its internal SDL3), or align SDL3::SDL3-static to 3.4.22.")
+        endif()
+        unset(_lnv_sdl_ver)
     endif()
 endif()
 
@@ -55,5 +75,19 @@ foreach(_lnv_comp IN ITEMS
     endif()
 endforeach()
 unset(_lnv_comp)
+
+if(_lnv_missing_fontconfig)
+    foreach(_lnv_fc_comp IN ITEMS Text Render2D UI Layout App Game2D)
+        if(Lunivect_${_lnv_fc_comp}_FOUND)
+            set(Lunivect_${_lnv_fc_comp}_FOUND FALSE)
+            if(Lunivect_FIND_REQUIRED_${_lnv_fc_comp})
+                set(Lunivect_NOT_FOUND_MESSAGE
+                    "static Lunivect::Text needs fontconfig development files; install them or link Lunivect::Lunivect")
+            endif()
+        endif()
+    endforeach()
+    unset(_lnv_fc_comp)
+endif()
+unset(_lnv_missing_fontconfig)
 
 check_required_components(Lunivect)
