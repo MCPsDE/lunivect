@@ -563,6 +563,8 @@ extern const LnvWidgetClassDesc lnv_meta_widget_video_view_;
 /* Cross-module internal helper from Lunivect::Render2D (same UI -> Render2D edge). */
 extern LnvGpuDevice *lnv_r2d_device_(const LnvRender2D *r);
 
+#ifndef LNV_META_BUILTIN_THEME_DEFINED_
+#define LNV_META_BUILTIN_THEME_DEFINED_
 typedef struct LnvMetaBuiltinTheme_ {
     LnvBuiltinTheme id;
     const char *name;
@@ -573,6 +575,7 @@ typedef struct LnvMetaBuiltinTheme_ {
     const LnvStyleRule *rules;
     uint32_t rule_count;
 } LnvMetaBuiltinTheme_;
+#endif
 
 extern const LnvMetaBuiltinTheme_ lnv_meta_builtin_themes_[];
 extern const uint32_t lnv_meta_builtin_theme_count_;

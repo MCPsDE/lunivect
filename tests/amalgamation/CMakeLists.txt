@@ -188,3 +188,150 @@ endif()
 add_test(NAME amal.reproducible
     COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/amalgamate/amalgamate.py" --profile render2d --check-reproducible)
 set_tests_properties(amal.reproducible PROPERTIES TIMEOUT 120 LABELS "unit;amalgamation")
+
+add_test(NAME amal.reproducible.core
+    COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/amalgamate/amalgamate.py" --profile core --check-reproducible)
+set_tests_properties(amal.reproducible.core PROPERTIES TIMEOUT 120 LABELS "unit;amalgamation")
+
+add_test(NAME amal.reproducible.ui
+    COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/amalgamate/amalgamate.py" --profile ui --check-reproducible)
+set_tests_properties(amal.reproducible.ui PROPERTIES TIMEOUT 240 LABELS "unit;amalgamation")
+
+add_test(NAME amal.reproducible.full
+    COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/amalgamate/amalgamate.py" --profile full --check-reproducible)
+set_tests_properties(amal.reproducible.full PROPERTIES TIMEOUT 240 LABELS "unit;amalgamation")
+
+# ---- `full` profile amalgamation (all 11 1.0 stable modules, T4S-SDK-01, ADR-0018 §4.1) --------
+if(LNV_ENABLE_APP AND LNV_ENABLE_AUDIO AND NOT ANDROID)
+    set(_amal_full_out "${CMAKE_CURRENT_BINARY_DIR}/out-full")
+    set(_amal_full "${_amal_full_out}/lunivect-${PROJECT_VERSION}-full")
+    file(GLOB_RECURSE _amal_full_inputs CONFIGURE_DEPENDS
+        "${PROJECT_SOURCE_DIR}/include/*.h"
+        "${PROJECT_SOURCE_DIR}/src/core/*"
+        "${PROJECT_SOURCE_DIR}/src/image/*"
+        "${PROJECT_SOURCE_DIR}/src/platform/*"
+        "${PROJECT_SOURCE_DIR}/src/gpu/*"
+        "${PROJECT_SOURCE_DIR}/src/render2d/*"
+        "${PROJECT_SOURCE_DIR}/src/text/*"
+        "${PROJECT_SOURCE_DIR}/src/animation/*"
+        "${PROJECT_SOURCE_DIR}/src/ui/*"
+        "${PROJECT_SOURCE_DIR}/src/layout/*"
+        "${PROJECT_SOURCE_DIR}/src/app/*"
+        "${PROJECT_SOURCE_DIR}/src/audio/*"
+        "${PROJECT_SOURCE_DIR}/third_party/MANIFEST.json")
+    set(_amal_full_c "${_amal_full}/lunivect.c")
+    set(_amal_full_backends)
+    if(LNV_GPU_D3D11)
+        list(APPEND _amal_full_backends "${_amal_full}/backends/lunivect_gpu_d3d11.c")
+    endif()
+    if(LNV_GPU_VULKAN)
+        list(APPEND _amal_full_backends "${_amal_full}/backends/lunivect_gpu_vulkan.c")
+    endif()
+    if(LNV_GPU_METAL)
+        list(APPEND _amal_full_backends "${_amal_full}/backends/lunivect_gpu_metal.m")
+    endif()
+    if(TARGET SDL3::SDL3-static)
+        list(APPEND _amal_full_backends "${_amal_full}/backends/lunivect_platform_sdl3.c")
+    endif()
+    if(WIN32)
+        list(APPEND _amal_full_backends
+            "${_amal_full}/backends/lunivect_text_win.cpp"
+            "${_amal_full}/backends/lunivect_app_a11y_win32.cpp")
+    endif()
+
+    add_custom_command(
+        OUTPUT ${_amal_full_c} ${_amal_full_backends} "${_amal_full}/lunivect.h"
+        COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/amalgamate/amalgamate.py" --profile full
+                --out "${_amal_full_out}" --commit build-tree
+        DEPENDS "${PROJECT_SOURCE_DIR}/tools/amalgamate/amalgamate.py"
+                "${PROJECT_SOURCE_DIR}/tools/deps/deps.py"
+                ${_amal_full_inputs}
+        COMMENT "Generating the amalgamated distribution (full)"
+        VERBATIM)
+    add_custom_target(lnv_amal_full_generate DEPENDS ${_amal_full_c} ${_amal_full_backends} "${_amal_full}/lunivect.h")
+
+    add_library(lnv_amal_full STATIC ${_amal_full_c} ${_amal_full_backends})
+    target_include_directories(lnv_amal_full PUBLIC "${_amal_full}")
+    target_include_directories(lnv_amal_full SYSTEM PRIVATE
+        "${_amal_full}/third_party/wuffs/release/c"
+        "${_amal_full}/third_party/miniaudio"
+        "${_amal_full}/third_party/speexdsp/include"
+        "${_amal_full}/third_party/speexdsp/libspeexdsp"
+        "${_amal_full}/third_party/lnv_speexdsp_compat"
+        "${_amal_full}/third_party/lnv_speexdsp_compat/speex"
+        "${_amal_full}/third_party/kissfft")
+    if(NOT MSVC)
+        set_source_files_properties("${_amal_full_c}" PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+    endif()
+    target_link_libraries(lnv_amal_full PUBLIC lnv_freetype lnv_harfbuzz lnv_sheenbidi lnv_unibreak)
+    if(TARGET SDL3::SDL3-static)
+        target_compile_definitions(lnv_amal_full PUBLIC LNV_AMAL_SDL3=1)
+        target_link_libraries(lnv_amal_full PUBLIC SDL3::SDL3-static)
+    endif()
+    if(LNV_GPU_VULKAN)
+        target_compile_definitions(lnv_amal_full PUBLIC LNV_AMAL_VULKAN=1)
+        target_link_libraries(lnv_amal_full PUBLIC lnv_amal_vulkan_glue)
+    endif()
+    if(WIN32)
+        target_link_libraries(lnv_amal_full PUBLIC d3d11 dxgi dxguid dwrite comctl32 dwmapi ole32 oleaut32 uuid)
+    elseif(APPLE)
+        target_link_libraries(lnv_amal_full PUBLIC
+            "-framework Metal" "-framework QuartzCore" "-framework Foundation"
+            "-framework CoreFoundation" "-framework CoreAudio" "-framework AudioToolbox")
+    else()
+        find_package(Threads REQUIRED)
+        target_link_libraries(lnv_amal_full PUBLIC Threads::Threads m ${CMAKE_DL_LIBS})
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            find_package(Fontconfig QUIET)
+            if(TARGET Fontconfig::Fontconfig)
+                target_compile_definitions(lnv_amal_full PRIVATE LNV_TEXT_HAS_FONTCONFIG=1)
+                target_link_libraries(lnv_amal_full PUBLIC Fontconfig::Fontconfig)
+            endif()
+        endif()
+    endif()
+    lnv_apply_defaults(lnv_amal_full)
+
+    # Compile the generated `full` lunivect.c as C++17 to prove C17 + C++17 cleanliness across all 11 modules.
+    set(_amal_full_cpp_wrap "${CMAKE_CURRENT_BINARY_DIR}/cpp-full/lunivect_full.cpp")
+    file(WRITE "${_amal_full_cpp_wrap}.in"
+        "// Generated: compiles the `full` amalgamation lunivect.c as C++17.\n#include \"${_amal_full_c}\"\n")
+    configure_file("${_amal_full_cpp_wrap}.in" "${_amal_full_cpp_wrap}" COPYONLY)
+    add_library(lnv_amal_full_cpp OBJECT "${_amal_full_cpp_wrap}")
+    add_dependencies(lnv_amal_full_cpp lnv_amal_full_generate)
+    target_include_directories(lnv_amal_full_cpp PRIVATE "${_amal_full}")
+    target_include_directories(lnv_amal_full_cpp SYSTEM PRIVATE
+        "${_amal_full}/third_party/wuffs/release/c"
+        "${_amal_full}/third_party/miniaudio"
+        "${_amal_full}/third_party/speexdsp/include"
+        "${_amal_full}/third_party/speexdsp/libspeexdsp"
+        "${_amal_full}/third_party/lnv_speexdsp_compat"
+        "${_amal_full}/third_party/lnv_speexdsp_compat/speex"
+        "${_amal_full}/third_party/kissfft")
+    target_link_libraries(lnv_amal_full_cpp PRIVATE lnv_freetype lnv_harfbuzz lnv_sheenbidi lnv_unibreak)
+    if(LNV_GPU_VULKAN)
+        target_compile_definitions(lnv_amal_full_cpp PRIVATE LNV_AMAL_VULKAN=1)
+        target_link_libraries(lnv_amal_full_cpp PRIVATE lnv_amal_vulkan_glue)
+    endif()
+    if(TARGET SDL3::SDL3-static)
+        target_compile_definitions(lnv_amal_full_cpp PRIVATE LNV_AMAL_SDL3=1)
+        target_link_libraries(lnv_amal_full_cpp PRIVATE SDL3::SDL3-static)
+    endif()
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        if(TARGET Fontconfig::Fontconfig)
+            target_compile_definitions(lnv_amal_full_cpp PRIVATE LNV_TEXT_HAS_FONTCONFIG=1)
+            target_link_libraries(lnv_amal_full_cpp PRIVATE Fontconfig::Fontconfig)
+        endif()
+    endif()
+    lnv_apply_defaults(lnv_amal_full_cpp)
+
+    add_executable(lnv_amal_full_smoke test_amal_full.c)
+    target_link_libraries(lnv_amal_full_smoke PRIVATE lnv_amal_full)
+    if(WIN32)
+        target_compile_definitions(lnv_amal_full_smoke PRIVATE _CRT_SECURE_NO_WARNINGS)
+    else()
+        target_link_libraries(lnv_amal_full_smoke PRIVATE m)
+    endif()
+    lnv_apply_defaults(lnv_amal_full_smoke)
+    add_test(NAME amal.full.smoke COMMAND lnv_amal_full_smoke)
+    set_tests_properties(amal.full.smoke PROPERTIES TIMEOUT 120 LABELS "unit;amalgamation")
+endif()
