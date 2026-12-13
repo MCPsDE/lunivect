@@ -4,7 +4,7 @@ Virtualized scrollable list supporting fixed and variable item extents, view-typ
 
 - **ID**: `LNV_WIDGET_LIST_VIEW` (`25`)
 - **Base**: `Control`
-- **Category**: `advanced` · **Content**: `none` · **Focusable**: `true` · **Stability**: `experimental` (since `0.2`)
+- **Category**: `advanced` · **Content**: `none` · **Focusable**: `true` · **Stability**: `stable` (since `0.2`)
 
 ## Properties
 

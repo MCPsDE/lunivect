@@ -10,6 +10,7 @@
  *
  * Threading: every function may be called on any thread (decoding has no shared state); `ctx`
  * only provides the allocator and the calling thread's error message.
+ * @stability stable
  */
 #ifndef LUNIVECT_IMAGE_H
 #define LUNIVECT_IMAGE_H

@@ -5,6 +5,7 @@
  * Conventions (docs/architecture/06-core.md §5): right-handed, column vectors (v' = M * v),
  * matrices stored column-major, 2D UI coordinates origin top-left with y down in DIP.
  * Colors: LnvColor = linear premultiplied-capable float RGBA; LnvColor8 = sRGB-encoded bytes.
+ * @stability stable
  */
 #ifndef LUNIVECT_CORE_MATH_H
 #define LUNIVECT_CORE_MATH_H

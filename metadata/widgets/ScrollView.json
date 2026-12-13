@@ -1,7 +1,7 @@
 {
   "name": "ScrollView",
   "since": "0.1",
-  "stability": "experimental",
+  "stability": "stable",
   "category": "layout",
   "summary": "Scrollable viewport container clipping a single content child with configurable horizontal and vertical scrollbars.",
   "base": "Control",

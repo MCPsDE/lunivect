@@ -4,7 +4,7 @@ Mutually exclusive option control grouped by groupName within an enclosing conta
 
 - **ID**: `LNV_WIDGET_RADIO_BUTTON` (`14`)
 - **Base**: `Control`
-- **Category**: `input` · **Content**: `none` · **Focusable**: `true` · **Stability**: `experimental` (since `0.1`)
+- **Category**: `input` · **Content**: `none` · **Focusable**: `true` · **Stability**: `stable` (since `0.1`)
 
 ## Properties
 

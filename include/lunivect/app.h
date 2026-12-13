@@ -10,6 +10,7 @@
  * lnv_app_quit and lnv_app_wake. Callbacks run on that thread.
  * Ownership: the caller owns the app and its windows; windows still alive when the app is
  * destroyed are destroyed with it (reported as leaks). Destroy the app before its context.
+ * @stability stable
  */
 #ifndef LUNIVECT_APP_H
 #define LUNIVECT_APP_H
@@ -133,7 +134,7 @@ LNV_API LnvGpuDevice *lnv_app_device(const LnvApp *app);
  * @return Borrowed LnvRender2D pointer, or NULL.
  * @ownership Owned by `app`; destroyed after the last UI window.
  * @thread app thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvRender2D *lnv_app_render2d(LnvApp *app);
 
@@ -142,7 +143,7 @@ LNV_API LnvRender2D *lnv_app_render2d(LnvApp *app);
  * @return Borrowed LnvTextEngine pointer, or NULL.
  * @ownership Owned by `app`; destroyed after the last UI window.
  * @thread app thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvTextEngine *lnv_app_text_engine(LnvApp *app);
 
@@ -151,7 +152,7 @@ LNV_API LnvTextEngine *lnv_app_text_engine(LnvApp *app);
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Retains `theme` if non-NULL; releases any previously retained app theme.
  * @thread app thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_app_set_theme(LnvApp *app, LnvTheme *theme);
 
@@ -248,7 +249,7 @@ LNV_API LnvPlatformWindow *lnv_window_platform(const LnvWindow *window);
  * @return Borrowed LnvUi pointer, or NULL.
  * @ownership Owned by `window`; destroyed when `window` is destroyed. Do not destroy it directly.
  * @thread app thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvUi *lnv_window_ui(const LnvWindow *window);
 LNV_API void *lnv_window_user(const LnvWindow *window);
@@ -265,7 +266,7 @@ LNV_API void lnv_window_set_frame_mode(LnvWindow *window, LnvFrameMode mode);
  * @return true if the OS accessibility bridge is active on `window`, false otherwise.
  * @ownership Borrows `window`.
  * @thread app thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API bool lnv_window_a11y_active(const LnvWindow *window);
 
@@ -288,7 +289,7 @@ typedef struct LnvA11yWin32Bridge LnvA11yWin32Bridge;
  *         LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @ownership Caller owns `*out_bridge`; destroy with lnv_a11y_win32_destroy before `ui` and `hwnd`.
  * @thread ui owner thread (STA)
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_a11y_win32_create(LnvUi *ui, void *hwnd, LnvA11yWin32Bridge **out_bridge);
 
@@ -299,7 +300,7 @@ LNV_API LnvResult lnv_a11y_win32_create(LnvUi *ui, void *hwnd, LnvA11yWin32Bridg
  * @return Platform LRESULT (0 = fall through).
  * @ownership Borrows `bridge`.
  * @thread ui owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API intptr_t lnv_a11y_win32_handle_get_object(LnvA11yWin32Bridge *bridge, uintptr_t wparam, intptr_t lparam);
 
@@ -309,7 +310,7 @@ LNV_API intptr_t lnv_a11y_win32_handle_get_object(LnvA11yWin32Bridge *bridge, ui
  * @return None.
  * @ownership Consumes `bridge`.
  * @thread ui owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_a11y_win32_destroy(LnvA11yWin32Bridge *bridge);
 

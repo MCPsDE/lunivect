@@ -4,7 +4,7 @@ Edge-docking layout container arranging children against left, top, right, botto
 
 - **ID**: `LNV_WIDGET_DOCK` (`8`)
 - **Base**: `Control`
-- **Category**: `layout` · **Content**: `multiple` · **Focusable**: `false` · **Stability**: `experimental` (since `0.1`)
+- **Category**: `layout` · **Content**: `multiple` · **Focusable**: `false` · **Stability**: `stable` (since `0.1`)
 
 ## Properties
 

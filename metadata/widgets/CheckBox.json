@@ -1,7 +1,7 @@
 {
   "name": "CheckBox",
   "since": "0.1",
-  "stability": "experimental",
+  "stability": "stable",
   "category": "input",
   "summary": "Boolean or tri-state toggle control with an optional text label.",
   "base": "Control",

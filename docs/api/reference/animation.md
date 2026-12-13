@@ -11,6 +11,8 @@ SPDX-License-Identifier: MIT
 Depends strictly on Lunivect::Core. Does NOT read any OS/audio/GPU clock internally; callers
 supply explicit sample timestamps and discontinuity generations per clock slot.
 
+@stability stable (RFC-0010 core; Storyboard & Timeline section below is @stability experimental)
+
 ### Handles & Objects
 
 ```c
@@ -802,7 +804,7 @@ Return the number of live animation handles in `driver` (0 if `driver == NULL`).
 @ownership Borrows `driver`.
 @thread owner-thread
 
-### Storyboard & Timeline Orchestration (T4-ANIM-02, RFC-0016)
+### Storyboard & Timeline Orchestration (T4-ANIM-02, RFC-0016, @stability experimental)
 
 ```c
 #define LNV_HANDLE_TAG_TIMELINE 0x72u

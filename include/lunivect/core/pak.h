@@ -4,6 +4,7 @@
  *
  * All multi-byte integers are Little-Endian and decoded field-by-field with overflow checks.
  * Entry CRC32C is strictly for corruption detection, NOT a security boundary.
+ * @stability stable
  */
 #ifndef LUNIVECT_CORE_PAK_H
 #define LUNIVECT_CORE_PAK_H
@@ -68,7 +69,7 @@ typedef struct LnvPakEntryInfo {
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_ACCESS_DENIED,
  *         LNV_ERR_INVALID_DATA, LNV_ERR_UNSUPPORTED, LNV_ERR_LIMIT_EXCEEDED,
  *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO.
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_pak_open_fs(LnvContext *ctx, const LnvFileSystem *fs, const char *path,
                                   const LnvPakOpenDesc *desc, LnvPak **out_pak);
@@ -81,7 +82,7 @@ LNV_API LnvResult lnv_pak_open_fs(LnvContext *ctx, const LnvFileSystem *fs, cons
  * @ownership Caller owns `*out_pak`; release with lnv_pak_destroy. `ctx` (and borrowed `data`) must outlive the pak.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_UNSUPPORTED,
  *         LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_pak_open_memory(LnvContext *ctx, const void *data, size_t size,
                                       const LnvPakOpenDesc *desc, LnvPak **out_pak);
@@ -93,7 +94,7 @@ LNV_API LnvResult lnv_pak_open_memory(LnvContext *ctx, const void *data, size_t 
  * @thread owner-thread (exclusive; no concurrent reads in flight)
  * @ownership Consumes `pak`.
  * @return None.
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_pak_destroy(LnvPak *pak);
 
@@ -103,7 +104,7 @@ LNV_API void lnv_pak_destroy(LnvPak *pak);
  * @thread any-thread
  * @ownership Borrows `pak`.
  * @return Entry count.
- * @stability experimental
+ * @stability stable
  */
 LNV_API uint32_t lnv_pak_entry_count(const LnvPak *pak);
 
@@ -113,7 +114,7 @@ LNV_API uint32_t lnv_pak_entry_count(const LnvPak *pak);
  * @thread any-thread
  * @ownership Borrows `pak`; `out_info->path` remains valid until lnv_pak_destroy(pak).
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT.
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_pak_entry_info(const LnvPak *pak, uint32_t index, LnvPakEntryInfo *out_info);
 
@@ -123,7 +124,7 @@ LNV_API LnvResult lnv_pak_entry_info(const LnvPak *pak, uint32_t index, LnvPakEn
  * @thread any-thread
  * @ownership Borrows `pak` and `canonical_path`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND.
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_pak_find(const LnvPak *pak, const char *canonical_path, uint32_t *out_index);
 
@@ -135,7 +136,7 @@ LNV_API LnvResult lnv_pak_find(const LnvPak *pak, const char *canonical_path, ui
  * @ownership Borrows `pak` and writes into caller-owned `out_buf`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED,
  *         LNV_ERR_INVALID_DATA (CRC mismatch), LNV_ERR_IO.
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_pak_read_entry(const LnvPak *pak, uint32_t index, void *out_buf, size_t buf_size,
                                      size_t *out_bytes_read);
@@ -150,7 +151,7 @@ LNV_API LnvResult lnv_pak_read_entry(const LnvPak *pak, uint32_t index, void *ou
  * @thread any-thread
  * @ownership Returned pointer is borrowed from `pak` and valid until lnv_pak_destroy(pak).
  * @return Borrowed LnvFileSystem pointer, or NULL if `pak == NULL`.
- * @stability experimental
+ * @stability stable
  */
 LNV_API const LnvFileSystem *lnv_pak_as_file_system(const LnvPak *pak);
 
@@ -163,7 +164,7 @@ LNV_API const LnvFileSystem *lnv_pak_as_file_system(const LnvPak *pak);
  * @thread single-threaded per LnvFile handle
  * @ownership Borrows `file`.
  * @return true iff full sequential CRC32C verification succeeded.
- * @stability experimental
+ * @stability stable
  */
 LNV_API bool lnv_pak_file_crc_verified(const LnvFile *file);
 
@@ -175,7 +176,7 @@ LNV_API bool lnv_pak_file_crc_verified(const LnvFile *file);
  * @thread any-thread (single-threaded per builder instance)
  * @ownership Caller owns `*out_builder`; release with lnv_pak_builder_destroy. `ctx` must outlive builder.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY.
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_pak_builder_create(LnvContext *ctx, LnvPakBuilder **out_builder);
 
@@ -185,7 +186,7 @@ LNV_API LnvResult lnv_pak_builder_create(LnvContext *ctx, LnvPakBuilder **out_bu
  * @thread single-threaded per builder instance
  * @ownership Consumes `builder`.
  * @return None.
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_pak_builder_destroy(LnvPakBuilder *builder);
 
@@ -196,7 +197,7 @@ LNV_API void lnv_pak_builder_destroy(LnvPakBuilder *builder);
  * @thread single-threaded per builder instance
  * @ownership Copies `canonical_path` and `data` into the builder.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_pak_builder_add_bytes(LnvPakBuilder *builder, const char *canonical_path,
                                             uint8_t asset_kind, const void *data, size_t size);
@@ -208,7 +209,7 @@ LNV_API LnvResult lnv_pak_builder_add_bytes(LnvPakBuilder *builder, const char *
  * @ownership Borrows `builder` and `native_path`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ACCESS_DENIED, LNV_ERR_LIMIT_EXCEEDED,
  *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO.
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_pak_builder_write_file(LnvPakBuilder *builder, const char *native_path);
 
@@ -219,7 +220,7 @@ LNV_API LnvResult lnv_pak_builder_write_file(LnvPakBuilder *builder, const char 
  * @thread single-threaded per builder instance
  * @ownership Caller owns `*out_data` and must free it with `lnv_free(allocator, *out_data, *out_size, 1u)`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_pak_builder_write_memory(LnvPakBuilder *builder, const LnvAllocator *allocator,
                                                uint8_t **out_data, size_t *out_size);

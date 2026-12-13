@@ -257,15 +257,31 @@ Phase 1 covers 2D rendering: buffers, 2D color textures, samplers, graphics pipe
 passes, per-frame upload memory, readback. Depth, MSAA, compute and texture arrays come later
 (RHI §9); requesting them returns LNV_ERR_NOT_IMPLEMENTED.
 
+@stability stable (except YUV video frame types/constants section: @stability experimental)
+
 ### Objects
+
+#### `LnvGpuDevice`
+
+```c
+typedef struct LnvGpuDevice LnvGpuDevice;               /* system object */
+```
+
+#### `LnvGpuSwapchain`
+
+```c
+typedef struct LnvGpuSwapchain LnvGpuSwapchain;         /* system object */
+```
+
+#### `LnvGpuCommandBuffer`
+
+```c
+typedef struct LnvGpuCommandBuffer LnvGpuCommandBuffer; /* frame-scoped */
+```
 
 #### `LnvGpuBuffer`
 
 ```c
-typedef struct LnvGpuDevice LnvGpuDevice;               /* system object */
-typedef struct LnvGpuSwapchain LnvGpuSwapchain;         /* system object */
-typedef struct LnvGpuCommandBuffer LnvGpuCommandBuffer; /* frame-scoped */
-
 typedef struct LnvGpuBuffer { uint64_t id; } LnvGpuBuffer;
 ```
 
@@ -335,7 +351,7 @@ typedef uint32_t LnvGpuBackend;
 #define LNV_GPU_BACKEND_D3D11 1u
 #define LNV_GPU_BACKEND_VULKAN 2u
 #define LNV_GPU_BACKEND_METAL 3u
-#define LNV_GPU_BACKEND_D3D12 4u
+#define LNV_GPU_BACKEND_D3D12 4u      /* reserved for Phase 6: LNV_ERR_NOT_IMPLEMENTED */
 #define LNV_GPU_BACKEND_CUSTOM 100u   /* supplied through lunivect/backend/gpu.h */
 ```
 
@@ -644,7 +660,7 @@ A module that reuses memory the GPU reads (an atlas, a ring) records this frame 
 reuses the memory once lnv_gpu_completed_frame has reached it (RFC-0009).
 @return The frame number, or 0 outside frames, for NULL, or off the owner thread.
 @thread owner thread
-@stability experimental
+@stability stable
 
 #### `lnv_gpu_completed_frame`
 
@@ -657,7 +673,7 @@ backend (devices Lunivect created) or returns what the host reported with lnv_gp
 (imported devices); never waits. After a device loss, every ended frame counts as completed.
 @return The frame number; 0 for NULL or off the owner thread (that is, "nothing known complete").
 @thread owner thread
-@stability experimental
+@stability stable
 
 #### `LnvGpuTransient`
 
@@ -878,7 +894,7 @@ bytes apart. Applied at the start of the next lnv_gpu_submit, like lnv_gpu_buffe
 LNV_API LnvResult lnv_gpu_texture_desc(const LnvGpuDevice *device, LnvGpuTexture texture, LnvGpuTextureDesc *out_desc);
 ```
 
-### YUV video frames (RFC-0019)
+### YUV video frames (RFC-0019, @stability experimental)
 
 #### `LnvYuvPixelLayout`
 
@@ -1666,6 +1682,7 @@ SPDX-License-Identifier: MIT
 Windows only. The D3D11 types are forward-declared as structs, so this header does not pull in
 <d3d11.h>; pass the host's ID3D11Device* / ID3D11DeviceContext* directly.
 Ownership rules: docs/architecture/05-context-and-embedding.md §3.
+@stability stable (except LnvGpuD3D11TexturePlaneImport and lnv_gpu_texture_import_d3d11_plane: @stability experimental)
 
 ```c
 #define LNV_GPU_IMPORT_ASSUME_DIRTY 0x1u   /* skip saving/restoring the host's pipeline state around Lunivect work */
@@ -1698,7 +1715,9 @@ Frame completion is tracked with event queries on that context, so no host repor
 @param desc Optional device options (frames_in_flight, upload_ring_size); backend and flags are ignored.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (feature level below 11_0, or the
         device lacks the D3D11.1 constant-buffer features Lunivect needs), LNV_ERR_OUT_OF_MEMORY.
-@ownership The host keeps owning device and context; they must outlive the Lunivect device.
+@ownership The host keeps owning device and context; the host MUST NOT destroy them while the
+           Lunivect device (or any resource created from it) is still alive — call
+           lnv_gpu_device_destroy first.
 @thread owner thread of `ctx`
 
 #### `lnv_gpu_device_restore_d3d11`
@@ -1755,6 +1774,9 @@ typedef struct LnvGpuD3D11TexturePlaneImport {
 } LnvGpuD3D11TexturePlaneImport;
 ```
 
+Descriptor for planar NV12/P010 SRV import from a host D3D11 texture (RFC-0019 §2.2).
+@stability experimental
+
 #### `lnv_gpu_texture_import_d3d11_plane`
 
 ```c
@@ -1800,6 +1822,7 @@ Pure C17/C++17: includes no Apple system headers. Native Metal objects are passe
 (each comment names the Objective-C protocol type). Definitions are compiled only on Apple
 platforms with the Metal backend enabled; other platforms can still include this header.
 Ownership rules: docs/architecture/05-context-and-embedding.md §3 and §4.1.
+@stability stable
 
 #### `LnvGpuMetalImport`
 
@@ -1922,6 +1945,7 @@ SPDX-License-Identifier: MIT
 Includes <vulkan/vulkan_core.h>; Lunivect builds and installs the Vulkan-Headers it was
 built with (third_party/MANIFEST.json). Ownership rules: docs/architecture/05-context-and-embedding.md
 §3 and §4.1.
+@stability stable (except LnvGpuVulkanAhbPlaneImport and lnv_gpu_texture_import_vulkan_ahb_plane: @stability experimental)
 
 ```c
 #define LNV_GPU_VULKAN_IMPORT_DYNAMIC_RENDERING 0x1u   /* dynamicRendering (Vulkan 1.3 or VK_KHR_dynamic_rendering) */
@@ -2023,6 +2047,9 @@ typedef struct LnvGpuVulkanAhbPlaneImport {
     const char  *debug_name;       /* optional, copied */
 } LnvGpuVulkanAhbPlaneImport;
 ```
+
+Descriptor for planar Android AHardwareBuffer import into Vulkan (RFC-0019 §2.4).
+@stability experimental
 
 #### `lnv_gpu_texture_import_vulkan_ahb_plane`
 

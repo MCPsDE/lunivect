@@ -4,7 +4,7 @@ Modal or modeless overlay dialog with themed backdrop scrim, title bar, close bu
 
 - **ID**: `LNV_WIDGET_DIALOG` (`27`)
 - **Base**: `Control`
-- **Category**: `container` · **Content**: `single` · **Focusable**: `true` · **Stability**: `experimental` (since `0.2`)
+- **Category**: `container` · **Content**: `single` · **Focusable**: `true` · **Stability**: `stable` (since `0.2`)
 
 ## Properties
 

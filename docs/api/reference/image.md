@@ -15,6 +15,7 @@ is not applied: the values are the file's, to be treated as sRGB.
 
 Threading: every function may be called on any thread (decoding has no shared state); `ctx`
 only provides the allocator and the calling thread's error message.
+@stability stable
 
 #### `LnvImageFormat`
 

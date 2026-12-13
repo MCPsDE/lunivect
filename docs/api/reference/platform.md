@@ -17,6 +17,8 @@ the main thread for video), except lnv_platform_wake.
 Ownership: the caller owns the platform and its windows; destroy windows before the platform,
 the platform before its context.
 
+@stability stable (except High-Precision Raw Input Channel section below: @stability stable)
+
 #### `LnvPlatform`
 
 ```c
@@ -235,13 +237,13 @@ typedef uint32_t LnvPlatformWindowFlags;
 #define LNV_PLATFORM_WINDOW_CUSTOM_CHROME 0x10u
 ```
 
-No system title bar; hit test decides caption and buttons (RFC-0011 §15.2). @stability experimental
+No system title bar; hit test decides caption and buttons (RFC-0011 §15.2). @stability stable
 
 ```c
 #define LNV_PLATFORM_WINDOW_NO_A11Y 0x20u
 ```
 
-Disable automatic OS accessibility bridge attachment for this window (RFC-0017 §4.1). @stability experimental
+Disable automatic OS accessibility bridge attachment for this window (RFC-0017 §4.1). @stability stable
 
 #### `LnvPlatformWindowDesc`
 
@@ -359,7 +361,7 @@ Minimize `window` (state change arrives as LNV_EVENT_WINDOW_MINIMIZED; RFC-0011 
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, LNV_ERR_IO.
 @ownership Borrows `window`.
 @thread platform thread
-@stability experimental
+@stability stable
 
 #### `lnv_platform_window_maximize`
 
@@ -371,7 +373,7 @@ Maximize `window` (state change arrives as LNV_EVENT_WINDOW_MAXIMIZED; RFC-0011 
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, LNV_ERR_IO.
 @ownership Borrows `window`.
 @thread platform thread
-@stability experimental
+@stability stable
 
 #### `lnv_platform_window_restore`
 
@@ -383,7 +385,7 @@ Restore `window` from minimized or maximized state (arrives as LNV_EVENT_WINDOW_
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, LNV_ERR_IO.
 @ownership Borrows `window`.
 @thread platform thread
-@stability experimental
+@stability stable
 
 #### `lnv_platform_window_is_maximized`
 
@@ -395,7 +397,7 @@ Return whether `window` is currently maximized (false on NULL, wrong thread, or 
 @return true if `window` is maximized, false otherwise.
 @ownership Borrows `window`.
 @thread platform thread
-@stability experimental
+@stability stable
 
 #### `lnv_platform_window_set_fullscreen`
 
@@ -435,7 +437,7 @@ typedef LnvWindowHit (*LnvPlatformHitTestFn)(void *user, uint32_t window_id, flo
 Custom title-bar hit-test callback for LNV_PLATFORM_WINDOW_CUSTOM_CHROME windows (RFC-0011 §15.2).
 Called on the platform thread from inside the OS hit test: must be fast and must not pump events.
 Resize borders are handled by Platform without invoking this callback.
-@stability experimental
+@stability stable
 
 #### `lnv_platform_window_set_hit_test`
 
@@ -449,7 +451,7 @@ Install or clear the custom title-bar hit-test callback for `window` (RFC-0011 �
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED.
 @ownership Borrows `window` and `user` until cleared or `window` is destroyed.
 @thread platform thread
-@stability experimental
+@stability stable
 
 #### `LnvPlatformA11yGetObjectFn`
 
@@ -463,7 +465,7 @@ Platform-native accessibility object query callback (Windows: invoked on WM_GETO
 Return the platform LRESULT (e.g. return value of UiaReturnRawElementProvider), or 0 to fall
 through to the default window procedure (RFC-0017 §4.1).
 @thread platform thread
-@stability experimental
+@stability stable
 
 #### `lnv_platform_window_set_a11y_get_object`
 
@@ -479,7 +481,7 @@ Returns LNV_ERR_UNSUPPORTED on non-Windows or host backends.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, or LNV_ERR_UNSUPPORTED.
 @ownership Borrows `window` and `user` until cleared or `lnv_platform_window_destroy`.
 @thread platform thread
-@stability experimental
+@stability stable
 
 ### Clipboard
 
@@ -603,9 +605,9 @@ Must be valid UTF-8, at most 8192 bytes, with no ASCII control characters; other
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, LNV_ERR_IO.
 @ownership Borrows `platform` and `url`.
 @thread platform thread
-@stability experimental
+@stability stable
 
-### High-Precision Raw Input Channel (T4-PLAT-04, RFC-0018)
+### High-Precision Raw Input Channel (T4-PLAT-04, RFC-0018, @stability experimental)
 
 #### `LnvRawInputDeviceMask`
 

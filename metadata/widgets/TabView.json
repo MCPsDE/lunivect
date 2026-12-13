@@ -1,7 +1,7 @@
 {
   "name": "TabView",
   "since": "0.2",
-  "stability": "experimental",
+  "stability": "stable",
   "category": "container",
   "summary": "Multi-page tabbed container preserving inactive page state with attached tab metadata and keyboard switching.",
   "base": "Control",

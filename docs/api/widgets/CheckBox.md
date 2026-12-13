@@ -4,7 +4,7 @@ Boolean or tri-state toggle control with an optional text label.
 
 - **ID**: `LNV_WIDGET_CHECK_BOX` (`6`)
 - **Base**: `Control`
-- **Category**: `input` · **Content**: `none` · **Focusable**: `true` · **Stability**: `experimental` (since `0.1`)
+- **Category**: `input` · **Content**: `none` · **Focusable**: `true` · **Stability**: `stable` (since `0.1`)
 
 ## Properties
 

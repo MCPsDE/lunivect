@@ -6,6 +6,7 @@
  * recent. These wrappers use __atomic builtins (GCC/Clang, including clang-cl) and the
  * Interlocked intrinsics on MSVC (same approach as the MSVC STL). Objects must be
  * naturally aligned, which the struct definitions guarantee.
+ * @stability stable
  */
 #ifndef LUNIVECT_CORE_ATOMIC_H
 #define LUNIVECT_CORE_ATOMIC_H

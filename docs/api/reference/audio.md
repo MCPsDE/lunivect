@@ -9,7 +9,7 @@ Lunivect Audio - device output, four playback modes, content clock, mixing graph
 SPDX-License-Identifier: MIT
 
 Depends ONLY on Core (04-modules); does NOT depend on GPU, Platform, UI, or Media.
-All declarations are @stability experimental in Phase 3.
+@stability stable (basic playback, clock, bus, EQ, limiter & FFT tap; Stretch, Waveform & BPM section below is @stability experimental)
 
 ### Limits, Handle Tags & Objects (RFC-0012 §1, §3.1)
 
@@ -35,15 +35,27 @@ Handle tag partition inside 0x60..0x6F (07-memory-and-lifetime.md §1):
   Audio: 0x60..0x67
   Media: 0x68..0x6F (RFC-0013)
 
-#### `LnvAudioBus`
+#### `LnvAudioEngine`
 
 ```c
 typedef struct LnvAudioEngine          LnvAudioEngine;          /* system object: Context-bound, device registry */
-typedef struct LnvAudioOutput          LnvAudioOutput;          /* system object: one opened output device or offline sink */
-typedef struct LnvAudioWaveform        LnvAudioWaveform;        /* immutable peak pyramid; owned by caller */
-typedef struct LnvAudioWaveformBuilder LnvAudioWaveformBuilder; /* incremental streaming builder; single-caller */
+```
 
+#### `LnvAudioOutput`
+
+```c
+typedef struct LnvAudioOutput          LnvAudioOutput;          /* system object: one opened output device or offline sink */
+```
+
+#### `LnvAudioStream`
+
+```c
 typedef struct LnvAudioStream { uint64_t id; } LnvAudioStream;  /* generational handle; {0} = none */
+```
+
+#### `LnvAudioBus`
+
+```c
 typedef struct LnvAudioBus    { uint64_t id; } LnvAudioBus;
 ```
 
@@ -188,7 +200,7 @@ snapshot returned by `lnv_audio_stream_position`. Pure calculation; safe on any 
 @return Extrapolated content time in nanoseconds (clamped >= 0).
 @ownership Pure value query.
 @thread any-thread
-@stability experimental
+@stability stable
 
 ### Engine & Device Enumeration (RFC-0012 §5.1)
 
@@ -242,7 +254,7 @@ Pass LNV_AUDIO_ENGINE_OFFLINE for deterministic software-only rendering without 
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_IO.
 @ownership Caller owns `*out_engine` and destroys it with lnv_audio_engine_destroy; borrows `ctx`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_audio_engine_destroy`
 
@@ -255,7 +267,7 @@ Precondition: every LnvAudioOutput opened from `engine` must already be closed.
 @return None.
 @ownership Releases `engine`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_audio_engine_list_devices`
 
@@ -270,7 +282,7 @@ Devices whose OS identifier exceeds 255 UTF-8 bytes are skipped (never truncated
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, or LNV_ERR_IO.
 @ownership Writes up to `max` entries into caller-owned `out_devices`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_audio_engine_probe_format`
 
@@ -285,7 +297,7 @@ Probe whether `device_id` (NULL = system default) supports `mode` and `spec` wit
         LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
 @ownership Pure query (may cache probe metadata inside `engine`).
 @thread owner-thread
-@stability experimental
+@stability stable
 
 ### Output Device, Hardware Volume, Polling & Offline Render (RFC-0012 §5.2)
 
@@ -366,7 +378,7 @@ Open a playback output device (or deterministic offline sink when created from a
         LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_IO.
 @ownership Caller owns `*out_output` and closes it with lnv_audio_output_close; copies `desc->device_id`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_audio_output_close`
 
@@ -380,7 +392,7 @@ Precondition: every stream's feeder thread must have stopped calling write_pcm/w
 @return None.
 @ownership Releases `output`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_audio_output_poll`
 
@@ -393,7 +405,7 @@ recovery, and dispatch `on_event` callbacks synchronously on the owner thread (n
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_IO.
 @ownership Borrows `output`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_audio_output_chain_info`
 
@@ -405,7 +417,7 @@ Query the negotiated signal-chain transparency summary of `output` (RFC-0012 §3
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
 @ownership Writes into caller-owned `*out_info`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_audio_output_master_bus`
 
@@ -417,7 +429,7 @@ Return the built-in master bus handle of `output` (valid until lnv_audio_output_
 @return Master LnvAudioBus handle, or `{0}` if `output` is NULL or called off the owner thread.
 @ownership Borrowed handle owned by `output`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_audio_output_set_hardware_volume`
 
@@ -430,7 +442,7 @@ Returns LNV_ERR_UNSUPPORTED if the endpoint has no hardware volume control (or o
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
 @ownership Pure control call.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_audio_output_render_offline`
 
@@ -443,7 +455,7 @@ on an offline output (`LNV_AUDIO_ENGINE_OFFLINE`; RFC-0012 §5.2).
 @return LNV_OK, LNV_ERR_PRECONDITION (not an offline output), LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
 @ownership Writes into caller-owned `out_pcm`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 ### Streams (Push SPSC Ring, Race-Free Seek & Gapless; RFC-0012 §5.3)
 
@@ -479,7 +491,7 @@ Create a playback stream attached to `output` with a pre-allocated lock-free SPS
         LNV_ERR_STALE_HANDLE, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
 @ownership Owned by `output`; caller releases with lnv_audio_stream_destroy.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_audio_stream_destroy`
 
@@ -492,7 +504,7 @@ Precondition: the stream's feeder thread must have stopped calling write_pcm/wri
 @return None.
 @ownership Releases the stream owned by `output`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_audio_stream_play`
 
@@ -504,7 +516,7 @@ Start or resume playback on `stream` (posts non-blocking command to audio thread
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_STALE_HANDLE, or LNV_ERR_BUSY.
 @ownership Non-blocking command post.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_audio_stream_pause`
 
@@ -516,7 +528,7 @@ Pause playback on `stream` preserving content clock position (RFC-0012 §5.3).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_STALE_HANDLE, or LNV_ERR_BUSY.
 @ownership Non-blocking command post.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_audio_stream_stop`
 
@@ -528,7 +540,7 @@ Stop playback on `stream` and reset playback position to 0 (RFC-0012 §5.3).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_STALE_HANDLE, or LNV_ERR_BUSY.
 @ownership Non-blocking command post.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_audio_stream_seek_reset`
 
@@ -543,7 +555,7 @@ Precondition: feeder must pause writing old-position frames before calling this 
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_STALE_HANDLE, or LNV_ERR_BUSY.
 @ownership Non-blocking command post.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_audio_stream_set_gain`
 
@@ -556,7 +568,7 @@ Set linear gain on `stream` (smoothed over 5 ms; forbidden if != 1.0 in BITPERFE
         LNV_ERR_PRECONDITION, or LNV_ERR_BUSY.
 @ownership Non-blocking command post.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_audio_stream_set_pan`
 
@@ -569,7 +581,7 @@ Set stereo pan in `[-1.0f, 1.0f]` on `stream` (forbidden if != 0.0 in BITPERFECT
         LNV_ERR_PRECONDITION, or LNV_ERR_BUSY.
 @ownership Non-blocking command post.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_audio_stream_set_muted`
 
@@ -582,7 +594,7 @@ Mute or unmute `stream` (RFC-0012 §5.3).
         LNV_ERR_PRECONDITION, or LNV_ERR_BUSY.
 @ownership Non-blocking command post.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_audio_stream_position`
 
@@ -595,7 +607,7 @@ Query the latency-compensated content clock snapshot of `stream` (interpolated v
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, or LNV_ERR_STALE_HANDLE.
 @ownership Writes into caller-owned `*out_pos`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_audio_stream_writable_frames`
 
@@ -607,7 +619,7 @@ Query the number of frames currently writable into `stream`'s lock-free SPSC PCM
 @return Writable frame count, or 0 on invalid/stale handle.
 @ownership Lock-free query.
 @thread feeder-thread
-@stability experimental
+@stability stable
 
 #### `lnv_audio_stream_write_pcm`
 
@@ -621,7 +633,7 @@ without blocking (RFC-0012 §5.3). Single-producer only; Debug detects concurren
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_PRECONDITION (concurrent writer / EOS).
 @ownership Borrows `pcm` and copies frames into the pre-allocated ring.
 @thread feeder-thread
-@stability experimental
+@stability stable
 
 #### `lnv_audio_stream_mark_eos`
 
@@ -633,7 +645,7 @@ Mark end-of-stream on `stream` so playback drains remaining buffered frames and 
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_PRECONDITION.
 @ownership Atomic state update.
 @thread feeder-thread
-@stability experimental
+@stability stable
 
 ### Mixing Buses, DSP Nodes & Read-Only Analysis Taps (RFC-0012 §5.4)
 
@@ -666,7 +678,7 @@ Create a sub-mixing bus routed to `desc->parent` (forbidden in BITPERFECT; RFC-0
         LNV_ERR_STALE_HANDLE, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
 @ownership Owned by `output`; caller releases with lnv_audio_bus_destroy.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_audio_bus_destroy`
 
@@ -678,7 +690,7 @@ Destroy a sub-bus (master bus cannot be destroyed; accepts `{0}`; RFC-0012 §5.4
 @return None.
 @ownership Releases the bus owned by `output`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_audio_bus_set_gain`
 
@@ -691,7 +703,7 @@ Set linear gain on `bus` (forbidden if != 1.0 in BITPERFECT; RFC-0012 §5.4).
         LNV_ERR_PRECONDITION, or LNV_ERR_BUSY.
 @ownership Non-blocking command post.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_audio_bus_set_muted`
 
@@ -704,7 +716,7 @@ Mute or unmute `bus` (forbidden in BITPERFECT; RFC-0012 §5.4).
         LNV_ERR_PRECONDITION, or LNV_ERR_BUSY.
 @ownership Non-blocking command post.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `LnvAudioDspKind`
 
@@ -715,7 +727,6 @@ typedef uint32_t LnvAudioDspKind;
 ```c
 #define LNV_AUDIO_DSP_EQ      1u /* cascaded biquad parametric / 10-band graphic EQ */
 #define LNV_AUDIO_DSP_LIMITER 2u /* lookahead brickwall limiter */
-#define LNV_AUDIO_DSP_STRETCH 3u /* Signalsmith Stretch: tempo 0.5..2.0x, pitch -12..+12 st */
 ```
 
 #### `LnvAudioEqBandType`
@@ -754,16 +765,6 @@ typedef struct LnvAudioLimiterParams {
 } LnvAudioLimiterParams;
 ```
 
-#### `LnvAudioStretchParams`
-
-```c
-typedef struct LnvAudioStretchParams {
-    float tempo;           /* [0.5f, 2.0f]; 1.0f = normal speed */
-    float pitch_semitones; /* [-12.0f, +12.0f]; 0.0f = normal pitch */
-    bool  cheaper_mode;    /* true -> presetCheaper(), false -> presetDefault() */
-} LnvAudioStretchParams;
-```
-
 #### `LnvAudioDspDesc`
 
 ```c
@@ -793,10 +794,10 @@ LNV_API LnvResult lnv_audio_dsp_create(LnvAudioOutput *output, const LnvAudioDsp
 
 Create a DSP node attached to one stream or bus (forbidden in BITPERFECT; STRETCH only in STANDARD/CREATIVE).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_PRECONDITION,
-        LNV_ERR_STALE_HANDLE, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_NOT_IMPLEMENTED.
+        LNV_ERR_STALE_HANDLE, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_UNSUPPORTED, or LNV_ERR_OUT_OF_MEMORY.
 @ownership Owned by `output`; caller releases with lnv_audio_dsp_destroy.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_audio_dsp_destroy`
 
@@ -808,7 +809,7 @@ Destroy a DSP node (deferred reclamation via epoch; accepts `{0}`; RFC-0012 §5.
 @return None.
 @ownership Releases the DSP node owned by `output`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_audio_dsp_set_bypass`
 
@@ -818,10 +819,10 @@ LNV_API LnvResult lnv_audio_dsp_set_bypass(LnvAudioOutput *output, LnvAudioDsp d
 
 Enable or disable bypass on `dsp` (RFC-0012 §5.4).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_STALE_HANDLE,
-        LNV_ERR_BUSY, or LNV_ERR_NOT_IMPLEMENTED.
+        or LNV_ERR_BUSY.
 @ownership Non-blocking command post.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_audio_dsp_set_eq_bands`
 
@@ -832,10 +833,10 @@ LNV_API LnvResult lnv_audio_dsp_set_eq_bands(LnvAudioOutput *output, LnvAudioDsp
 
 Update EQ band parameters on an LNV_AUDIO_DSP_EQ node (RFC-0012 §5.4).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_STALE_HANDLE,
-        LNV_ERR_PRECONDITION, LNV_ERR_BUSY, or LNV_ERR_NOT_IMPLEMENTED.
+        LNV_ERR_PRECONDITION, or LNV_ERR_BUSY.
 @ownership Copies `bands[0..count)`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_audio_dsp_set_limiter`
 
@@ -846,24 +847,10 @@ LNV_API LnvResult lnv_audio_dsp_set_limiter(LnvAudioOutput *output, LnvAudioDsp 
 
 Update limiter parameters on an LNV_AUDIO_DSP_LIMITER node (RFC-0012 §5.4).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_STALE_HANDLE,
-        LNV_ERR_PRECONDITION, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_BUSY, or LNV_ERR_NOT_IMPLEMENTED.
+        LNV_ERR_PRECONDITION, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_BUSY.
 @ownership Copies `*params`.
 @thread owner-thread
-@stability experimental
-
-#### `lnv_audio_dsp_set_stretch`
-
-```c
-LNV_API LnvResult lnv_audio_dsp_set_stretch(LnvAudioOutput *output, LnvAudioDsp dsp,
-                                            const LnvAudioStretchParams *params);
-```
-
-Update tempo/pitch parameters on an LNV_AUDIO_DSP_STRETCH node (RFC-0012 §5.4).
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_STALE_HANDLE,
-        LNV_ERR_PRECONDITION, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_BUSY, or LNV_ERR_NOT_IMPLEMENTED.
-@ownership Copies `*params`.
-@thread owner-thread
-@stability experimental
+@stability stable
 
 #### `LnvAudioFftWindow`
 
@@ -919,7 +906,7 @@ Attach a read-only analysis tap to a bus (in BITPERFECT, master bus only; RFC-00
         LNV_ERR_STALE_HANDLE, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
 @ownership Owned by `output`; caller releases with lnv_audio_tap_destroy.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_audio_tap_destroy`
 
@@ -931,7 +918,7 @@ Destroy an analysis tap (deferred reclamation via epoch; accepts `{0}`; RFC-0012
 @return None.
 @ownership Releases the tap owned by `output`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_audio_tap_read_meter`
 
@@ -943,7 +930,7 @@ Read current peak/RMS meter levels from `tap` (non-blocking; RFC-0012 §5.4).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, or LNV_ERR_STALE_HANDLE.
 @ownership Writes into caller-owned `*out_meter`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_audio_tap_read_spectrum`
 
@@ -954,12 +941,52 @@ LNV_API LnvResult lnv_audio_tap_read_spectrum(LnvAudioOutput *output, LnvAudioTa
 
 Pull recent audio from `tap` and compute FFT magnitude spectrum in dBFS (RFC-0012 §5.4).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_STALE_HANDLE,
-        LNV_ERR_PRECONDITION (`fft_size == 0`), or LNV_ERR_NOT_IMPLEMENTED.
+        or LNV_ERR_PRECONDITION (`fft_size == 0`).
 @ownership Writes up to `bin_count` bins into caller-owned `out_bins_db`.
+@thread owner-thread
+@stability stable
+
+### Experimental DSP & Offline Analysis: Stretch, Waveform Pyramid & BPM (@stability experimental)
+
+```c
+#define LNV_AUDIO_DSP_STRETCH 3u /* Signalsmith Stretch: tempo 0.5..2.0x, pitch -12..+12 st (@stability experimental) */
+```
+
+#### `LnvAudioStretchParams`
+
+```c
+typedef struct LnvAudioStretchParams {
+    float tempo;           /* [0.5f, 2.0f]; 1.0f = normal speed */
+    float pitch_semitones; /* [-12.0f, +12.0f]; 0.0f = normal pitch */
+    bool  cheaper_mode;    /* true -> presetCheaper(), false -> presetDefault() */
+} LnvAudioStretchParams;
+```
+
+#### `lnv_audio_dsp_set_stretch`
+
+```c
+LNV_API LnvResult lnv_audio_dsp_set_stretch(LnvAudioOutput *output, LnvAudioDsp dsp,
+                                            const LnvAudioStretchParams *params);
+```
+
+Update tempo/pitch parameters on an LNV_AUDIO_DSP_STRETCH node (RFC-0012 §5.4).
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_STALE_HANDLE,
+        LNV_ERR_PRECONDITION, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_BUSY.
+@ownership Copies `*params`.
 @thread owner-thread
 @stability experimental
 
-### Non-Real-Time Analysis: Waveform Pyramid & BPM Detection (RFC-0012 §5.5)
+#### `LnvAudioWaveform`
+
+```c
+typedef struct LnvAudioWaveform        LnvAudioWaveform;        /* immutable peak pyramid; owned by caller */
+```
+
+#### `LnvAudioWaveformBuilder`
+
+```c
+typedef struct LnvAudioWaveformBuilder LnvAudioWaveformBuilder; /* incremental streaming builder; single-caller */
+```
 
 #### `LnvAudioPeak`
 
@@ -1005,7 +1032,7 @@ LNV_API LnvResult lnv_audio_waveform_builder_create(LnvContext *ctx, const LnvAu
 ```
 
 Create a streaming peak-pyramid waveform builder (RFC-0012 §5.5).
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_NOT_IMPLEMENTED.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
 @ownership Caller owns `*out_builder` (destroy with lnv_audio_waveform_builder_destroy); `ctx` must outlive it.
 @thread any-thread
 @stability experimental
@@ -1018,7 +1045,7 @@ LNV_API LnvResult lnv_audio_waveform_builder_push_f32(LnvAudioWaveformBuilder *b
 ```
 
 Push interleaved F32 frames into a waveform builder (single-caller per instance; RFC-0012 §5.5).
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_NOT_IMPLEMENTED.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
 @ownership Borrows `interleaved_pcm`.
 @thread any-thread
 @stability experimental
@@ -1031,7 +1058,7 @@ LNV_API LnvResult lnv_audio_waveform_builder_finish(LnvAudioWaveformBuilder *b,
 ```
 
 Finalize a waveform builder into an immutable peak pyramid (RFC-0012 §5.5).
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_NOT_IMPLEMENTED.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
 @ownership Caller owns `*out_waveform` (destroy with lnv_audio_waveform_destroy); `b` still requires destroy.
 @thread any-thread
 @stability experimental
@@ -1093,7 +1120,7 @@ LNV_API LnvResult lnv_audio_bpm_detect(LnvContext *ctx, const float *interleaved
 ```
 
 Detect tempo (BPM), phase, and confidence from interleaved F32 PCM (RFC-0012 §5.5).
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_NOT_IMPLEMENTED.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
 @ownership Borrows `interleaved_pcm`; writes into caller-owned `*out_result`.
 @thread any-thread
 @stability experimental

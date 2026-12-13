@@ -1,7 +1,7 @@
 {
   "name": "Absolute",
   "since": "0.1",
-  "stability": "experimental",
+  "stability": "stable",
   "category": "layout",
   "summary": "Coordinate layout container positioning children by attached left, top, right, and bottom offsets.",
   "base": "Control",

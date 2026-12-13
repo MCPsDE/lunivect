@@ -4,7 +4,7 @@ Vertical flex-like linear layout container with optional wrapping.
 
 - **ID**: `LNV_WIDGET_COLUMN` (`7`)
 - **Base**: `Control`
-- **Category**: `layout` · **Content**: `multiple` · **Focusable**: `false` · **Stability**: `experimental` (since `0.1`)
+- **Category**: `layout` · **Content**: `multiple` · **Focusable**: `false` · **Stability**: `stable` (since `0.1`)
 
 ## Properties
 

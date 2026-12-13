@@ -1,7 +1,7 @@
 {
   "name": "Image",
   "since": "0.1",
-  "stability": "experimental",
+  "stability": "stable",
   "category": "display",
   "summary": "Displays a borrowed Render2D image with configurable fit mode and optional tint.",
   "base": "Control",

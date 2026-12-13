@@ -1,7 +1,7 @@
 {
   "name": "Grid",
   "since": "0.1",
-  "stability": "experimental",
+  "stability": "stable",
   "category": "layout",
   "summary": "Two-dimensional track-based layout container supporting auto, star weights, spans, and shared track groups.",
   "base": "Control",

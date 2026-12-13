@@ -9,6 +9,7 @@ SPDX-License-Identifier: MIT
 
 Depends on Lunivect::Core (and optionally Lunivect::Image for CBDT/sbix bitmap color glyphs).
 Every byte offset is a UTF-8 byte offset.
+@stability stable
 
 ### Engine and font collections
 
@@ -56,7 +57,7 @@ Create a text engine: FreeType, the caches, and the default font collection (sys
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY.
 @ownership Caller owns the engine; destroy after every layout and collection made from it.
 @thread owner thread of `ctx`
-@stability experimental
+@stability stable
 
 #### `lnv_text_engine_destroy`
 
@@ -68,7 +69,7 @@ Destroy a text engine. Accepts NULL.
 @return void.
 @ownership Releases the engine owned by the caller.
 @thread owner thread of the engine
-@stability experimental
+@stability stable
 
 #### `lnv_text_engine_system_fonts`
 
@@ -81,7 +82,7 @@ the engine call).
 @return Borrowed pointer to the system font collection, or NULL for NULL engine.
 @ownership Borrowed from `engine`; call lnv_font_collection_retain to take a reference.
 @thread any
-@stability experimental
+@stability stable
 
 #### `lnv_text_engine_context`
 
@@ -93,7 +94,7 @@ Return the context that `engine` was created with (borrowed).
 @return Borrowed context pointer, or NULL for NULL engine.
 @ownership Borrowed from `engine`.
 @thread any
-@stability experimental
+@stability stable
 
 #### `LnvFontSource`
 
@@ -138,7 +139,7 @@ immediately (rejecting corrupt or oversized fonts); system fonts are parsed lazi
         LNV_ERR_OUT_OF_MEMORY.
 @ownership Starts with one reference; release with lnv_font_collection_release.
 @thread owner thread of the engine
-@stability experimental
+@stability stable
 
 #### `lnv_font_collection_retain`
 
@@ -150,7 +151,7 @@ Increment the reference count of `collection`. Accepts NULL.
 @return void.
 @ownership Caller acquires an additional reference to release later.
 @thread any
-@stability experimental
+@stability stable
 
 #### `lnv_font_collection_release`
 
@@ -163,7 +164,7 @@ Accepts NULL.
 @return void.
 @ownership Releases one caller reference.
 @thread any
-@stability experimental
+@stability stable
 
 ### Font queries, styles and metrics
 
@@ -277,7 +278,7 @@ from `hhea`, or `OS/2` typo metrics when the font sets USE_TYPO_METRICS (RFC-000
 @return void (zeroes `out_metrics` for NULL face or non-positive size).
 @ownership Writes to caller-provided `out_metrics`.
 @thread any
-@stability experimental
+@stability stable
 
 #### `lnv_font_face_id`
 
@@ -291,7 +292,7 @@ face index and variation instance (suitable as a glyph cache key).
 @return Non-zero face id, or 0 for NULL.
 @ownership Value return.
 @thread any
-@stability experimental
+@stability stable
 
 #### `lnv_font_face_family`
 
@@ -303,7 +304,7 @@ Return the NUL-terminated UTF-8 family name of `face`.
 @return Borrowed NUL-terminated family name ("" for NULL or unnamed faces).
 @ownership Borrowed from `face` (valid while its owning collection lives).
 @thread any
-@stability experimental
+@stability stable
 
 ### Paragraph layout and result queries
 
@@ -481,7 +482,7 @@ in-line bidi reordering (L1-L2). The resulting layout is immutable.
 @ownership Caller owns `*out_layout`; destroy with lnv_text_layout_destroy (any thread), before
            destroying `engine`.
 @thread any (concurrent calls on one engine are allowed)
-@stability experimental
+@stability stable
 
 #### `lnv_text_layout_destroy`
 
@@ -493,7 +494,7 @@ Destroy an immutable text layout and release its font collection reference. Acce
 @return void.
 @ownership Releases `layout` owned by the caller.
 @thread any
-@stability experimental
+@stability stable
 
 #### `lnv_text_layout_engine`
 
@@ -505,7 +506,7 @@ Return the text engine that created `layout` (borrowed; valid until the engine i
 @return Borrowed engine pointer, or NULL for NULL layout.
 @ownership Borrowed from `layout`.
 @thread any
-@stability experimental
+@stability stable
 
 #### `lnv_text_layout_metrics`
 
@@ -518,7 +519,7 @@ glyph count and truncation flag).
 @return void (zeroes `out_metrics` for NULL layout).
 @ownership Writes to caller-provided `out_metrics`.
 @thread any
-@stability experimental
+@stability stable
 
 #### `lnv_text_layout_line`
 
@@ -530,7 +531,7 @@ Query metrics and byte range for line `index`.
 @return true if `index` is in range and `out_line` was written; false otherwise.
 @ownership Writes to caller-provided `out_line`.
 @thread any
-@stability experimental
+@stability stable
 
 #### `lnv_text_layout_run_count`
 
@@ -542,7 +543,7 @@ Return the total number of positioned glyph runs across all lines of `layout`.
 @return Number of glyph runs, or 0 for NULL.
 @ownership Value return.
 @thread any
-@stability experimental
+@stability stable
 
 #### `lnv_text_layout_run`
 
@@ -555,7 +556,7 @@ valid while `layout` lives.
 @return true if `index` is in range and `out_run` was written; false otherwise.
 @ownership Writes to caller-provided `out_run`; internal arrays remain owned by `layout`.
 @thread any
-@stability experimental
+@stability stable
 
 #### `lnv_text_layout_decoration_count`
 
@@ -567,7 +568,7 @@ Return the number of merged decoration rectangles (underlines and strikethroughs
 @return Number of decoration rectangles, or 0 for NULL.
 @ownership Value return.
 @thread any
-@stability experimental
+@stability stable
 
 #### `lnv_text_layout_decoration`
 
@@ -580,7 +581,7 @@ Query decoration rectangle `index`.
 @return true if `index` is in range and `out_rect` was written; false otherwise.
 @ownership Writes to caller-provided `out_rect`.
 @thread any
-@stability experimental
+@stability stable
 
 ### Hit testing, carets, selection and navigation (RFC-0008 §6)
 
@@ -643,7 +644,7 @@ origin).
 @return true if `point` lies inside a line's bounding box; false if clamped to the nearest edge.
 @ownership Writes to caller-provided `out_position`.
 @thread any
-@stability experimental
+@stability stable
 
 #### `lnv_text_layout_caret`
 
@@ -658,7 +659,7 @@ Debug builds).
 @return void (zeroes `out_caret` for NULL layout).
 @ownership Writes to caller-provided `out_caret`.
 @thread any
-@stability experimental
+@stability stable
 
 #### `lnv_text_layout_selection_rects`
 
@@ -673,7 +674,7 @@ rectangles into `rects` (may be NULL when `capacity == 0`) and returns the total
 @return Total number of selection rectangles covering `[start, end)`.
 @ownership Writes to caller-provided `rects` buffer.
 @thread any
-@stability experimental
+@stability stable
 
 #### `lnv_text_layout_move`
 
@@ -687,7 +688,7 @@ Move a text position visually (LEFT/RIGHT/WORD_LEFT/WORD_RIGHT/LINE_START/LINE_E
 @return New UTF-8 byte position and affinity.
 @ownership Value return.
 @thread any
-@stability experimental
+@stability stable
 
 ### Rasterization and glyph outlines (owner thread, RFC-0008 §7)
 
@@ -790,7 +791,7 @@ CBDT/CBLC or sbix when Lunivect::Image is enabled. Computed when the face is cre
 @return true if the face can produce color glyphs, false otherwise (or for NULL).
 @ownership Value return.
 @thread any
-@stability experimental
+@stability stable
 
 #### `lnv_text_rasterize_glyph`
 
@@ -810,7 +811,7 @@ until the next rasterize call or engine destruction.
         LNV_ERR_OUT_OF_MEMORY.
 @ownership Writes metadata to `out_bitmap`; pixel storage is owned by `engine`.
 @thread owner thread of `engine`
-@stability experimental
+@stability stable
 
 #### `lnv_text_glyph_outline`
 
@@ -827,7 +828,7 @@ the next outline call or engine destruction.
         LNV_ERR_NOT_FOUND (bitmap-only glyph), LNV_ERR_INVALID_DATA, LNV_ERR_OUT_OF_MEMORY.
 @ownership Writes path views to `out_path`; verb and point storage is owned by `engine`.
 @thread owner thread of `engine`
-@stability experimental
+@stability stable
 
 ### Plain-text boundaries (UAX #29)
 
@@ -842,7 +843,7 @@ Offsets inside a cluster or multi-byte sequence snap cleanly to the next boundar
 @return Byte offset in [0, len].
 @ownership Borrows `text` for the call.
 @thread any
-@stability experimental
+@stability stable
 
 #### `lnv_text_prev_grapheme`
 
@@ -854,7 +855,7 @@ Return the byte offset of the previous grapheme cluster boundary before `offset`
 @return Byte offset in [0, len].
 @ownership Borrows `text` for the call.
 @thread any
-@stability experimental
+@stability stable
 
 #### `lnv_text_next_word`
 
@@ -866,7 +867,7 @@ Return the byte offset of the next word boundary after `offset` in UTF-8 `text` 
 @return Byte offset in [0, len].
 @ownership Borrows `text` and `lang` for the call.
 @thread any
-@stability experimental
+@stability stable
 
 #### `lnv_text_prev_word`
 
@@ -878,4 +879,4 @@ Return the byte offset of the previous word boundary before `offset` in UTF-8 `t
 @return Byte offset in [0, len].
 @ownership Borrows `text` and `lang` for the call.
 @thread any
-@stability experimental
+@stability stable

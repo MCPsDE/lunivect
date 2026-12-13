@@ -9,6 +9,7 @@ SPDX-License-Identifier: MIT
 
 This header has no dependencies other than the user configuration file named by
 LNV_CONFIG_FILE (optional). It must stay valid as C17 and as C++17.
+@stability stable
 
 ```c
 #define LNV_INLINE static inline
@@ -30,6 +31,7 @@ Assumed cache line size for padding concurrent data structures.
 
 Lunivect Core - umbrella header.
 SPDX-License-Identifier: MIT
+@stability stable
 
 ## `lunivect/core/alloc.h`
 
@@ -39,6 +41,7 @@ SPDX-License-Identifier: MIT
 All heap memory in Lunivect goes through an LnvAllocator so that hosts can inject their
 own allocator (docs/architecture/05-context-and-embedding.md). Sizes and alignments are
 passed back on free/realloc, which enables sized deallocation and cheap tracking.
+@stability stable
 
 #### `LnvAllocator`
 
@@ -196,6 +199,7 @@ Why not <stdatomic.h>: it is not usable from C++17, and MSVC's C11 atomics suppo
 recent. These wrappers use __atomic builtins (GCC/Clang, including clang-cl) and the
 Interlocked intrinsics on MSVC (same approach as the MSVC STL). Objects must be
 naturally aligned, which the struct definitions guarantee.
+@stability stable
 
 #### `LnvMemoryOrder`
 
@@ -460,6 +464,7 @@ LNV_INLINE void lnv_cpu_relax(void)
 
 Lunivect Core - basic types, result codes, assertions, version.
 SPDX-License-Identifier: MIT
+@stability stable
 
 ```c
 #define LNV_VERSION_MAJOR 0
@@ -551,6 +556,14 @@ Install a process-wide panic hook (e.g. to write a crash dump). This is the only
 process-wide mutable setting in Core; set it once during start-up.
 @thread any-thread
 
+#### `lnv_panic`
+
+```c
+LNV_NORETURN LNV_API void lnv_panic(const char *file, int line, const char *message);
+```
+
+Report an unrecoverable internal error, call the panic hook, then abort().
+
 #### `lnv_verify_arg_failed_`
 
 ```c
@@ -567,6 +580,7 @@ SPDX-License-Identifier: MIT
 LnvVec and LnvHashMapU64 are not synchronized. LnvSpscRing and LnvMpmcQueue are
 lock-free for their documented producer/consumer counts and are [realtime-safe] after
 initialization (no allocation, no locks).
+@stability stable
 
 #### `LnvVec`
 
@@ -864,6 +878,7 @@ SPDX-License-Identifier: MIT
 No mutable global state: everything hangs off a context (ADR-0007). Several contexts may
 coexist in one process. A context belongs to the thread that created it (owner thread);
 functions marked [any-thread] are the exception.
+@stability stable
 
 #### `LnvContext`
 
@@ -1046,7 +1061,7 @@ never reused while `ctx` lives.
         (callers report LNV_ERR_LIMIT_EXCEEDED).
 @ownership Value return.
 @thread any-thread
-@stability experimental
+@stability stable
 
 ## `lunivect/core/diag.h`
 
@@ -1056,6 +1071,7 @@ SPDX-License-Identifier: MIT
 Named 64-bit counters per context (draw calls, glyph cache misses, decoded frames, ...).
 Modules register their counters once; updating is one relaxed atomic operation and is safe
 on real-time threads. Inspect and the benchmark tools read them with lnv_diag_snapshot.
+@stability stable
 
 ```c
 #define LNV_DIAG_MAX_COUNTERS 128u
@@ -1152,6 +1168,7 @@ Strings inside an event (text input, composition, dropped paths, dialog results)
 the producer: with Lunivect's platform layer they stay valid until the next
 lnv_platform_poll_event / lnv_platform_wait_event call on the same platform.
 Coordinates and sizes are in device-independent pixels (DIP) unless a field says otherwise.
+@stability stable
 
 #### `LnvEventType`
 
@@ -1487,7 +1504,7 @@ typedef uint32_t LnvWindowHit;
 
 Custom title-bar hit-test region (RFC-0011 §15.2, shared by UI and Platform; resize borders are
 handled by Platform without calling the hit-test callback).
-@stability experimental
+@stability stable
 
 ```c
 #define LNV_WINDOW_HIT_CLIENT 0u
@@ -1504,6 +1521,7 @@ SPDX-License-Identifier: MIT
 
 Paths are UTF-8 with '/' separators. Resource paths (res://) are relative paths that are
 normalized and must never escape their root (docs/security/01-threat-model.md T3, T8).
+@stability stable
 
 ```c
 #define LNV_PATH_MAX_BYTES 1024u
@@ -1685,6 +1703,7 @@ Design (docs/architecture/06-core.md §8, 08-threading.md):
    `submit` by scheduling a task that calls lnv_job_run(job).
  - Nothing in Lunivect requires worker threads: with the inline executor every job runs
    on the submitting thread (Embedded mode default).
+@stability stable
 
 #### `LnvJobPriority`
 
@@ -1938,6 +1957,7 @@ Lunivect Core - structured logging.
 SPDX-License-Identifier: MIT
 
 Not for real-time threads: formatting happens on the calling thread (see 08-threading.md).
+@stability stable
 
 #### `LnvLogLevel`
 
@@ -2110,6 +2130,7 @@ SPDX-License-Identifier: MIT
 Conventions (docs/architecture/06-core.md §5): right-handed, column vectors (v' = M * v),
 matrices stored column-major, 2D UI coordinates origin top-left with y down in DIP.
 Colors: LnvColor = linear premultiplied-capable float RGBA; LnvColor8 = sRGB-encoded bytes.
+@stability stable
 
 #### `LnvVec2`
 
@@ -2523,6 +2544,7 @@ SPDX-License-Identifier: MIT
 
 Ownership rules: docs/architecture/07-memory-and-lifetime.md.
 None of these types are internally synchronized; they belong to one thread at a time.
+@stability stable
 
 #### `LnvArenaBlock_`
 
@@ -2802,6 +2824,7 @@ GPU swapchains take an LnvNativeSurface instead of a Platform window, so GPU nev
 on Platform (docs/architecture/04-modules.md §2): an embedding host passes its own window.
 The struct carries untyped pointers so that public headers include no OS headers; each
 field's meaning depends on `kind` (table below). All handles are borrowed.
+@stability stable
 
 #### `LnvNativeSurfaceKind`
 
@@ -2857,6 +2880,7 @@ SPDX-License-Identifier: MIT
 Every size computation that involves untrusted or caller-provided values must go through
 these helpers (CONTRIBUTING.md §3.2). They return true when the operation overflowed;
 in that case *out is set to 0.
+@stability stable
 
 #### `lnv_add_overflow_size`
 
@@ -2918,6 +2942,7 @@ SPDX-License-Identifier: MIT
 
 All multi-byte integers are Little-Endian and decoded field-by-field with overflow checks.
 Entry CRC32C is strictly for corruption detection, NOT a security boundary.
+@stability stable
 
 ```c
 #define LNV_PAK_MAX_FILE_BYTES      UINT64_C(4294967296) /* 4 GiB */
@@ -3002,7 +3027,7 @@ entry payloads at open time. Uses `fs->map` for zero-copy access when supported 
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_ACCESS_DENIED,
         LNV_ERR_INVALID_DATA, LNV_ERR_UNSUPPORTED, LNV_ERR_LIMIT_EXCEEDED,
         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO.
-@stability experimental
+@stability stable
 
 #### `lnv_pak_open_memory`
 
@@ -3018,7 +3043,7 @@ When `desc == NULL` or `!desc->copy_memory`, borrows `data` until `lnv_pak_destr
 @ownership Caller owns `*out_pak`; release with lnv_pak_destroy. `ctx` (and borrowed `data`) must outlive the pak.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_UNSUPPORTED,
         LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
-@stability experimental
+@stability stable
 
 #### `lnv_pak_destroy`
 
@@ -3032,7 +3057,7 @@ All LnvFile handles and mapped views obtained via `lnv_pak_as_file_system` must 
 @thread owner-thread (exclusive; no concurrent reads in flight)
 @ownership Consumes `pak`.
 @return None.
-@stability experimental
+@stability stable
 
 #### `lnv_pak_entry_count`
 
@@ -3045,7 +3070,7 @@ Return the number of entries in an opened archive (0 if `pak == NULL`).
 @thread any-thread
 @ownership Borrows `pak`.
 @return Entry count.
-@stability experimental
+@stability stable
 
 #### `lnv_pak_entry_info`
 
@@ -3058,7 +3083,7 @@ Query metadata for entry `index` (`0 <= index < lnv_pak_entry_count(pak)`).
 @thread any-thread
 @ownership Borrows `pak`; `out_info->path` remains valid until lnv_pak_destroy(pak).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT.
-@stability experimental
+@stability stable
 
 #### `lnv_pak_find`
 
@@ -3071,7 +3096,7 @@ Look up an entry by exact case-sensitive canonical UTF-8 path in O(log N) with z
 @thread any-thread
 @ownership Borrows `pak` and `canonical_path`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND.
-@stability experimental
+@stability stable
 
 #### `lnv_pak_read_entry`
 
@@ -3087,7 +3112,7 @@ Read the full payload of entry `index` into `out_buf` and verify its CRC32C imme
 @ownership Borrows `pak` and writes into caller-owned `out_buf`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED,
         LNV_ERR_INVALID_DATA (CRC mismatch), LNV_ERR_IO.
-@stability experimental
+@stability stable
 
 #### `lnv_pak_as_file_system`
 
@@ -3104,7 +3129,7 @@ LNV_PAK_SKIP_ENTRY_CRC was set; both `map` and `unmap` are NULL when archive is 
 @thread any-thread
 @ownership Returned pointer is borrowed from `pak` and valid until lnv_pak_destroy(pak).
 @return Borrowed LnvFileSystem pointer, or NULL if `pak == NULL`.
-@stability experimental
+@stability stable
 
 #### `lnv_pak_file_crc_verified`
 
@@ -3120,7 +3145,7 @@ or if `file == NULL`).
 @thread single-threaded per LnvFile handle
 @ownership Borrows `file`.
 @return true iff full sequential CRC32C verification succeeded.
-@stability experimental
+@stability stable
 
 #### `lnv_pak_builder_create`
 
@@ -3133,7 +3158,7 @@ Create a mutable .lnvpak v1 archive builder.
 @thread any-thread (single-threaded per builder instance)
 @ownership Caller owns `*out_builder`; release with lnv_pak_builder_destroy. `ctx` must outlive builder.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY.
-@stability experimental
+@stability stable
 
 #### `lnv_pak_builder_destroy`
 
@@ -3146,7 +3171,7 @@ Destroy a .lnvpak builder and free all staged entries. Accepts NULL.
 @thread single-threaded per builder instance
 @ownership Consumes `builder`.
 @return None.
-@stability experimental
+@stability stable
 
 #### `lnv_pak_builder_add_bytes`
 
@@ -3161,7 +3186,7 @@ under ASCII case-folding with LNV_ERR_INVALID_ARGUMENT.
 @thread single-threaded per builder instance
 @ownership Copies `canonical_path` and `data` into the builder.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
-@stability experimental
+@stability stable
 
 #### `lnv_pak_builder_write_file`
 
@@ -3175,7 +3200,7 @@ Serialize the staged entries directly to a native UTF-8 OS file path (does not u
 @ownership Borrows `builder` and `native_path`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ACCESS_DENIED, LNV_ERR_LIMIT_EXCEEDED,
         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO.
-@stability experimental
+@stability stable
 
 #### `lnv_pak_builder_write_memory`
 
@@ -3190,7 +3215,7 @@ Serialize the staged entries into a newly allocated memory buffer from `allocato
 @thread single-threaded per builder instance
 @ownership Caller owns `*out_data` and must free it with `lnv_free(allocator, *out_data, *out_size, 1u)`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
-@stability experimental
+@stability stable
 
 ## `lunivect/core/path.h`
 
@@ -3198,6 +3223,7 @@ Lunivect Core - 2D vector path data and validation (RFC-0007 §7, RFC-0008 §7).
 SPDX-License-Identifier: MIT
 
 Shared by Text (glyph outlines), Render2D (path fill/stroke), and future SVG/vector parsers.
+@stability stable
 
 ### 2D path data
 
@@ -3237,7 +3263,7 @@ points consumed by `verbs` (without overflow), and every coordinate is finite.
 @return LNV_OK, or LNV_ERR_INVALID_ARGUMENT if malformed.
 @ownership Borrows `path` and its arrays for the call.
 @thread any
-@stability experimental
+@stability stable
 
 ## `lunivect/core/text.h`
 
@@ -3246,6 +3272,7 @@ SPDX-License-Identifier: MIT
 
 This is the encoding layer only. Grapheme clusters, line breaking, bidi etc. belong to
 the Text module.
+@stability stable
 
 #### `lnv_str_from_cstr`
 
@@ -3479,7 +3506,7 @@ equals one-shot computation bit-for-bit. Returns `crc` unchanged if `data == NUL
 @thread any-thread (pure, stateless)
 @ownership Borrows `data` for the call.
 @return Updated CRC32C value.
-@stability experimental
+@stability stable
 
 #### `lnv_crc32c`
 
@@ -3493,7 +3520,7 @@ Returns 0u when `data == NULL` or `len == 0`.
 @thread any-thread (pure, stateless)
 @ownership Borrows `data` for the call.
 @return CRC32C value.
-@stability experimental
+@stability stable
 
 #### `LnvStrIntern`
 
@@ -3603,6 +3630,7 @@ SPDX-License-Identifier: MIT
 Why not <threads.h>: unavailable or incomplete on MSVC and Apple platforms.
 Mutex and condition variable live in caller-provided storage (no allocation), so they
 can be embedded in other structures. They are not recursive.
+@stability stable
 
 #### `LnvMutex`
 
@@ -3890,6 +3918,7 @@ Lunivect Core - monotonic time and clock-domain mapping.
 SPDX-License-Identifier: MIT
 
 See docs/multimedia/01-time-and-clocks.md. H = host monotonic clock in nanoseconds.
+@stability stable
 
 #### `lnv_time_now_ns`
 

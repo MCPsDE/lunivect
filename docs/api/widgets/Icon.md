@@ -4,7 +4,7 @@ Vector or glyph icon rendered at a specified DIP size using the inherited foregr
 
 - **ID**: `LNV_WIDGET_ICON` (`10`)
 - **Base**: `Control`
-- **Category**: `display` · **Content**: `none` · **Focusable**: `false` · **Stability**: `experimental` (since `0.1`)
+- **Category**: `display` · **Content**: `none` · **Focusable**: `false` · **Stability**: `stable` (since `0.1`)
 
 ## Properties
 

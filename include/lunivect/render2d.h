@@ -15,7 +15,7 @@
  *    ignored, and lnv_render2d_end returns that error without drawing.
  *  - Shapes with width <= 0 or height <= 0 draw nothing and are not errors.
  *
- * @stability experimental
+ * @stability stable (except lnv_canvas_draw_yuv: @stability stable)
  */
 #ifndef LUNIVECT_RENDER2D_H
 #define LUNIVECT_RENDER2D_H
@@ -54,7 +54,7 @@ typedef struct LnvRender2DDesc {
  *         with the needed layers), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST.
  * @ownership Caller owns it; destroy with lnv_render2d_destroy before the device.
  * @thread owner thread of the device
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_render2d_create(LnvGpuDevice *device, const LnvRender2DDesc *desc, LnvRender2D **out_render2d);
 
@@ -63,7 +63,7 @@ LNV_API LnvResult lnv_render2d_create(LnvGpuDevice *device, const LnvRender2DDes
  * Must not be called while a canvas is open (between begin and end).
  * @ownership Releases the object owned by the caller.
  * @thread owner thread of the device
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_render2d_destroy(LnvRender2D *render2d);
 
@@ -83,7 +83,7 @@ typedef struct LnvRender2DTarget {
  *         is already open), LNV_ERR_STALE_HANDLE, LNV_ERR_DEVICE_LOST.
  * @ownership *out_canvas belongs to the Render2D and is valid until lnv_render2d_end.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_render2d_begin(LnvRender2D *render2d, const LnvRender2DTarget *target, LnvCanvas **out_canvas);
 
@@ -96,7 +96,7 @@ LNV_API LnvResult lnv_render2d_begin(LnvRender2D *render2d, const LnvRender2DTar
  *         LNV_ERR_LIMIT_EXCEEDED (gradient cache full); LNV_ERR_DEVICE_LOST.
  * @ownership Ends the borrowed lifetime of `canvas`.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_render2d_end(LnvRender2D *render2d, LnvCanvas *canvas, LnvGpuCommandBuffer *cmd);
 
@@ -105,7 +105,7 @@ LNV_API LnvResult lnv_render2d_end(LnvRender2D *render2d, LnvCanvas *canvas, Lnv
  * @return Canvas dimensions in DIP.
  * @ownership Value return.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvVec2 lnv_canvas_size(const LnvCanvas *canvas);
 
@@ -114,7 +114,7 @@ LNV_API LnvVec2 lnv_canvas_size(const LnvCanvas *canvas);
  * @return Content scale (> 0 for valid canvases).
  * @ownership Value return.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API float lnv_canvas_content_scale(const LnvCanvas *canvas);
 
@@ -123,7 +123,7 @@ LNV_API float lnv_canvas_content_scale(const LnvCanvas *canvas);
  * @return LNV_OK or the first recorded LnvResult error.
  * @ownership Value return.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_canvas_error(const LnvCanvas *canvas);
 
@@ -155,7 +155,7 @@ LNV_INLINE LnvCornerRadii lnv_corner_radii(float r)
  * @return void (errors recorded on canvas).
  * @ownership Borrows `transform` for the call.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_canvas_push_transform(LnvCanvas *canvas, const LnvMat3 *transform);
 
@@ -165,7 +165,7 @@ LNV_API void lnv_canvas_push_transform(LnvCanvas *canvas, const LnvMat3 *transfo
  * @return void (errors recorded on canvas).
  * @ownership Value arguments.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_canvas_push_clip_rect(LnvCanvas *canvas, LnvRect rect);
 
@@ -176,7 +176,7 @@ LNV_API void lnv_canvas_push_clip_rect(LnvCanvas *canvas, LnvRect rect);
  * @return void (errors recorded on canvas).
  * @ownership Value arguments.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_canvas_push_clip_rounded_rect(LnvCanvas *canvas, LnvRect rect, LnvCornerRadii radii);
 
@@ -186,7 +186,7 @@ LNV_API void lnv_canvas_push_clip_rounded_rect(LnvCanvas *canvas, LnvRect rect, 
  * @return void (errors recorded on canvas).
  * @ownership Value arguments.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_canvas_push_opacity(LnvCanvas *canvas, float opacity);
 
@@ -195,7 +195,7 @@ LNV_API void lnv_canvas_push_opacity(LnvCanvas *canvas, float opacity);
  * @return void (errors recorded on canvas).
  * @ownership Value arguments.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_canvas_push_blend(LnvCanvas *canvas, LnvCanvasBlend blend);
 
@@ -204,7 +204,7 @@ LNV_API void lnv_canvas_push_blend(LnvCanvas *canvas, LnvCanvasBlend blend);
  * @return void (errors recorded on canvas).
  * @ownership Value arguments.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_canvas_push_snapping(LnvCanvas *canvas, bool enabled);
 
@@ -233,7 +233,7 @@ typedef uint32_t LnvFillRule;
  * @return void (errors recorded on canvas).
  * @ownership Borrows `path` and its arrays for the call.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_canvas_push_clip_path(LnvCanvas *canvas, const LnvPathData *path, LnvFillRule rule);
 
@@ -246,7 +246,7 @@ LNV_API void lnv_canvas_push_clip_path(LnvCanvas *canvas, const LnvPathData *pat
  * @return void (errors recorded on canvas).
  * @ownership Borrows `layer` for the call.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_canvas_push_layer(LnvCanvas *canvas, const LnvCanvasLayer *layer);
 
@@ -256,7 +256,7 @@ LNV_API void lnv_canvas_push_layer(LnvCanvas *canvas, const LnvCanvasLayer *laye
  * @return void (errors recorded on canvas).
  * @ownership Value arguments.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_canvas_pop(LnvCanvas *canvas);
 
@@ -346,7 +346,7 @@ typedef struct LnvBoxShadow {
  * @return void (errors recorded on canvas).
  * @ownership Borrows `paint` (and any gradient stops) for the call.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_canvas_fill_rect(LnvCanvas *canvas, LnvRect rect, const LnvPaint *paint);
 
@@ -355,7 +355,7 @@ LNV_API void lnv_canvas_fill_rect(LnvCanvas *canvas, LnvRect rect, const LnvPain
  * @return void (errors recorded on canvas).
  * @ownership Borrows `paint` for the call.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_canvas_fill_rounded_rect(LnvCanvas *canvas, LnvRect rect, LnvCornerRadii radii,
                                           const LnvPaint *paint);
@@ -365,7 +365,7 @@ LNV_API void lnv_canvas_fill_rounded_rect(LnvCanvas *canvas, LnvRect rect, LnvCo
  * @return void (errors recorded on canvas).
  * @ownership Borrows `paint` for the call.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_canvas_fill_ellipse(LnvCanvas *canvas, LnvRect bounds, const LnvPaint *paint);
 
@@ -374,7 +374,7 @@ LNV_API void lnv_canvas_fill_ellipse(LnvCanvas *canvas, LnvRect bounds, const Ln
  * @return void (errors recorded on canvas).
  * @ownership Borrows `stroke` and `paint` for the call.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_canvas_stroke_rect(LnvCanvas *canvas, LnvRect rect, const LnvStroke *stroke, const LnvPaint *paint);
 
@@ -383,7 +383,7 @@ LNV_API void lnv_canvas_stroke_rect(LnvCanvas *canvas, LnvRect rect, const LnvSt
  * @return void (errors recorded on canvas).
  * @ownership Borrows `stroke` and `paint` for the call.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_canvas_stroke_rounded_rect(LnvCanvas *canvas, LnvRect rect, LnvCornerRadii radii,
                                             const LnvStroke *stroke, const LnvPaint *paint);
@@ -393,7 +393,7 @@ LNV_API void lnv_canvas_stroke_rounded_rect(LnvCanvas *canvas, LnvRect rect, Lnv
  * @return void (errors recorded on canvas).
  * @ownership Borrows `stroke` and `paint` for the call.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_canvas_stroke_ellipse(LnvCanvas *canvas, LnvRect bounds, const LnvStroke *stroke,
                                        const LnvPaint *paint);
@@ -404,7 +404,7 @@ LNV_API void lnv_canvas_stroke_ellipse(LnvCanvas *canvas, LnvRect bounds, const 
  * @return void (errors recorded on canvas).
  * @ownership Borrows `stroke` and `paint` for the call.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_canvas_stroke_arc(LnvCanvas *canvas, LnvVec2 center, float radius, float start_angle,
                                    float sweep_angle, const LnvStroke *stroke, const LnvPaint *paint);
@@ -414,7 +414,7 @@ LNV_API void lnv_canvas_stroke_arc(LnvCanvas *canvas, LnvVec2 center, float radi
  * @return void (errors recorded on canvas).
  * @ownership Borrows `stroke` and `paint` for the call.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_canvas_stroke_line(LnvCanvas *canvas, LnvVec2 from, LnvVec2 to, const LnvStroke *stroke,
                                     const LnvPaint *paint);
@@ -424,7 +424,7 @@ LNV_API void lnv_canvas_stroke_line(LnvCanvas *canvas, LnvVec2 from, LnvVec2 to,
  * @return void (errors recorded on canvas).
  * @ownership Borrows `points`, `stroke` and `paint` for the call.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_canvas_stroke_polyline(LnvCanvas *canvas, const LnvVec2 *points, uint32_t count,
                                         const LnvStroke *stroke, const LnvPaint *paint);
@@ -434,7 +434,7 @@ LNV_API void lnv_canvas_stroke_polyline(LnvCanvas *canvas, const LnvVec2 *points
  * @return void (errors recorded on canvas).
  * @ownership Borrows `shadow` for the call.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_canvas_draw_box_shadow(LnvCanvas *canvas, LnvRect rect, LnvCornerRadii radii,
                                         const LnvBoxShadow *shadow);
@@ -447,7 +447,7 @@ LNV_API void lnv_canvas_draw_box_shadow(LnvCanvas *canvas, LnvRect rect, LnvCorn
  * @return void (errors recorded on canvas).
  * @ownership Borrows `path` and `paint` for the call.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_canvas_fill_path(LnvCanvas *canvas, const LnvPathData *path, LnvFillRule rule, const LnvPaint *paint);
 
@@ -457,7 +457,7 @@ LNV_API void lnv_canvas_fill_path(LnvCanvas *canvas, const LnvPathData *path, Ln
  * @return void (errors recorded on canvas).
  * @ownership Borrows `path`, `stroke` and `paint` for the call.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_canvas_stroke_path(LnvCanvas *canvas, const LnvPathData *path, const LnvStroke *stroke,
                                     const LnvPaint *paint);
@@ -484,7 +484,7 @@ typedef struct LnvRender2DShaderDesc {
  *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST.
  * @ownership Caller owns the handle; destroy with lnv_render2d_shader_destroy before Render2D.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_render2d_shader_create(LnvRender2D *render2d, const LnvRender2DShaderDesc *desc,
                                              LnvRender2DShader *out_shader);
@@ -494,7 +494,7 @@ LNV_API LnvResult lnv_render2d_shader_create(LnvRender2D *render2d, const LnvRen
  * Accepts null or stale handles. Must not be called while a canvas referencing it is open.
  * @ownership Releases the shader handle owned by the caller.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_render2d_shader_destroy(LnvRender2D *render2d, LnvRender2DShader shader);
 
@@ -507,7 +507,7 @@ LNV_API void lnv_render2d_shader_destroy(LnvRender2D *render2d, LnvRender2DShade
  * @return void (errors recorded on canvas).
  * @ownership Borrows `uniforms` for the call and `texture0`/`texture1` for the frame.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_canvas_draw_custom(LnvCanvas *canvas, LnvRect rect, LnvRender2DShader shader,
                                     const void *uniforms, LnvGpuTexture texture0, LnvGpuTexture texture1);
@@ -540,7 +540,7 @@ typedef struct LnvRender2DImageDesc {
  *         layers in use), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST.
  * @ownership Destroy with lnv_render2d_image_destroy (frees atlas space once the GPU is done).
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_render2d_image_create(LnvRender2D *render2d, const LnvRender2DImageDesc *desc,
                                             LnvRender2DImage *out_image);
@@ -552,7 +552,7 @@ LNV_API LnvResult lnv_render2d_image_create(LnvRender2D *render2d, const LnvRend
  *         LNV_ERR_DEVICE_LOST.
  * @ownership Borrows `pixels` for the call.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_render2d_image_update(LnvRender2D *render2d, LnvRender2DImage image, uint32_t x, uint32_t y,
                                             uint32_t width, uint32_t height, const void *pixels, uint32_t row_pitch);
@@ -562,7 +562,7 @@ LNV_API LnvResult lnv_render2d_image_update(LnvRender2D *render2d, LnvRender2DIm
  * once the GPU finishes using it. Accepts null or stale handles.
  * @ownership Releases the image handle owned by the caller.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_render2d_image_destroy(LnvRender2D *render2d, LnvRender2DImage image);
 
@@ -571,7 +571,7 @@ LNV_API void lnv_render2d_image_destroy(LnvRender2D *render2d, LnvRender2DImage 
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE (if destroyed), or LNV_ERR_WRONG_THREAD.
  * @ownership Writes to caller-provided `out_width` and `out_height` (zeroed on error).
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_render2d_image_size(const LnvRender2D *render2d, LnvRender2DImage image,
                                           uint32_t *out_width, uint32_t *out_height);
@@ -586,7 +586,7 @@ typedef uint32_t LnvCanvasSampling;
  * @return void (errors recorded on canvas).
  * @ownership Borrows `src` for the call.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_canvas_draw_image(LnvCanvas *canvas, LnvRender2DImage image, const LnvRect *src, LnvRect dst,
                                    LnvColor8 tint, LnvCanvasSampling sampling);
@@ -597,7 +597,7 @@ LNV_API void lnv_canvas_draw_image(LnvCanvas *canvas, LnvRender2DImage image, co
  * @return void (errors recorded on canvas).
  * @ownership Value arguments.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_canvas_draw_nine_patch(LnvCanvas *canvas, LnvRender2DImage image, LnvInsets src_insets, LnvRect dst,
                                         LnvInsets dst_insets, LnvColor8 tint);
@@ -608,7 +608,7 @@ LNV_API void lnv_canvas_draw_nine_patch(LnvCanvas *canvas, LnvRender2DImage imag
  * @return void (errors recorded on canvas).
  * @ownership Borrows `src` and `texture` for the frame.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_canvas_draw_texture(LnvCanvas *canvas, LnvGpuTexture texture, const LnvRect *src, LnvRect dst,
                                      LnvColor8 tint, LnvCanvasSampling sampling);
@@ -647,7 +647,7 @@ typedef struct LnvRender2DStats {    /* the last lnv_render2d_end */
  * @return void.
  * @ownership Writes to caller-provided `out_stats`.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_render2d_stats(const LnvRender2D *render2d, LnvRender2DStats *out_stats);
 

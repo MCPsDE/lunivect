@@ -4,7 +4,7 @@ Abstract base class of every UI node, providing layout, visibility, transform, i
 
 - **ID**: `LNV_WIDGET_NODE` (`1`)
 - **Base**: —
-- **Category**: `layout` · **Content**: `none` · **Focusable**: `false` · **Stability**: `experimental` (since `0.1`)
+- **Category**: `layout` · **Content**: `none` · **Focusable**: `false` · **Stability**: `stable` (since `0.1`)
 
 ## Properties
 

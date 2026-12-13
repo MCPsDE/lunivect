@@ -1,7 +1,7 @@
 {
   "name": "TextField",
   "since": "0.1",
-  "stability": "experimental",
+  "stability": "stable",
   "category": "input",
   "summary": "Single-line text input widget with Unicode grapheme editing, selection, clipboard, and inline IME composition.",
   "base": "Control",

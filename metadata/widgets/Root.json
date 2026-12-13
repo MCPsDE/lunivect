@@ -1,7 +1,7 @@
 {
   "name": "Root",
   "since": "0.1",
-  "stability": "experimental",
+  "stability": "stable",
   "category": "container",
   "summary": "Built-in root container node created automatically with every LnvUi instance.",
   "base": "Control",

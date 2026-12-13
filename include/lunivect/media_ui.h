@@ -5,6 +5,7 @@
  *
  * Pure LNV_INLINE helper: adds zero library targets and zero module dependency edges in modules.json.
  * Include only in translation units that link both Lunivect::Media and Lunivect::UI.
+ * @stability experimental
  */
 #ifndef LUNIVECT_MEDIA_UI_H
 #define LUNIVECT_MEDIA_UI_H

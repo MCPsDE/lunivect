@@ -4,6 +4,7 @@
  *
  * This header has no dependencies other than the user configuration file named by
  * LNV_CONFIG_FILE (optional). It must stay valid as C17 and as C++17.
+ * @stability stable
  */
 #ifndef LUNIVECT_CONFIG_H
 #define LUNIVECT_CONFIG_H

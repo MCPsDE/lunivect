@@ -4,7 +4,7 @@ Displays a borrowed Render2D image with configurable fit mode and optional tint.
 
 - **ID**: `LNV_WIDGET_IMAGE` (`11`)
 - **Base**: `Control`
-- **Category**: `display` · **Content**: `none` · **Focusable**: `false` · **Stability**: `experimental` (since `0.1`)
+- **Category**: `display` · **Content**: `none` · **Focusable**: `false` · **Stability**: `stable` (since `0.1`)
 
 ## Properties
 

@@ -1,6 +1,7 @@
 /*
  * Lunivect Core - basic types, result codes, assertions, version.
  * SPDX-License-Identifier: MIT
+ * @stability stable
  */
 #ifndef LUNIVECT_CORE_BASE_H
 #define LUNIVECT_CORE_BASE_H

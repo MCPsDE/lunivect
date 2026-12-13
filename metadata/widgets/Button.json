@@ -1,7 +1,7 @@
 {
   "name": "Button",
   "since": "0.1",
-  "stability": "experimental",
+  "stability": "stable",
   "category": "basic",
   "summary": "Clickable push button supporting text, optional child content, and command binding.",
   "base": "Control",

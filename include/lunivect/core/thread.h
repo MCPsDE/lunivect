@@ -5,6 +5,7 @@
  * Why not <threads.h>: unavailable or incomplete on MSVC and Apple platforms.
  * Mutex and condition variable live in caller-provided storage (no allocation), so they
  * can be embedded in other structures. They are not recursive.
+ * @stability stable
  */
 #ifndef LUNIVECT_CORE_THREAD_H
 #define LUNIVECT_CORE_THREAD_H

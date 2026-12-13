@@ -1,7 +1,7 @@
 {
   "name": "ProgressBar",
   "since": "0.1",
-  "stability": "experimental",
+  "stability": "stable",
   "category": "display",
   "summary": "Determinate or indeterminate linear progress indicator.",
   "base": "Control",

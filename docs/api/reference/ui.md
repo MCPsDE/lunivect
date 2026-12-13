@@ -9,7 +9,7 @@ metadata/class registry (T2-UI-01, RFC-0011).
 SPDX-License-Identifier: MIT
 
 Depends on Core, Render2D, Text, and Animation (04-modules); does NOT depend on Platform or App.
-All declarations are @stability experimental in Phase 2.
+@stability stable (except VideoView section below: @stability stable)
 
 ### Limits & Resource Caps (RFC-0011 §14)
 
@@ -29,14 +29,33 @@ All declarations are @stability experimental in Phase 2.
 
 ### Objects, Handles & IDs (RFC-0011 §1)
 
-#### `LnvCommand`
+#### `LnvUi`
 
 ```c
 typedef struct LnvUi LnvUi;           /* system object: one per window or embedded surface */
-typedef struct LnvTheme LnvTheme;     /* immutable; shared between UIs; retain/release */
-typedef struct LnvStore LnvStore;     /* standard observable data store */
+```
 
+#### `LnvTheme`
+
+```c
+typedef struct LnvTheme LnvTheme;     /* immutable; shared between UIs; retain/release */
+```
+
+#### `LnvStore`
+
+```c
+typedef struct LnvStore LnvStore;     /* standard observable data store */
+```
+
+#### `LnvNode`
+
+```c
 typedef struct LnvNode { uint64_t id; } LnvNode;                 /* generational handle; {0} = none */
+```
+
+#### `LnvCommand`
+
+```c
 typedef struct LnvCommand { uint64_t id; } LnvCommand;
 ```
 
@@ -52,20 +71,43 @@ typedef struct LnvSubscription { uint64_t id; } LnvSubscription;
 #define LNV_HANDLE_TAG_UI_SUBSCRIPTION 0x3Au
 ```
 
-#### `LnvUiHostServices`
+#### `LnvWidgetClassId`
 
 ```c
 typedef uint32_t LnvWidgetClassId;    /* built-in: LNV_WIDGET_* (generated); custom: >= 0x10000 */
+```
+
+#### `LnvPropId`
+
+```c
 typedef uint32_t LnvPropId;           /* built-in: LNV_PROP_* (generated); custom: >= 0x10000 */
+```
+
+#### `LnvUiEventType`
+
+```c
 typedef uint32_t LnvUiEventType;      /* built-in: LNV_UI_EVENT_*; widget events (generated); custom: >= 0x10000 */
+```
 
+```c
 #define LNV_UI_CUSTOM_ID_FIRST 0x10000u
+```
 
-LNV_INLINE bool lnv_node_is_null(LnvNode n) { return n.id == 0u; }
-LNV_INLINE bool lnv_node_eq(LnvNode a, LnvNode b) { return a.id == b.id; }
+#### `lnv_node_is_null`
 
-/* ==== Built-in Core UI Event Types (RFC-0011 §7; 1..255 reserved, aligned with ui_widgets.h) == */
+```c
+LNV_INLINE bool lnv_node_is_null(LnvNode n);
+```
 
+#### `lnv_node_eq`
+
+```c
+LNV_INLINE bool lnv_node_eq(LnvNode a, LnvNode b);
+```
+
+### Built-in Core UI Event Types (RFC-0011 §7; 1..255 reserved, aligned with ui_widgets.h)
+
+```c
 #define LNV_UI_EVENT_POINTER_DOWN 1u
 #define LNV_UI_EVENT_POINTER_UP 2u
 #define LNV_UI_EVENT_POINTER_MOVE 3u
@@ -90,9 +132,13 @@ LNV_INLINE bool lnv_node_eq(LnvNode a, LnvNode b) { return a.id == b.id; }
 #define LNV_UI_EVENT_PROPERTY_CHANGED 22u
 #define LNV_UI_EVENT_TIMER 23u
 #define LNV_UI_EVENT_POPUP_CLOSED 24u
+```
 
-/* ==== Host Services (RFC-0011 §12) =========================================================== */
+### Host Services (RFC-0011 §12)
 
+#### `LnvUiHostServices`
+
+```c
 typedef struct LnvUiHostServices {
     uint32_t size;
     void *user;
@@ -1097,7 +1143,7 @@ Create a UI instance with built-in Node, Control, and Root classes and a Root no
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
 @ownership Caller owns `*out_ui`; destroy with lnv_ui_destroy on the owner thread.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_destroy`
 
@@ -1110,7 +1156,7 @@ Must not be called re-entrantly from inside a widget or task callback.
 @return none.
 @ownership Releases `ui`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_set_fonts`
 
@@ -1123,7 +1169,7 @@ Passing NULL reverts to the text engine's system font collection. All text nodes
 @thread ui-thread
 @ownership Retains `fonts` if non-NULL and releases any previously retained collection.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, or LNV_ERR_WRONG_THREAD.
-@stability experimental
+@stability stable
 
 #### `lnv_ui_begin_frame`
 
@@ -1135,7 +1181,7 @@ Begin a UI frame with viewport metrics and predicted present timestamp (RFC-0011
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_PRECONDITION.
 @ownership Borrows `ui` and `info`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_update`
 
@@ -1148,7 +1194,7 @@ Must not be called re-entrantly from inside a widget or task callback.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_PRECONDITION, LNV_ERR_OUT_OF_MEMORY.
 @ownership Borrows `ui`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_needs_frame`
 
@@ -1160,7 +1206,7 @@ Return whether the UI needs another frame now; if false, writes the earliest fut
 @return true if a frame is needed immediately, false when idle.
 @ownership Borrows `ui` and `out_deadline_ns`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_invalidate`
 
@@ -1172,7 +1218,7 @@ Mark the entire UI tree as needing restyle, relayout, and redraw (RFC-0011 §2).
 @return none.
 @ownership Borrows `ui`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_node_invalidate_render`
 
@@ -1185,7 +1231,7 @@ Intended for Canvas widgets and custom widgets drawing external application data
 @thread ui-thread
 @ownership Borrows `ui`.
 @return void.
-@stability experimental
+@stability stable
 
 #### `lnv_ui_post`
 
@@ -1197,7 +1243,7 @@ Post a task to execute on the owner thread during the next lnv_ui_update and wak
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
 @ownership Borrows `ui` and `user` until `fn` executes or `ui` is destroyed.
 @thread any-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_anim_driver`
 
@@ -1209,7 +1255,7 @@ Borrow the UI's owned LnvAnimDriver (RFC-0011 §2, RFC-0010 §7).
 @return Borrowed driver pointer, or NULL if `ui` is NULL.
 @ownership Owned by `ui`; valid until lnv_ui_destroy.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_context`
 
@@ -1221,7 +1267,7 @@ Borrow the LnvContext associated with `ui`.
 @return Borrowed context pointer, or NULL if `ui` is NULL.
 @ownership Owned by caller.
 @thread any-thread
-@stability experimental
+@stability stable
 
 ### Node Tree (RFC-0011 §3)
 
@@ -1235,7 +1281,7 @@ Create a detached node of registered class `widget` (RFC-0011 §3).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or widget init error.
 @ownership Owned by `ui`; destroy with lnv_node_destroy or wait for lnv_ui_destroy.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_node_create_by_name`
 
@@ -1247,7 +1293,7 @@ Create a detached node by registered class name (RFC-0011 §3).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or widget init error.
 @ownership Owned by `ui`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_node_destroy`
 
@@ -1260,7 +1306,7 @@ Root cannot be destroyed. If called inside a callback, physical reclamation is d
 @return none.
 @ownership Releases `node` and its descendants.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_root`
 
@@ -1272,7 +1318,7 @@ Return the UI's immutable Root node.
 @return Root node handle, or {0} if `ui` is NULL.
 @ownership Owned by `ui`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_node_append`
 
@@ -1284,7 +1330,7 @@ Append `child` as the last child of `parent` (detaching it from any prior parent
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_WRONG_THREAD.
 @ownership `ui` retains ownership of both nodes.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_node_insert_before`
 
@@ -1296,7 +1342,7 @@ Insert `child` into `parent` before `before` (if `before` is {0}, appends at the
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_WRONG_THREAD.
 @ownership `ui` retains ownership of nodes.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_node_detach`
 
@@ -1308,7 +1354,7 @@ Detach `node` from its parent while keeping it and its properties alive (RFC-001
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (root), LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
 @ownership `ui` retains ownership of `node`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_node_parent`
 
@@ -1316,7 +1362,7 @@ Detach `node` from its parent while keeping it and its properties alive (RFC-001
 LNV_API LnvNode lnv_node_parent(const LnvUi *ui, LnvNode node);
 ```
 
-@return Parent handle, or {0} if detached/root/invalid. @ownership Borrowed handle. @thread owner-thread @stability experimental
+@return Parent handle, or {0} if detached/root/invalid. @ownership Borrowed handle. @thread owner-thread @stability stable
 
 #### `lnv_node_first_child`
 
@@ -1324,7 +1370,7 @@ LNV_API LnvNode lnv_node_parent(const LnvUi *ui, LnvNode node);
 LNV_API LnvNode lnv_node_first_child(const LnvUi *ui, LnvNode node);
 ```
 
-@return First child handle, or {0}. @ownership Borrowed handle. @thread owner-thread @stability experimental
+@return First child handle, or {0}. @ownership Borrowed handle. @thread owner-thread @stability stable
 
 #### `lnv_node_last_child`
 
@@ -1332,7 +1378,7 @@ LNV_API LnvNode lnv_node_first_child(const LnvUi *ui, LnvNode node);
 LNV_API LnvNode lnv_node_last_child(const LnvUi *ui, LnvNode node);
 ```
 
-@return Last child handle, or {0}. @ownership Borrowed handle. @thread owner-thread @stability experimental
+@return Last child handle, or {0}. @ownership Borrowed handle. @thread owner-thread @stability stable
 
 #### `lnv_node_next_sibling`
 
@@ -1340,7 +1386,7 @@ LNV_API LnvNode lnv_node_last_child(const LnvUi *ui, LnvNode node);
 LNV_API LnvNode lnv_node_next_sibling(const LnvUi *ui, LnvNode node);
 ```
 
-@return Next sibling handle, or {0}. @ownership Borrowed handle. @thread owner-thread @stability experimental
+@return Next sibling handle, or {0}. @ownership Borrowed handle. @thread owner-thread @stability stable
 
 #### `lnv_node_prev_sibling`
 
@@ -1348,7 +1394,7 @@ LNV_API LnvNode lnv_node_next_sibling(const LnvUi *ui, LnvNode node);
 LNV_API LnvNode lnv_node_prev_sibling(const LnvUi *ui, LnvNode node);
 ```
 
-@return Previous sibling handle, or {0}. @ownership Borrowed handle. @thread owner-thread @stability experimental
+@return Previous sibling handle, or {0}. @ownership Borrowed handle. @thread owner-thread @stability stable
 
 #### `lnv_node_child_count`
 
@@ -1356,7 +1402,7 @@ LNV_API LnvNode lnv_node_prev_sibling(const LnvUi *ui, LnvNode node);
 LNV_API uint32_t lnv_node_child_count(const LnvUi *ui, LnvNode node);
 ```
 
-@return Direct child count, or 0 if invalid. @ownership Pure query. @thread owner-thread @stability experimental
+@return Direct child count, or 0 if invalid. @ownership Pure query. @thread owner-thread @stability stable
 
 #### `lnv_node_is_valid`
 
@@ -1364,7 +1410,7 @@ LNV_API uint32_t lnv_node_child_count(const LnvUi *ui, LnvNode node);
 LNV_API bool lnv_node_is_valid(const LnvUi *ui, LnvNode node);
 ```
 
-@return true if `node` is a live handle belonging to `ui`. @ownership Pure query. @thread owner-thread @stability experimental
+@return true if `node` is a live handle belonging to `ui`. @ownership Pure query. @thread owner-thread @stability stable
 
 #### `lnv_node_widget`
 
@@ -1372,7 +1418,7 @@ LNV_API bool lnv_node_is_valid(const LnvUi *ui, LnvNode node);
 LNV_API LnvWidgetClassId lnv_node_widget(const LnvUi *ui, LnvNode node);
 ```
 
-@return Widget class ID of `node`, or 0 if invalid. @ownership Pure query. @thread owner-thread @stability experimental
+@return Widget class ID of `node`, or 0 if invalid. @ownership Pure query. @thread owner-thread @stability stable
 
 #### `lnv_node_set_name`
 
@@ -1385,7 +1431,7 @@ RFC-0011 §3, RFC-0015 §5.1).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
 @ownership Copies `name`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_node_name`
 
@@ -1398,7 +1444,7 @@ Return the lookup name set on `node` via lnv_node_set_name (RFC-0015 §5.1).
         or NULL if unnamed/invalid/wrong thread.
 @ownership Borrowed pointer owned by `ui`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_find`
 
@@ -1412,7 +1458,7 @@ segment 0 searches `scope` inclusive and each subsequent segment searches strict
 @return Matching node handle, or {0} if not found or invalid path.
 @ownership Borrowed handle.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_node_set_user`
 
@@ -1424,7 +1470,7 @@ Attach an opaque application user pointer to `node` (RFC-0011 §3).
 @return none.
 @ownership Borrowed `user` pointer.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_node_user`
 
@@ -1436,7 +1482,7 @@ Retrieve the opaque application user pointer attached to `node` (RFC-0011 §3).
 @return Stored pointer, or NULL if unset/invalid.
 @ownership Borrowed pointer.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 ### Widget Class, Property & Event Registry (RFC-0011 §4.2, §6, §7.1)
 
@@ -1451,7 +1497,7 @@ Base class must already be registered; same-name properties must have matching t
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
 @ownership Copies metadata; borrows `desc->callbacks` which must outlive `ui`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_find_widget`
 
@@ -1463,7 +1509,7 @@ Look up a registered widget class ID by PascalCase name (RFC-0011 §6).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_WRONG_THREAD.
 @ownership Borrows `ui` and `name`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_find_event`
 
@@ -1475,7 +1521,7 @@ Look up a registered UI or widget event type ID by name (e.g. "onClick"; RFC-001
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_WRONG_THREAD.
 @ownership Borrows `ui` and `name`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_register_event`
 
@@ -1487,7 +1533,7 @@ Register a custom UI event type on `ui` (RFC-0011 §7.1).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
 @ownership Copies `name`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 ```c
 #define LNV_WIDGETS_LAYOUT 0x1u       /* Row, Column, Grid, Stack, Absolute, Dock, ScrollView */
@@ -1506,7 +1552,7 @@ Already-registered classes in the requested group are skipped idempotently.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_IMPLEMENTED, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
 @ownership Registers static built-in metadata into `ui`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `LnvUiCanvasDrawFn`
 
@@ -1529,7 +1575,7 @@ Passing `fn == NULL` removes any installed callback.
 @ownership Borrows `ui` and `user`; `user` must remain valid while the callback is installed.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (not a Canvas/subclass), LNV_ERR_STALE_HANDLE,
         LNV_ERR_PRECONDITION, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
-@stability experimental
+@stability stable
 
 ### Layout Queries, ScrollView & Custom Widget Layout Helpers (RFC-0011 §5, §6.2)
 
@@ -1543,7 +1589,7 @@ Return `node`'s border-box rectangle from the last layout pass in its parent's s
 @return Zero rect if `ui`/`node` is invalid, collapsed, never laid out, or called off the owner thread.
 @ownership Pure query.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_node_window_bounds`
 
@@ -1555,7 +1601,7 @@ Return `node`'s border-box rectangle from the last layout pass in viewport coord
 @return Zero rect if `ui`/`node` is invalid, collapsed, never laid out, or called off the owner thread.
 @ownership Pure query.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_widget_measure_child`
 
@@ -1567,7 +1613,7 @@ Measure a direct child of `self->node` under `c` (DIP). Callable ONLY inside `se
 @return Desired border-box size and optional baseline (NaN = none); zero size if called out of phase or invalid.
 @ownership Pure layout computation; caches result on `child`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_widget_arrange_child`
 
@@ -1580,7 +1626,7 @@ Callable ONLY inside `self->node`'s `arrange` callback.
 @return None.
 @ownership Updates `child`'s arranged bounds and recurses into `child`'s `arrange` callback.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_scroll_view_scroll_to`
 
@@ -1593,7 +1639,7 @@ When `animate` is true (and reduced motion is off), smoothly animates `scrollOff
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
 @ownership Updates `scrollOffset` property or starts an animation owned by `ui`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_node_scroll_into_view`
 
@@ -1605,7 +1651,7 @@ Scroll all enclosing ScrollView ancestors minimally so `node` becomes visible in
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
 @ownership Updates ancestor `scrollOffset` properties or starts animations owned by `ui`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_find_property`
 
@@ -1617,7 +1663,7 @@ Look up a registered property ID by name (camelCase or "Container.prop"; RFC-001
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_WRONG_THREAD.
 @ownership Borrows `ui` and `name`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_property_info`
 
@@ -1629,7 +1675,7 @@ Query metadata for a registered property (RFC-0011 §4.2).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_WRONG_THREAD.
 @ownership Borrowed pointers inside `*out_info` remain valid until `ui` is destroyed.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_widget_has_property`
 
@@ -1641,7 +1687,7 @@ Return whether `widget` (directly or through inheritance) defines `prop` (RFC-00
 @return true if defined on `widget`, false otherwise.
 @ownership Pure query.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 ### Property Set / Clear / Get & Typed Shorthands (RFC-0011 §4.3)
 
@@ -1655,7 +1701,7 @@ Set a local property value on `node` (deep-copied; validates type, min/max, enum
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
 @ownership Deep-copies `value`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_node_clear`
 
@@ -1667,7 +1713,7 @@ Remove the local value (and any binding) of `prop` on `node` so lower priority l
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
 @ownership Releases local storage for `prop`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_node_get`
 
@@ -1680,7 +1726,7 @@ Borrowed pointers (string, gradient stops, tracks) remain valid until the next m
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
 @ownership Borrowed sub-pointers owned by `ui`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_node_value_source`
 
@@ -1692,7 +1738,7 @@ Return which priority layer currently supplies the effective value of `prop` on 
 @return One of LNV_SOURCE_* (LNV_SOURCE_DEFAULT on invalid node/prop).
 @ownership Pure query.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_node_set_bool`
 
@@ -1700,7 +1746,7 @@ Return which priority layer currently supplies the effective value of `prop` on 
 LNV_API LnvResult lnv_node_set_bool(LnvUi *ui, LnvNode node, LnvPropId prop, bool v);
 ```
 
-@return LNV_OK or validation/handle error. @ownership Value copy. @thread owner-thread @stability experimental
+@return LNV_OK or validation/handle error. @ownership Value copy. @thread owner-thread @stability stable
 
 #### `lnv_node_set_int`
 
@@ -1708,7 +1754,7 @@ LNV_API LnvResult lnv_node_set_bool(LnvUi *ui, LnvNode node, LnvPropId prop, boo
 LNV_API LnvResult lnv_node_set_int(LnvUi *ui, LnvNode node, LnvPropId prop, int32_t v);
 ```
 
-@return LNV_OK or validation/handle error. @ownership Value copy. @thread owner-thread @stability experimental
+@return LNV_OK or validation/handle error. @ownership Value copy. @thread owner-thread @stability stable
 
 #### `lnv_node_set_float`
 
@@ -1716,7 +1762,7 @@ LNV_API LnvResult lnv_node_set_int(LnvUi *ui, LnvNode node, LnvPropId prop, int3
 LNV_API LnvResult lnv_node_set_float(LnvUi *ui, LnvNode node, LnvPropId prop, float v);
 ```
 
-@return LNV_OK or validation/handle error. @ownership Value copy. @thread owner-thread @stability experimental
+@return LNV_OK or validation/handle error. @ownership Value copy. @thread owner-thread @stability stable
 
 #### `lnv_node_set_length`
 
@@ -1724,7 +1770,7 @@ LNV_API LnvResult lnv_node_set_float(LnvUi *ui, LnvNode node, LnvPropId prop, fl
 LNV_API LnvResult lnv_node_set_length(LnvUi *ui, LnvNode node, LnvPropId prop, LnvLength v);
 ```
 
-@return LNV_OK or validation/handle error. @ownership Value copy. @thread owner-thread @stability experimental
+@return LNV_OK or validation/handle error. @ownership Value copy. @thread owner-thread @stability stable
 
 #### `lnv_node_set_color`
 
@@ -1732,7 +1778,7 @@ LNV_API LnvResult lnv_node_set_length(LnvUi *ui, LnvNode node, LnvPropId prop, L
 LNV_API LnvResult lnv_node_set_color(LnvUi *ui, LnvNode node, LnvPropId prop, LnvColor8 v);
 ```
 
-@return LNV_OK or validation/handle error. @ownership Value copy. @thread owner-thread @stability experimental
+@return LNV_OK or validation/handle error. @ownership Value copy. @thread owner-thread @stability stable
 
 #### `lnv_node_set_string`
 
@@ -1740,7 +1786,7 @@ LNV_API LnvResult lnv_node_set_color(LnvUi *ui, LnvNode node, LnvPropId prop, Ln
 LNV_API LnvResult lnv_node_set_string(LnvUi *ui, LnvNode node, LnvPropId prop, const char *utf8);
 ```
 
-@return LNV_OK or validation/handle error. @ownership Deep-copies `utf8`. @thread owner-thread @stability experimental
+@return LNV_OK or validation/handle error. @ownership Deep-copies `utf8`. @thread owner-thread @stability stable
 
 #### `lnv_node_set_string_n`
 
@@ -1748,7 +1794,7 @@ LNV_API LnvResult lnv_node_set_string(LnvUi *ui, LnvNode node, LnvPropId prop, c
 LNV_API LnvResult lnv_node_set_string_n(LnvUi *ui, LnvNode node, LnvPropId prop, const char *utf8, size_t len);
 ```
 
-@return LNV_OK or validation/handle error. @ownership Deep-copies `utf8[0..len)`. @thread owner-thread @stability experimental
+@return LNV_OK or validation/handle error. @ownership Deep-copies `utf8[0..len)`. @thread owner-thread @stability stable
 
 #### `lnv_node_set_enum`
 
@@ -1756,7 +1802,7 @@ LNV_API LnvResult lnv_node_set_string_n(LnvUi *ui, LnvNode node, LnvPropId prop,
 LNV_API LnvResult lnv_node_set_enum(LnvUi *ui, LnvNode node, LnvPropId prop, uint32_t v);
 ```
 
-@return LNV_OK or validation/handle error. @ownership Value copy. @thread owner-thread @stability experimental
+@return LNV_OK or validation/handle error. @ownership Value copy. @thread owner-thread @stability stable
 
 #### `lnv_node_get_bool`
 
@@ -1764,7 +1810,7 @@ LNV_API LnvResult lnv_node_set_enum(LnvUi *ui, LnvNode node, LnvPropId prop, uin
 LNV_API bool lnv_node_get_bool(const LnvUi *ui, LnvNode node, LnvPropId prop);
 ```
 
-@return Effective bool value, or false on mismatch/error. @ownership Pure query. @thread owner-thread @stability experimental
+@return Effective bool value, or false on mismatch/error. @ownership Pure query. @thread owner-thread @stability stable
 
 #### `lnv_node_get_int`
 
@@ -1772,7 +1818,7 @@ LNV_API bool lnv_node_get_bool(const LnvUi *ui, LnvNode node, LnvPropId prop);
 LNV_API int32_t lnv_node_get_int(const LnvUi *ui, LnvNode node, LnvPropId prop);
 ```
 
-@return Effective int32 value, or 0 on mismatch/error. @ownership Pure query. @thread owner-thread @stability experimental
+@return Effective int32 value, or 0 on mismatch/error. @ownership Pure query. @thread owner-thread @stability stable
 
 #### `lnv_node_get_float`
 
@@ -1780,7 +1826,7 @@ LNV_API int32_t lnv_node_get_int(const LnvUi *ui, LnvNode node, LnvPropId prop);
 LNV_API float lnv_node_get_float(const LnvUi *ui, LnvNode node, LnvPropId prop);
 ```
 
-@return Effective float value, or 0.0f on mismatch/error. @ownership Pure query. @thread owner-thread @stability experimental
+@return Effective float value, or 0.0f on mismatch/error. @ownership Pure query. @thread owner-thread @stability stable
 
 #### `lnv_node_get_string`
 
@@ -1792,7 +1838,7 @@ Return effective UTF-8 string pointer (NUL-terminated) and optional byte length,
 @return Borrowed pointer valid until next mutating UI call or lnv_ui_update, or NULL.
 @ownership Borrowed pointer owned by `ui`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 ### Animation Layer (RFC-0011 §4.4)
 
@@ -1808,7 +1854,7 @@ Only properties marked LNV_PROP_ANIMATABLE with supported types are accepted.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
 @ownership Animation is owned by the UI's driver and automatically cancelled when `node` is destroyed.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_node_animate_to`
 
@@ -1822,7 +1868,7 @@ Uses LNV_ANIM_FILL_NONE so the animation layer clears on completion unless `desc
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
 @ownership Animation is owned by the UI's driver and cancelled when `node` is destroyed.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 ### Styles & Themes (RFC-0011 §8)
 
@@ -1833,7 +1879,7 @@ LNV_INLINE LnvThemeDesc lnv_theme_desc_default(void)
 ;
 ```
 
-@return Default LnvThemeDesc with `size` initialized. @ownership Value return. @thread any-thread @stability experimental
+@return Default LnvThemeDesc with `size` initialized. @ownership Value return. @thread any-thread @stability stable
 
 #### `lnv_builtin_theme_options_default`
 
@@ -1842,7 +1888,7 @@ LNV_INLINE LnvBuiltinThemeOptions lnv_builtin_theme_options_default(void)
 ;
 ```
 
-@return Default LnvBuiltinThemeOptions (default accent, LNV_DENSITY_REGULAR). @ownership Value return. @thread any-thread @stability experimental
+@return Default LnvBuiltinThemeOptions (default accent, LNV_DENSITY_REGULAR). @ownership Value return. @thread any-thread @stability stable
 
 #### `lnv_node_states`
 
@@ -1854,7 +1900,7 @@ Query the current interaction/application state bitmask on `node` (RFC-0011 §8)
 @return State bitmask, or 0 if `ui`/`node` is invalid or called off the owner thread.
 @ownership Pure query.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_node_set_state`
 
@@ -1867,7 +1913,7 @@ Rejects UI-managed bits (HOVER, PRESSED, FOCUSED, FOCUS_VISIBLE, DISABLED) and r
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
 @ownership Mutates node state in place; marks the node style-dirty when the bitmask changes.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_node_add_class`
 
@@ -1880,7 +1926,7 @@ Idempotent if the class is already attached.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
 @ownership String is interned inside `ui`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_node_remove_class`
 
@@ -1892,7 +1938,7 @@ Remove a style class name from `node` (RFC-0011 §8). Idempotent if the class is
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
 @ownership Releases the node's reference to the interned class name.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_node_has_class`
 
@@ -1904,7 +1950,7 @@ Test whether `node` currently has `style_class` attached (RFC-0011 §8).
 @return true if attached, false otherwise or on invalid arguments/wrong thread.
 @ownership Pure query.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_theme_create`
 
@@ -1917,7 +1963,7 @@ Tokens and rules are deep-copied; `desc->base` (if non-NULL) is retained and lay
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
 @ownership Caller owns one reference in `*out_theme` and releases it via lnv_theme_release.
 @thread any-thread
-@stability experimental
+@stability stable
 
 #### `lnv_theme_create_builtin`
 
@@ -1930,7 +1976,7 @@ Create one of the generated built-in themes (Light, Dark, High Contrast) with op
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY.
 @ownership Caller owns one reference in `*out_theme` and releases it via lnv_theme_release.
 @thread any-thread
-@stability experimental
+@stability stable
 
 #### `lnv_theme_retain`
 
@@ -1942,7 +1988,7 @@ Increment the reference count of `theme` (RFC-0011 §8). NULL is a no-op.
 @return None.
 @ownership Caller acquires an additional reference balanced by lnv_theme_release.
 @thread any-thread
-@stability experimental
+@stability stable
 
 #### `lnv_theme_release`
 
@@ -1954,7 +2000,7 @@ Decrement the reference count of `theme` and free it when the count reaches zero
 @return None.
 @ownership Releases one reference to `theme`.
 @thread any-thread
-@stability experimental
+@stability stable
 
 #### `lnv_theme_token`
 
@@ -1966,7 +2012,7 @@ Look up a token by name in `theme` (searching derived tokens before `base`, RFC-
 @return LNV_OK, LNV_ERR_NOT_FOUND, LNV_ERR_INVALID_ARGUMENT.
 @ownership Any pointers inside `*out_value` (string, gradient stops, tracks) are borrowed from `theme` while it remains alive.
 @thread any-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_set_theme`
 
@@ -1978,7 +2024,7 @@ Set the root theme of `ui` (RFC-0011 §8). Passing NULL resets to built-in Defau
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
 @ownership `ui` retains `theme` and releases any previously bound root theme.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_node_set_theme`
 
@@ -1990,7 +2036,7 @@ Set or clear a subtree-scoped theme override on `node` (RFC-0011 §8). Passing N
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
 @ownership `node` retains `theme` and releases any previously bound override.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 ### Events, Hit-Testing, Capture, Focus, Gestures & Commands (RFC-0011 §2, §6.2, §7)
 
@@ -2007,7 +2053,7 @@ warning except POINTER_UP and POINTER_CANCEL which are always retained to preven
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_WRONG_THREAD, or LNV_ERR_OUT_OF_MEMORY.
 @ownership Copies `event` and any referenced strings into `ui`; does not retain `event`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_node_on`
 
@@ -2021,7 +2067,7 @@ Use LNV_HANDLER_PREVIEW for tunnel phase and LNV_HANDLER_HANDLED_TOO to run afte
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, or LNV_ERR_OUT_OF_MEMORY.
 @ownership Writes an optional subscription handle to `*out_sub` (cancel via lnv_ui_unsubscribe); auto-removed when `node` is destroyed.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_unsubscribe`
 
@@ -2034,7 +2080,7 @@ Guaranteed no further callbacks after return; safe to call from inside a handler
 @return None.
 @ownership Releases the subscription owned by `ui`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_register_handler`
 
@@ -2052,7 +2098,7 @@ unregistering a handler immediately prevents further calls without dangling func
         LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
 @ownership Copies `name`; borrows `user`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_unregister_handler`
 
@@ -2066,7 +2112,7 @@ guaranteed no further callbacks to the removed handler after return.
 @return None.
 @ownership Releases the internal registration entry.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_dispatch`
 
@@ -2079,7 +2125,7 @@ Follows the registered routing mode (DIRECT, BUBBLE, or TUNNEL_BUBBLE).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION, or LNV_ERR_WRONG_THREAD.
 @ownership Borrows `args` only for the duration of the synchronous dispatch.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_hit_test`
 
@@ -2093,7 +2139,7 @@ hitTestVisible, and custom `hit_test` callbacks.
 @return The hit LnvNode handle, or `{0}` if nothing was hit or on invalid arguments/wrong thread.
 @ownership Pure query.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_node_capture_pointer`
 
@@ -2106,7 +2152,7 @@ to `node` without hit-testing until released or pointer up/cancel (RFC-0011 §7.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, or LNV_ERR_OUT_OF_MEMORY.
 @ownership Borrows `node` handle; automatically released if `node` is destroyed, hidden, or disabled.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_release_pointer`
 
@@ -2118,7 +2164,7 @@ Release pointer capture for `pointer_id` (RFC-0011 §7.2). No-op if not captured
 @return None.
 @ownership Releases internal capture entry.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_widget_set_text_input`
 
@@ -2131,7 +2177,7 @@ coordinates (RFC-0011 §6.2, §7.6). UI converts `caret` to viewport DIP and for
 @return None.
 @ownership Borrows `self`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_widget_request_timer`
 
@@ -2144,7 +2190,7 @@ Schedule a one-shot LNV_UI_EVENT_TIMER delivery to `self->node` at `time_ns` on 
 @return None.
 @ownership Borrows `self`; timer is automatically cancelled if `self->node` is destroyed.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_node_focus`
 
@@ -2157,7 +2203,7 @@ Sets LNV_STATE_FOCUSED (and LNV_STATE_FOCUS_VISIBLE for TAB/ARROW) and dispatche
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
 @ownership Updates UI focus state in place.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_focused`
 
@@ -2169,7 +2215,7 @@ Query the currently focused node, or `{0}` if no node has focus (RFC-0011 §7.3)
 @return Focused LnvNode handle or `{0}`.
 @ownership Pure query.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_move_focus`
 
@@ -2182,7 +2228,7 @@ within the active focus scope (RFC-0011 §7.3).
 @return true if focus moved to a valid focusable node, false otherwise.
 @ownership Updates UI focus state in place.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_command_create`
 
@@ -2194,7 +2240,7 @@ Register a scoped or global UI command with optional keyboard shortcut (RFC-0011
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, or LNV_ERR_OUT_OF_MEMORY.
 @ownership Writes command handle to `*out_command`; destroy via lnv_ui_command_destroy or let `ui` reclaim on destroy.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_command_destroy`
 
@@ -2206,7 +2252,7 @@ Destroy a registered command (RFC-0011 §7.4). Stale/null handle is a no-op.
 @return None.
 @ownership Releases the command owned by `ui`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_command_set_enabled`
 
@@ -2218,7 +2264,7 @@ Enable or disable a command (RFC-0011 §7.4). Stale/null handle is a no-op.
 @return None.
 @ownership Mutates command state in place; nodes bound to the command reflect disabled state on next update.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_command_is_enabled`
 
@@ -2230,7 +2276,7 @@ Query whether `command` is valid and currently enabled (RFC-0011 §7.4).
 @return true if valid and enabled, false otherwise.
 @ownership Pure query.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_command_execute`
 
@@ -2242,7 +2288,7 @@ Execute `command` synchronously (RFC-0011 §7.4). Returns LNV_ERR_PRECONDITION i
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION, or LNV_ERR_WRONG_THREAD.
 @ownership Invokes the command callback; `command` remains valid unless destroyed by the callback.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_find_command`
 
@@ -2258,7 +2304,7 @@ are also returned so controls can bind them and display their disabled state.
         LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
 @ownership Writes borrowed handle to `*out_command` (valid until destroyed with lnv_ui_command_destroy or `ui`).
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_shortcut_text`
 
@@ -2272,7 +2318,7 @@ Passing `buf == NULL` or `cap == 0` queries the required byte length (excluding 
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_WRONG_THREAD.
 @ownership Writes NUL-terminated UTF-8 into caller-owned `buf`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 ### Drawing & Custom Window Chrome Hit-Testing (RFC-0011 §2, §15.2)
 
@@ -2287,7 +2333,7 @@ Returns LNV_ERR_PRECONDITION if the UI was created headless (`render2d == NULL`)
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
 @ownership Borrows `canvas` for the duration of the call; widget `draw` callbacks are read-only.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_window_hit_test`
 
@@ -2300,7 +2346,7 @@ Returns LNV_WINDOW_HIT_CLIENT if no chrome node is hit or a hit-testable normal 
 @return LnvWindowHit (LNV_WINDOW_HIT_CLIENT..LNV_WINDOW_HIT_CLOSE).
 @ownership Pure query; safe to call from the platform hit-test callback without pumping events.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 ### Data Binding & Standard Observable Store (RFC-0011 §9)
 
@@ -2314,7 +2360,7 @@ Create a standard path-based observable key-value store (RFC-0011 §9).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
 @ownership Caller owns `*out_store` and must destroy it with `lnv_store_destroy`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_store_destroy`
 
@@ -2326,7 +2372,7 @@ Destroy a store created by `lnv_store_create` (RFC-0011 §9). NULL is a no-op.
 @return None.
 @ownership Releases all stored values and subscriptions owned by `store`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_store_model`
 
@@ -2338,7 +2384,7 @@ Return the embedded `LnvModel` interface pointer for `store` (RFC-0011 §9).
 @return Borrowed `LnvModel *` valid until `lnv_store_destroy(store)`, or NULL if `store` is NULL.
 @ownership Borrowed pointer owned by `store`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_store_set`
 
@@ -2350,7 +2396,7 @@ Store a deep copy of `value` at dot-separated `path` and notify matching/prefix 
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
 @ownership Copies `value` into `store`; caller retains ownership of input buffers.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_store_get`
 
@@ -2362,7 +2408,7 @@ Read the value stored at `path` (RFC-0011 §9).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, or LNV_ERR_WRONG_THREAD.
 @ownership Returned views (strings, brush stops, tracks) are borrowed and valid until the next `lnv_store_set` or destroy.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_node_bind`
 
@@ -2378,7 +2424,7 @@ Cancel with `lnv_ui_unsubscribe` or `lnv_node_clear`.
         LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
 @ownership `desc->model` is borrowed and must outlive the binding; optional `*out_sub` receives the subscription handle.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 ### Same-Surface Overlay Popups (RFC-0011 §10)
 
@@ -2393,7 +2439,7 @@ Open a detached node in the same-surface overlay layer above the root tree (RFC-
         or LNV_ERR_WRONG_THREAD.
 @ownership `desc->content` must be a valid detached non-root node; remains owned by `ui` and is detached on close.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_close_popup`
 
@@ -2406,7 +2452,7 @@ Closing a node that is not currently an open popup is a no-op.
 @return None.
 @ownership `content` remains alive and detached; caller may reuse or destroy it.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 ### Derived Semantics Tree (RFC-0011 §11)
 
@@ -2420,7 +2466,7 @@ Query derived accessibility/testing semantics for `node` (RFC-0011 §11).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
 @ownership Returned string pointers in `*out` are borrowed and valid until the next `lnv_ui_update` or node mutation.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_semantic_children`
 
@@ -2433,7 +2479,7 @@ Passing `out == NULL` or `max == 0` returns the total count without writing.
 @return Total number of semantic children (may exceed `max`).
 @ownership Writes up to `max` node handles into caller-owned `out`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_semantic_action`
 
@@ -2446,7 +2492,7 @@ Invoke a semantic action (`LNV_SEM_ACTION_*`) on `node` (RFC-0011 §11).
         or LNV_ERR_WRONG_THREAD.
 @ownership Borrows optional `arg` (required for `LNV_SEM_ACTION_SET_VALUE`) for the duration of the call.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_semantic_root`
 
@@ -2458,7 +2504,7 @@ Return the root semantic ID of `ui` (invalid `{0}` if `ui` is NULL or has no roo
 @return Root semantic ID, or `{ {0}, 0, 0 }` on error.
 @ownership Pure query.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_semantic_info`
 
@@ -2472,7 +2518,7 @@ Caller must set `out_info->size = sizeof(LnvSemanticInfo)` (e.g. via `lnv_semant
         or LNV_ERR_WRONG_THREAD.
 @ownership Borrowed strings inside `out_info->base` remain valid until the next mutation of `ui`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_semantic_parent`
 
@@ -2485,7 +2531,7 @@ For a virtual child `{owner, sub_id}`, returns `{owner, 0}` (or the nearest non-
 @return Parent semantic ID, or `{ {0}, 0, 0 }` for root or invalid/stale IDs.
 @ownership Pure query.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_semantic_children_ex`
 
@@ -2500,7 +2546,7 @@ Passing `out == NULL` or `max == 0` returns the total child count without writin
 @return Total semantic child count (may exceed `max`; 0 on error or invalid ID).
 @ownership Writes up to `max` semantic IDs into caller-owned `out`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_semantic_focused`
 
@@ -2513,7 +2559,7 @@ TabView tab header or SplitView splitter), or `{ {0}, 0, 0 }` if nothing is focu
 @return Focused semantic ID, or `{ {0}, 0, 0 }`.
 @ownership Pure query.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_semantic_hit_test`
 
@@ -2526,7 +2572,7 @@ then root tree; resolves virtual children and walks up past unnamed GENERIC cont
 @return Hit semantic ID, or `{ {0}, 0, 0 }` if outside window/root.
 @ownership Pure query.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_semantic_action_ex`
 
@@ -2540,7 +2586,7 @@ Disabled or hidden targets return LNV_ERR_PRECONDITION; unsupported action bits 
         LNV_ERR_PRECONDITION, LNV_ERR_UNSUPPORTED, or LNV_ERR_WRONG_THREAD.
 @ownership Borrows optional `arg` for the duration of the call.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_set_semantic_observer`
 
@@ -2554,7 +2600,7 @@ Replacing an existing observer overwrites it; at most one observer is attached p
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
 @ownership Borrows `user` until cleared or `lnv_ui_destroy`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_ui_semantic_announce`
 
@@ -2568,7 +2614,7 @@ No-op if no semantic observer is registered or `politeness == LNV_LIVE_OFF`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
 @ownership Copies `utf8_text` into internal frame scratch buffer until delivered at end of `lnv_ui_update`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 ### Phase 3 Extended Widgets: LnvListModel, ListView & SplitView (RFC-0014)
 
@@ -2710,7 +2756,7 @@ Attach or clear the borrowed data model of `list_view` (passing NULL detaches an
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
 @ownership Borrows `model`; caller must keep `model` alive until detached or `list_view` is destroyed.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_list_view_set_delegate`
 
@@ -2722,7 +2768,7 @@ Set or clear the item factory/binder delegate of `list_view` (passing NULL destr
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
 @ownership Copies `*delegate`; `delegate->user` is borrowed until replaced or `list_view` is destroyed.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_list_view_scroll_to_index`
 
@@ -2735,7 +2781,7 @@ Scroll `list_view` so row `index` is aligned per `align` (RFC-0014 §3).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
 @ownership Updates `scrollOffset` directly or via UI clock animation when `animate` is true.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_list_view_set_selection`
 
@@ -2749,7 +2795,7 @@ In `single` mode, `count > 1` returns LNV_ERR_INVALID_ARGUMENT; in `none` mode, 
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
 @ownership Copies indices into internal range-compressed storage.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_list_view_clear_selection`
 
@@ -2761,7 +2807,7 @@ Clear all selected indices on `list_view` (RFC-0014 §3).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
 @ownership Mutates internal selection state in place.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_list_view_is_selected`
 
@@ -2773,7 +2819,7 @@ Return whether row `index` is currently selected in `list_view` (RFC-0014 §3).
 @return true if selected, false otherwise.
 @ownership Pure query.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_list_view_selected_count`
 
@@ -2785,7 +2831,7 @@ Return total number of selected indices in `list_view` (RFC-0014 §3).
 @return Selected row count (0 if invalid or none).
 @ownership Pure query.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_list_view_selected_indices`
 
@@ -2799,7 +2845,7 @@ or `max == 0` queries the total count (RFC-0014 §3).
 @return Total number of selected indices (may exceed `max`).
 @ownership Writes into caller-owned `out_indices`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_list_view_focused_index`
 
@@ -2811,7 +2857,7 @@ Return current keyboard-focused row index in `list_view`, or LNV_LIST_NO_INDEX i
 @return Focused row index or LNV_LIST_NO_INDEX.
 @ownership Pure query.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 ### Phase 3 Extended Widgets: Menu, Dialog, TabView (RFC-0014 §5-§7)
 
@@ -2828,7 +2874,7 @@ Saves the current focus node and restores it when the menu chain closes (RFC-001
         LNV_ERR_PRECONDITION (already open), LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
 @ownership `menu` remains owned by `ui` and is detached (not destroyed) on close.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_menu_open_context`
 
@@ -2842,7 +2888,7 @@ from `anchor` (or root when `anchor` is `{0}`) (RFC-0014 §5.3).
         LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
 @ownership `menu` remains owned by `ui` and is detached (not destroyed) on close.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_menu_close`
 
@@ -2854,7 +2900,7 @@ Close an open `Menu` and any open descendant submenus. No-op if not currently op
 @return None.
 @ownership Detaches open menu nodes; does not destroy them.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 ```c
 #define LNV_DIALOG_RESULT_NONE   0
@@ -2884,7 +2930,7 @@ dialog (first focusable descendant, or the dialog itself) and saves previous foc
         LNV_ERR_PRECONDITION (already open), LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
 @ownership `dialog` remains owned by `ui` and is detached (not destroyed) on close.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_dialog_close`
 
@@ -2898,7 +2944,7 @@ No-op if `dialog` is not open (RFC-0014 §6.2).
 @return None.
 @ownership Detaches `dialog`; does not destroy it.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_dialog_is_open`
 
@@ -2910,7 +2956,7 @@ Return whether `dialog` is currently open in the overlay layer (RFC-0014 §6.2).
 @return true if open, false otherwise.
 @ownership Pure query.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `LnvTabChangeEventArgs`
 
@@ -2930,7 +2976,7 @@ typedef struct LnvTabCloseEventArgs {
 } LnvTabCloseEventArgs;
 ```
 
-### VideoView Widget (RFC-0019 §6.2; zero dependency on Lunivect::Media)
+### VideoView Widget (RFC-0019 §6.2; zero dependency on Lunivect::Media; @stability experimental)
 
 ```c
 #define LNV_VIDEO_VIEW_MAX_SUBTITLE_CUES 8u
@@ -3011,6 +3057,8 @@ and ZERO text re-shaping.
 Lunivect UI - generated built-in widget, property, and event IDs (RFC-0011 §13.3).
 Generated by tools/metagen/metagen.py from metadata/widgets/; do not edit.
 SPDX-License-Identifier: MIT
+
+@stability stable (per-widget registration follows each widget's metadata stability)
 
 #### `LnvUi`
 
@@ -3196,7 +3244,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_UI_EVENT_TAB_CLOSE_REQUESTED 264u
 ```
 
-### Per-widget registration (linker strips unused widgets; @stability experimental)
+### Per-widget registration (linker strips unused widgets)
 
 #### `lnv_ui_register_widget_menu_separator`
 
@@ -3208,7 +3256,7 @@ Register the built-in `MenuSeparator` widget class on `ui` (RFC-0011 §6).
 @thread ui-thread
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
-@stability experimental
+@stability stable
 
 #### `lnv_ui_register_widget_absolute`
 
@@ -3220,7 +3268,7 @@ Register the built-in `Absolute` widget class on `ui` (RFC-0011 §6).
 @thread ui-thread
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
-@stability experimental
+@stability stable
 
 #### `lnv_ui_register_widget_button`
 
@@ -3232,7 +3280,7 @@ Register the built-in `Button` widget class on `ui` (RFC-0011 §6).
 @thread ui-thread
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
-@stability experimental
+@stability stable
 
 #### `lnv_ui_register_widget_canvas`
 
@@ -3244,7 +3292,7 @@ Register the built-in `Canvas` widget class on `ui` (RFC-0011 §6).
 @thread ui-thread
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
-@stability experimental
+@stability stable
 
 #### `lnv_ui_register_widget_check_box`
 
@@ -3256,7 +3304,7 @@ Register the built-in `CheckBox` widget class on `ui` (RFC-0011 §6).
 @thread ui-thread
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
-@stability experimental
+@stability stable
 
 #### `lnv_ui_register_widget_column`
 
@@ -3268,7 +3316,7 @@ Register the built-in `Column` widget class on `ui` (RFC-0011 §6).
 @thread ui-thread
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
-@stability experimental
+@stability stable
 
 #### `lnv_ui_register_widget_dialog`
 
@@ -3280,7 +3328,7 @@ Register the built-in `Dialog` widget class on `ui` (RFC-0011 §6).
 @thread ui-thread
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
-@stability experimental
+@stability stable
 
 #### `lnv_ui_register_widget_dock`
 
@@ -3292,7 +3340,7 @@ Register the built-in `Dock` widget class on `ui` (RFC-0011 §6).
 @thread ui-thread
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
-@stability experimental
+@stability stable
 
 #### `lnv_ui_register_widget_grid`
 
@@ -3304,7 +3352,7 @@ Register the built-in `Grid` widget class on `ui` (RFC-0011 §6).
 @thread ui-thread
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
-@stability experimental
+@stability stable
 
 #### `lnv_ui_register_widget_icon`
 
@@ -3316,7 +3364,7 @@ Register the built-in `Icon` widget class on `ui` (RFC-0011 §6).
 @thread ui-thread
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
-@stability experimental
+@stability stable
 
 #### `lnv_ui_register_widget_image`
 
@@ -3328,7 +3376,7 @@ Register the built-in `Image` widget class on `ui` (RFC-0011 §6).
 @thread ui-thread
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
-@stability experimental
+@stability stable
 
 #### `lnv_ui_register_widget_list_view`
 
@@ -3340,7 +3388,7 @@ Register the built-in `ListView` widget class on `ui` (RFC-0011 §6).
 @thread ui-thread
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
-@stability experimental
+@stability stable
 
 #### `lnv_ui_register_widget_menu`
 
@@ -3352,7 +3400,7 @@ Register the built-in `Menu` widget class on `ui` (RFC-0011 §6).
 @thread ui-thread
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
-@stability experimental
+@stability stable
 
 #### `lnv_ui_register_widget_menu_item`
 
@@ -3364,7 +3412,7 @@ Register the built-in `MenuItem` widget class on `ui` (RFC-0011 §6).
 @thread ui-thread
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
-@stability experimental
+@stability stable
 
 #### `lnv_ui_register_widget_panel`
 
@@ -3376,7 +3424,7 @@ Register the built-in `Panel` widget class on `ui` (RFC-0011 §6).
 @thread ui-thread
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
-@stability experimental
+@stability stable
 
 #### `lnv_ui_register_widget_progress_bar`
 
@@ -3388,7 +3436,7 @@ Register the built-in `ProgressBar` widget class on `ui` (RFC-0011 §6).
 @thread ui-thread
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
-@stability experimental
+@stability stable
 
 #### `lnv_ui_register_widget_radio_button`
 
@@ -3400,7 +3448,7 @@ Register the built-in `RadioButton` widget class on `ui` (RFC-0011 §6).
 @thread ui-thread
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
-@stability experimental
+@stability stable
 
 #### `lnv_ui_register_widget_row`
 
@@ -3412,7 +3460,7 @@ Register the built-in `Row` widget class on `ui` (RFC-0011 §6).
 @thread ui-thread
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
-@stability experimental
+@stability stable
 
 #### `lnv_ui_register_widget_scroll_view`
 
@@ -3424,7 +3472,7 @@ Register the built-in `ScrollView` widget class on `ui` (RFC-0011 §6).
 @thread ui-thread
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
-@stability experimental
+@stability stable
 
 #### `lnv_ui_register_widget_slider`
 
@@ -3436,7 +3484,7 @@ Register the built-in `Slider` widget class on `ui` (RFC-0011 §6).
 @thread ui-thread
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
-@stability experimental
+@stability stable
 
 #### `lnv_ui_register_widget_split_view`
 
@@ -3448,7 +3496,7 @@ Register the built-in `SplitView` widget class on `ui` (RFC-0011 §6).
 @thread ui-thread
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
-@stability experimental
+@stability stable
 
 #### `lnv_ui_register_widget_stack`
 
@@ -3460,7 +3508,7 @@ Register the built-in `Stack` widget class on `ui` (RFC-0011 §6).
 @thread ui-thread
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
-@stability experimental
+@stability stable
 
 #### `lnv_ui_register_widget_switch`
 
@@ -3472,7 +3520,7 @@ Register the built-in `Switch` widget class on `ui` (RFC-0011 §6).
 @thread ui-thread
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
-@stability experimental
+@stability stable
 
 #### `lnv_ui_register_widget_tab_view`
 
@@ -3484,7 +3532,7 @@ Register the built-in `TabView` widget class on `ui` (RFC-0011 §6).
 @thread ui-thread
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
-@stability experimental
+@stability stable
 
 #### `lnv_ui_register_widget_text`
 
@@ -3496,7 +3544,7 @@ Register the built-in `Text` widget class on `ui` (RFC-0011 §6).
 @thread ui-thread
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
-@stability experimental
+@stability stable
 
 #### `lnv_ui_register_widget_text_field`
 
@@ -3508,7 +3556,7 @@ Register the built-in `TextField` widget class on `ui` (RFC-0011 §6).
 @thread ui-thread
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
-@stability experimental
+@stability stable
 
 #### `lnv_ui_register_widget_tooltip`
 
@@ -3520,7 +3568,7 @@ Register the built-in `Tooltip` widget class on `ui` (RFC-0011 §6).
 @thread ui-thread
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
-@stability experimental
+@stability stable
 
 #### `lnv_ui_register_widget_video_view`
 
@@ -3544,4 +3592,4 @@ Register the built-in `Window` widget class on `ui` (RFC-0011 §6).
 @thread ui-thread
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
-@stability experimental
+@stability stable

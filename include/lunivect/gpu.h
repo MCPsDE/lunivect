@@ -20,6 +20,8 @@
  * Phase 1 covers 2D rendering: buffers, 2D color textures, samplers, graphics pipelines, render
  * passes, per-frame upload memory, readback. Depth, MSAA, compute and texture arrays come later
  * (RHI §9); requesting them returns LNV_ERR_NOT_IMPLEMENTED.
+ *
+ * @stability stable (except YUV video frame types/constants section: @stability experimental)
  */
 #ifndef LUNIVECT_GPU_H
 #define LUNIVECT_GPU_H
@@ -71,7 +73,7 @@ typedef uint32_t LnvGpuBackend;
 #define LNV_GPU_BACKEND_D3D11 1u
 #define LNV_GPU_BACKEND_VULKAN 2u
 #define LNV_GPU_BACKEND_METAL 3u
-#define LNV_GPU_BACKEND_D3D12 4u
+#define LNV_GPU_BACKEND_D3D12 4u      /* reserved for Phase 6: LNV_ERR_NOT_IMPLEMENTED */
 #define LNV_GPU_BACKEND_CUSTOM 100u   /* supplied through lunivect/backend/gpu.h */
 
 typedef uint32_t LnvGpuFormat;
@@ -280,7 +282,7 @@ LNV_API void lnv_gpu_frame_completed(LnvGpuDevice *device, uint64_t frame);
  * reuses the memory once lnv_gpu_completed_frame has reached it (RFC-0009).
  * @return The frame number, or 0 outside frames, for NULL, or off the owner thread.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API uint64_t lnv_gpu_current_frame(const LnvGpuDevice *device);
 
@@ -290,7 +292,7 @@ LNV_API uint64_t lnv_gpu_current_frame(const LnvGpuDevice *device);
  * (imported devices); never waits. After a device loss, every ended frame counts as completed.
  * @return The frame number; 0 for NULL or off the owner thread (that is, "nothing known complete").
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API uint64_t lnv_gpu_completed_frame(LnvGpuDevice *device);
 
@@ -423,7 +425,7 @@ LNV_API LnvResult lnv_gpu_texture_update(LnvGpuDevice *device, LnvGpuTexture tex
                                          const void *data, uint32_t row_pitch);
 LNV_API LnvResult lnv_gpu_texture_desc(const LnvGpuDevice *device, LnvGpuTexture texture, LnvGpuTextureDesc *out_desc);
 
-/* ==== YUV video frames (RFC-0019) ============================================================= */
+/* ==== YUV video frames (RFC-0019, @stability experimental) ==================================== */
 
 typedef uint32_t LnvYuvPixelLayout;
 #define LNV_YUV_LAYOUT_NONE      0u

@@ -353,7 +353,7 @@ LnvResult lnv_gpu_texture_create(LnvGpuDevice *device, const LnvGpuTextureDesc *
     }
     if (d.sample_count == 0) d.sample_count = 1;
     if (d.sample_count != 1) {
-        return lnv_gpu_fail_(device, LNV_ERR_NOT_IMPLEMENTED, "%s: multisampled textures are Phase 2", fn);
+        return lnv_gpu_fail_(device, LNV_ERR_NOT_IMPLEMENTED, "%s: multisampled textures are not implemented in 1.0", fn);
     }
     if (d.usage == 0) return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: usage is empty", fn);
     if (d.usage & ~(uint32_t)0x3Fu) {
@@ -908,7 +908,7 @@ LnvResult lnv_gpu_pipeline_create(LnvGpuDevice *device, const LnvGpuPipelineDesc
         if (r != LNV_OK) return r;
     }
     if (d.sample_count == 0) d.sample_count = 1;
-    if (d.sample_count != 1) return lnv_gpu_fail_(device, LNV_ERR_NOT_IMPLEMENTED, "%s: multisampling is Phase 2", fn);
+    if (d.sample_count != 1) return lnv_gpu_fail_(device, LNV_ERR_NOT_IMPLEMENTED, "%s: multisampling is not implemented in 1.0", fn);
     memset(&layout, 0, sizeof(layout));
     r = lnv_gpu_merge_layout_(device, &layout, vs, "vertex");
     if (r == LNV_OK) r = lnv_gpu_merge_layout_(device, &layout, fs, "fragment");

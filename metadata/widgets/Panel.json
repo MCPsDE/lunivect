@@ -1,7 +1,7 @@
 {
   "name": "Panel",
   "since": "0.1",
-  "stability": "experimental",
+  "stability": "stable",
   "category": "container",
   "summary": "Styled single-child surface container with background, border, corner radius, and padding.",
   "base": "Control",

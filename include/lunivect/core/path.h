@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  *
  * Shared by Text (glyph outlines), Render2D (path fill/stroke), and future SVG/vector parsers.
+ * @stability stable
  */
 #ifndef LUNIVECT_CORE_PATH_H
 #define LUNIVECT_CORE_PATH_H
@@ -33,7 +34,7 @@ typedef struct LnvPathData {     /* borrowed for the call */
  * @return LNV_OK, or LNV_ERR_INVALID_ARGUMENT if malformed.
  * @ownership Borrows `path` and its arrays for the call.
  * @thread any
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_path_validate(const LnvPathData *path);
 

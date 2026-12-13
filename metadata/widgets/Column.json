@@ -1,7 +1,7 @@
 {
   "name": "Column",
   "since": "0.1",
-  "stability": "experimental",
+  "stability": "stable",
   "category": "layout",
   "summary": "Vertical flex-like linear layout container with optional wrapping.",
   "base": "Control",

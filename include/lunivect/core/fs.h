@@ -4,6 +4,7 @@
  *
  * Paths are UTF-8 with '/' separators. Resource paths (res://) are relative paths that are
  * normalized and must never escape their root (docs/security/01-threat-model.md T3, T8).
+ * @stability stable
  */
 #ifndef LUNIVECT_CORE_FS_H
 #define LUNIVECT_CORE_FS_H

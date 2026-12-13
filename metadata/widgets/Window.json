@@ -1,7 +1,7 @@
 {
   "name": "Window",
   "since": "0.1",
-  "stability": "experimental",
+  "stability": "stable",
   "category": "container",
   "summary": "Top-level window content host supporting title metadata and custom chrome framing.",
   "base": "Control",

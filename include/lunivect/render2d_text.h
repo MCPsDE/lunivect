@@ -5,7 +5,7 @@
  * Compiled and installed only when both Lunivect::Render2D and Lunivect::Text are enabled.
  * Text itself does not depend on Render2D or GPU.
  *
- * @stability experimental
+ * @stability stable
  */
 #ifndef LUNIVECT_RENDER2D_TEXT_H
 #define LUNIVECT_RENDER2D_TEXT_H
@@ -22,7 +22,7 @@ LNV_EXTERN_C_BEGIN
  * @return void (errors recorded on canvas).
  * @ownership Borrows `layout` for the call.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_canvas_draw_text_layout(LnvCanvas *canvas, const LnvTextLayout *layout, LnvVec2 origin);
 
@@ -34,7 +34,7 @@ LNV_API void lnv_canvas_draw_text_layout(LnvCanvas *canvas, const LnvTextLayout 
  * @return void (errors recorded on canvas).
  * @ownership Borrows `engine` and `run` (and its glyph/position arrays) for the call.
  * @thread owner thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_canvas_draw_glyph_run(LnvCanvas *canvas, LnvTextEngine *engine, const LnvGlyphRun *run,
                                        LnvVec2 origin);

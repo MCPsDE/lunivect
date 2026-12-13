@@ -409,7 +409,7 @@ static void test_texture_validation(void)
     EXPECT_FAIL(&f, lnv_gpu_texture_create(f.dev, &d, NULL, &t), LNV_ERR_INVALID_ARGUMENT, "mip levels");
     d.mip_levels = 3;
     d.sample_count = 4;
-    EXPECT_FAIL(&f, lnv_gpu_texture_create(f.dev, &d, NULL, &t), LNV_ERR_NOT_IMPLEMENTED, "Phase 2");
+    EXPECT_FAIL(&f, lnv_gpu_texture_create(f.dev, &d, NULL, &t), LNV_ERR_NOT_IMPLEMENTED, "not implemented in 1.0");
     d.sample_count = 0;
     d.usage = 0;
     EXPECT_FAIL(&f, lnv_gpu_texture_create(f.dev, &d, NULL, &t), LNV_ERR_INVALID_ARGUMENT, "usage is empty");
@@ -760,7 +760,7 @@ static void test_pipeline_validation(void)
     EXPECT_FAIL(&f, lnv_gpu_pipeline_create(f.dev, &d, &p), LNV_ERR_INVALID_ARGUMENT, "unknown topology");
     d = pipeline_desc(vs, fs, &target);
     d.sample_count = 4;
-    EXPECT_FAIL(&f, lnv_gpu_pipeline_create(f.dev, &d, &p), LNV_ERR_NOT_IMPLEMENTED, "Phase 2");
+    EXPECT_FAIL(&f, lnv_gpu_pipeline_create(f.dev, &d, &p), LNV_ERR_NOT_IMPLEMENTED, "not implemented in 1.0");
     d = pipeline_desc(vs, fs, &target);
     lnv_gpu_shader_destroy(f.dev, fs);
     EXPECT_FAIL(&f, lnv_gpu_pipeline_create(f.dev, &d, &p), LNV_ERR_STALE_HANDLE, "fragment shader handle is invalid");

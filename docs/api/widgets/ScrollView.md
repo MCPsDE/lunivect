@@ -4,7 +4,7 @@ Scrollable viewport container clipping a single content child with configurable 
 
 - **ID**: `LNV_WIDGET_SCROLL_VIEW` (`17`)
 - **Base**: `Control`
-- **Category**: `layout` · **Content**: `single` · **Focusable**: `false` · **Stability**: `experimental` (since `0.1`)
+- **Category**: `layout` · **Content**: `single` · **Focusable**: `false` · **Stability**: `stable` (since `0.1`)
 
 ## Properties
 

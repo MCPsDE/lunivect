@@ -5,6 +5,7 @@
  * Every size computation that involves untrusted or caller-provided values must go through
  * these helpers (CONTRIBUTING.md §3.2). They return true when the operation overflowed;
  * in that case *out is set to 0.
+ * @stability stable
  */
 #ifndef LUNIVECT_CORE_OVERFLOW_H
 #define LUNIVECT_CORE_OVERFLOW_H
