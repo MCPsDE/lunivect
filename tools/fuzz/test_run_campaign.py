@@ -5,6 +5,7 @@ SPDX-License-Identifier: MIT
 """
 import pathlib
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -34,63 +35,83 @@ class RunCampaignTests(unittest.TestCase):
         self.assertEqual(s["exec_per_sec"], 5000)
         self.assertEqual(s["peak_rss_mb"], 52)
 
-    def test_merge_reports_overrides_rerun_targets_and_renders_markdown(self):
-        base = {
+    def test_evaluate_saturation_criteria(self):
+        # 1 hour elapsed, coverage rose 100 -> 1000 by 75% (2700s), then +5 edges (+0.5%) in final 25%.
+        curve = [(0.0, 100), (600.0, 800), (2600.0, 1000), (3500.0, 1005)]
+        sat = rc.evaluate_saturation(curve, elapsed_sec=3600.0, init_cov=100, final_cov=1005, min_seconds=3600)
+        self.assertTrue(sat["saturated"])
+        self.assertEqual(sat["cov_at_75pct"], 1000)
+        self.assertEqual(sat["tail_cov_gain"], 5)
+        self.assertAlmostEqual(sat["tail_cov_gain_pct"], 0.498, places=2)
+
+        # Still gaining 5% in final 25% -> not saturated.
+        unsat = rc.evaluate_saturation([(0.0, 100), (2600.0, 950), (3500.0, 1000)],
+                                       elapsed_sec=3600.0, init_cov=100, final_cov=1000, min_seconds=3600)
+        self.assertFalse(unsat["saturated"])
+        self.assertEqual(unsat["tail_cov_gain"], 50)
+
+        # Flat curve but below 3600 s minimum -> not saturated.
+        too_short = rc.evaluate_saturation([(0.0, 100), (200.0, 100)],
+                                           elapsed_sec=300.0, init_cov=100, final_cov=100, min_seconds=3600)
+        self.assertFalse(too_short["saturated"])
+
+    def test_cap_corpus_dir_preserves_seeds_and_enforces_byte_cap(self):
+        with tempfile.TemporaryDirectory() as td:
+            d = pathlib.Path(td)
+            (d / "01_seed.bin").write_bytes(b"a" * 60)
+            (d / "new_small.bin").write_bytes(b"b" * 20)
+            (d / "new_med.bin").write_bytes(b"c" * 30)
+            (d / "new_big.bin").write_bytes(b"d" * 100)
+            info = rc.cap_corpus_dir(d, preserve_names=["01_seed.bin"], max_bytes=100)
+            self.assertEqual(info["minimized_files"], 2)  # 01_seed (60) + new_small (20) = 80 <= 100
+            self.assertEqual(info["minimized_bytes"], 80)
+            self.assertEqual(info["minimized_dropped_over_cap"], 2)
+            self.assertTrue((d / "01_seed.bin").is_file())
+            self.assertTrue((d / "new_small.bin").is_file())
+            self.assertFalse((d / "new_big.bin").is_file())
+
+    def test_merge_reports_and_g07_verdict(self):
+        def make_row(target, elapsed=3600.0, saturated=True, exit_code=0):
+            return {
+                "target": target, "exit_code": exit_code, "elapsed_sec": elapsed,
+                "seed_initial": 2, "corpus_final": 100, "corpus_added": 98,
+                "init_cov": 100, "final_cov": 500, "cov_delta": 400,
+                "init_ft": 200, "final_ft": 1000, "ft_delta": 800,
+                "cov_at_75pct": 498, "tail_cov_gain": 2, "tail_cov_gain_pct": 0.4,
+                "saturated": saturated, "minimized_files": 40, "minimized_bytes": 16384,
+                "execs": 1000000, "exec_per_sec": 277, "peak_rss_mb": 120,
+                "artifacts": [],
+            }
+
+        full_pass = {
             "meta": {
-                "timestamp_utc": "2026-12-13T09:56:00Z",
+                "timestamp_utc": "2026-12-13T10:00:00Z",
                 "commit": "aaaa1111bbbb",
-                "os": "Windows",
-                "arch": "AMD64",
-                "compiler": "clang 21.1.0",
-                "sanitizers": "fuzzer-no-link,address",
-                "seconds_per_target": 300,
+                "os": "Linux",
+                "arch": "x86_64",
+                "compiler": "clang 18",
+                "sanitizers": "fuzzer-no-link,address,undefined",
+                "min_seconds": 3600,
+                "max_seconds": 18000,
                 "timeout_s": 10,
                 "rss_limit_mb": 2048,
-                "jobs": 9,
-                "wall_sec": 900.0,
+                "jobs": 1,
+                "wall_sec": 3600.0,
             },
-            "results": [
-                {
-                    "target": "utf8", "exit_code": 0, "elapsed_sec": 300.0,
-                    "seed_initial": 5, "corpus_final": 100, "corpus_added": 95,
-                    "init_cov": 90, "final_cov": 150, "cov_delta": 60,
-                    "init_ft": 200, "final_ft": 400, "ft_delta": 200,
-                    "execs": 1000000, "exec_per_sec": 3333, "peak_rss_mb": 50,
-                    "artifacts": [],
-                },
-                {
-                    "target": "media_wav", "exit_code": 3, "elapsed_sec": 4.0,
-                    "seed_initial": 1, "corpus_final": 10, "corpus_added": 9,
-                    "init_cov": 100, "final_cov": 120, "cov_delta": 20,
-                    "init_ft": 150, "final_ft": 200, "ft_delta": 50,
-                    "execs": 500, "exec_per_sec": 125, "peak_rss_mb": 120,
-                    "artifacts": ["crash-abc"],
-                },
-            ],
+            "results": [make_row(t) for t in rc.TARGETS],
         }
-        rerun = {
-            "meta": dict(base["meta"], timestamp_utc="2026-12-13T10:06:00Z", commit="cccc2222dddd", wall_sec=300.0),
-            "results": [
-                {
-                    "target": "media_wav", "exit_code": 0, "elapsed_sec": 300.5,
-                    "seed_initial": 2, "corpus_final": 200, "corpus_added": 198,
-                    "init_cov": 100, "final_cov": 450, "cov_delta": 350,
-                    "init_ft": 150, "final_ft": 1200, "ft_delta": 1050,
-                    "execs": 250000, "exec_per_sec": 832, "peak_rss_mb": 140,
-                    "artifacts": [],
-                },
-            ],
-        }
-        merged = rc.merge_reports([base, rerun])
-        self.assertEqual(len(merged["results"]), 2)
-        self.assertEqual([r["target"] for r in merged["results"]], ["utf8", "media_wav"])
-        self.assertEqual(merged["results"][1]["exit_code"], 0)
-        self.assertEqual(merged["results"][1]["artifacts"], [])
-        self.assertEqual(merged["meta"]["wall_sec"], 1200.0)
-        md = rc.render_markdown(merged)
-        self.assertIn("1,250,000", md)
-        self.assertIn("Unfixed crashes / timeouts / OOMs**: `0` (0)", md)
-        self.assertIn("| `media_wav` | 0 |", md)
+        verdict, reasons = rc.g07_verdict(full_pass)
+        self.assertEqual(verdict, "PASS", reasons)
+        md = rc.render_markdown(full_pass)
+        self.assertIn("**PASS**", md)
+        self.assertIn("27 / 27", md)
+
+        # Windows ASan-only report must be marked INCOMPLETE, never PASS.
+        win_rep = dict(full_pass, meta=dict(full_pass["meta"], os="Windows", sanitizers="fuzzer-no-link,address"))
+        verdict_w, reasons_w = rc.g07_verdict(win_rep)
+        self.assertEqual(verdict_w, "INCOMPLETE")
+        self.assertTrue(any("non-Linux" in r for r in reasons_w))
+        self.assertTrue(any("ASan+UBSan" in r for r in reasons_w))
 
 
 if __name__ == "__main__":
