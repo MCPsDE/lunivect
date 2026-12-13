@@ -30,19 +30,20 @@ Lunivect 音频引擎严格分离**属主控制线程**与**实时音频回调�
 #include "lunivect/audio.h"
 
 LnvAudioEngineDesc ed = lnv_audio_engine_desc_default();
+LnvAudioOutputDesc od = lnv_audio_output_desc_default();
+LnvAudioStreamDesc sd = lnv_audio_stream_desc_default();
 LnvAudioEngine *engine = NULL;
+LnvAudioOutput *output = NULL;
+LnvAudioStream stream = {0u};
+
 TRY(ctx, lnv_audio_engine_create(ctx, &ed, &engine));
 
-LnvAudioOutputDesc od = lnv_audio_output_desc_default();
 od.mode = LNV_AUDIO_MODE_STANDARD;
-LnvAudioOutput *output = NULL;
 TRY(ctx, lnv_audio_output_open(engine, &od, &output));
 
-LnvAudioStreamDesc sd = lnv_audio_stream_desc_default();
 sd.source_spec.format = LNV_AUDIO_FMT_F32;
 sd.source_spec.sample_rate = 48000u;
 sd.source_spec.channels = 2u;
-LnvAudioStream stream = {0u};
 TRY(ctx, lnv_audio_stream_create(output, &sd, &stream));
 TRY(ctx, lnv_audio_stream_play(output, stream));
 /* 在解码/供流线程持续调用 lnv_audio_stream_write_pcm(output, stream, ...) */

@@ -39,6 +39,8 @@ return Window {
 #include "lunivect/layout.h"
 
 LnvStoreDesc sd = lnv_store_desc_default();
+LnvLayoutLoadDesc ld = lnv_layout_load_desc_default();
+LnvLayoutInstantiateDesc id = lnv_layout_instantiate_desc_default();
 LnvStore *store = NULL;
 LnvLayoutDoc *doc = NULL;
 LnvLayoutInstance *inst = NULL;
@@ -48,7 +50,8 @@ LnvValue val;
 TRY(ctx, lnv_store_create(ctx, &sd, &store));
 memset(&val, 0, sizeof(val));
 val.type = LNV_VALUE_STRING;
-val.u.str = lnv_str_from_cstr("Lunivect Demo");
+val.u.str.ptr = "Lunivect Demo";
+val.u.str.len = strlen(val.u.str.ptr);
 TRY(ctx, lnv_store_set(store, "app.title", &val));
 
 memset(&val, 0, sizeof(val));
@@ -57,11 +60,8 @@ val.u.i = 0;
 TRY(ctx, lnv_store_set(store, "count", &val));
 
 TRY(ctx, lnv_ui_register_handler(ui, "on_inc", my_on_inc, store));
-
-LnvLayoutLoadDesc ld = lnv_layout_load_desc_default();
 TRY(ctx, lnv_layout_load_uri(ctx, "res://hello.lnvl", &ld, &doc, &diags));
 
-LnvLayoutInstantiateDesc id = lnv_layout_instantiate_desc_default();
 id.model = lnv_store_model(store);
 TRY(ctx, lnv_layout_instantiate(ui, doc, &id, &inst));
 ```

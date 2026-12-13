@@ -12,6 +12,7 @@
 LnvUi *ui = lnv_window_ui(win);
 LnvResult r = lnv_ui_register_builtin_widgets(
     ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED);
+if (r != LNV_OK) { /* handle error */ }
 ```
 
 三个位掩码覆盖 20 种内置控件：
@@ -24,8 +25,10 @@ LnvResult r = lnv_ui_register_builtin_widgets(
 内置三套主题（`LNV_BUILTIN_THEME_LIGHT`、`LNV_BUILTIN_THEME_DARK`、`LNV_BUILTIN_THEME_HIGH_CONTRAST`）与三种密度（`COMPACT`、`REGULAR`、`COMFORTABLE`），可在根节点或任意子树动态切换：
 
 ```c
+LnvBuiltinThemeOptions opts = lnv_builtin_theme_options_default();
 LnvTheme *theme = NULL;
-if (lnv_theme_create_builtin(ui, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_REGULAR, &theme) == LNV_OK) {
+opts.density = LNV_DENSITY_REGULAR;
+if (lnv_theme_create_builtin(ctx, LNV_BUILTIN_THEME_DARK, &opts, &theme) == LNV_OK) {
     (void)lnv_ui_set_theme(ui, theme);
     lnv_theme_release(theme); /* ui 已持有引用 */
 }
@@ -49,7 +52,7 @@ if (lnv_theme_create_builtin(ui, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_REGULAR, &t
 
 1. **自绘区域（`Canvas`）**：通过 `lnv_ui_canvas_set_draw` 绑定绘制回调；回调内**严格只读**，不得调用会修改节点树/属性的 UI API（否则返回 `LNV_ERR_PRECONDITION`）。
 2. **自定义控件类（`lnv_ui_register_widget`）**：
-   **请务必使用 C99 指定初始化器构造 `LnvWidgetCallbacks`**，避免位置初始化器在 1.x 新增可选尾部回调时错位：
+   **请务必使用 C99 指定初始化器构造 `LnvWidgetCallbacks`**（C++17 可先零初始化再逐字段赋值），避免位置初始化器在 1.x 新增可选尾部回调时错位：
 
    ```c
    LnvWidgetCallbacks cbs = {
@@ -57,6 +60,7 @@ if (lnv_theme_create_builtin(ui, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_REGULAR, &t
        .measure = my_widget_measure,
        .draw = my_widget_draw,
    };
+   (void)cbs; /* 传给 LnvWidgetClassDesc::callbacks */
    ```
 
 ## 3.6 无障碍（Windows UI Automation）

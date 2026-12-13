@@ -28,8 +28,8 @@ Lunivect 支持像 Dear ImGui 一样嵌入到已有的 C/C++ 应用或游戏引�
 
 LnvPlatformHostServices host = lnv_platform_host_services_init(); /* 必填 .size */
 host.set_cursor = my_host_set_cursor;
-host.get_clipboard = my_host_get_clipboard;
-host.set_clipboard = my_host_set_clipboard;
+host.get_clipboard_text = my_host_get_clipboard;
+host.set_clipboard_text = my_host_set_clipboard;
 host.set_text_input = my_host_set_text_input;
 host.user = my_window_ctx;
 ```
