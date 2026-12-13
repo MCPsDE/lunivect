@@ -4,22 +4,23 @@
 
 完整接口见 [Audio API 参考](../api/reference/audio.md) 与 [RFC-0012](../rfc/0012-audio-api.md)；完整示例见 [`apps/player-demo/`](../../apps/player-demo/)。
 
-## 5.1 设备模式选择
+## 5.1 四种播放模式选择
 
-在 `LnvAudioEngineDesc::mode` 中指定输出模式：
+在 `LnvAudioOutputDesc::mode` 中指定输出模式（详见 `include/lunivect/audio.h` 与 [RFC-0012 §3.2](../rfc/0012-audio-api.md)）：
 
-| 模式 | 语义 | 适用场景 | 平台支持 |
-|---|---|---|---|
-| `LNV_AUDIO_MODE_SHARED` | 系统混音共享模式（默认） | 绝大多数桌面/移动应用 | Windows WASAPI、macOS CoreAudio、Linux PulseAudio/ALSA、Android AAudio |
-| `LNV_AUDIO_MODE_EXCLUSIVE` | 独占低延迟模式 | 音游、实时监听 | Windows WASAPI 独占、macOS CoreAudio 独占、Linux ALSA、Android AAudio 独占 |
-| `LNV_AUDIO_MODE_BITPERFECT` | 逐样本无损直通（不重采样、不混音、不调增益） | Hi-Fi 播放器 | Windows WASAPI 独占、macOS CoreAudio、Linux ALSA（硬件格式不匹配时返回 `LNV_ERR_UNSUPPORTED`；Android 1.0 返回 `UNSUPPORTED`） |
+| 模式 | 语义与 DSP 约束 | 平台设备配置与支持边界 |
+|---|---|---|
+| `LNV_AUDIO_MODE_STANDARD` | 默认共享系统混音模式；支持最多 64 条流、16 条总线、高质量重采样、EQ、限幅器、分析抽头与 `LNV_AUDIO_DSP_STRETCH` | Windows WASAPI 共享、macOS Core Audio 共享、Linux PulseAudio/PipeWire、Android AAudio 共享；默认跟随系统默认设备 |
+| `LNV_AUDIO_MODE_LOW_LATENCY` | 低延迟设备配置；允许实时安全多流混音与 EQ/限幅，**禁止高延迟 `LNV_AUDIO_DSP_STRETCH`**（返回 `LNV_ERR_PRECONDITION`） | Windows WASAPI `IAudioClient3` 最小周期（可配 `allow_exclusive_fallback`）、macOS Core Audio 最小安全缓冲（128–256 帧）、Linux 低延迟缓冲、Android AAudio `LOW_LATENCY` |
+| `LNV_AUDIO_MODE_CREATIVE` | 面向编曲/DJ/互动音频：结合低延迟设备配置与完整多总线、EQ、限幅及 `LNV_AUDIO_DSP_STRETCH` | 与 `LNV_AUDIO_MODE_LOW_LATENCY` 同级低延迟设备配置（支持 `desired_period_frames`），内部统一 `LNV_AUDIO_FMT_F32` 混音 |
+| `LNV_AUDIO_MODE_BITPERFECT` | 整数逐样本无损直通：仅 1 条流，禁止重采样/DSP/子总线/软件增益（允许主总线只读 `LnvAudioTap` 与硬件音量），绝不静默降级 | Windows WASAPI 独占（`S16`/`S24_PACKED`/`S32`）；macOS Core Audio Hog 模式 + 物理整数格式（有效位宽 ≤ 24，`S32` 满 32 位返回 `LNV_ERR_UNSUPPORTED`）；Linux 仅 ALSA `hw:` 直连；Android 1.0 返回 `LNV_ERR_UNSUPPORTED` |
 
-当 `mode = LNV_AUDIO_MODE_SHARED` 时，流采样率与设备采样率不一致会自动经内置 `SpeexDSP` 高质量重采样器（稳态零分配）转换。
+当 `mode = LNV_AUDIO_MODE_STANDARD` 或 `LNV_AUDIO_MODE_CREATIVE` 且流采样率与设备原生采样率不一致时，自动经内置 `SpeexDSP` 高质量重采样器（稳态零分配）转换；可通过 `lnv_audio_output_chain_info` 读取 `LnvAudioChainInfo` 向用户展示真实信号链状态。
 
 ## 5.2 实时音频线程铁律
 
 Lunivect 音频引擎严格分离**属主控制线程**与**实时音频回调线程**：
-- 属主线程负责创建/销毁流、总线、EQ/限幅器/抽头、以及向 `lnv_audio_stream_write_pcm` 写入 PCM 数据；
+- 属主线程负责创建/销毁输出、流、总线、DSP 与抽头、调用 `lnv_audio_output_poll` 派发事件，以及向 `lnv_audio_stream_write_pcm` 写入 PCM 数据；
 - **实时音频回调路径绝不分配堆内存、绝不加阻塞锁、绝不做文件/网络 IO、绝不格式化日志**；
 - 属主线程与音频线程通过无锁 SPSC 命令队列与快照原子序号（seqlock）通信，确保零欠载与零数据竞争。
 
@@ -33,29 +34,27 @@ LnvAudioEngine *engine = NULL;
 TRY(ctx, lnv_audio_engine_create(ctx, &ed, &engine));
 
 LnvAudioOutputDesc od = lnv_audio_output_desc_default();
-od.mode = LNV_AUDIO_MODE_SHARED;
-od.sample_rate = 48000u;
-od.channels = 2u;
+od.mode = LNV_AUDIO_MODE_STANDARD;
 LnvAudioOutput *output = NULL;
 TRY(ctx, lnv_audio_output_open(engine, &od, &output));
 
 LnvAudioStreamDesc sd = lnv_audio_stream_desc_default();
-sd.sample_rate = 48000u;
-sd.channels = 2u;
-sd.format = LNV_AUDIO_FORMAT_F32;
+sd.source_spec.format = LNV_AUDIO_FMT_F32;
+sd.source_spec.sample_rate = 48000u;
+sd.source_spec.channels = 2u;
 LnvAudioStream stream = {0u};
 TRY(ctx, lnv_audio_stream_create(output, &sd, &stream));
 TRY(ctx, lnv_audio_stream_play(output, stream));
 /* 在解码/供流线程持续调用 lnv_audio_stream_write_pcm(output, stream, ...) */
 ```
 
-- **内置稳定 DSP（`@stability stable`）**：总线（`LnvAudioBus`、`lnv_audio_bus_create`）、级联双二阶均衡器与前视砖墙限幅器（`lnv_audio_dsp_create`）与无锁频谱抽头（`LnvAudioTap`，KISS FFT）；
-- **时钟同步（`LnvClockMap`）**：从 `lnv_audio_stream_position` 读取带有系统单调时间戳的播放位置，喂入 Core 的 `LnvClockMap`（稳健线性拟合）即可将音频时钟平滑映射到显示帧时钟，驱动歌词滚动、动画时间线（`LnvTimeline`）或音游判定。
+- **内置稳定 DSP（`@stability stable`）**：总线（`LnvAudioBus`、`lnv_audio_bus_create`）、级联双二阶均衡器与前视砖墙限幅器（`LnvAudioDsp`、`lnv_audio_dsp_create`）与无锁频谱抽头（`LnvAudioTap`、`lnv_audio_tap_read_spectrum`，KISS FFT）；
+- **时钟同步（`LnvClockMap`）**：从 `lnv_audio_stream_position` 读取 `LnvAudioPosition`（配合任意线程可用的 `lnv_audio_position_at` 推算显示呈现时刻内容位置），或喂入 Core 的 `LnvClockMap` 驱动歌词滚动、动画时间线（`LnvTimeline`）与音游判定。
 
 ## 5.4 `@stability experimental` 边界说明
 
 在 1.0 稳定化范围（[`specs/1.0-stable-scope.md`](../../specs/1.0-stable-scope.md)）中：
 - `Lunivect::Audio` 的核心播放、时钟、总线、EQ、限幅与频谱抽头为 **`@stability stable`**；
-- 独立变速变调（`LnvAudioStretch`）、BPM 检测（`LnvAudioBpm`）、波形金字塔构建器（`LnvAudioWaveformBuilder`）以及整个 `Lunivect::Media`（音频/视频解码、字幕、`VideoView`）与 `Lunivect::Game2D` 模块在 1.0 中标注为 **`@stability experimental`**，可在 1.x 次版本中按需演进。
+- 独立变速变调（`LNV_AUDIO_DSP_STRETCH` / `LnvAudioStretchParams` / `lnv_audio_dsp_set_stretch`）、BPM 检测（`LnvAudioBpmResult` / `lnv_audio_bpm_detect`）、波形金字塔构建器（`LnvAudioWaveformBuilder` / `lnv_audio_waveform_builder_create`）以及整个 `Lunivect::Media`（音频/视频解码、字幕、`VideoView`）与 `Lunivect::Game2D` 模块在 1.0 中标注为 **`@stability experimental`**，可在 1.x 次版本中按需演进。
 
 下一步：[6. 嵌入既有 D3D11 / Vulkan / Metal 引擎](06-embedding.md)。

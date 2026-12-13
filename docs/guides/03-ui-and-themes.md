@@ -36,7 +36,7 @@ if (lnv_theme_create_builtin(ui, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_REGULAR, &t
 
 ## 3.3 命令、快捷键与弹出层
 
-- 通过 `lnv_ui_register_command` 注册命名命令与快捷键，通过 `lnv_ui_find_command(ui, "window.close", scope, &cmd)` 按作用域链查找（`Lunivect::App` 自动注册 `window.minimize` / `window.maximize` / `window.close`）；
+- 通过 `lnv_ui_command_create` 注册命名命令与快捷键，通过 `lnv_ui_find_command(ui, "window.close", scope, &cmd)` 按作用域链查找（`Lunivect::App` 自动注册 `window.minimize` / `window.maximize` / `window.close`）；
 - `Menu`、`Dialog`、`Tooltip` 均走统一的弹出层系统，自动从锚点（无锚点时从根节点）继承主题、字体与 RTL 方向。
 
 ## 3.4 大列表虚拟化（`ListView`）
@@ -61,6 +61,6 @@ if (lnv_theme_create_builtin(ui, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_REGULAR, &t
 
 ## 3.6 无障碍（Windows UI Automation）
 
-在 Windows 上，`Lunivect::App` 自动将 UI 语义树桥接到 UI Automation（支持 11 项控件模式、`SplitView`/`TabView` 虚拟子节点、`ListView` 集合位置、`TextField` 文本范围与密码保护、150% DPI 屏幕坐标换算），应用只需为自定义/图标控件设置清晰的 `LNV_PROP_A11Y_NAME` 与 `LNV_PROP_ROLE` 即可。
+在 Windows 上，`Lunivect::App` 自动将 UI 语义树桥接到 UI Automation（支持 11 项控件模式、`SplitView`/`TabView` 虚拟子节点、`ListView` 集合位置、`TextField` 文本范围与密码保护、150% DPI 屏幕坐标换算），应用只需为自定义/图标控件设置清晰的 `LNV_PROP_ACCESSIBLE_NAME`（及自定义控件类回调中的 `LnvSemanticInfo` / `LnvSemanticRole`）即可。
 
 下一步：[4. Layout 声明式布局与工具链](04-layout-workflow.md)。

@@ -361,6 +361,52 @@ class CheckRepoTest(unittest.TestCase):
         self.t.write("docs/escape.md", "Escape [out](../../../../etc/passwd).\n")
         self.assertFlags("docs/escape.md:1: relative link escapes repository")
 
+    # ---- check 14: user docs API identifier existence (T4S-DOC-01) -----------------------------
+
+    def test_doc_api_identifiers(self):
+        self.t.write(
+            "include/lunivect/core/base.h",
+            SPDX
+            + "#define LNV_OK 0\n"
+            + "typedef struct LnvContext LnvContext;\n"
+            + "int lnv_context_create(void);\n"
+            + "int lnv_gpu_import_d3d11(void);\n"
+            + "int lnv_gpu_import_vulkan(void);\n",
+        )
+        # Valid docs: real identifiers, brace shorthand, glob wildcard, and migration old-name column.
+        self.t.write(
+            "docs/guides/ok.md",
+            "Use `LnvContext`, `lnv_context_create`, `LNV_OK`, `lnv_gpu_import_{d3d11,vulkan}`, "
+            "and `lnv_*` / `LNV_*_SIZE_1_0`.\n",
+        )
+        self.t.write(
+            "docs/migration/ok.md",
+            "| Item | 0.x 写法 | 1.0 写法 |\n"
+            "|---|---|---|\n"
+            "| Renamed | `LnvOldName` | `LnvContext` |\n",
+        )
+        self.assertEqual(self.t.errors(), [])
+
+        # Unknown identifier in guide is caught.
+        self.t.write("docs/guides/bad.md", "Call `lnv_canvas_fill_circle` or `LnvBrush`.\n")
+        self.assertFlags("docs/guides/bad.md:1: unknown API identifier 'lnv_canvas_fill_circle'")
+        self.assertFlags("docs/guides/bad.md:1: unknown API identifier 'LnvBrush'")
+        (self.t.root / "docs/guides/bad.md").unlink()
+
+        # Unknown expansion inside brace shorthand is caught.
+        self.t.write("docs/guides/bad_brace.md", "Use `lnv_gpu_import_{d3d11,bogus}`.\n")
+        self.assertFlags("docs/guides/bad_brace.md:1: unknown API identifier 'lnv_gpu_import_bogus'")
+        (self.t.root / "docs/guides/bad_brace.md").unlink()
+
+        # Unknown identifier in 1.0 column of migration table is caught (only 0.x column is exempt).
+        self.t.write(
+            "docs/migration/bad.md",
+            "| Item | 0.x 写法 | 1.0 写法 |\n"
+            "|---|---|---|\n"
+            "| Bad | `LnvOldName` | `LnvDoesNotExist` |\n",
+        )
+        self.assertFlags("docs/migration/bad.md:3: unknown API identifier 'LnvDoesNotExist'")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

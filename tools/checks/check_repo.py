@@ -25,7 +25,10 @@ Checks:
  12. 1.0 C ABI gate (tools/checks/check_abi.py): schemas/api.schema.json matches specs/abi-1.0.json
      with zero deleted/mutated stable symbols or constants and zero stable->experimental type back-refs;
  13. Markdown files (.md) contain no broken local relative links (ignoring external URLs,
-     same-file #anchors, fenced code blocks, and inline code spans).
+     same-file #anchors, fenced code blocks, and inline code spans);
+ 14. Documentation files (README.md, SKILL.md, docs/guides/**, docs/migration/**) only cite
+     `lnv_*` / `Lnv*` / `LNV_*` identifiers that exist in `include/` (expanding `{a,b}` brace
+     shorthands and exempting old-name/0.x table columns in `docs/migration/**`).
 Each check has a deliberately violating case in test_check_repo.py.
 Exit code 0 = clean, 1 = violations found.
 SPDX-License-Identifier: MIT
@@ -60,6 +63,16 @@ CONFLICT_MARKER = re.compile(r"^(<{7}|\|{7}|>{7})(?: |$)")
 MD_LINK = re.compile(r'!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)')
 MD_INLINE_CODE = re.compile(r"`[^`]*`")
 MD_EXTERNAL_PREFIXES = ("http://", "https://", "mailto:", "file:", "#", "<")
+DOC_API_IDENT = re.compile(
+    r"(?<![A-Za-z0-9_*])"
+    r"((?:lnv_[A-Za-z0-9_]+|Lnv[A-Z][A-Za-z0-9_]*|LNV_[A-Z0-9_]+)"
+    r"(?:\{[A-Za-z0-9_,]+\}[A-Za-z0-9_]*)?)"
+    r"(?![A-Za-z0-9_*])"
+)
+HEADER_API_IDENT = re.compile(r"\b(?:lnv_[A-Za-z0-9_]+|Lnv[A-Z][A-Za-z0-9_]*|LNV_[A-Z0-9_]+)\b")
+BRACE_EXPANSION = re.compile(r"^([A-Za-z0-9_]+)\{([A-Za-z0-9_,]+)\}([A-Za-z0-9_]*)$")
+MD_TABLE_SEP = re.compile(r"^\s*\|(?:\s*:?-+:?\s*\|)+\s*$")
+MIGRATION_OLD_COL = re.compile(r"(0\.x|旧|old|before|removed|deprecated)", re.IGNORECASE)
 # RFC-0021 §3.3: frozen 1.0 versioned structs whose `.size`/`->size` must never be compared against sizeof(T).
 RFC0021_SIZE_TYPES = (
     "LnvAllocator",
@@ -304,6 +317,91 @@ def check_markdown_links(root, path, rel_str, lines, errors):
                 errors.append(f"{rel_str}:{lineno}: broken relative link ({raw})")
 
 
+def collect_public_header_identifiers(root):
+    """Collect all `lnv_*` / `Lnv*` / `LNV_*` identifiers declared or used in include/**/*.h."""
+    inc_dir = root / "include"
+    if not inc_dir.is_dir():
+        return None
+    idents = set()
+    for p in sorted(inc_dir.rglob("*.h")):
+        if not p.is_file():
+            continue
+        text = p.read_text(encoding="utf-8", errors="replace")
+        stripped = strip_c_comments(text)
+        idents.update(HEADER_API_IDENT.findall(stripped))
+    return idents
+
+
+def is_doc_api_checked_path(parts):
+    if parts in {("README.md",), ("SKILL.md",)}:
+        return True
+    if len(parts) >= 3 and parts[0] == "docs" and parts[1] in {"guides", "migration"} and parts[-1].endswith(".md"):
+        return True
+    return False
+
+
+def _split_md_table_row(line):
+    s = line.strip()
+    if not (s.startswith("|") and s.endswith("|")):
+        return None
+    # Split on unescaped pipes.
+    cells = re.split(r"(?<!\\)\|", s[1:-1])
+    return [c.strip() for c in cells]
+
+
+def check_doc_api_identifiers(rel_str, parts, lines, header_idents, errors):
+    """Check 14: `lnv_*`/`Lnv*`/`LNV_*` tokens in user docs must exist in `include/`."""
+    if header_idents is None:
+        return
+    is_migration = len(parts) >= 3 and parts[0] == "docs" and parts[1] == "migration"
+    prev_cells = None
+    in_table = False
+    old_cols = set()
+
+    for lineno, line in enumerate(lines, 1):
+        cells = _split_md_table_row(line)
+        if cells is None:
+            in_table = False
+            old_cols = set()
+            prev_cells = None
+            text_to_check = line
+        else:
+            if MD_TABLE_SEP.match(line) and prev_cells is not None:
+                in_table = True
+                old_cols = set()
+                if is_migration:
+                    for idx, hdr in enumerate(prev_cells):
+                        if MIGRATION_OLD_COL.search(hdr):
+                            old_cols.add(idx)
+                prev_cells = None
+                continue
+            if in_table and old_cols:
+                kept = [c for idx, c in enumerate(cells) if idx not in old_cols]
+                text_to_check = " | ".join(kept)
+            else:
+                prev_cells = cells
+                text_to_check = line
+
+        for m in DOC_API_IDENT.finditer(text_to_check):
+            tok = m.group(1)
+            # Local macro temporaries in C examples use trailing underscore (e.g. lnv_r_);
+            # public Lunivect APIs never end with `_`.
+            if tok.endswith("_") and tok.startswith("lnv_"):
+                continue
+            bm = BRACE_EXPANSION.match(tok)
+            if bm:
+                prefix, body, suffix = bm.group(1), bm.group(2), bm.group(3)
+                expanded = [f"{prefix}{opt}{suffix}" for opt in body.split(",") if opt]
+            else:
+                expanded = [tok]
+            for ident in expanded:
+                if ident not in header_idents:
+                    errors.append(
+                        f"{rel_str}:{lineno}: unknown API identifier '{ident}' "
+                        f"(not found in include/)"
+                    )
+
+
 # ---- all checks ------------------------------------------------------------------------------
 
 def run_checks(root):
@@ -311,6 +409,7 @@ def run_checks(root):
     errors = []
     binary_dirs = [root / "tests" / "fuzz" / "corpus"]
     modules = load_modules(root, errors)
+    header_idents = collect_public_header_identifiers(root)
 
     def rel(p):
         return p.relative_to(root).as_posix()
@@ -352,6 +451,8 @@ def run_checks(root):
 
         if suffix == ".md":
             check_markdown_links(root, path, rel(path), lines, errors)
+            if is_doc_api_checked_path(parts):
+                check_doc_api_identifiers(rel(path), parts, lines, header_idents, errors)
 
         # Code and build files only: documents legitimately talk *about* the TODO rule.
         if suffix in CODE_SUFFIXES or suffix in {".py", ".cmake"} or name == "CMakeLists.txt":

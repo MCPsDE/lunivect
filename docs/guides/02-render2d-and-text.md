@@ -20,11 +20,11 @@ if (r != LNV_OK) { /* handle error */ }
 
 在 `lnv_gpu_begin_frame` 之后，通过 `lnv_render2d_begin` 获取当前渲染目标的 `LnvCanvas *`，并在 `lnv_render2d_end` 结束批处理录制：
 
-- **基本图元**：`lnv_canvas_fill_rect`、`lnv_canvas_stroke_rect`、`lnv_canvas_fill_rounded_rect`、`lnv_canvas_fill_circle`、`lnv_canvas_draw_line`、`lnv_canvas_draw_polyline`；
-- **渐变与阴影**：线性/径向渐变笔刷（`LnvBrush`）与高斯盒阴影（`lnv_canvas_draw_box_shadow`）；
-- **图片与九宫格**：`lnv_render2d_image_create`（或经 `Lunivect::Image` 解码 PNG/JPEG）、`lnv_canvas_draw_image`、`lnv_canvas_draw_image_nine_slice`、`lnv_canvas_draw_texture`；
+- **基本图元**：`lnv_canvas_fill_rect`、`lnv_canvas_stroke_rect`、`lnv_canvas_fill_rounded_rect`、`lnv_canvas_fill_ellipse`、`lnv_canvas_stroke_line`、`lnv_canvas_stroke_polyline`；
+- **渐变与阴影**：线性/径向渐变画刷（`LnvPaint` 与 `LnvGradientStop`）与高斯盒阴影（`lnv_canvas_draw_box_shadow`）；
+- **图片与九宫格**：`lnv_render2d_image_create`（或经 `Lunivect::Image` 解码 PNG/JPEG）、`lnv_canvas_draw_image`、`lnv_canvas_draw_nine_patch`、`lnv_canvas_draw_texture`；
 - **矢量路径与裁剪**：使用 `LnvPathData`（经 `lnv_path_validate` 校验）调用 `lnv_canvas_fill_path`、`lnv_canvas_stroke_path`、`lnv_canvas_push_clip_path`；
-- **图层与混合**：`lnv_canvas_save` / `restore`、`lnv_canvas_push_clip_rect`、`lnv_canvas_push_layer`（透明度与混合模式；注意嵌套圆角/旋转裁剪的 `SCREEN`/`MULTIPLY` 已知限制见 `KI-042`）。
+- **状态栈、图层与混合**：`lnv_canvas_push_transform` / `lnv_canvas_push_clip_rect` / `lnv_canvas_push_clip_rounded_rect` / `lnv_canvas_push_opacity` / `lnv_canvas_push_blend` / `lnv_canvas_push_layer` 配合 `lnv_canvas_pop`（注意嵌套圆角/旋转裁剪的 `SCREEN`/`MULTIPLY` 已知限制见 `KI-042`）。
 
 ## 2.2 系统字体、应用字体与多脚本回退
 

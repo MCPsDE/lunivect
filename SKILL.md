@@ -548,7 +548,7 @@ static void on_validate_click(LnvUi *ui, LnvUiEvent *ev, void *user)
     }
 }
 
-LnvResult lnv_skill_build_form(LnvUi *ui, LnvNode parent, LnvNode *out_name_field)
+LnvResult app_build_form(LnvUi *ui, LnvNode parent, LnvNode *out_name_field)
 {
     LnvNode col = {0u}, tf = {0u}, agree = {0u}, submit = {0u};
     LnvResult r = LNV_OK;
@@ -596,7 +596,7 @@ fail:
         if (r != LNV_OK) goto fail;      \
     } while (0)
 
-LnvResult lnv_skill_build_master_detail(LnvUi *ui, LnvNode parent, LnvNode *out_detail_host)
+LnvResult app_build_master_detail(LnvUi *ui, LnvNode parent, LnvNode *out_detail_host)
 {
     LnvNode dock = {0u}, sidebar = {0u}, detail = {0u};
     LnvResult r = LNV_OK;
@@ -632,7 +632,7 @@ fail:
 ```c
 #include "lunivect/ui.h"
 
-LnvResult lnv_skill_apply_dark_compact(LnvContext *ctx, LnvUi *ui)
+LnvResult app_apply_dark_compact(LnvContext *ctx, LnvUi *ui)
 {
     LnvBuiltinThemeOptions opts = lnv_builtin_theme_options_default();
     LnvTheme *theme = NULL;
@@ -669,7 +669,7 @@ static void draw_accent_bar(LnvUi *ui, LnvNode node, LnvCanvas *canvas, LnvRect 
     lnv_canvas_fill_rect(canvas, lnv_rect(bounds.x + 8.0f, bounds.y + 8.0f, bounds.w * 0.6f, bounds.h - 16.0f), &fg);
 }
 
-LnvResult lnv_skill_bind_and_canvas(LnvContext *ctx, LnvUi *ui, LnvNode parent, LnvStore **out_store)
+LnvResult app_bind_and_canvas(LnvContext *ctx, LnvUi *ui, LnvNode parent, LnvStore **out_store)
 {
     LnvStore *store = NULL;
     LnvNode label = {0u}, canvas_node = {0u};
@@ -738,7 +738,7 @@ static void on_greet_click(LnvUi *ui, LnvUiEvent *ev, void *user)
     if (r != LNV_OK) fprintf(stderr, "lnv_store_set failed: %d\n", (int)r);
 }
 
-LnvResult lnv_skill_load_and_patch_layout(LnvContext *ctx, LnvUi *ui)
+LnvResult app_load_and_patch_layout(LnvContext *ctx, LnvUi *ui)
 {
     static const char k_v1[] =
         "--! lnvl 1\n"
@@ -801,7 +801,7 @@ fail:
         if (r != LNV_OK) goto fail;      \
     } while (0)
 
-LnvResult lnv_skill_audio_dsp_offline(LnvContext *ctx, float *out_peak_db)
+LnvResult app_audio_dsp_offline(LnvContext *ctx, float *out_peak_db)
 {
     LnvAudioEngineDesc ed = lnv_audio_engine_desc_default();
     LnvAudioOutputDesc od = lnv_audio_output_desc_default();
