@@ -294,6 +294,10 @@ bool lnv_text_face_covers_cluster_(const LnvFontFace *face, const uint32_t *code
 /* Classify grapheme cluster presentation per UTS #51 (LNV_TEXT_PRES_*). */
 uint32_t lnv_text_classify_cluster_presentation_(const uint32_t *codepoints, uint32_t cp_count);
 
+/* Extract an OpenType `name` table record (e.g. ID 1/16 family, ID 6 PostScript name) as UTF-8. */
+bool lnv_text_sfnt_extract_name_id_(const uint8_t *tbl, uint32_t tbl_len, uint16_t want_id,
+                                    char *out_utf8, size_t out_cap);
+
 /* ---- Platform font discovery, fallback & SA-script line breaking ----------------------------- */
 LnvResult lnv_text_plat_create_(const LnvAllocator *alloc, char *out_default_lang, size_t lang_cap,
                                 LnvTextPlat_ **out_plat);
