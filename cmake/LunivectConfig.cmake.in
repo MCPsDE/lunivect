@@ -1,3 +1,16 @@
+# Lunivect CMake package configuration (ADR-0018).
+# SPDX-License-Identifier: MIT
+#
+# IMPORTANT — Third-party dependency conflict rule (ADR-0018 §3.2):
+#   Static module libraries (Lunivect::Platform, Lunivect::Text, Lunivect::Media, etc.)
+#   transitively link Lunivect's private pinned static dependencies installed under
+#   lib/lunivect-deps/ (including SDL3 3.4.22, FreeType, HarfBuzz, SheenBidi, libunibreak,
+#   libogg/libopus/libvorbis, dav1d, volk, VMA).
+#   If your application also links SDL3 (or any other same-named library), link the shared
+#   library `Lunivect::Lunivect` instead (or use the Platform host backend). `Lunivect::Lunivect`
+#   hides all internal third-party symbols on Windows, Linux, and macOS so no symbol collision
+#   can occur.
+
 @PACKAGE_INIT@
 
 include(CMakeFindDependencyMacro)
@@ -5,19 +18,42 @@ if(NOT WIN32)
     find_dependency(Threads)
 endif()
 
+if(@LNV_CONFIG_HAS_FONTCONFIG@)
+    find_dependency(Fontconfig)
+endif()
+
+if(@LNV_CONFIG_HAS_SDL3@)
+    if(NOT TARGET SDL3::SDL3-static)
+        find_dependency(SDL3 3.4.22 EXACT
+            PATHS "${CMAKE_CURRENT_LIST_DIR}/../../lunivect-deps/sdl3/cmake"
+            NO_DEFAULT_PATH)
+    endif()
+endif()
+
 include("${CMAKE_CURRENT_LIST_DIR}/LunivectTargets.cmake")
 
-set(Lunivect_Core_FOUND TRUE)
-if(TARGET Lunivect::GPU)
-    set(Lunivect_GPU_FOUND TRUE)
-endif()
-if(TARGET Lunivect::Platform)
-    set(Lunivect_Platform_FOUND TRUE)
-endif()
-if(TARGET Lunivect::Image)
-    set(Lunivect_Image_FOUND TRUE)
-endif()
-if(TARGET Lunivect::App)
-    set(Lunivect_App_FOUND TRUE)
-endif()
+foreach(_lnv_comp IN ITEMS
+        Core
+        GPU
+        Image
+        Text
+        Render2D
+        Platform
+        Animation
+        Audio
+        Media
+        UI
+        LayoutSyntax
+        Layout
+        App
+        Game2D
+        Lunivect)
+    if(TARGET Lunivect::${_lnv_comp})
+        set(Lunivect_${_lnv_comp}_FOUND TRUE)
+    else()
+        set(Lunivect_${_lnv_comp}_FOUND FALSE)
+    endif()
+endforeach()
+unset(_lnv_comp)
+
 check_required_components(Lunivect)
