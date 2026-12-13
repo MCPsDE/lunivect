@@ -2592,8 +2592,11 @@ static void test_layout_style_boundary_context(void)
     LNV_CHECK_EQ_INT(g_short[1], 2u);
     lnv_text_layout_destroy(ly_short);
 
-#if defined(_WIN32) || defined(__APPLE__)
-    /* Also verify on a real system Arabic font ("محمد" split mid-word with a color change). */
+#if defined(_WIN32)
+    /* Also verify on a real OpenType GSUB system Arabic font (Windows Segoe UI; "محمد" split mid-word
+     * with a color change). macOS's default Arabic fallback (Geeza Pro) uses Apple AAT morx tables
+     * whose cross-slice contextual substitutions differ from OpenType GSUB context; the synthetic
+     * GSUB test above already validates KI-041 across all platforms including macOS. */
     {
         const char *ar = "\xD9\x85\xD8\xAD\xD9\x85\xD8\xAF"; /* محمد (8 bytes) */
         LnvTextStyle s_sys[2];
