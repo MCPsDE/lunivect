@@ -1773,6 +1773,44 @@ static void test_media_locale_numeric_replaygain(void)
     (void)setlocale(LC_ALL, saved);
 }
 
+/* KI-066 regression: 4-byte malformed ADTS input (0xFF 0xF8 0xDF 0xFF) crashed Windows MF
+ * mfmkvsrcsnk.dll via synchronous BeginRead->Invoke re-entry before MFInvokeCallback fix. */
+static void test_media_platform_malformed_adts(void)
+{
+    static const uint8_t k_crash_4b[] = { 0xFFu, 0xF8u, 0xDFu, 0xFFu };
+    static const uint8_t k_crash_37b[] = {
+        0xFFu, 0x38u, 0x00u, 0x01u, 0x00u, 0x00u, 0x00u, 0xA3u, 0xFFu, 0xF9u, 0xC8u, 0x00u,
+        0x00u, 0x03u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x84u,
+        0x5Bu, 0xFFu, 0xFFu, 0xFFu, 0x33u, 0xF8u, 0x00u, 0x42u, 0x09u, 0xFFu, 0xFFu, 0x00u, 0x19u
+    };
+    const uint8_t *inputs[2] = { k_crash_4b, k_crash_37b };
+    const size_t sizes[2] = { sizeof(k_crash_4b), sizeof(k_crash_37b) };
+    LnvContextDesc cdesc = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    int iter, k;
+
+    LNV_REQUIRE(lnv_context_create(&cdesc, &ctx) == LNV_OK && ctx != NULL);
+    for (iter = 0; iter < 8; ++iter) {
+        for (k = 0; k < 2; ++k) {
+            LnvMediaSource *src = NULL;
+            if (lnv_media_source_open_memory(ctx, inputs[k], sizes[k], NULL, &src) == LNV_OK && src != NULL) {
+                LnvMediaAudioDecoderDesc dd;
+                LnvMediaAudioDecoder *dec = NULL;
+                memset(&dd, 0, sizeof(dd));
+                dd.size = (uint32_t)sizeof(dd);
+                if (lnv_media_audio_decoder_create(src, &dd, &dec) == LNV_OK && dec != NULL) {
+                    float pcm[64];
+                    uint32_t got = 0u;
+                    (void)lnv_media_audio_decoder_read_frames(dec, pcm, 32u, &got);
+                    lnv_media_audio_decoder_destroy(dec);
+                }
+                lnv_media_source_destroy(src);
+            }
+        }
+    }
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(media) = {
     { "media.decode.core_and_limits", test_media_decode_core },
 #if defined(LNV_TEST_MEDIA_DAV1D)
@@ -1781,6 +1819,7 @@ LNV_TEST_SUITE(media) = {
     { "media.metadata.all_formats_and_limits", test_media_metadata_all },
     { "media.metadata.locale_numeric_replaygain", test_media_locale_numeric_replaygain },
     { "media.platform.caps_and_threads", test_media_platform_caps },
+    { "media.platform.malformed_adts_no_reentry_crash", test_media_platform_malformed_adts },
 #if defined(LNV_HAS_AUDIO)
     { "media.feeder.seek_gapless_and_cancel", test_media_feeder_all },
 #endif
