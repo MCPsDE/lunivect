@@ -699,6 +699,10 @@
       "header": "lunivect/text.h",
       "signature": "LNV_API void lnv_font_face_metrics(const LnvFontFace *face, float size, LnvFontMetrics *out_metrics);"
     },
+    "lnv_format_f64": {
+      "header": "lunivect/core/text.h",
+      "signature": "LNV_API LnvResult lnv_format_f64(double value, int significant_digits, char *buf, size_t cap, size_t *out_len);"
+    },
     "lnv_fs_read_all": {
       "header": "lunivect/core/fs.h",
       "signature": "LNV_API LnvResult lnv_fs_read_all(const LnvFileSystem *fs, const char *path, const LnvAllocator *allocator, size_t max_size, void **out_data, size_t *out_size);"
@@ -1686,6 +1690,10 @@
     "lnv_panic": {
       "header": "lunivect/core/base.h",
       "signature": "LNV_NORETURN LNV_API void lnv_panic(const char *file, int line, const char *message);"
+    },
+    "lnv_parse_f64": {
+      "header": "lunivect/core/text.h",
+      "signature": "LNV_API LnvResult lnv_parse_f64(const char *str, size_t len, double *out_value, size_t *out_consumed);"
     },
     "lnv_path_normalize": {
       "header": "lunivect/core/fs.h",
