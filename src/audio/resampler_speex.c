@@ -16,6 +16,8 @@
 
 #if defined(_MSC_VER)
 #  define LNV_AUDIO_TLS_ __declspec(thread)
+#elif defined(__cplusplus)
+#  define LNV_AUDIO_TLS_ thread_local
 #else
 #  define LNV_AUDIO_TLS_ _Thread_local
 #endif

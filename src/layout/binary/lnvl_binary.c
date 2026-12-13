@@ -486,17 +486,17 @@ static void enc_dbug_(const LnvlSemaDoc *doc, BinBuf_ *B)
     }
 }
 
+typedef struct LnvlBinSecBuild_ {
+    char     tag[4];
+    uint32_t flags;
+    BinBuf_  buf;
+} LnvlBinSecBuild_;
+
 LnvResult lnvl_binary_encode(const LnvlSemaDoc *doc, bool strip_debug,
                              const LnvAllocator *alloc,
                              uint8_t **out_bytes, size_t *out_len)
 {
-    typedef struct SecBuild_ {
-        char     tag[4];
-        uint32_t flags;
-        BinBuf_  buf;
-    } SecBuild_;
-
-    SecBuild_ secs[9];
+    LnvlBinSecBuild_ secs[9];
     uint32_t scnt = 0u, i;
     bool emit_debug, has_theme = false;
     BinBuf_ file;
@@ -823,6 +823,13 @@ done:
     return ok;
 }
 
+typedef struct LnvlBinSecSpan_ {
+    uint8_t  tag[4];
+    uint32_t flags;
+    uint32_t offset;
+    uint32_t size;
+} LnvlBinSecSpan_;
+
 LnvResult lnvl_binary_decode(const void *bytes, size_t len,
                              const LnvAllocator *alloc,
                              LnvlSemaDoc **out_doc,
@@ -835,13 +842,7 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
     uint64_t mhash = 0u;
     uint32_t i, j, k;
 
-    typedef struct SecSpan_ {
-        uint8_t  tag[4];
-        uint32_t flags;
-        uint32_t offset;
-        uint32_t size;
-    } SecSpan_;
-    SecSpan_ secs[LNVLB_MAX_SECTIONS];
+    LnvlBinSecSpan_ secs[LNVLB_MAX_SECTIONS];
     int32_t idx_strt = -1, idx_symt = -1, idx_valp = -1, idx_bcod = -1;
     int32_t idx_node = -1, idx_comp = -1, idx_styl = -1, idx_resr = -1, idx_dbug = -1;
     LnvlSemaDoc *doc = NULL;

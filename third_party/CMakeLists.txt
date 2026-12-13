@@ -1,7 +1,11 @@
 # Third-party libraries built from the unmodified sources in third_party/<dir>/ (MANIFEST.json).
 # They use the project's language standards and sanitizers but not its warnings:
 # lnv_apply_third_party_defaults().
+# Private static dependency archives are installed under ${CMAKE_INSTALL_LIBDIR}/lunivect-deps
+# (ADR-0018 §3.2) so out-of-tree static consumers resolve all transitive dependencies cleanly.
 # SPDX-License-Identifier: MIT
+
+set(_lnv_deps_libdir "${CMAKE_INSTALL_LIBDIR}/lunivect-deps")
 
 # ---- Vulkan: headers, the volk loader and the Vulkan Memory Allocator (T1-GPU-03) --------------
 # Not on Apple platforms: macOS/iOS use the Metal backend (MoltenVK is not used, 14-dependencies).
@@ -41,8 +45,8 @@ if(LNV_ENABLE_GPU AND NOT APPLE)
 
     # Lunivect::GPU links these; a static Lunivect::GPU needs them in the export set too.
     install(TARGETS lnv_vulkan_headers lnv_volk lnv_vma EXPORT LunivectTargets
-        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
-        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        ARCHIVE DESTINATION ${_lnv_deps_libdir}
+        LIBRARY DESTINATION ${_lnv_deps_libdir}
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
     install(DIRECTORY vulkan-headers/include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/lunivect/third_party)
 endif()
@@ -59,21 +63,33 @@ else()
     set(_lnv_sdl_default OFF)
 endif()
 option(LNV_PLATFORM_SDL3 "SDL3 platform backend (desktop)" ${_lnv_sdl_default})
-if(LNV_PLATFORM_SDL3)
+if(LNV_ENABLE_PLATFORM AND LNV_PLATFORM_SDL3)
     if(ANDROID OR IOS)
         message(FATAL_ERROR "LNV_PLATFORM_SDL3 is for desktop platforms; Android and iOS have their own backends.")
     endif()
-    foreach(_lnv_opt SDL_SHARED SDL_TEST_LIBRARY SDL_TESTS SDL_EXAMPLES SDL_INSTALL SDL_INSTALL_DOCS SDL_AUDIO SDL_GPU SDL_RENDER
-                     SDL_CAMERA SDL_JOYSTICK SDL_HAPTIC SDL_HIDAPI SDL_SENSOR SDL_OPENGL SDL_OPENGLES)
+    foreach(_lnv_opt SDL_SHARED SDL_TEST_LIBRARY SDL_TESTS SDL_EXAMPLES SDL_INSTALL_DOCS SDL_INSTALL_CPACK
+                     SDL_AUDIO SDL_GPU SDL_RENDER SDL_CAMERA SDL_JOYSTICK SDL_HAPTIC SDL_HIDAPI SDL_SENSOR
+                     SDL_OPENGL SDL_OPENGLES)
         set(${_lnv_opt} OFF CACHE BOOL "set by Lunivect (third_party/CMakeLists.txt)" FORCE)
     endforeach()
     set(SDL_STATIC ON CACHE BOOL "set by Lunivect (third_party/CMakeLists.txt)" FORCE)
+    # ADR-0018 §3.2 (KI-024): install SDL3-static into Lunivect's private dependency sub-prefix so
+    # out-of-tree static consumers of Lunivect::Platform resolve SDL3 3.4.22 without modifying
+    # third_party/SDL3/ or polluting the SDK's top-level include/ and lib/ directories.
+    set(_lnv_sdl_prefix "${_lnv_deps_libdir}/sdl3")
+    set(SDL_INSTALL ON CACHE BOOL "set by Lunivect (third_party/CMakeLists.txt)" FORCE)
+    set(SDL_INSTALL_CMAKEDIR_ROOT "${_lnv_sdl_prefix}/cmake" CACHE STRING "set by Lunivect (third_party/CMakeLists.txt)" FORCE)
     if(LNV_BUILD_SHARED)
         set(SDL_STATIC_PIC ON CACHE BOOL "set by Lunivect: linked into liblunivect" FORCE)
     endif()
     # Inside Lunivect's repository `git describe` would describe Lunivect, not SDL.
     set(SDL_REVISION "SDL-3.4.22 (vendored by Lunivect)" CACHE STRING "set by Lunivect (third_party/CMakeLists.txt)" FORCE)
-    add_subdirectory(SDL3 EXCLUDE_FROM_ALL)
+    block(SCOPE_FOR VARIABLES)
+        set(CMAKE_INSTALL_LIBDIR "${_lnv_sdl_prefix}/lib")
+        set(CMAKE_INSTALL_INCLUDEDIR "${_lnv_sdl_prefix}/include")
+        set(CMAKE_INSTALL_DATAROOTDIR "${_lnv_sdl_prefix}/share")
+        add_subdirectory(SDL3)
+    endblock()
     # SDL keeps its own language level and warnings (it relies on GNU extensions on Linux); only
     # the sanitizers are shared, so that sanitizer builds instrument it too.
     lnv_apply_sanitizers(SDL3-static)
@@ -193,8 +209,8 @@ if(LNV_ENABLE_TEXT)
 
     # Lunivect::Text links these; a static Lunivect::Text needs them in the export set too.
     install(TARGETS lnv_freetype lnv_harfbuzz lnv_sheenbidi lnv_unibreak EXPORT LunivectTargets
-        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
-        LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        ARCHIVE DESTINATION ${_lnv_deps_libdir}
+        LIBRARY DESTINATION ${_lnv_deps_libdir}
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 endif()
 
@@ -291,6 +307,10 @@ if(LNV_ENABLE_MEDIA)
             # pointer-overflow. Keep ASan and all other UBSan checks enabled.
             target_compile_options(lnv_ogg PRIVATE -fno-sanitize=pointer-overflow)
         endif()
+        install(TARGETS lnv_ogg EXPORT LunivectTargets
+            ARCHIVE DESTINATION ${_lnv_deps_libdir}
+            LIBRARY DESTINATION ${_lnv_deps_libdir}
+            RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
     endif()
 
     if(LNV_MEDIA_CODEC_OPUS)
@@ -398,6 +418,10 @@ if(LNV_ENABLE_MEDIA)
             target_link_libraries(lnv_opus PRIVATE m)
         endif()
         lnv_apply_third_party_defaults(lnv_opus)
+        install(TARGETS lnv_opus EXPORT LunivectTargets
+            ARCHIVE DESTINATION ${_lnv_deps_libdir}
+            LIBRARY DESTINATION ${_lnv_deps_libdir}
+            RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
         if(LNV_BUILD_TESTS)
             # Test-only Opus encoder sources for synthesizing Ogg Opus test streams in deps.media / media.*.
@@ -517,6 +541,10 @@ if(LNV_ENABLE_MEDIA)
             target_link_libraries(lnv_vorbis PRIVATE m)
         endif()
         lnv_apply_third_party_defaults(lnv_vorbis)
+        install(TARGETS lnv_vorbis EXPORT LunivectTargets
+            ARCHIVE DESTINATION ${_lnv_deps_libdir}
+            LIBRARY DESTINATION ${_lnv_deps_libdir}
+            RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
     endif()
 
     if(LNV_MEDIA_CODEC_AV1)
@@ -716,5 +744,9 @@ if(LNV_ENABLE_MEDIA)
             endif()
         endif()
         lnv_apply_third_party_defaults(lnv_dav1d)
+        install(TARGETS lnv_dav1d EXPORT LunivectTargets
+            ARCHIVE DESTINATION ${_lnv_deps_libdir}
+            LIBRARY DESTINATION ${_lnv_deps_libdir}
+            RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
     endif()
 endif()
