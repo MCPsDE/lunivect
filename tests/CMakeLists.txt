@@ -88,6 +88,20 @@ endif()
 lnv_apply_defaults(lnv_header_cpp)
 add_test(NAME cpp.headers COMMAND lnv_header_cpp)
 
+# ---- 1.0 ABI compile-time struct layout lock (T4S-ABI-01, ADR-0018, RFC-0021) -----------
+# Header-only static_assert suites compiled under both C17 and C++17 across all CI presets.
+add_executable(lnv_abi_layout_c abi/test_abi_layout.c)
+target_link_libraries(lnv_abi_layout_c PRIVATE Lunivect::Core)
+lnv_apply_defaults(lnv_abi_layout_c)
+add_test(NAME abi.layout.c17 COMMAND lnv_abi_layout_c)
+set_tests_properties(abi.layout.c17 PROPERTIES TIMEOUT 30 LABELS "unit")
+
+add_executable(lnv_abi_layout_cpp abi/test_abi_layout_cpp.cpp)
+target_link_libraries(lnv_abi_layout_cpp PRIVATE Lunivect::Core)
+lnv_apply_defaults(lnv_abi_layout_cpp)
+add_test(NAME abi.layout.cpp17 COMMAND lnv_abi_layout_cpp)
+set_tests_properties(abi.layout.cpp17 PROPERTIES TIMEOUT 30 LABELS "unit")
+
 # ---- GPU common layer on the CPU test backend -------------------------------------------
 if(TARGET Lunivect::GPU)
     add_library(lnv_all_cpp_unity OBJECT cpp/all_unity.cpp)

@@ -5,7 +5,9 @@ Derives the 1.0 stable C ABI baseline directly from the metagen-generated
 `schemas/api.schema.json` (single source of truth; no second C header parser)
 and enforces:
   1. No `@stability stable` exported function is deleted or moved across headers.
-  2. No `@stability stable` function signature is altered.
+  2. No `@stability stable` function signature is altered (normalized by stripping
+     parameter names, whitespace, and `LNV_DEPRECATED(...)` annotations; parameter
+     rename or formatting-only diffs emit a non-fatal warning rather than failing).
   3. No `@stability stable` constant/enum/flag value is deleted or altered.
   4. Zero `@stability stable` functions reference any `@stability experimental` type.
   5. Purely additive new `stable` functions/constants and any `experimental` changes are allowed.
@@ -25,6 +27,191 @@ import sys
 
 SCHEMA_VERSION = 1
 BASELINE_VERSION = "1.0.0"
+
+_C_QUALIFIERS = frozenset({"const", "volatile", "restrict"})
+_C_TAG_KEYWORDS = frozenset({"struct", "union", "enum"})
+_C_TYPE_KEYWORDS = frozenset({
+    "void", "char", "short", "int", "long", "float", "double",
+    "signed", "unsigned", "bool", "_Bool",
+    "const", "volatile", "restrict", "struct", "union", "enum",
+})
+_TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|\.\.\.|\*")
+_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_ARRAY_SUFFIX_RE = re.compile(r"\[\s*([^\]]*)\s*\]$")
+
+
+def _split_top_level(text, sep=","):
+    """Split `text` by `sep` outside nested parentheses and brackets."""
+    parts = []
+    cur = []
+    depth = 0
+    for ch in text:
+        if ch in "([":
+            depth += 1
+            cur.append(ch)
+        elif ch in ")]":
+            depth = max(0, depth - 1)
+            cur.append(ch)
+        elif ch == sep and depth == 0:
+            parts.append("".join(cur).strip())
+            cur = []
+        else:
+            cur.append(ch)
+    tail = "".join(cur).strip()
+    if tail or parts:
+        parts.append(tail)
+    return parts
+
+
+def _find_matching_open_paren(text, close_idx):
+    depth = 0
+    for i in range(close_idx, -1, -1):
+        ch = text[i]
+        if ch == ")":
+            depth += 1
+        elif ch == "(":
+            depth -= 1
+            if depth == 0:
+                return i
+    return -1
+
+
+def _strip_leading_annotations(sig):
+    """Strip LNV_API, LNV_NORETURN, LNV_INLINE, and LNV_DEPRECATED(...) prefixes."""
+    s = " ".join(sig.strip().rstrip(";").split())
+    while True:
+        changed = False
+        for kw in ("LNV_API", "LNV_NORETURN", "LNV_INLINE", "extern"):
+            if s.startswith(kw) and (len(s) == len(kw) or not (s[len(kw)].isalnum() or s[len(kw)] == "_")):
+                s = s[len(kw):].lstrip()
+                changed = True
+        if s.startswith("LNV_DEPRECATED"):
+            rest = s[len("LNV_DEPRECATED"):].lstrip()
+            if rest.startswith("("):
+                depth = 0
+                in_str = False
+                esc = False
+                end = -1
+                for i, ch in enumerate(rest):
+                    if in_str:
+                        if esc:
+                            esc = False
+                        elif ch == "\\":
+                            esc = True
+                        elif ch == '"':
+                            in_str = False
+                    else:
+                        if ch == '"':
+                            in_str = True
+                        elif ch == "(":
+                            depth += 1
+                        elif ch == ")":
+                            depth -= 1
+                            if depth == 0:
+                                end = i
+                                break
+                if end >= 0:
+                    s = rest[end + 1:].lstrip()
+                    changed = True
+        if not changed:
+            break
+    return s
+
+
+def _format_tokens(tokens):
+    out = []
+    for tok in tokens:
+        if not out:
+            out.append(tok)
+            continue
+        prev = out[-1]
+        if tok == "*":
+            if prev == "*":
+                out.append("*")
+            else:
+                out.append(" *")
+        elif prev == "*":
+            out.append(" " + tok)
+        else:
+            out.append(" " + tok)
+    return "".join(out)
+
+
+def _strip_param_name_from_tokens(tokens):
+    if not tokens:
+        return tokens
+    last = tokens[-1]
+    if not _IDENT_RE.match(last) or last in _C_TYPE_KEYWORDS:
+        return tokens
+    prev = tokens[:-1]
+    if not prev:
+        return tokens
+    if prev[-1] in _C_TAG_KEYWORDS:
+        return tokens
+    # Only drop `last` when `prev` already contains a base type or pointer (not qualifiers alone).
+    has_type_before = any(t == "*" or t not in _C_QUALIFIERS for t in prev)
+    if has_type_before:
+        return prev
+    return tokens
+
+
+def normalize_c_param(param):
+    """Normalize one C parameter declaration to its canonical type string (parameter name removed)."""
+    p = " ".join(param.strip().split())
+    if not p or p == "void":
+        return "void"
+    if p == "...":
+        return "..."
+
+    # Function pointer parameter, e.g. `void (*cb)(int x, const char *name)`
+    if p.endswith(")"):
+        args_open = _find_matching_open_paren(p, len(p) - 1)
+        if args_open > 0:
+            before_args = p[:args_open].rstrip()
+            if before_args.endswith(")"):
+                ptr_open = _find_matching_open_paren(before_args, len(before_args) - 1)
+                if ptr_open >= 0:
+                    ptr_inner = before_args[ptr_open + 1:-1]
+                    if "*" in ptr_inner:
+                        ret_part = _format_tokens(_TOKEN_RE.findall(before_args[:ptr_open]))
+                        ptr_tokens = _strip_param_name_from_tokens(_TOKEN_RE.findall(ptr_inner))
+                        inner_params = _split_top_level(p[args_open + 1:-1])
+                        norm_inner = [normalize_c_param(ip) for ip in inner_params] if inner_params else ["void"]
+                        ptr_str = "".join(ptr_tokens) if all(t == "*" for t in ptr_tokens) else _format_tokens(ptr_tokens)
+                        return f"{ret_part} ({ptr_str})({', '.join(norm_inner)})".strip()
+
+    # Preserve array bounds such as `const float m[16]` -> `const float[16]`.
+    arrays = []
+    head = p
+    while True:
+        m = _ARRAY_SUFFIX_RE.search(head)
+        if not m:
+            break
+        bound = " ".join(m.group(1).split())
+        arrays.append(f"[{bound}]")
+        head = head[:m.start()].rstrip()
+    arrays.reverse()
+
+    tokens = _strip_param_name_from_tokens(_TOKEN_RE.findall(head))
+    base = _format_tokens(tokens)
+    return base + "".join(arrays)
+
+
+def normalize_c_signature(sig):
+    """Normalize a C function declaration for ABI comparison (strips parameter names & whitespace)."""
+    s = _strip_leading_annotations(sig)
+    if not s.endswith(")"):
+        return _format_tokens(_TOKEN_RE.findall(s))
+    open_idx = _find_matching_open_paren(s, len(s) - 1)
+    if open_idx < 0:
+        return s
+    prefix = _format_tokens(_TOKEN_RE.findall(s[:open_idx]))
+    raw_params = s[open_idx + 1:-1].strip()
+    if not raw_params or raw_params == "void":
+        norm_params = ["void"]
+    else:
+        norm_params = [normalize_c_param(p) for p in _split_top_level(raw_params)]
+    return f"{prefix}({', '.join(norm_params)})"
 
 
 def derive_from_api_schema(api_schema):
@@ -71,9 +258,10 @@ def derive_from_api_schema(api_schema):
     }
 
 
-def check_abi(baseline, current):
-    """Compare current derived ABI snapshot against frozen baseline; return list of violations."""
+def check_abi_detailed(baseline, current):
+    """Compare current derived ABI snapshot against frozen baseline; return (errors, warnings)."""
     errors = []
+    warnings = []
     base_fns = baseline.get("stable_functions", {})
     curr_fns = current.get("stable_functions", {})
 
@@ -86,11 +274,23 @@ def check_abi(baseline, current):
             errors.append(
                 f"ABI break: stable function '{name}' moved from {bfn['header']} to {cfn.get('header')}"
             )
-        if cfn.get("signature") != bfn.get("signature"):
+        base_sig = bfn.get("signature", "")
+        curr_sig = cfn.get("signature", "")
+        base_norm = normalize_c_signature(base_sig)
+        curr_norm = normalize_c_signature(curr_sig)
+        if curr_norm != base_norm:
             errors.append(
                 f"ABI break: stable function '{name}' signature changed:\n"
-                f"    baseline: {bfn['signature']}\n"
-                f"    current:  {cfn.get('signature')}"
+                f"    baseline:   {base_sig}\n"
+                f"    current:    {curr_sig}\n"
+                f"    normalized: {base_norm} -> {curr_norm}"
+            )
+        elif curr_sig != base_sig:
+            warnings.append(
+                f"ABI warning: stable function '{name}' parameter name or formatting changed "
+                f"(types unchanged):\n"
+                f"    baseline: {base_sig}\n"
+                f"    current:  {curr_sig}"
             )
 
     base_consts = baseline.get("stable_constants", {})
@@ -117,6 +317,12 @@ def check_abi(baseline, current):
                     f"experimental type '{m.group(1)}'"
                 )
 
+    return errors, warnings
+
+
+def check_abi(baseline, current):
+    """Compare current derived ABI snapshot against frozen baseline; return list of violations."""
+    errors, _warnings = check_abi_detailed(baseline, current)
     return errors
 
 
@@ -135,7 +341,10 @@ def check_repo_abi(root):
         current = derive_from_api_schema(api_schema)
     except (OSError, ValueError, KeyError) as exc:
         return [f"ABI check failed to load inputs: {exc}"]
-    return check_abi(baseline, current)
+    errors, warnings = check_abi_detailed(baseline, current)
+    for w in warnings:
+        print(w, file=sys.stderr)
+    return errors
 
 
 def write_baseline(path, snapshot):
@@ -161,7 +370,7 @@ def main(argv=None):
     current = derive_from_api_schema(api_schema)
 
     if args.export_baseline:
-        errs = check_abi({"stable_functions": {}, "stable_constants": {}}, current)
+        errs, _warns = check_abi_detailed({"stable_functions": {}, "stable_constants": {}}, current)
         if errs:
             print("ABI export FAILED:")
             for e in errs:
@@ -180,7 +389,9 @@ def main(argv=None):
         print(f"check_abi: missing baseline {baseline_path}", file=sys.stderr)
         return 1
     baseline = json.loads(baseline_path.read_text(encoding="utf-8"))
-    errs = check_abi(baseline, current)
+    errs, warns = check_abi_detailed(baseline, current)
+    for w in warns:
+        print(w, file=sys.stderr)
     if errs:
         print("ABI check FAILED:")
         for e in errs:
@@ -197,10 +408,11 @@ def main(argv=None):
         )
         return 0
 
+    warn_note = f", {len(warns)} parameter-name warning(s)" if warns else ""
     print(
         f"ABI check passed: {len(baseline['stable_functions'])} baseline functions, "
         f"{len(baseline['stable_constants'])} baseline constants, "
-        f"{len(current['experimental_types'])} experimental types (0 back-references)."
+        f"{len(current['experimental_types'])} experimental types (0 back-references{warn_note})."
     )
     return 0
 

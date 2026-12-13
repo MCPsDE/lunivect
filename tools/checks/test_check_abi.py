@@ -109,6 +109,54 @@ class CheckAbiTest(unittest.TestCase):
         errs = check_abi.check_abi(base, check_abi.derive_from_api_schema(broken))
         self.assertTrue(any("lnv_result_name" in e and "signature changed" in e for e in errs), errs)
 
+    def test_signature_normalization_warns_on_param_rename_and_catches_type_changes(self):
+        # Parameter rename, whitespace differences, unnamed params, and LNV_DEPRECATED are ABI-compatible.
+        self.assertEqual(
+            check_abi.normalize_c_signature("LNV_API const char *lnv_foo(const char *path, size_t len);"),
+            check_abi.normalize_c_signature("LNV_API const char* lnv_foo(const char* uri, size_t count);"),
+        )
+        self.assertEqual(
+            check_abi.normalize_c_signature("LNV_API void lnv_bar(LnvNode node, unsigned long count);"),
+            check_abi.normalize_c_signature("LNV_DEPRECATED(\"use v2\") LNV_API void lnv_bar(LnvNode, unsigned long);"),
+        )
+        self.assertEqual(
+            check_abi.normalize_c_signature("LNV_API void lnv_cb(void (*fn)(int a, const char *s), const float m[16]);"),
+            check_abi.normalize_c_signature("LNV_API void lnv_cb(void (*callback)(int x, const char *name), const float mat[16]);"),
+        )
+        # Type changes, const removal, pointer-depth changes, array-size changes, and fn-ptr type changes must differ.
+        self.assertNotEqual(
+            check_abi.normalize_c_signature("LNV_API void lnv_f(const char *p);"),
+            check_abi.normalize_c_signature("LNV_API void lnv_f(char *p);"),
+        )
+        self.assertNotEqual(
+            check_abi.normalize_c_signature("LNV_API void lnv_f(uint32_t x);"),
+            check_abi.normalize_c_signature("LNV_API void lnv_f(uint64_t x);"),
+        )
+        self.assertNotEqual(
+            check_abi.normalize_c_signature("LNV_API void lnv_f(void *p);"),
+            check_abi.normalize_c_signature("LNV_API void lnv_f(void **p);"),
+        )
+        self.assertNotEqual(
+            check_abi.normalize_c_signature("LNV_API void lnv_f(const float m[16]);"),
+            check_abi.normalize_c_signature("LNV_API void lnv_f(const float m[9]);"),
+        )
+        self.assertNotEqual(
+            check_abi.normalize_c_signature("LNV_API void lnv_cb(void (*fn)(int a));"),
+            check_abi.normalize_c_signature("LNV_API void lnv_cb(void (*fn)(double a));"),
+        )
+
+        # check_abi_detailed: rename-only produces 0 errors + 1 warning.
+        schema = make_api_schema()
+        base = check_abi.derive_from_api_schema(schema)
+        renamed = copy.deepcopy(schema)
+        renamed["x-modules"]["core"]["functions"][0]["signature"] = (
+            "LNV_API const char* lnv_result_name(LnvResult code);"
+        )
+        errs, warns = check_abi.check_abi_detailed(base, check_abi.derive_from_api_schema(renamed))
+        self.assertEqual(errs, [])
+        self.assertEqual(len(warns), 1)
+        self.assertIn("lnv_result_name", warns[0])
+
     def test_violation_3_changed_stable_constant_value(self):
         schema = make_api_schema()
         base = check_abi.derive_from_api_schema(schema)
