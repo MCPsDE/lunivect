@@ -1,0 +1,160 @@
+#!/usr/bin/env python3
+"""Self-tests for tools/checks/check_abi.py (T4S-ABI-01, ADR-0018 §2.3).
+
+Every ABI rule is tested with a deliberate violation that must fail, plus additive/experimental
+changes that must pass.
+SPDX-License-Identifier: MIT
+"""
+import copy
+import json
+import pathlib
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import check_abi  # noqa: E402
+
+
+def make_api_schema():
+    return {
+        "x-modules": {
+            "core": {
+                "headers": ["lunivect/core/base.h"],
+                "functions": [
+                    {
+                        "name": "lnv_result_name",
+                        "header": "lunivect/core/base.h",
+                        "signature": "LNV_API const char *lnv_result_name(LnvResult result);",
+                        "stability": "stable",
+                    },
+                    {
+                        "name": "lnv_build_info",
+                        "header": "lunivect/core/base.h",
+                        "signature": "LNV_API const char *lnv_build_info(void);",
+                        "stability": "stable",
+                    },
+                ],
+                "types": [
+                    {"name": "LnvResult", "header": "lunivect/core/base.h", "stability": "stable"},
+                ],
+                "constants": [
+                    {"name": "LNV_OK", "header": "lunivect/core/base.h", "value": "0", "stability": "stable"},
+                    {"name": "LNV_ERR_IO", "header": "lunivect/core/base.h", "value": "-11", "stability": "stable"},
+                ],
+            },
+            "media": {
+                "headers": ["lunivect/media.h"],
+                "functions": [
+                    {
+                        "name": "lnv_media_source_destroy",
+                        "header": "lunivect/media.h",
+                        "signature": "LNV_API void lnv_media_source_destroy(LnvMediaSource *src);",
+                        "stability": "experimental",
+                    },
+                ],
+                "types": [
+                    {"name": "LnvMediaSource", "header": "lunivect/media.h", "stability": "experimental"},
+                ],
+                "constants": [
+                    {"name": "LNV_MEDIA_MAX_TRACKS", "header": "lunivect/media.h", "value": "64u", "stability": "experimental"},
+                ],
+            },
+        }
+    }
+
+
+class CheckAbiTest(unittest.TestCase):
+    def test_clean_baseline_and_additive_changes_pass(self):
+        schema = make_api_schema()
+        base = check_abi.derive_from_api_schema(schema)
+        self.assertEqual(check_abi.check_abi(base, base), [])
+
+        # Adding a new stable function, new stable constant, and changing experimental APIs must pass.
+        evolved = copy.deepcopy(schema)
+        evolved["x-modules"]["core"]["functions"].append({
+            "name": "lnv_new_1_1_helper",
+            "header": "lunivect/core/base.h",
+            "signature": "LNV_API int lnv_new_1_1_helper(void);",
+            "stability": "stable",
+        })
+        evolved["x-modules"]["core"]["constants"].append({
+            "name": "LNV_ERR_NEW_1_1",
+            "header": "lunivect/core/base.h",
+            "value": "-19",
+            "stability": "stable",
+        })
+        evolved["x-modules"]["media"]["functions"].clear()
+        evolved["x-modules"]["media"]["constants"][0]["value"] = "128u"
+        curr = check_abi.derive_from_api_schema(evolved)
+        self.assertEqual(check_abi.check_abi(base, curr), [])
+
+    def test_violation_1_deleted_stable_function(self):
+        schema = make_api_schema()
+        base = check_abi.derive_from_api_schema(schema)
+        broken = copy.deepcopy(schema)
+        broken["x-modules"]["core"]["functions"] = [
+            f for f in broken["x-modules"]["core"]["functions"] if f["name"] != "lnv_build_info"
+        ]
+        errs = check_abi.check_abi(base, check_abi.derive_from_api_schema(broken))
+        self.assertTrue(any("lnv_build_info" in e and "deleted" in e for e in errs), errs)
+
+    def test_violation_2_changed_stable_signature(self):
+        schema = make_api_schema()
+        base = check_abi.derive_from_api_schema(schema)
+        broken = copy.deepcopy(schema)
+        broken["x-modules"]["core"]["functions"][0]["signature"] = (
+            "LNV_API const char *lnv_result_name(int result);"
+        )
+        errs = check_abi.check_abi(base, check_abi.derive_from_api_schema(broken))
+        self.assertTrue(any("lnv_result_name" in e and "signature changed" in e for e in errs), errs)
+
+    def test_violation_3_changed_stable_constant_value(self):
+        schema = make_api_schema()
+        base = check_abi.derive_from_api_schema(schema)
+        broken = copy.deepcopy(schema)
+        broken["x-modules"]["core"]["constants"][1]["value"] = "-99"
+        errs = check_abi.check_abi(base, check_abi.derive_from_api_schema(broken))
+        self.assertTrue(any("LNV_ERR_IO" in e and "value changed" in e for e in errs), errs)
+
+    def test_violation_4_stable_references_experimental_type(self):
+        schema = make_api_schema()
+        base = check_abi.derive_from_api_schema(schema)
+        broken = copy.deepcopy(schema)
+        broken["x-modules"]["core"]["functions"].append({
+            "name": "lnv_bad_bridge",
+            "header": "lunivect/core/base.h",
+            "signature": "LNV_API void lnv_bad_bridge(LnvMediaSource *src);",
+            "stability": "stable",
+        })
+        errs = check_abi.check_abi(base, check_abi.derive_from_api_schema(broken))
+        self.assertTrue(any("lnv_bad_bridge" in e and "LnvMediaSource" in e for e in errs), errs)
+
+    def test_cli_export_check_and_additive_update(self):
+        with tempfile.TemporaryDirectory(prefix="lnv_abi_test_") as td:
+            root = pathlib.Path(td)
+            (root / "schemas").mkdir(parents=True)
+            schema = make_api_schema()
+            (root / "schemas" / "api.schema.json").write_text(json.dumps(schema), encoding="utf-8")
+
+            self.assertEqual(check_abi.main(["--root", str(root), "--export-baseline"]), 0)
+            self.assertEqual(check_abi.main(["--root", str(root), "--check"]), 0)
+
+            # Additive update succeeds
+            schema["x-modules"]["core"]["functions"].append({
+                "name": "lnv_added_fn",
+                "header": "lunivect/core/base.h",
+                "signature": "LNV_API void lnv_added_fn(void);",
+                "stability": "stable",
+            })
+            (root / "schemas" / "api.schema.json").write_text(json.dumps(schema), encoding="utf-8")
+            self.assertEqual(check_abi.main(["--root", str(root), "--update-additive"]), 0)
+
+            # Non-additive deletion fails --update-additive
+            schema["x-modules"]["core"]["functions"].pop(0)
+            (root / "schemas" / "api.schema.json").write_text(json.dumps(schema), encoding="utf-8")
+            self.assertEqual(check_abi.main(["--root", str(root), "--update-additive"]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

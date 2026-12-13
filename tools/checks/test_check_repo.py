@@ -331,6 +331,17 @@ class CheckRepoTest(unittest.TestCase):
         )
         self.assertFlags("src/core/alloc.c:2: compares .size/->size against sizeof(LnvFileSystem)")
 
+    # ---- check 12: 1.0 C ABI gate (tools/checks/check_abi.py) ----------------------------------
+
+    def test_abi_gate_self_tests(self):
+        import test_check_abi
+        suite = unittest.defaultTestLoader.loadTestsFromModule(test_check_abi)
+        res = unittest.TestResult()
+        suite.run(res)
+        self.assertEqual(res.failures, [], res.failures)
+        self.assertEqual(res.errors, [], res.errors)
+        self.assertGreaterEqual(res.testsRun, 6)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
