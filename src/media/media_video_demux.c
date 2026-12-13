@@ -688,9 +688,14 @@ static uint32_t mp4_mappable_samples_(const Mp4TrackBuild_ *tb, uint32_t declare
 }
 
 static LnvResult mp4_build_video_samples_(LnvContext *ctx, const LnvAllocator *alloc, int64_t file_size,
-                                          const Mp4TrackBuild_ *tb, LnvMediaVideoSampleTable_ *out_tbl)
+                                          const Mp4TrackBuild_ *tb, uint32_t *io_total_samples,
+                                          uint64_t *io_total_sample_bytes, LnvMediaVideoSampleTable_ *out_tbl)
 {
     uint32_t n = tb->stsz_sample_count;
+    uint32_t rem_samples;
+    uint64_t rem_bytes;
+    uint32_t alloc_count = 0u;
+    uint64_t track_bytes = 0u;
     uint32_t s_idx = 0u;
     uint32_t c_idx = 0u;
     uint32_t stsc_i = 0u;
@@ -700,14 +705,67 @@ static LnvResult mp4_build_video_samples_(LnvContext *ctx, const LnvAllocator *a
     int64_t dts_ticks = 0;
     int64_t ts = (int64_t)(tb->timescale != 0u ? tb->timescale : 1000u);
 
-    if (n == 0u || tb->chunk_count == 0u || tb->stsc_count == 0u) return LNV_ERR_INVALID_DATA;
+    if (n == 0u || tb->chunk_count == 0u || tb->stsc_count == 0u || file_size <= 0) return LNV_ERR_INVALID_DATA;
     n = mp4_mappable_samples_(tb, n);
     if (n == 0u) return LNV_ERR_INVALID_DATA;
 
-    out_tbl->samples = (LnvMediaVideoSample_ *)lnv_alloc(alloc, (size_t)n * sizeof(LnvMediaVideoSample_),
+    rem_samples = (*io_total_samples < LNV_VID_MAX_SAMPLES) ? (LNV_VID_MAX_SAMPLES - *io_total_samples) : 0u;
+    rem_bytes = (*io_total_sample_bytes < (uint64_t)file_size)
+                    ? ((uint64_t)file_size - *io_total_sample_bytes)
+                    : 0u;
+
+    /* Pre-allocation source-wide sample count & cumulative byte-size budget (KI-070):
+     * valid MP4 samples occupy non-overlapping byte ranges within the file, so cumulative
+     * sample bytes across all video tracks cannot exceed file_size and total kept samples
+     * cannot exceed LNV_VID_MAX_SAMPLES. Checking before lnv_alloc prevents memory amplification
+     * from fixed-size stsz + overlapping chunk offsets. */
+    if (tb->stsz_fixed_size != 0u) {
+        if (tb->stsz_fixed_size > LNV_MEDIA_MAX_VIDEO_PACKET_BYTES) {
+            return lnv_context_fail(ctx, LNV_ERR_LIMIT_EXCEEDED,
+                                    "media: MP4 fixed video sample size %u exceeds 32 MiB limit",
+                                    (unsigned)tb->stsz_fixed_size);
+        }
+        if (n > rem_samples) {
+            return lnv_context_fail(ctx, LNV_ERR_LIMIT_EXCEEDED,
+                                    "media: MP4 cumulative video samples exceed %u limit",
+                                    (unsigned)LNV_VID_MAX_SAMPLES);
+        }
+        track_bytes = (uint64_t)n * (uint64_t)tb->stsz_fixed_size;
+        if (track_bytes > rem_bytes) {
+            return lnv_context_fail(ctx, LNV_ERR_INVALID_DATA,
+                                    "media: MP4 cumulative video sample bytes exceed file size");
+        }
+        alloc_count = n;
+    } else {
+        uint32_t i;
+        if (tb->stsz_sizes == NULL) return LNV_ERR_INVALID_DATA;
+        for (i = 0u; i < n; ++i) {
+            uint32_t sz = tb->stsz_sizes[i];
+            if (sz == 0u) continue;
+            if (sz > LNV_MEDIA_MAX_VIDEO_PACKET_BYTES) {
+                return lnv_context_fail(ctx, LNV_ERR_LIMIT_EXCEEDED,
+                                        "media: MP4 video sample %u size %u exceeds 32 MiB limit",
+                                        (unsigned)i, (unsigned)sz);
+            }
+            alloc_count++;
+            if (alloc_count > rem_samples) {
+                return lnv_context_fail(ctx, LNV_ERR_LIMIT_EXCEEDED,
+                                        "media: MP4 cumulative video samples exceed %u limit",
+                                        (unsigned)LNV_VID_MAX_SAMPLES);
+            }
+            if ((uint64_t)sz > rem_bytes - track_bytes) {
+                return lnv_context_fail(ctx, LNV_ERR_INVALID_DATA,
+                                        "media: MP4 cumulative video sample bytes exceed file size");
+            }
+            track_bytes += (uint64_t)sz;
+        }
+        if (alloc_count == 0u) return LNV_ERR_INVALID_DATA;
+    }
+
+    out_tbl->samples = (LnvMediaVideoSample_ *)lnv_alloc(alloc, (size_t)alloc_count * sizeof(LnvMediaVideoSample_),
                                                          LNV_ALIGNOF(LnvMediaVideoSample_));
     if (out_tbl->samples == NULL) return LNV_ERR_OUT_OF_MEMORY;
-    out_tbl->cap = n;
+    out_tbl->cap = alloc_count;
     out_tbl->count = 0u;
 
     if (tb->stts_count > 0u) stts_rem = tb->stts[0].count;
@@ -770,25 +828,33 @@ static LnvResult mp4_build_video_samples_(LnvContext *ctx, const LnvAllocator *a
                 }
             }
 
-            memset(&smp, 0, sizeof(smp));
-            smp.offset = cur_off;
-            smp.size = sz;
-            smp.dts_ns = lnv_muldiv_i64_(dts_ticks, 1000000000LL, ts);
-            {
-                int64_t pts_ticks = lnv_add_sat_i64_(dts_ticks, (int64_t)cto);
-                if (pts_ticks < 0) pts_ticks = 0;
-                smp.pts_ns = lnv_muldiv_i64_(pts_ticks, 1000000000LL, ts);
+            /* Strip 0-byte samples at demux time so decoders (notably Debug dav1d) never receive
+             * empty packets (KI-069), while preserving timestamp progression across skipped slots. */
+            if (sz > 0u) {
+                if (out_tbl->count >= out_tbl->cap) return LNV_ERR_LIMIT_EXCEEDED;
+                memset(&smp, 0, sizeof(smp));
+                smp.offset = cur_off;
+                smp.size = sz;
+                smp.dts_ns = lnv_muldiv_i64_(dts_ticks, 1000000000LL, ts);
+                {
+                    int64_t pts_ticks = lnv_add_sat_i64_(dts_ticks, (int64_t)cto);
+                    if (pts_ticks < 0) pts_ticks = 0;
+                    smp.pts_ns = lnv_muldiv_i64_(pts_ticks, 1000000000LL, ts);
+                }
+                smp.duration_ns = lnv_muldiv_i64_((int64_t)delta, 1000000000LL, ts);
+                smp.is_keyframe = is_kf;
+                out_tbl->samples[out_tbl->count++] = smp;
             }
-            smp.duration_ns = lnv_muldiv_i64_((int64_t)delta, 1000000000LL, ts);
-            smp.is_keyframe = is_kf;
-            out_tbl->samples[out_tbl->count++] = smp;
 
             cur_off += sz;
             dts_ticks = lnv_add_sat_i64_(dts_ticks, (int64_t)delta);
         }
         c_idx++;
     }
-    return out_tbl->count > 0u ? LNV_OK : LNV_ERR_INVALID_DATA;
+    if (out_tbl->count == 0u) return LNV_ERR_INVALID_DATA;
+    *io_total_samples += out_tbl->count;
+    *io_total_sample_bytes += track_bytes;
+    return LNV_OK;
 }
 
 static LnvResult mp4_parse_trak_(LnvContext *ctx, const LnvAllocator *alloc, LnvMediaReader_ *r,
@@ -852,6 +918,8 @@ LnvResult lnv_media_mp4_probe_video_and_subs_(LnvMediaSource *src)
     int64_t pos = 0;
     uint32_t box_count = 0u;
     uint32_t total_tracks = 0u;
+    uint32_t total_video_samples = 0u;
+    uint64_t total_video_sample_bytes = 0u;
     LnvMediaVideoTrackInfo vts[LNV_MEDIA_MAX_TRACKS];
     LnvMediaVideoSampleTable_ tbls[LNV_MEDIA_MAX_TRACKS];
     LnvMediaSubtitleTrackRef subs[LNV_MEDIA_MAX_TRACKS];
@@ -899,7 +967,9 @@ LnvResult lnv_media_mp4_probe_video_and_subs_(LnvMediaSource *src)
                             if (res == LNV_OK) {
                                 LnvMediaVideoSampleTable_ stbl;
                                 memset(&stbl, 0, sizeof(stbl));
-                                res = mp4_build_video_samples_(src->ctx, src->alloc, fsz, &tb, &stbl);
+                                res = mp4_build_video_samples_(src->ctx, src->alloc, fsz, &tb,
+                                                               &total_video_samples, &total_video_sample_bytes,
+                                                               &stbl);
                                 if (res == LNV_OK && vcount < LNV_MEDIA_MAX_TRACKS) {
                                     LnvMediaVideoTrackInfo *vi = &vts[vcount];
                                     vi->track_index = vcount;

@@ -254,10 +254,24 @@ static LnvResult and_vid_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFra
                 size_t cap = 0u;
                 uint8_t *buf = AMediaCodec_getInputBuffer(im->codec, (size_t)in_idx, &cap);
                 ssize_t sz = (buf != NULL) ? AMediaExtractor_readSampleData(im->extractor, buf, cap) : -1;
-                if (sz < 0) {
+                uint32_t empty_skips = 0u;
+                /* Skip 0-byte samples from the platform extractor so hardware codecs never receive
+                 * empty non-EOS buffers (KI-069). */
+                while (sz == 0 && empty_skips < 1024u) {
+                    if (!AMediaExtractor_advance(im->extractor)) {
+                        sz = -1;
+                        break;
+                    }
+                    sz = AMediaExtractor_readSampleData(im->extractor, buf, cap);
+                    empty_skips++;
+                }
+                if (sz <= 0) {
                     (void)AMediaCodec_queueInputBuffer(im->codec, (size_t)in_idx, 0u, 0u, 0u,
                                                        AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM);
                     im->input_eos = true;
+                    if (sz == 0) {
+                        return LNV_ERR_INVALID_DATA;
+                    }
                 } else {
                     int64_t pts_us = AMediaExtractor_getSampleTime(im->extractor);
                     uint32_t flags = AMediaExtractor_getSampleFlags(im->extractor);

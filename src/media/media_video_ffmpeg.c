@@ -438,7 +438,8 @@ static LnvResult ff_vid_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFram
 
         {
             const LnvMediaVideoSample_ *s = &tbl->samples[im->next_sample++];
-            if (s->size == 0u || s->size > LNV_MEDIA_MAX_VIDEO_PACKET_BYTES) return LNV_ERR_LIMIT_EXCEEDED;
+            if (s->size == 0u) continue;
+            if (s->size > LNV_MEDIA_MAX_VIDEO_PACKET_BYTES) return LNV_ERR_LIMIT_EXCEEDED;
             if (im->rt.new_packet(im->pkt, (int)s->size) != 0) return LNV_ERR_OUT_OF_MEMORY;
             if (lnv_mr_seek_(&dec->source->reader, (int64_t)s->offset, LNV_MEDIA_SEEK_SET) < 0 ||
                 !lnv_mr_read_exact_(&dec->source->reader, im->pkt->data, s->size)) {

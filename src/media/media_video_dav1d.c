@@ -190,6 +190,11 @@ static LnvResult lnv_dav1d_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoF
             Dav1dData ddata;
             uint8_t *buf;
             memset(&ddata, 0, sizeof(ddata));
+            /* Never pass 0-byte packets to dav1d_send_data (aborts in Debug dav1d, KI-069). */
+            if (smp->size == 0u) {
+                im->sample_cursor++;
+                continue;
+            }
             if (smp->size > LNV_MEDIA_MAX_VIDEO_PACKET_BYTES) {
                 return LNV_ERR_LIMIT_EXCEEDED;
             }
