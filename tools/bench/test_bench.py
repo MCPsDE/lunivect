@@ -22,6 +22,7 @@ import jsonschema  # noqa: E402
 import psutil  # noqa: E402
 
 SCHEMA = json.loads(bench.SCHEMA.read_text(encoding="utf-8"))
+from test_map_size_breakdown import MapSizeBreakdownTest  # noqa: E402,F401
 
 # Behaves like hello-quad as far as the harness cares: a first-frame line, --seconds, a summary.
 FAKE = textwrap.dedent("""\
