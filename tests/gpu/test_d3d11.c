@@ -572,6 +572,65 @@ static void test_d3d11_embed_removed(void)
     host11on12_destroy(&h);
 }
 
+/* KI-065: exercise repeated D3D11On12 device removals across draw, empty-frame end_frame, and wait_idle
+ * paths so removed-device guards before Execute/Signal/SetEventOnCompletion and teardown order stay covered. */
+static void test_d3d11_embed_removed_cycles(void)
+{
+    int cycle;
+    for (cycle = 0; cycle < 10; ++cycle) {
+        RenderFx f;
+        Host11On12 h;
+        static unsigned char px[RT_SIZE * RT_SIZE * 4];
+        LnvGpuD3D11Import imp;
+        ID3D12Device5 *d5 = NULL;
+        ULONG refs_alone;
+        LnvResult r;
+        LNV_REQUIRE(host11on12_create(&h));
+        refs_alone = com_refs((IUnknown *)h.d11);
+        LNV_REQUIRE(render_fx_context(&f));
+        memset(&imp, 0, sizeof(imp));
+        imp.size = (uint32_t)sizeof(imp);
+        imp.device = h.d11;
+        imp.immediate_context = h.ctx;
+        LNV_REQUIRE(lnv_gpu_device_import_d3d11(f.ctx, &imp, NULL, &f.dev) == LNV_OK);
+        LNV_REQUIRE(render_fx_setup(&f));
+        LNV_CHECK_OK(draw_quad_frame(&f, 1, 0, 0));
+
+        LNV_REQUIRE(SUCCEEDED(ID3D12Device_QueryInterface(h.d12, &IID_ID3D12Device5, (void **)&d5)));
+        ID3D12Device5_RemoveDevice(d5);
+        ID3D12Device5_Release(d5);
+
+        if ((cycle % 3) == 0) {
+            /* Submit + execute path on an already-removed imported device. */
+            r = draw_quad_frame(&f, 0, 0, 1);
+            if (r == LNV_OK) r = lnv_gpu_wait_idle(f.dev);
+        } else if ((cycle % 3) == 1) {
+            /* Empty frame (no submit/execute) reaching end_frame on a removed device. */
+            r = lnv_gpu_begin_frame(f.dev, NULL);
+            if (r == LNV_OK) r = lnv_gpu_end_frame(f.dev);
+        } else {
+            /* Direct wait_idle right after RemoveDevice without opening a new frame. */
+            r = lnv_gpu_wait_idle(f.dev);
+            if (r == LNV_OK) r = draw_quad_frame(&f, 0, 0, 1);
+        }
+        LNV_CHECK_EQ_INT(r, LNV_ERR_DEVICE_LOST);
+        LNV_CHECK(lnv_gpu_device_is_lost(f.dev));
+        LNV_CHECK_OK(lnv_gpu_device_lost(f.dev));
+        LNV_CHECK_EQ_U64(com_refs((IUnknown *)h.d11), refs_alone);
+        host11on12_destroy(&h);
+
+        LNV_REQUIRE(host11on12_create(&h));
+        imp.device = h.d11;
+        imp.immediate_context = h.ctx;
+        LNV_CHECK_OK(lnv_gpu_device_restore_d3d11(f.dev, &imp));
+        LNV_CHECK_OK(draw_quad_frame(&f, 0, 1, 0));
+        LNV_REQUIRE(render_read_rt(&f, px));
+        CHECK_PX(px, 32, 32, 0, 255, 0, 255);
+        render_fx_destroy(&f, __LINE__);
+        host11on12_destroy(&h);
+    }
+}
+
 static ID3D11Texture2D *host_texture(ID3D11Device *dev, UINT size, UINT bind, D3D11_USAGE usage, UINT cpu, const void *texels)
 {
     D3D11_TEXTURE2D_DESC td;
@@ -1038,6 +1097,7 @@ LNV_TEST_SUITE(gpu_d3d11) = {
     {"gpu.d3d11.embed_state", test_d3d11_embed_state},
     {"gpu.d3d11.recover", test_d3d11_recover},
     {"gpu.d3d11.embed_removed", test_d3d11_embed_removed},
+    {"gpu.d3d11.embed_removed_cycles", test_d3d11_embed_removed_cycles},
     {"gpu.d3d11.texture_import", test_d3d11_texture_import},
     {"gpu.d3d11.yuv_plane_and_mt", test_d3d11_yuv_plane_and_mt},
     {"gpu.d3d11.frame_wait_latency", test_d3d11_frame_wait_latency},
