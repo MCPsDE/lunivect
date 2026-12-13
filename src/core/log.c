@@ -49,7 +49,11 @@ static void lnv_log_stderr_write_(void *user, const LnvLogRecord *rec)
     if (lnv_log_mutex_ok_) lnv_mutex_unlock(&lnv_log_mutex_);
 }
 
+#define LNV_LOG_SINK_MIN_SIZE_1_0 ((uint32_t)sizeof(LnvLogSink))
+LNV_STATIC_ASSERT(LNV_LOG_SINK_MIN_SIZE_1_0 == sizeof(LnvLogSink), "RFC-0021 OQ-2: MIN_SIZE_1_0 baseline");
+
 static const LnvLogSink lnv_log_default_sink_ = {
+    (uint32_t)sizeof(LnvLogSink),
     lnv_log_stderr_write_, NULL,
 #if defined(LNV_DEBUG)
     LNV_LOG_DEBUG
@@ -69,7 +73,10 @@ void lnv_log_writev(const LnvLogSink *sink, LnvLogLevel level, const char *modul
     char buffer[LNV_LOG_MAX_MESSAGE];
     LnvLogRecord rec;
     int n;
-    if (sink == NULL || sink->write == NULL || level < sink->min_level || level >= LNV_LOG_OFF) return;
+    if (sink == NULL) return;
+    LNV_ASSERT(sink->size >= LNV_LOG_SINK_MIN_SIZE_1_0);
+    if (LNV_UNLIKELY(sink->size < LNV_LOG_SINK_MIN_SIZE_1_0)) return;
+    if (sink->write == NULL || level < sink->min_level || level >= LNV_LOG_OFF) return;
     n = fmt != NULL ? vsnprintf(buffer, sizeof(buffer), fmt, args) : -1;
     if (n < 0) {
         buffer[0] = '\0';
@@ -101,6 +108,8 @@ void lnv_log_write(const LnvLogSink *sink, LnvLogLevel level, const char *module
 LnvResult lnv_log_ring_init(LnvLogRing *ring, const LnvAllocator *allocator, size_t capacity, const char *module)
 {
     LNV_VERIFY_ARG(ring != NULL && capacity != 0);
+    LNV_VERIFY_ARG(allocator == NULL || (allocator->size >= sizeof(LnvAllocator)
+                                         && allocator->alloc != NULL && allocator->free != NULL));
     memset(ring, 0, sizeof(*ring));
     ring->module = module != NULL ? module : "app";
     return lnv_spsc_ring_init(&ring->ring_, allocator, sizeof(LnvLogEvent), capacity);
@@ -185,7 +194,11 @@ size_t lnv_log_ring_flush(LnvLogRing *ring, const LnvLogSink *sink, const char *
     uint64_t dropped = 0;
     size_t n;
     LNV_VERIFY_ARG_RET(ring != NULL, 0);
-    if (sink == NULL || sink->write == NULL) return lnv_log_ring_drain(ring, NULL, NULL, NULL);
+    if (sink == NULL) return lnv_log_ring_drain(ring, NULL, NULL, NULL);
+    LNV_ASSERT(sink->size >= LNV_LOG_SINK_MIN_SIZE_1_0);
+    if (LNV_UNLIKELY(sink->size < LNV_LOG_SINK_MIN_SIZE_1_0) || sink->write == NULL) {
+        return lnv_log_ring_drain(ring, NULL, NULL, NULL);
+    }
     f.ring = ring;
     f.sink = sink;
     f.code_name = code_name;

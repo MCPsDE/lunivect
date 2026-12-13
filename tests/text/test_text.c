@@ -1709,6 +1709,7 @@ static void test_caret_hit_test_selection_move(void)
 
     lnv_tracking_allocator_init(&tracker, lnv_default_allocator());
     cd.allocator = &tracker.iface;
+    log_sink = lnv_log_sink_init();
     log_sink.write = caret_capture_log;
     log_sink.user = &warn_count;
     log_sink.min_level = LNV_LOG_WARN;
@@ -2024,7 +2025,7 @@ static void off_thread_raster_fn(void *user)
     LnvGlyphRasterDesc rd;
     LnvGlyphBitmap bm;
     LnvPathData path;
-    memset(&rd, 0, sizeof(rd));
+    rd = lnv_glyph_raster_desc_default();
     rd.size_px = 20.0f;
     a->r_raster = lnv_text_rasterize_glyph(a->eng, a->face, 34u, &rd, &bm);
     a->r_outline = lnv_text_glyph_outline(a->eng, a->face, 34u, 20.0f, 0u, &path);
@@ -2108,7 +2109,7 @@ static void test_raster_and_outlines(void)
     LNV_REQUIRE(m.face != NULL);
 
     /* Validation: size_px > 512 -> LIMIT_EXCEEDED; bad subpixel_x -> INVALID_ARGUMENT */
-    memset(&rd, 0, sizeof(rd));
+    rd = lnv_glyph_raster_desc_default();
     rd.size_px = 513.0f;
     LNV_CHECK_EQ_INT(lnv_text_rasterize_glyph(eng, m.face, 34u, &rd, &bm), LNV_ERR_LIMIT_EXCEEDED);
     rd.size_px = 32.0f;
@@ -2829,7 +2830,7 @@ static void test_color_face_ownership_and_has_color(void)
 #endif
 
     /* Face from eng1 passed to eng2 must be rejected with LNV_ERR_INVALID_ARGUMENT (RFC-0008 §7). */
-    memset(&rd, 0, sizeof(rd));
+    rd = lnv_glyph_raster_desc_default();
     rd.size_px = 32.0f;
     rd.mode = LNV_GLYPH_RASTER_COLOR;
     LNV_CHECK_EQ_INT(lnv_text_rasterize_glyph(eng2, f_v1, TCF_V1_GID_SOLID, &rd, &bm), LNV_ERR_INVALID_ARGUMENT);
@@ -2873,7 +2874,7 @@ static void test_color_colrv1_and_reference(void)
     LNV_REQUIRE(face != NULL);
 
     /* 1. Solid + palette 0 / palette 1 / out-of-range palette -> 0 */
-    memset(&rd, 0, sizeof(rd));
+    rd = lnv_glyph_raster_desc_default();
     rd.size_px = 64.0f;
     rd.mode = LNV_GLYPH_RASTER_COLOR;
     LNV_REQUIRE(lnv_text_rasterize_glyph(eng, face, TCF_V1_GID_SOLID, &rd, &bm) == LNV_OK);
@@ -3106,7 +3107,7 @@ static void test_color_colrv1_var_and_colrv0(void)
     LNV_REQUIRE(m400.face != NULL && m900.face != NULL);
     LNV_CHECK(lnv_font_face_id(m400.face) != lnv_font_face_id(m900.face));
 
-    memset(&rd, 0, sizeof(rd));
+    rd = lnv_glyph_raster_desc_default();
     rd.size_px = 64.0f;
     rd.mode = LNV_GLYPH_RASTER_COLOR;
     LNV_REQUIRE(lnv_text_rasterize_glyph(eng, m400.face, 1u, &rd, &bm400) == LNV_OK);
@@ -3179,7 +3180,7 @@ static void test_color_cbdt_and_sbix(void)
                 LnvGlyphRasterDesc rd;
                 LnvGlyphBitmap bm;
                 uint32_t qx0, qx1, qy0, qy1;
-                memset(&rd, 0, sizeof(rd));
+                rd = lnv_glyph_raster_desc_default();
                 rd.size_px = sizes[si];
                 rd.mode = LNV_GLYPH_RASTER_COLOR;
                 LNV_REQUIRE(lnv_text_rasterize_glyph(eng, faces[fi], 1u, &rd, &bm) == LNV_OK);
@@ -3236,7 +3237,7 @@ static void test_color_bombs_and_limits(void)
     face = load_single_face_from_ttf(eng, ttf, sz, &col);
     LNV_REQUIRE(face != NULL);
 
-    memset(&rd, 0, sizeof(rd));
+    rd = lnv_glyph_raster_desc_default();
     rd.size_px = 32.0f;
     rd.mode = LNV_GLYPH_RASTER_COLOR;
 
@@ -3438,7 +3439,7 @@ static void test_win_seguiemj_51_glyphs(void)
         LNV_REQUIRE(lnv_text_layout_run(ly, 0u, &run));
         LNV_REQUIRE(run.glyph_count >= 1u);
 
-        memset(&rd, 0, sizeof(rd));
+        rd = lnv_glyph_raster_desc_default();
         rd.size_px = 32.0f;
         rd.mode = LNV_GLYPH_RASTER_COLOR;
         LNV_REQUIRE(lnv_text_rasterize_glyph(eng, run.face, run.glyphs[0], &rd, &bm) == LNV_OK);
@@ -3453,6 +3454,69 @@ static void test_win_seguiemj_51_glyphs(void)
     lnv_context_destroy(ctx);
 }
 #endif
+
+static void test_rfc0021_glyph_raster_desc_versioning(void)
+{
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvFontCollection *col = NULL;
+    const LnvFontFace *face = NULL;
+    size_t sz = 0u;
+    uint8_t *ttf = build_square_contour_ttf(&sz);
+    LnvGlyphBitmap bm;
+    LNV_REQUIRE(ttf != NULL);
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng) == LNV_OK);
+    face = load_single_face_from_ttf(eng, ttf, sz, &col);
+    LNV_REQUIRE(face != NULL);
+
+    /* 1. size == 0 rejected */
+    {
+        LnvGlyphRasterDesc rd = lnv_glyph_raster_desc_default();
+        rd.size = 0u;
+        rd.size_px = 24.0f;
+        LNV_CHECK_EQ_INT(lnv_text_rasterize_glyph(eng, face, 34u, &rd, &bm), LNV_ERR_INVALID_ARGUMENT);
+    }
+
+    /* 2. size == sizeof(T) - 1 in ASan heap-redzone buffer rejected with zero OOB reads */
+    {
+        void *small_rd = malloc(sizeof(LnvGlyphRasterDesc) - 1u);
+        uint32_t bad_sz = (uint32_t)(sizeof(LnvGlyphRasterDesc) - 1u);
+        LNV_REQUIRE(small_rd != NULL);
+        memset(small_rd, 0xA5, sizeof(LnvGlyphRasterDesc) - 1u);
+        memcpy(small_rd, &bad_sz, sizeof(bad_sz));
+        LNV_CHECK_EQ_INT(lnv_text_rasterize_glyph(eng, face, 34u, (const LnvGlyphRasterDesc *)small_rd, &bm),
+                         LNV_ERR_INVALID_ARGUMENT);
+        free(small_rd);
+    }
+
+    /* 3. Exact heap-allocated LnvGlyphRasterDesc bordering ASan redzone works */
+    {
+        LnvGlyphRasterDesc *rd = (LnvGlyphRasterDesc *)malloc(sizeof(LnvGlyphRasterDesc));
+        LNV_REQUIRE(rd != NULL);
+        *rd = lnv_glyph_raster_desc_default();
+        rd->size_px = 24.0f;
+        LNV_CHECK_EQ_INT(lnv_text_rasterize_glyph(eng, face, 34u, rd, &bm), LNV_OK);
+        LNV_CHECK(bm.width > 0u && bm.height > 0u);
+        free(rd);
+    }
+
+    /* 4. Forward larger size accepted and trailing fields ignored */
+    {
+        struct { LnvGlyphRasterDesc base; uint64_t future_axis; } big_rd;
+        big_rd.base = lnv_glyph_raster_desc_default();
+        big_rd.base.size = (uint32_t)sizeof(big_rd);
+        big_rd.base.size_px = 24.0f;
+        big_rd.future_axis = 0x123456789ABCDEF0ull;
+        LNV_CHECK_EQ_INT(lnv_text_rasterize_glyph(eng, face, 34u, &big_rd.base, &bm), LNV_OK);
+        LNV_CHECK(bm.width > 0u && bm.height > 0u);
+    }
+
+    lnv_font_collection_release(col);
+    lnv_text_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    free(ttf);
+}
 
 LNV_TEST_SUITE(text_core) = {
     {"text.engine_validate", test_engine_validate},
@@ -3475,6 +3539,7 @@ LNV_TEST_SUITE(text_core) = {
     {"text.color_cbdt_and_sbix", test_color_cbdt_and_sbix},
     {"text.color_bombs_and_limits", test_color_bombs_and_limits},
     {"text.emoji_presentation_uts51", test_emoji_presentation_uts51},
+    {"text.rfc0021_glyph_raster_desc_versioning", test_rfc0021_glyph_raster_desc_versioning},
 #if defined(_WIN32)
     {"text.win_seguiemj_51_glyphs", test_win_seguiemj_51_glyphs},
 #endif

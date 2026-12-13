@@ -899,6 +899,7 @@ static void test_review_blocking_fixes(void)
         LnvAllocator cal;
         int64_t fail_at;
 
+        cal = lnv_allocator_init();
         cal.alloc = sca_alloc_;
         cal.realloc = sca_realloc_;
         cal.free = sca_free_;

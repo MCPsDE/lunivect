@@ -732,6 +732,7 @@ glyph with LNV_ERR_LIMIT_EXCEEDED; nothing is half drawn.
 
 ```c
 typedef struct LnvGlyphRasterDesc {
+    uint32_t size;                   /* = sizeof(LnvGlyphRasterDesc) (RFC-0021 §3.2) */
     float size_px;                   /* physical pixels; > 0 and <= 512 */
     uint32_t subpixel_x;             /* 0..3: x offset in quarter pixels (Text §4, Render2D cache key) */
     uint32_t synthesis;              /* LNV_FONT_SYNTHETIC_* from the glyph run */
@@ -741,6 +742,13 @@ typedef struct LnvGlyphRasterDesc {
     LnvColor8 foreground;            /* COLR "current color": palette index 0xFFFF and foreground paints; straight alpha */
     uint32_t palette;                /* CPAL palette index; out of range means 0 */
 } LnvGlyphRasterDesc;
+```
+
+#### `lnv_glyph_raster_desc_default`
+
+```c
+LNV_INLINE LnvGlyphRasterDesc lnv_glyph_raster_desc_default(void)
+;
 ```
 
 #### `LnvGlyphBitmapFormat`

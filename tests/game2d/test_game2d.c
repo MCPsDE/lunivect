@@ -818,7 +818,7 @@ static LnvResult g2d_spy_read_(void *user, LnvFile *file, void *buf, size_t byte
 static LnvResult g2d_spy_size_(void *user, LnvFile *file, uint64_t *out_size)
 {
     G2dPakSpy_ *s = (G2dPakSpy_ *)user;
-    return s->inner->size(s->inner->user, file, out_size);
+    return s->inner->file_size(s->inner->user, file, out_size);
 }
 static LnvResult g2d_spy_map_(void *user, LnvFile *file, const void **out_data, uint64_t *out_size)
 {
@@ -844,12 +844,12 @@ static LnvFileSystem g2d_make_spy_vfs_(G2dPakSpy_ *spy, const LnvFileSystem *inn
     LnvFileSystem vfs;
     memset(spy, 0, sizeof(*spy));
     spy->inner = inner;
-    memset(&vfs, 0, sizeof(vfs));
+    vfs = lnv_file_system_init();
     vfs.user = spy;
     vfs.open_read = g2d_spy_open_read_;
     vfs.close = g2d_spy_close_;
     vfs.read = g2d_spy_read_;
-    vfs.size = g2d_spy_size_;
+    vfs.file_size = g2d_spy_size_;
     vfs.map = (inner->map != NULL) ? g2d_spy_map_ : NULL;
     vfs.unmap = (inner->unmap != NULL) ? g2d_spy_unmap_ : NULL;
     vfs.seek = (inner->seek != NULL) ? g2d_spy_seek_ : NULL;
@@ -1052,12 +1052,12 @@ static void test_g2d_assets_pak_integration(void)
         memset(&smem, 0, sizeof(smem));
         smem.data = pak_buf;
         smem.size = pak_size;
-        memset(&backing_vfs, 0, sizeof(backing_vfs));
+        backing_vfs = lnv_file_system_init();
         backing_vfs.user = &smem;
         backing_vfs.open_read = g2d_smem_open_read_;
         backing_vfs.close = g2d_smem_close_;
         backing_vfs.read = g2d_smem_read_;
-        backing_vfs.size = g2d_smem_size_;
+        backing_vfs.file_size = g2d_smem_size_;
         backing_vfs.seek = g2d_smem_seek_;
         /* backing_vfs.map/unmap intentionally NULL to force streaming seek+read */
 
@@ -1161,12 +1161,12 @@ static void test_g2d_assets_pak_integration(void)
             memset(&smem, 0, sizeof(smem));
             smem.data = bad_buf;
             smem.size = pak_size;
-            memset(&backing_vfs, 0, sizeof(backing_vfs));
+            backing_vfs = lnv_file_system_init();
             backing_vfs.user = &smem;
             backing_vfs.open_read = g2d_smem_open_read_;
             backing_vfs.close = g2d_smem_close_;
             backing_vfs.read = g2d_smem_read_;
-            backing_vfs.size = g2d_smem_size_;
+            backing_vfs.file_size = g2d_smem_size_;
             backing_vfs.seek = g2d_smem_seek_;
             LNV_CHECK_OK(lnv_pak_open_fs(ctx, &backing_vfs, "game.lnvpak", NULL, &pak));
             LNV_CHECK_OK(lnv_g2d_assets_create(ctx, r2d, lnv_pak_as_file_system(pak), &assets));

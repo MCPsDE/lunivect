@@ -719,10 +719,16 @@ LnvResult lnv_media_source_open_fs(LnvContext *ctx, LnvFileSystem *fs, const cha
         src->reader.total_size = S_ISREG(st.st_mode) ? (int64_t)st.st_size : -1;
 #endif
     } else {
-        /* Custom LnvFileSystem: forward-only stream (is_seekable == false, RFC-0013 §1.1). */
+        /* Custom LnvFileSystem: validate size before dereferencing callbacks (RFC-0021 §3.3). */
         LnvFile *f = NULL;
         uint64_t fsize = 0u;
-        LnvResult res = fs->open_read(fs->user, path, &f);
+        LnvResult res;
+        if (fs->size < sizeof(LnvFileSystem) || fs->open_read == NULL || fs->read == NULL || fs->close == NULL) {
+            lnv_free(alloc, src, sizeof(*src), LNV_ALIGNOF(LnvMediaSource));
+            return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT,
+                                    "lnv_media_source_open_fs: invalid LnvFileSystem (size=%u)", (unsigned)fs->size);
+        }
+        res = fs->open_read(fs->user, path, &f);
         if (res != LNV_OK) {
             lnv_free(alloc, src, sizeof(*src), LNV_ALIGNOF(LnvMediaSource));
             return res;
@@ -731,8 +737,8 @@ LnvResult lnv_media_source_open_fs(LnvContext *ctx, LnvFileSystem *fs, const cha
         src->reader.vfs = fs;
         src->reader.vfs_file = f;
         src->reader.vfs_pos = 0;
-        src->reader.is_seekable = (fs->seek != NULL);
-        if (fs->size != NULL && fs->size(fs->user, f, &fsize) == LNV_OK) {
+        src->reader.is_seekable = (LNV_DESC_HAS(fs, LnvFileSystem, seek) && fs->seek != NULL);
+        if (fs->file_size != NULL && fs->file_size(fs->user, f, &fsize) == LNV_OK) {
             src->reader.total_size = (int64_t)fsize;
         }
     }

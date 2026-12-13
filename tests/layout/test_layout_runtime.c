@@ -66,6 +66,7 @@ static void ta_init_(TestAllocCtx_ *c, LnvAllocator *al)
     memset(c, 0, sizeof(*c));
     c->inner = lnv_default_allocator();
     c->fail_after = -1;
+    *al = lnv_allocator_init();
     al->alloc = ta_alloc_;
     al->realloc = ta_realloc_;
     al->free = ta_free_;
@@ -587,10 +588,10 @@ static void test_repeat_when_and_components(void)
     files[0].len = strlen(k_comp_lib);
     mctx.files = files;
     mctx.count = 1u;
-    memset(&mfs, 0, sizeof(mfs));
+    mfs = lnv_file_system_init();
     mfs.open_read = memfs_open_;
     mfs.read = memfs_read_;
-    mfs.size = memfs_size_;
+    mfs.file_size = memfs_size_;
     mfs.close = memfs_close_;
     mfs.user = &mctx;
     ld.fs = &mfs;
@@ -1351,10 +1352,10 @@ static void test_review_blocking_fixes(void)
         files[0].len = pos;
         mctx.files = files;
         mctx.count = 1u;
-        memset(&mfs, 0, sizeof(mfs));
+        mfs = lnv_file_system_init();
         mfs.open_read = memfs_open_;
         mfs.read = memfs_read_;
-        mfs.size = memfs_size_;
+        mfs.file_size = memfs_size_;
         mfs.close = memfs_close_;
         mfs.user = &mctx;
         ld.fs = &mfs;
@@ -1417,10 +1418,10 @@ static void test_review_blocking_fixes(void)
         files[0].len = pos;
         mctx.files = files;
         mctx.count = 1u;
-        memset(&mfs, 0, sizeof(mfs));
+        mfs = lnv_file_system_init();
         mfs.open_read = memfs_open_;
         mfs.read = memfs_read_;
-        mfs.size = memfs_size_;
+        mfs.file_size = memfs_size_;
         mfs.close = memfs_close_;
         mfs.user = &mctx;
         ld.fs = &mfs;

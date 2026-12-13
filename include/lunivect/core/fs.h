@@ -34,9 +34,10 @@ LNV_API LnvResult lnv_res_uri_to_path(const char *uri, size_t len, char *out, si
 typedef struct LnvFile LnvFile;
 
 typedef struct LnvFileSystem {
+    uint32_t size; /* = sizeof(LnvFileSystem) (RFC-0021 §3.2) */
     LnvResult (*open_read)(void *user, const char *path, LnvFile **out_file);
     LnvResult (*read)(void *user, LnvFile *file, void *dst, size_t size, size_t *out_read);
-    LnvResult (*size)(void *user, LnvFile *file, uint64_t *out_size);
+    LnvResult (*file_size)(void *user, LnvFile *file, uint64_t *out_size);
     void (*close)(void *user, LnvFile *file);
     void *user;
     /* Optional, both NULL when unsupported. Map the whole open file read-only; the mapping
@@ -48,6 +49,21 @@ typedef struct LnvFileSystem {
      * without changing the current position. */
     LnvResult (*seek)(void *user, LnvFile *file, uint64_t offset);
 } LnvFileSystem;
+
+LNV_INLINE LnvFileSystem lnv_file_system_init(void)
+{
+    LnvFileSystem fs;
+    fs.size = (uint32_t)sizeof(LnvFileSystem);
+    fs.open_read = NULL;
+    fs.read = NULL;
+    fs.file_size = NULL;
+    fs.close = NULL;
+    fs.user = NULL;
+    fs.map = NULL;
+    fs.unmap = NULL;
+    fs.seek = NULL;
+    return fs;
+}
 
 /** Native file system: `path` is a native UTF-8 path (absolute or relative to the CWD). Supports map and seek. */
 LNV_API const LnvFileSystem *lnv_native_file_system(void);

@@ -314,6 +314,8 @@ LnvResult lnv_spsc_ring_init(LnvSpscRing *r, const LnvAllocator *allocator, size
 {
     size_t cap;
     LNV_VERIFY_ARG(r != NULL && elem_size > 0 && capacity > 0);
+    LNV_VERIFY_ARG(allocator == NULL || (allocator->size >= sizeof(LnvAllocator)
+                                         && allocator->alloc != NULL && allocator->free != NULL));
     memset(r, 0, sizeof(*r));
     cap = lnv_next_pow2_size(capacity);
     if (cap == 0) return LNV_ERR_OVERFLOW;
@@ -374,6 +376,8 @@ LnvResult lnv_mpmc_queue_init(LnvMpmcQueue *q, const LnvAllocator *allocator, si
 {
     size_t cap, stride, i;
     LNV_VERIFY_ARG(q != NULL && elem_size > 0 && capacity > 0);
+    LNV_VERIFY_ARG(allocator == NULL || (allocator->size >= sizeof(LnvAllocator)
+                                         && allocator->alloc != NULL && allocator->free != NULL));
     memset(q, 0, sizeof(*q));
     cap = lnv_next_pow2_size(capacity < 2u ? 2u : capacity);
     if (cap == 0) return LNV_ERR_OVERFLOW;

@@ -66,7 +66,7 @@ static int run_tree_bench(uint32_t node_count, bool with_local_overrides, double
     double avg;
 
     memset(&st, 0, sizeof(st));
-    memset(&al, 0, sizeof(al));
+    al = lnv_allocator_init();
     al.alloc = ba_alloc;
     al.realloc = ba_realloc;
     al.free = ba_free;

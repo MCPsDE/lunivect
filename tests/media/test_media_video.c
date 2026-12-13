@@ -747,10 +747,10 @@ static void test_media_video_mp4_short_read_alloc_size(void)
         fsc.data = mp4;
         fsc.size = mp4_len;
         fsc.fail_at = mid_offsets[k];
-        memset(&fs, 0, sizeof(fs));
+        fs = lnv_file_system_init();
         fs.open_read = srfs_open_read_;
         fs.read = srfs_read_;
-        fs.size = srfs_size_;
+        fs.file_size = srfs_size_;
         fs.close = srfs_close_;
         fs.seek = srfs_seek_;
         fs.user = &fsc;

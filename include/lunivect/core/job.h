@@ -74,11 +74,23 @@ LNV_INLINE LnvJob lnv_job_make(LnvJobFn fn, void *user, LnvJobPriority priority)
  * @thread any-thread for all members
  */
 typedef struct LnvJobExecutor {
+    uint32_t size; /* = sizeof(LnvJobExecutor) (RFC-0021 §3.2) */
     LnvResult (*submit)(void *self, LnvJob *jobs, size_t count);
     bool (*help)(void *self);
     uint32_t concurrency;
     void *self;
 } LnvJobExecutor;
+
+LNV_INLINE LnvJobExecutor lnv_job_executor_init(void)
+{
+    LnvJobExecutor ex;
+    ex.size = (uint32_t)sizeof(LnvJobExecutor);
+    ex.submit = NULL;
+    ex.help = NULL;
+    ex.concurrency = 0u;
+    ex.self = NULL;
+    return ex;
+}
 
 /** @return LNV_OK or LNV_ERR_OUT_OF_MEMORY. @thread any-thread */
 LNV_API LnvResult lnv_job_group_init(LnvJobGroup *group);

@@ -525,6 +525,8 @@ LnvResult lnv_thread_create(const LnvAllocator *allocator, LnvThreadFn fn, void 
 {
     LnvThread *t;
     LNV_VERIFY_ARG(fn != NULL && out_thread != NULL);
+    LNV_VERIFY_ARG(allocator == NULL || (allocator->size >= sizeof(LnvAllocator)
+                                         && allocator->alloc != NULL && allocator->free != NULL));
     *out_thread = NULL;
     if (allocator == NULL) allocator = lnv_default_allocator();
     t = (LnvThread *)lnv_alloc(allocator, sizeof(LnvThread), LNV_ALIGNOF(LnvThread));

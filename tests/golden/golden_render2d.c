@@ -378,6 +378,7 @@ static void r2d_g_run_dpi(LnvGpuBackend backend, const char *scene_name, float s
 
     memset(&log, 0, sizeof(log));
     memset(&sink, 0, sizeof(sink));
+    sink = lnv_log_sink_init();
     sink.write = r2d_g_log_write;
     sink.user = &log;
     sink.min_level = LNV_LOG_WARN;
@@ -841,6 +842,7 @@ static void r2d_g_run_v2_dpi(LnvGpuBackend backend, const char *scene_name, floa
     LnvResult res;
 
     memset(&log, 0, sizeof(log));
+    sink = lnv_log_sink_init();
     sink.write = r2d_g_log_write;
     sink.user = &log;
     sink.min_level = LNV_LOG_WARN;
@@ -1025,6 +1027,7 @@ static void r2d_g_run_text_dpi(LnvGpuBackend backend, const char *scene_name, fl
     LnvResult res;
 
     memset(&log, 0, sizeof(log));
+    sink = lnv_log_sink_init();
     sink.write = r2d_g_log_write;
     sink.user = &log;
     sink.min_level = LNV_LOG_WARN;
@@ -1254,6 +1257,7 @@ static void r2d_g_run_color_text_dpi(LnvGpuBackend backend, const char *scene_na
     LnvResult res;
 
     memset(&log, 0, sizeof(log));
+    sink = lnv_log_sink_init();
     sink.write = r2d_g_log_write;
     sink.user = &log;
     sink.min_level = LNV_LOG_WARN;

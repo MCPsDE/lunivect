@@ -60,7 +60,15 @@ LnvResult lnv_context_create(const LnvContextDesc *desc, LnvContext **out_ctx)
         if (LNV_DESC_HAS(desc, LnvContextDesc, jobs)) d.jobs = desc->jobs;
         if (LNV_DESC_HAS(desc, LnvContextDesc, job_threads)) d.job_threads = desc->job_threads;
     }
-    LNV_VERIFY_ARG(d.jobs == NULL || (d.jobs->submit != NULL && d.jobs->concurrency != 0));
+    LNV_VERIFY_ARG(d.allocator == NULL || (d.allocator->size >= sizeof(LnvAllocator)
+                                           && d.allocator->alloc != NULL && d.allocator->realloc != NULL
+                                           && d.allocator->free != NULL));
+    LNV_VERIFY_ARG(d.fs == NULL || (d.fs->size >= sizeof(LnvFileSystem)
+                                    && d.fs->open_read != NULL && d.fs->read != NULL
+                                    && d.fs->file_size != NULL && d.fs->close != NULL));
+    LNV_VERIFY_ARG(d.log == NULL || d.log->size >= sizeof(LnvLogSink));
+    LNV_VERIFY_ARG(d.jobs == NULL || (d.jobs->size >= sizeof(LnvJobExecutor)
+                                      && d.jobs->submit != NULL && d.jobs->concurrency != 0));
     LNV_VERIFY_ARG(d.job_threads <= LNV_JOB_POOL_MAX_THREADS);
     ua = d.allocator != NULL ? d.allocator : lnv_default_allocator();
     ctx = (LnvContext *)lnv_alloc(ua, sizeof(LnvContext), LNV_ALIGNOF(LnvContext));

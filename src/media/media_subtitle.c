@@ -1106,7 +1106,8 @@ LnvResult lnv_media_subtitle_open_fs(LnvContext *ctx, const LnvFileSystem *fs, c
     }
 
     use_fs = (fs != NULL) ? fs : lnv_context_file_system(ctx);
-    if (use_fs == NULL || use_fs->open_read == NULL || use_fs->read == NULL || use_fs->close == NULL) {
+    if (use_fs == NULL || use_fs->size < sizeof(LnvFileSystem)
+        || use_fs->open_read == NULL || use_fs->read == NULL || use_fs->close == NULL) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "lnv_media_subtitle_open_fs: invalid file system");
     }
 
@@ -1115,8 +1116,8 @@ LnvResult lnv_media_subtitle_open_fs(LnvContext *ctx, const LnvFileSystem *fs, c
         return lnv_context_fail(ctx, r, "lnv_media_subtitle_open_fs: failed to open '%s'", path);
     }
 
-    if (use_fs->size != NULL) {
-        r = use_fs->size(use_fs->user, file, &fsz);
+    if (use_fs->file_size != NULL) {
+        r = use_fs->file_size(use_fs->user, file, &fsz);
         if (r == LNV_OK && fsz > (uint64_t)LNV_MEDIA_MAX_SUBTITLE_FILE_BYTES) {
             use_fs->close(use_fs->user, file);
             return lnv_context_fail(ctx, LNV_ERR_LIMIT_EXCEEDED,

@@ -783,6 +783,7 @@ static void test_tab_view_steady_state_zero_alloc_switch(void)
     const char *titles[4] = {"Library", "Queue", "Equalizer", "Signal Chain"};
 
     memset(&ca, 0, sizeof(ca));
+    alloc = lnv_allocator_init();
     alloc.alloc = wo_alloc;
     alloc.realloc = wo_realloc;
     alloc.free = wo_free;

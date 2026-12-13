@@ -886,6 +886,7 @@ static void test_commands_shortcuts_queue_overflow_and_zero_alloc(void)
 
     memset(&cas, 0, sizeof(cas));
     memset(&ca, 0, sizeof(ca));
+    ca = lnv_allocator_init();
     ca.alloc = ev_alloc;
     ca.realloc = ev_realloc;
     ca.free = ev_free;
@@ -1102,6 +1103,7 @@ static void test_hover_pressed_chains_and_detach(void)
 
     memset(&cas, 0, sizeof(cas));
     memset(&ca, 0, sizeof(ca));
+    ca = lnv_allocator_init();
     ca.alloc = ev_alloc;
     ca.realloc = ev_realloc;
     ca.free = ev_free;

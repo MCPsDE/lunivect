@@ -405,7 +405,11 @@ static LnvResult lnv_fs_native_seek_(void *user, LnvFile *file, uint64_t offset)
 
 #endif
 
+#define LNV_FILE_SYSTEM_MIN_SIZE_1_0 ((uint32_t)sizeof(LnvFileSystem))
+LNV_STATIC_ASSERT(LNV_FILE_SYSTEM_MIN_SIZE_1_0 == sizeof(LnvFileSystem), "RFC-0021 OQ-2: MIN_SIZE_1_0 baseline");
+
 static const LnvFileSystem lnv_fs_native_ = {
+    (uint32_t)sizeof(LnvFileSystem),
     lnv_fs_native_open_, lnv_fs_native_read_, lnv_fs_native_size_, lnv_fs_native_close_, NULL,
     lnv_fs_native_map_, lnv_fs_native_unmap_, lnv_fs_native_seek_
 };
@@ -454,9 +458,10 @@ LnvResult lnv_dir_file_system_init(LnvDirFileSystem *fs, const char *root)
     memcpy(fs->root_, root, len);
     fs->root_[len] = '\0';
     fs->root_len_ = len;
+    fs->iface.size = (uint32_t)sizeof(LnvFileSystem);
     fs->iface.open_read = lnv_fs_dir_open_;
     fs->iface.read = lnv_fs_native_read_;
-    fs->iface.size = lnv_fs_native_size_;
+    fs->iface.file_size = lnv_fs_native_size_;
     fs->iface.close = lnv_fs_native_close_;
     fs->iface.user = fs;
     fs->iface.map = lnv_fs_native_map_;
@@ -476,13 +481,17 @@ LnvResult lnv_fs_read_all(const LnvFileSystem *fs, const char *path, const LnvAl
     unsigned char *data;
     LnvResult r;
     LNV_VERIFY_ARG(fs != NULL && path != NULL && out_data != NULL && out_size != NULL);
+    LNV_VERIFY_ARG(fs->size >= LNV_FILE_SYSTEM_MIN_SIZE_1_0
+                   && fs->open_read != NULL && fs->read != NULL && fs->file_size != NULL && fs->close != NULL);
+    LNV_VERIFY_ARG(allocator == NULL || (allocator->size >= sizeof(LnvAllocator)
+                                         && allocator->alloc != NULL && allocator->free != NULL));
     *out_data = NULL;
     *out_size = 0;
     if (allocator == NULL) allocator = lnv_default_allocator();
 
     r = fs->open_read(fs->user, path, &file);
     if (r != LNV_OK) return r;
-    r = fs->size(fs->user, file, &size64);
+    r = fs->file_size(fs->user, file, &size64);
     if (r != LNV_OK) { fs->close(fs->user, file); return r; }
     if (size64 > (uint64_t)max_size || size64 >= (uint64_t)SIZE_MAX) { fs->close(fs->user, file); return LNV_ERR_LIMIT_EXCEEDED; }
     size = (size_t)size64;
@@ -512,16 +521,21 @@ LnvResult lnv_fs_view_open(const LnvFileSystem *fs, const char *path, uint32_t f
     LNV_VERIFY_ARG(out_view != NULL);
     memset(out_view, 0, sizeof(*out_view));
     LNV_VERIFY_ARG(fs != NULL && path != NULL);
+    LNV_VERIFY_ARG(fs->size >= LNV_FILE_SYSTEM_MIN_SIZE_1_0
+                   && fs->open_read != NULL && fs->read != NULL && fs->file_size != NULL && fs->close != NULL);
+    LNV_VERIFY_ARG(allocator == NULL || (allocator->size >= sizeof(LnvAllocator)
+                                         && allocator->alloc != NULL && allocator->free != NULL));
     LNV_VERIFY_ARG((flags & ~LNV_FS_VIEW_MAP) == 0);
     if (allocator == NULL) allocator = lnv_default_allocator();
 
-    if ((flags & LNV_FS_VIEW_MAP) && fs->map != NULL && fs->unmap != NULL) {
+    if ((flags & LNV_FS_VIEW_MAP)
+        && LNV_DESC_HAS(fs, LnvFileSystem, unmap) && fs->map != NULL && fs->unmap != NULL) {
         LnvFile *file = NULL;
         uint64_t size = 0;
         const void *data = NULL;
         r = fs->open_read(fs->user, path, &file);
         if (r != LNV_OK) return r;
-        r = fs->size(fs->user, file, &size);
+        r = fs->file_size(fs->user, file, &size);
         if (r == LNV_OK && size > (uint64_t)max_size) r = LNV_ERR_LIMIT_EXCEEDED;
         if (r == LNV_OK) r = fs->map(fs->user, file, &data, &size);
         fs->close(fs->user, file);

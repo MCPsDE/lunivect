@@ -130,12 +130,23 @@
 #  define LNV_LIKELY(x) __builtin_expect(!!(x), 1)
 #  define LNV_UNLIKELY(x) __builtin_expect(!!(x), 0)
 #  define LNV_PRINTF_FORMAT(fmt_index, args_index) __attribute__((format(printf, fmt_index, args_index)))
-#  define LNV_DEPRECATED(msg) __attribute__((deprecated(msg)))
 #else
 #  define LNV_LIKELY(x) (x)
 #  define LNV_UNLIKELY(x) (x)
 #  define LNV_PRINTF_FORMAT(fmt_index, args_index)
-#  define LNV_DEPRECATED(msg) __declspec(deprecated(msg))
+#endif
+
+/* Cross-compiler deprecation marker (RFC-0021 §4.4). Define LNV_DISABLE_DEPRECATION_WARNINGS to silence. */
+#if !defined(LNV_DEPRECATED)
+#  if defined(LNV_DISABLE_DEPRECATION_WARNINGS)
+#    define LNV_DEPRECATED(msg)
+#  elif defined(LNV_COMPILER_MSVC)
+#    define LNV_DEPRECATED(msg) __declspec(deprecated(msg))
+#  elif defined(LNV_COMPILER_GNU_LIKE)
+#    define LNV_DEPRECATED(msg) __attribute__((deprecated(msg)))
+#  else
+#    define LNV_DEPRECATED(msg)
+#  endif
 #endif
 
 #define LNV_UNUSED(x) ((void)(x))

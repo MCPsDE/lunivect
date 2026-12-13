@@ -227,6 +227,10 @@ static void rs_apply_synthesis_outline(FT_Outline *outline, float size_px, uint3
 
 /* ---- Grayscale glyph rasterization (RFC-0008 §7) --------------------------------------------- */
 
+#define LNV_GLYPH_RASTER_DESC_MIN_SIZE_1_0 ((uint32_t)sizeof(LnvGlyphRasterDesc))
+LNV_STATIC_ASSERT(LNV_GLYPH_RASTER_DESC_MIN_SIZE_1_0 == sizeof(LnvGlyphRasterDesc),
+                  "RFC-0021 OQ-2: MIN_SIZE_1_0 baseline");
+
 LnvResult lnv_text_rasterize_glyph(LnvTextEngine *engine, const LnvFontFace *face, uint32_t glyph,
                                    const LnvGlyphRasterDesc *desc, LnvGlyphBitmap *out_bitmap)
 {
@@ -240,6 +244,10 @@ LnvResult lnv_text_rasterize_glyph(LnvTextEngine *engine, const LnvFontFace *fac
 
     if (out_bitmap != NULL) memset(out_bitmap, 0, sizeof(*out_bitmap));
     if (engine == NULL || face == NULL || desc == NULL || out_bitmap == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (desc->size < LNV_GLYPH_RASTER_DESC_MIN_SIZE_1_0) {
+        return lnv_text_fail_(engine, LNV_ERR_INVALID_ARGUMENT,
+                              "lnv_text_rasterize_glyph: desc->size %u is too small", (unsigned)desc->size);
+    }
     if (face->owner_engine != engine) {
         return lnv_text_fail_(engine, LNV_ERR_INVALID_ARGUMENT,
                               "lnv_text_rasterize_glyph: face does not belong to this engine");

@@ -97,8 +97,8 @@ static void probe_log_write_(void *user, const LnvLogRecord *record)
 
 int main()
 {
-    LnvAllocator alloc = { probe_alloc_, probe_realloc_, probe_free_, nullptr };
-    LnvLogSink log_sink = { probe_log_write_, nullptr, LNV_LOG_TRACE };
+    LnvAllocator alloc = { static_cast<uint32_t>(sizeof(LnvAllocator)), probe_alloc_, probe_realloc_, probe_free_, nullptr };
+    LnvLogSink log_sink = { static_cast<uint32_t>(sizeof(LnvLogSink)), probe_log_write_, nullptr, LNV_LOG_TRACE };
     LnvContextDesc cd = lnv_context_desc_default();
     cd.allocator = &alloc;
     cd.log = &log_sink;

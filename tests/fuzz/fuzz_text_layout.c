@@ -22,7 +22,7 @@ static void fuzz_layout_noop_log(void *user, const LnvLogRecord *record)
     (void)record;
 }
 
-static const LnvLogSink g_fuzz_ly_log = {fuzz_layout_noop_log, NULL, LNV_LOG_OFF};
+static const LnvLogSink g_fuzz_ly_log = {(uint32_t)sizeof(LnvLogSink), fuzz_layout_noop_log, NULL, LNV_LOG_OFF};
 
 static void fl_w16(uint8_t *p, uint16_t v)
 {

@@ -438,9 +438,10 @@ static LnvResult pak_vfs_seek_(void *user, LnvFile *file, uint64_t offset)
 
 static void pak_init_vfs_(LnvPak *pak)
 {
+    pak->vfs.size = (uint32_t)sizeof(LnvFileSystem);
     pak->vfs.open_read = pak_vfs_open_read_;
     pak->vfs.read = pak_vfs_read_;
-    pak->vfs.size = pak_vfs_size_;
+    pak->vfs.file_size = pak_vfs_size_;
     pak->vfs.close = pak_vfs_close_;
     pak->vfs.user = pak;
     if (pak->backing_data != NULL) {
@@ -724,7 +725,8 @@ LnvResult lnv_pak_open_fs(LnvContext *ctx, const LnvFileSystem *fs, const char *
     if (r != LNV_OK) return r;
 
     use_fs = fs != NULL ? fs : lnv_native_file_system();
-    if (use_fs->open_read == NULL || use_fs->read == NULL || use_fs->size == NULL || use_fs->close == NULL) {
+    if (use_fs->size < sizeof(LnvFileSystem)
+        || use_fs->open_read == NULL || use_fs->read == NULL || use_fs->file_size == NULL || use_fs->close == NULL) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
 
@@ -732,7 +734,7 @@ LnvResult lnv_pak_open_fs(LnvContext *ctx, const LnvFileSystem *fs, const char *
     r = use_fs->open_read(use_fs->user, path, &f);
     if (r != LNV_OK) return r;
 
-    r = use_fs->size(use_fs->user, f, &fsize);
+    r = use_fs->file_size(use_fs->user, f, &fsize);
     if (r != LNV_OK) {
         use_fs->close(use_fs->user, f);
         return r;
@@ -757,7 +759,8 @@ LnvResult lnv_pak_open_fs(LnvContext *ctx, const LnvFileSystem *fs, const char *
     pak->backing_fs = use_fs;
 
     /* Strategy 1: zero-copy map if supported and <= LNV_PAK_MAX_MEMORY_BYTES. */
-    if (use_fs->map != NULL && use_fs->unmap != NULL && fsize <= LNV_PAK_MAX_MEMORY_BYTES && pak_u64_fits_size_(fsize)) {
+    if (LNV_DESC_HAS(use_fs, LnvFileSystem, unmap)
+        && use_fs->map != NULL && use_fs->unmap != NULL && fsize <= LNV_PAK_MAX_MEMORY_BYTES && pak_u64_fits_size_(fsize)) {
         const void *mapped = NULL;
         uint64_t mapped_sz = 0u;
         LnvResult mr = use_fs->map(use_fs->user, f, &mapped, &mapped_sz);
@@ -1359,6 +1362,10 @@ LnvResult lnv_pak_builder_write_memory(LnvPakBuilder *builder, const LnvAllocato
     if (out_data != NULL) *out_data = NULL;
     if (out_size != NULL) *out_size = 0u;
     if (builder == NULL || out_data == NULL || out_size == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (allocator != NULL
+        && (allocator->size < sizeof(LnvAllocator) || allocator->alloc == NULL || allocator->free == NULL)) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
 
     out_alloc = allocator != NULL ? allocator : lnv_default_allocator();
     r = pak_compute_layout_(builder, LNV_PAK_MAX_MEMORY_BYTES, &L);

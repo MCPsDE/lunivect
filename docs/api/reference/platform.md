@@ -45,6 +45,7 @@ typedef uint32_t LnvPlatformBackend;
 
 ```c
 typedef struct LnvPlatformHostServices {
+    uint32_t size; /* = sizeof(LnvPlatformHostServices) (RFC-0021 §3.2) */
     void *user;
     LnvResult (*set_clipboard_text)(void *user, const char *utf8);
     /* Append the clipboard text (UTF-8) to `out`. */
@@ -60,8 +61,16 @@ typedef struct LnvPlatformHostServices {
 } LnvPlatformHostServices;
 ```
 
-Embedded mode: what the host does for Lunivect (host backend). Each callback is optional; a
-missing one makes the matching function return LNV_ERR_UNSUPPORTED. Called on the platform's thread.
+Embedded mode: what the host does for Lunivect (host backend). Set `size = sizeof(LnvPlatformHostServices)`
+(or use lnv_platform_host_services_init()). Each callback is optional; a missing one makes the
+matching function return LNV_ERR_UNSUPPORTED. Called on the platform's thread.
+
+#### `lnv_platform_host_services_init`
+
+```c
+LNV_INLINE LnvPlatformHostServices lnv_platform_host_services_init(void)
+;
+```
 
 #### `LnvPlatformDesc`
 

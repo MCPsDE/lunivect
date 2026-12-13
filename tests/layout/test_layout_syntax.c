@@ -65,6 +65,7 @@ static void tlay_free_(void *user, void *ptr, size_t size, size_t align)
 static void tlay_init_alloc_(TestLayAlloc_ *st, LnvAllocator *al)
 {
     memset(st, 0, sizeof(*st));
+    *al = lnv_allocator_init();
     al->alloc = tlay_alloc_;
     al->realloc = tlay_realloc_;
     al->free = tlay_free_;

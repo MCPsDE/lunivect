@@ -305,6 +305,7 @@ static void test_textfield_edit_grapheme_ime_clipboard_undo_and_zero_alloc(void)
     memset(&host_data, 0, sizeof(host_data));
     memset(&host, 0, sizeof(host));
     memset(&spy, 0, sizeof(spy));
+    alloc = lnv_allocator_init();
     alloc.alloc = wm_alloc;
     alloc.realloc = wm_realloc;
     alloc.free = wm_free;
@@ -489,6 +490,7 @@ static void test_textfield_invalid_utf8_and_rollback(void)
     memset(&host_data, 0, sizeof(host_data));
     memset(&host, 0, sizeof(host));
     memset(&spy, 0, sizeof(spy));
+    alloc = lnv_allocator_init();
     alloc.alloc = wm_alloc;
     alloc.realloc = wm_realloc;
     alloc.free = wm_free;

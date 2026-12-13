@@ -293,6 +293,7 @@ static void test_list_view_tier1_zero_alloc_scroll(void)
     int64_t t_ns = 16000000LL;
 
     memset(&stats, 0, sizeof(stats));
+    alloc = lnv_allocator_init();
     alloc.alloc = wx_alloc;
     alloc.realloc = wx_realloc;
     alloc.free = wx_free;
@@ -384,6 +385,7 @@ static void test_list_view_tier2_text_rows_no_growth(void)
     int64_t live_after_pass1 = 0, live_after_pass2 = 0;
 
     memset(&stats, 0, sizeof(stats));
+    alloc = lnv_allocator_init();
     alloc.alloc = wx_alloc;
     alloc.realloc = wx_realloc;
     alloc.free = wx_free;
@@ -487,6 +489,7 @@ static void test_list_view_one_million_fixed_and_variable(void)
     LnvValue off_v;
 
     memset(&stats, 0, sizeof(stats));
+    alloc = lnv_allocator_init();
     alloc.alloc = wx_alloc;
     alloc.realloc = wx_realloc;
     alloc.free = wx_free;
@@ -716,6 +719,7 @@ static void test_split_view_layout_drag_collapse_rtl_and_keys(void)
     int64_t t_ns = 16000000LL;
 
     memset(&stats, 0, sizeof(stats));
+    alloc = lnv_allocator_init();
     alloc.alloc = wx_alloc;
     alloc.realloc = wx_realloc;
     alloc.free = wx_free;
