@@ -179,22 +179,22 @@
 
 | ID | 任务 | 依赖 | 状态 |
 |---|---|---|---|
-| T4S-PLAN-01 | 起草并审定 Phase 4S 任务书 `docs/tasks/phase4s-taskbook.md` | — | done（PR #173，v1.0 已审定） |
-| T4S-SPEC-01 | 1.0 稳定范围清单（`specs/1.0-stable-scope.md`） | — | done（PR #177，Accepted：699 `stable` / 197 `experimental`） |
-| T4S-RFC-01 | `RFC-0021`：宿主接口表演进机制（`TD-004`）与 1.0 C ABI 规则 | T4S-SPEC-01 | review（PR #178，Claude 已定案转 Accepted 待合并） |
-| T4S-ADR-01 | `ADR-0018`：1.0 ABI 门禁工具、静态安装依赖（`KI-024`）与 SDK/合并发行版方案 | T4S-SPEC-01 | not started |
-| T4S-API-01 | 1.0 范围模块公共 API 审阅、冻结、`@stability` 标注、OQ-6/OQ-7 与 `TD-004`/`TD-017` | T4S-SPEC-01, T4S-RFC-01 | not started |
-| T4S-ABI-01 | 1.0 C ABI 兼容性基线与 CI 门禁 | T4S-ADR-01, T4S-API-01 | not started |
-| T4S-MAC-01 | macOS `Core Text` 系统字体发现与 `CFStringTokenizer` SA 断行 | — | not started |
-| T4S-MAC-02 | macOS Tier 1 能力补齐（APFS 大小写、Core 线程 CI、反证检查与 CI 对齐） | T4S-MAC-01 | not started |
-| T4S-PLAT-01 | 跨平台已知缺陷清理（`KI-008`、`#164`、`KI-009`/`TD-009`、`KI-011`/`012`/`013`/`016`、`#166`） | — | not started |
-| T4S-SEC-01 | 不可信输入解析器加固（含 osu! 设备名变体与自审）与 26 目标长时间 Fuzz 门禁 | T4S-PLAT-01 | not started |
+| T4S-PLAN-01 | 起草并审定 Phase 4S 任务书 `docs/tasks/phase4s-taskbook.md` | — | done (CI)（PR #173，v1.0 已审定） |
+| T4S-SPEC-01 | 1.0 稳定范围清单（`specs/1.0-stable-scope.md`） | — | done (CI)（PR #177、#188，Accepted：697 `stable` / 197 `experimental`，以 `schemas/api.schema.json` 为准） |
+| T4S-RFC-01 | `RFC-0021`：宿主接口表演进机制（`TD-004`）与 1.0 C ABI 规则 | T4S-SPEC-01 | done (CI)（PR #178，Accepted） |
+| T4S-ADR-01 | `ADR-0018`：1.0 ABI 门禁工具、静态安装依赖（`KI-024`）与 SDK/合并发行版方案 | T4S-SPEC-01 | done (CI)（PR #180，Accepted） |
+| T4S-API-01 | 1.0 范围模块公共 API 审阅、冻结、`@stability` 标注、OQ-6/OQ-7 与 `TD-004`/`TD-017` | T4S-SPEC-01, T4S-RFC-01 | done (CI)（PR #182、#184、#185、#188） |
+| T4S-ABI-01 | 1.0 C ABI 兼容性基线与 CI 门禁 | T4S-ADR-01, T4S-API-01 | done (CI)（PR #186、#194） |
+| T4S-MAC-01 | macOS `Core Text` 系统字体发现与 `CFStringTokenizer` SA 断行 | — | done (CI)（PR #203；LastResort 过滤跟进 PR #208 已审定待自动合并；Apple Silicon 真机目视归 `T4S-VAL-01`） |
+| T4S-MAC-02 | macOS Tier 1 能力补齐（APFS 大小写、Core 线程 CI、反证检查与 CI 对齐） | T4S-MAC-01 | done (CI)（PR #204；Apple Silicon 真机 Metal 验证归 `T4S-VAL-01`） |
+| T4S-PLAT-01 | 跨平台已知缺陷清理（`KI-008`、`#164`、`KI-009`/`TD-009`、`KI-011`/`012`/`013`/`016`、`#166`） | — | done (CI)（PR #183、#189、#190；`KI-056` Wayland CI 持续观察中） |
+| T4S-SEC-01 | 不可信输入解析器加固（含 osu! 设备名变体与自审）与 27 目标长时间 Fuzz 门禁 | T4S-PLAT-01 | in progress（#181/#187/#191/#192/#193/#199 已合并；#200/#201/#198/#202 已通过待合并；合并后待 G-07 第二轮 5 目标长时 fuzz 与归档） |
 | T4S-SEC-02 | 第三方安全审计与高危问题清零 | T4S-SEC-01 | `blocked (待负责人选定并启动第三方安全审计)` |
-| T4S-LIC-01 | 许可证审计、`THIRD_PARTY_NOTICES.txt`（含 `KI-031`）与 `LICENSE`/`TRADEMARK.md` | — | not started |
+| T4S-LIC-01 | 许可证审计、`THIRD_PARTY_NOTICES.txt`（含 `KI-031`）与 `LICENSE`/`TRADEMARK.md` | — | done (CI)（PR #195、#199；`LICENSE`/`TRADEMARK.md`/`THIRD_PARTY_NOTICES.txt`/`ADR-0008` 法律终审 `blocked (待负责人复核)`） |
 | T4S-BRAND-01 | 名称/商标正式核验（`KI-001`）与品牌资产收尾（`KI-006`/`KI-007`） | — | `blocked (待负责人完成商标库正式检索)` |
-| T4S-PERF-01 | 1.0 性能回归门槛建立与基准复测 | — | not started |
-| T4S-TEST-01 | 未测路径补测与 `docs/status/feature-matrix.md` 全量收敛 | T4S-MAC-02 | not started |
-| T4S-SDK-01 | SDK 打包、静态安装修复（`KI-024`）与合并发行版 `ui`/`full` 配置档 | T4S-ADR-01, T4S-ABI-01, T4S-MAC-02 | not started |
-| T4S-DOC-01 | 1.0 完整文档包（API 参考、教程、`SKILL.md` `#152`、迁移指南 `0.x-to-1.0.md`） | T4S-API-01 | not started |
+| T4S-PERF-01 | 1.0 性能回归门槛建立与基准复测 | — | in progress（PR #209 已通过待合并，PR #210/#211 待审；R2 与无干扰参考机复测归 `T4S-VAL-01`） |
+| T4S-TEST-01 | 未测路径补测与 `docs/status/feature-matrix.md` 全量收敛 | T4S-MAC-02 | in progress（PR #207 已通过打 `merge-on-green` 待自动合并） |
+| T4S-SDK-01 | SDK 打包、静态安装修复（`KI-024`）与合并发行版 `ui`/`full` 配置档 | T4S-ADR-01, T4S-ABI-01, T4S-MAC-02 | done (CI)（PR #196、#197、#206；CI 验证打包过程可复现，编译产物可复现已在本机 Windows MSVC 验证、未在 Linux/macOS 验证） |
+| T4S-DOC-01 | 1.0 完整文档包（API 参考、教程、`SKILL.md` `#152`、迁移指南 `0.x-to-1.0.md`） | T4S-API-01 | done (CI)（PR #205） |
 | T4S-VAL-01 | 负责人全量实机与硬件验收清单（汇总上述 10 项实机验收） | T4S-SDK-01, T4S-PERF-01 | `blocked (待负责人实机验收)` |
 | T4S-REL-01 | 1.0 RC 冻结、全门禁复核与 `v1.0.0` 正式发布 | 全部 4S 任务 | not started |

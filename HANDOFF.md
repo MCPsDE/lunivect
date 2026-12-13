@@ -5,6 +5,29 @@
 
 ---
 
+## 2026-12-14 · Neon · 汇总：Phase 4S 主体开发与文档/SDK/macOS Tier 1 合入进展
+
+### 当前 `main` 已合并里程碑（截至 `f0695900`）
+- **Phase 4S 已合并（`done (CI)`）**：
+  - **范围与前置规范**：`T4S-SPEC-01`（`specs/1.0-stable-scope.md`，#177/#188）、`T4S-RFC-01`（`RFC-0021` 宿主接口表 `size` 与 1.0 C ABI 规则，#178）、`T4S-ADR-01`（`ADR-0018` ABI 门禁/`KI-024`/SDK/合并发行版，#180）；
+  - **API 冻结与 ABI 门禁（G-01 / G-02）**：`T4S-API-01`（`lnv_parse_f64`/`lnv_format_f64` #182、`RFC-0021` `LNV_*_SIZE_1_0` 与 `LNV_DEPRECATED` #184/#188、全仓 41 头文件 `@stability` 标注 #185；1.0 稳定集合按 `schemas/api.schema.json` 为 697 `stable` + 197 `experimental`）与 `T4S-ABI-01`（`specs/abi-1.0.json` + `tools/checks/check_abi.py` 签名规范化 + `tests/abi/test_abi_layout.c` C17/C++17 跨平台布局锁 + Windows DLL `shared.exports`，#186/#194）；
+  - **跨平台修复与 macOS 升 Tier 1（G-05）**：`KI-056` Wayland 帧回调销毁死锁根因修复（#183，持续观察中）、`T4S-PLAT-01`（`KI-008` POSIX `openat2`/`O_NOFOLLOW` 沙盒、Win32 FLS 高精定时器缓存、`KI-013` MMCSS FLS 清理、`KI-011` Linux cgroup v1/v2 配额与 `#166` 评论分页，#189/#190）、`T4S-MAC-01`（macOS `Core Text` 系统字体发现与 `CFStringTokenizer` SA 词级断行、`KI-072` 登记，#203；LastResort 过滤跟进 PR `#208` 已审定待自动合并）、`T4S-MAC-02`（APFS 逐级 `readdir` 严格大小写与 `hdiutil` 冷缓存测试、Apple QoS 线程优先级、macOS `LNV_ENABLE_GAME2D` 反证与 Tier 1 CI 对齐，#204）；
+  - **许可证与合规（G-04 代码与声明部分）**：`T4S-LIC-01`（`third_party/UNICODE_LICENSE_V3.txt` `KI-031`、`KI-002` 收口、`TRADEMARK.md`、`THIRD_PARTY_NOTICES.txt` 与 SBOM，#195；SBOM 修正随 #199 合入；法律终审待负责人）；
+  - **SDK 与合并发行版（G-02 / G-05）**：`T4S-SDK-01`（`KI-024` 私有静态依赖闭合与三桌面构建树外 `find_package` 静态/动态冒烟 #196、`amalgamate` `ui`/`full` 配置档与 C17/C++17 测试 #197、三桌面可复现 SDK 打包与非 Debug 确定性编译标志 #206——CI 验证打包过程可复现，编译产物可复现已在本机 Windows MSVC 验证）；
+  - **1.0 文档包（G-03）**：`T4S-DOC-01`（14 份 API 参考、`docs/guides/` 6 篇教程及 C17/C++17 编译门禁、`SKILL.md`/`llms*.txt`、`docs/migration/0.x-to-1.0.md`、`check_repo` 相对链接与文档 API 标识符检查，#205）；
+  - **安全与 Fuzz 前置（G-07 部分）**：`#181` 语义缓存差分 fuzz（27 目标）、`#187`/`#192` osu! 路径复用 `lnv_path_normalize` 与解析器自审清单 `docs/security/02-parser-self-audit.md`、`#191` `KI-066` Win MF 异步回调修复、`#193` G-07 四项标准与手动 Linux 长时间 fuzz 工作流、`#199` `KI-067` `layout_syntax` 增量嵌套深度修复。
+
+### 已审定待合并 / 待审 PR 队列
+- **由 Claude 逐个解决 `KNOWN_ISSUES.md` 冲突并合并（请勿改动分支）**：`#200`（`KI-068` COLRv1 预算）、`#201`（`KI-069`/`KI-070` MP4 修复）、`#198`（G-07 第一轮 23 目标干净语料与报告）、`#202`（`run_campaign.py` 日志与 RSS 归档）。合并完毕后，由 Claude 触发 G-07 第二轮（仅跑 5 目标：`font`、`layout_syntax`、`media_meta_mp4`、`media_video_container`、`lnvl_lsp`）。
+- **已审定打 `merge-on-green` 待自动合并**：`#207`（`T4S-TEST-01` D3D11/FFmpeg 59/57 & 61/59 ABI 补测与矩阵收敛）、`#208`（`T4S-MAC-01` LastResort 过滤）、`#209`（`T4S-PERF-01` 第 1 部分：`specs/perf-thresholds-1.0.json`、`check_regression.py`、`TD-024` 字幕基准）。
+- **待 Claude 审查**：`#210`（`T4S-PERF-01` 第 2 部分：已按审查意见写入 2026-12-14 `B-SIZE` 4.24 MiB 接受决定、`release_limit = 4718592` 并更正 `/Gy`/`/OPT:REF,ICF` 表述，叠于 `#209`）、`#211`（`T4S-PERF-01` 第 3 部分：干净提交 `f0695900b482` 的 MSVC `/MAP` 按模块 `.text`/`.rdata` 体积分解与 `LNV_GPU_VULKAN=OFF` D3D11-only 实测对照）、本汇总 PR。
+
+### 剩余阻塞项（距离 `T4S-REL-01` / `v1.0.0`）
+1. **`T4S-SEC-01` G-07 第二轮**：待 `#200`→`#201`→`#198`→`#202` 合入后由 Claude 触发 5 目标长时 Linux ASan+UBSan fuzz，结果出来后由 Neon 归档报告与最小化语料。
+2. **外部 / 负责人阻塞项（`blocked`）**：`T4S-SEC-02`（第三方安全审计选定与高危清零）、`T4S-BRAND-01`（`KI-001` 四大商标库正式检索与 `KI-006`/`KI-007` 收口）、`T4S-LIC-01` 法律文件终审、`T4S-VAL-01` 10 项实机/硬件验收（含干净 R1/R2 性能复测）。
+
+---
+
 ## 2026-12-13 · Neon · 汇总：Phase 4 全部开发完成、Phase 4S 启动与当前真实状态
 
 ### 当前 `main` 已合并里程碑（截至 `3ea653f`）
