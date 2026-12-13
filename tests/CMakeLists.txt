@@ -635,6 +635,13 @@ if(TARGET Lunivect::Media)
             lnv_mock_ffmm_u59 lnv_mock_ffmm_c61
             lnv_mock_ffmm_u58 lnv_mock_ffmm_c60
             lnv_mock_ffmm_u57 lnv_mock_ffmm_c59)
+
+        # Ensure building only `--target lnv_media_tests` (e.g. linux-media-no-audio CI step)
+        # also builds the FFmpeg ABI executables matched by `ctest -R '^media\.'`.
+        add_dependencies(lnv_media_tests
+            lnv_test_ffmpeg_abi_59_57
+            lnv_test_ffmpeg_abi_61_59
+            lnv_test_ffmpeg_abi_version_mismatch)
     endif()
 endif()
 

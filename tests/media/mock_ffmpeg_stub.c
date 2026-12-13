@@ -27,13 +27,15 @@
 #define MOCK_FRAME_W 16
 #define MOCK_FRAME_H 8
 
-typedef struct MockAvPacket_ {
+/* Must match struct tag `FfAvPacket_` in src/media/media_video_ffmpeg.c so Clang
+ * UBSan `-fsanitize=function` sees identical indirect call function types. */
+typedef struct FfAvPacket_ {
     void    *buf;
     int64_t  pts;
     int64_t  dts;
     uint8_t *data;
     int      size;
-} MockAvPacket_;
+} FfAvPacket_;
 
 typedef struct MockAvRational_ {
     int num;
@@ -148,13 +150,13 @@ MOCK_EXPORT const void *avcodec_find_decoder_by_name(const char *name);
 MOCK_EXPORT void *avcodec_alloc_context3(const void *codec);
 MOCK_EXPORT void avcodec_free_context(void **avctx);
 MOCK_EXPORT int avcodec_open2(void *avctx, const void *codec, void **options);
-MOCK_EXPORT int avcodec_send_packet(void *avctx, const MockAvPacket_ *pkt);
+MOCK_EXPORT int avcodec_send_packet(void *avctx, const FfAvPacket_ *pkt);
 MOCK_EXPORT int avcodec_receive_frame(void *avctx, void *frame);
 MOCK_EXPORT void avcodec_flush_buffers(void *avctx);
-MOCK_EXPORT MockAvPacket_ *av_packet_alloc(void);
-MOCK_EXPORT void av_packet_free(MockAvPacket_ **pkt);
-MOCK_EXPORT int av_new_packet(MockAvPacket_ *pkt, int size);
-MOCK_EXPORT void av_packet_unref(MockAvPacket_ *pkt);
+MOCK_EXPORT FfAvPacket_ *av_packet_alloc(void);
+MOCK_EXPORT void av_packet_free(FfAvPacket_ **pkt);
+MOCK_EXPORT int av_new_packet(FfAvPacket_ *pkt, int size);
+MOCK_EXPORT void av_packet_unref(FfAvPacket_ *pkt);
 
 MOCK_EXPORT unsigned avcodec_version(void)
 {
@@ -204,7 +206,7 @@ MOCK_EXPORT void avcodec_flush_buffers(void *avctx)
     c->flushed = 0;
 }
 
-MOCK_EXPORT int avcodec_send_packet(void *avctx, const MockAvPacket_ *pkt)
+MOCK_EXPORT int avcodec_send_packet(void *avctx, const FfAvPacket_ *pkt)
 {
     MockAvCtx_ *c = (MockAvCtx_ *)avctx;
     if (c == NULL || !c->opened) return -22;
@@ -316,12 +318,12 @@ MOCK_EXPORT int avcodec_receive_frame(void *avctx, void *frame)
     return 0;
 }
 
-MOCK_EXPORT MockAvPacket_ *av_packet_alloc(void)
+MOCK_EXPORT FfAvPacket_ *av_packet_alloc(void)
 {
-    return (MockAvPacket_ *)calloc(1u, sizeof(MockAvPacket_));
+    return (FfAvPacket_ *)calloc(1u, sizeof(FfAvPacket_));
 }
 
-MOCK_EXPORT void av_packet_unref(MockAvPacket_ *pkt)
+MOCK_EXPORT void av_packet_unref(FfAvPacket_ *pkt)
 {
     if (pkt == NULL) return;
     free(pkt->data);
@@ -332,7 +334,7 @@ MOCK_EXPORT void av_packet_unref(MockAvPacket_ *pkt)
     pkt->dts = 0;
 }
 
-MOCK_EXPORT int av_new_packet(MockAvPacket_ *pkt, int size)
+MOCK_EXPORT int av_new_packet(FfAvPacket_ *pkt, int size)
 {
     uint8_t *buf;
     if (pkt == NULL || size <= 0) return -22;
@@ -344,7 +346,7 @@ MOCK_EXPORT int av_new_packet(MockAvPacket_ *pkt, int size)
     return 0;
 }
 
-MOCK_EXPORT void av_packet_free(MockAvPacket_ **pkt)
+MOCK_EXPORT void av_packet_free(FfAvPacket_ **pkt)
 {
     if (pkt == NULL || *pkt == NULL) return;
     av_packet_unref(*pkt);
