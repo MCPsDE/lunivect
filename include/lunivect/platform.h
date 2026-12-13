@@ -31,9 +31,11 @@ typedef uint32_t LnvPlatformBackend;
 
 /* LnvSystemCursor and LnvWindowHit are defined in lunivect/core/event.h (included via core.h). */
 
-/* Embedded mode: what the host does for Lunivect (host backend). Each callback is optional; a
- * missing one makes the matching function return LNV_ERR_UNSUPPORTED. Called on the platform's thread. */
+/* Embedded mode: what the host does for Lunivect (host backend). Set `size = sizeof(LnvPlatformHostServices)`
+ * (or use lnv_platform_host_services_init()). Each callback is optional; a missing one makes the
+ * matching function return LNV_ERR_UNSUPPORTED. Called on the platform's thread. */
 typedef struct LnvPlatformHostServices {
+    uint32_t size; /* = sizeof(LnvPlatformHostServices) (RFC-0021 §3.2) */
     void *user;
     LnvResult (*set_clipboard_text)(void *user, const char *utf8);
     /* Append the clipboard text (UTF-8) to `out`. */
@@ -47,6 +49,23 @@ typedef struct LnvPlatformHostServices {
      */
     LnvResult (*set_text_input)(void *user, uint32_t window_id, bool enabled, LnvRect caret);
 } LnvPlatformHostServices;
+
+/** Frozen 1.0 minimum byte size of LnvPlatformHostServices (RFC-0021 §3.3). Never update when appending 1.1+ fields. */
+#if !defined(LNV_TEST_ALLOW_SIZE_1_0_OVERRIDE_) || !defined(LNV_PLATFORM_HOST_SERVICES_SIZE_1_0)
+#  define LNV_PLATFORM_HOST_SERVICES_SIZE_1_0 ((uint32_t)LNV_SIZE_THROUGH(LnvPlatformHostServices, set_text_input))
+#endif
+
+LNV_INLINE LnvPlatformHostServices lnv_platform_host_services_init(void)
+{
+    LnvPlatformHostServices hs;
+    hs.size = (uint32_t)sizeof(LnvPlatformHostServices);
+    hs.user = NULL;
+    hs.set_clipboard_text = NULL;
+    hs.get_clipboard_text = NULL;
+    hs.set_cursor = NULL;
+    hs.set_text_input = NULL;
+    return hs;
+}
 
 typedef struct LnvPlatformDesc {
     uint32_t size;                    /* = sizeof(LnvPlatformDesc) */

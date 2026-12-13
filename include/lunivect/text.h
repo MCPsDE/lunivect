@@ -488,6 +488,7 @@ typedef uint32_t LnvGlyphHinting;
 #define LNV_TEXT_MAX_BITMAP_STRIKE_PX 2048u           /* CBDT/sbix PNG width and height before scaling */
 
 typedef struct LnvGlyphRasterDesc {
+    uint32_t size;                   /* = sizeof(LnvGlyphRasterDesc) (RFC-0021 §3.2) */
     float size_px;                   /* physical pixels; > 0 and <= 512 */
     uint32_t subpixel_x;             /* 0..3: x offset in quarter pixels (Text §4, Render2D cache key) */
     uint32_t synthesis;              /* LNV_FONT_SYNTHETIC_* from the glyph run */
@@ -497,6 +498,28 @@ typedef struct LnvGlyphRasterDesc {
     LnvColor8 foreground;            /* COLR "current color": palette index 0xFFFF and foreground paints; straight alpha */
     uint32_t palette;                /* CPAL palette index; out of range means 0 */
 } LnvGlyphRasterDesc;
+
+/** Frozen 1.0 minimum byte size of LnvGlyphRasterDesc (RFC-0021 §3.3). Never update when appending 1.1+ fields. */
+#if !defined(LNV_TEST_ALLOW_SIZE_1_0_OVERRIDE_) || !defined(LNV_GLYPH_RASTER_DESC_SIZE_1_0)
+#  define LNV_GLYPH_RASTER_DESC_SIZE_1_0 ((uint32_t)LNV_SIZE_THROUGH(LnvGlyphRasterDesc, palette))
+#endif
+
+LNV_INLINE LnvGlyphRasterDesc lnv_glyph_raster_desc_default(void)
+{
+    LnvGlyphRasterDesc d;
+    d.size = (uint32_t)sizeof(LnvGlyphRasterDesc);
+    d.size_px = 0.0f;
+    d.subpixel_x = 0u;
+    d.synthesis = 0u;
+    d.mode = LNV_GLYPH_RASTER_GRAY;
+    d.hinting = LNV_GLYPH_HINTING_NONE;
+    d.foreground.r = 0u;
+    d.foreground.g = 0u;
+    d.foreground.b = 0u;
+    d.foreground.a = 0u;
+    d.palette = 0u;
+    return d;
+}
 
 typedef uint32_t LnvGlyphBitmapFormat;
 #define LNV_GLYPH_BITMAP_A8 0u

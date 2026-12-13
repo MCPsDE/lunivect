@@ -142,6 +142,7 @@ static void test_text_wrap_max_lines_engine_and_zero_alloc(void)
 
     memset(&stats, 0, sizeof(stats));
     memset(&alloc, 0, sizeof(alloc));
+    alloc = lnv_allocator_init();
     alloc.alloc = wb_alloc;
     alloc.realloc = wb_realloc;
     alloc.free = wb_free;
@@ -338,6 +339,7 @@ static void test_button_variant_theme_and_text_hover_zero_alloc(void)
     int cycle, step;
 
     memset(&stats, 0, sizeof(stats));
+    alloc = lnv_allocator_init();
     alloc.alloc = wb_alloc;
     alloc.realloc = wb_realloc;
     alloc.free = wb_free;

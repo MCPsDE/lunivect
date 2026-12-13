@@ -832,7 +832,7 @@ static void r2d_draw_run_internal(LnvCanvas *c, LnvTextEngine *engine, const Lnv
                 uint32_t fmt_idx;
                 bool uses_fg;
 
-                memset(&rdesc, 0, sizeof(rdesc));
+                rdesc = lnv_glyph_raster_desc_default();
                 rdesc.size_px = (float)q4_size * 0.25f;
                 rdesc.subpixel_x = (uint32_t)sub_x;
                 rdesc.synthesis = run->synthesis;

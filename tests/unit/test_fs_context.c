@@ -6,6 +6,7 @@
 #include "lunivect/core.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 typedef struct PathCase {
@@ -316,10 +317,12 @@ static void test_context_lifecycle(void)
     void *p;
     memset(&cap, 0, sizeof(cap));
     memset(&bucket, 0, sizeof(bucket));
+    parent = lnv_allocator_init();
     parent.alloc = bucket_alloc;
     parent.realloc = bucket_realloc;
     parent.free = bucket_free;
     parent.user = &bucket;
+    sink = lnv_log_sink_init();
     sink.write = capture_write;
     sink.user = &cap;
     sink.min_level = LNV_LOG_INFO;
@@ -528,6 +531,218 @@ static void test_context_next_id(void)
     lnv_context_destroy(ctx);
 }
 
+LNV_DEPRECATED("RFC-0021 C17 deprecation attribute syntax check")
+extern int rfc0021_deprecated_decl_only_(void);
+
+extern int lnv_test_rfc0021_call_deprecated_c(void);
+extern int lnv_test_rfc0021_smaller_baseline_compat_c(void);
+
+static void *rfc0021_trap_alloc_(void *u, size_t sz, size_t al) { (void)u; (void)sz; (void)al; LNV_CHECK(0); return NULL; }
+static void *rfc0021_trap_realloc_(void *u, void *p, size_t o, size_t n, size_t a) { (void)u; (void)p; (void)o; (void)n; (void)a; LNV_CHECK(0); return NULL; }
+static void rfc0021_trap_free_(void *u, void *p, size_t sz, size_t a) { (void)u; (void)p; (void)sz; (void)a; LNV_CHECK(0); }
+static LnvResult rfc0021_trap_submit_(void *s, LnvJob *j, size_t c) { (void)s; (void)j; (void)c; LNV_CHECK(0); return LNV_ERR_IO; }
+static LnvResult rfc0021_trap_open_(void *u, const char *p, LnvFile **o) { (void)u; (void)p; (void)o; LNV_CHECK(0); return LNV_ERR_IO; }
+static LnvResult rfc0021_trap_read_(void *u, LnvFile *f, void *d, size_t s, size_t *r) { (void)u; (void)f; (void)d; (void)s; (void)r; LNV_CHECK(0); return LNV_ERR_IO; }
+static LnvResult rfc0021_trap_fsize_(void *u, LnvFile *f, uint64_t *o) { (void)u; (void)f; (void)o; LNV_CHECK(0); return LNV_ERR_IO; }
+static void rfc0021_trap_close_(void *u, LnvFile *f) { (void)u; (void)f; LNV_CHECK(0); }
+static void rfc0021_noop_job_(void *u) { (void)u; }
+static void rfc0021_noop_range_(void *u, size_t a, size_t b) { (void)u; (void)a; (void)b; }
+static void rfc0021_noop_log_(void *u, const LnvLogRecord *r) { (void)u; (void)r; }
+
+static void test_rfc0021_host_interface_versioning(void)
+{
+    LnvContext *ctx = NULL;
+    LnvContextDesc cd;
+    LnvTrackingAllocator trk;
+    LnvLogRing lring;
+    LnvJob job = lnv_job_make(rfc0021_noop_job_, NULL, LNV_JOB_PRIORITY_NORMAL);
+    LnvPak *pak = NULL;
+    void *data = NULL;
+    size_t dsz = 0u;
+    LnvFileView fv;
+    LNV_CHECK_EQ_INT(lnv_test_rfc0021_call_deprecated_c(), 42);
+
+    /* 1. Default init helpers and built-in singletons carry exact 1.0 sizeof(T). */
+    {
+        LnvAllocator al = lnv_allocator_init();
+        LnvFileSystem fs = lnv_file_system_init();
+        LnvJobExecutor ex = lnv_job_executor_init();
+        LnvLogSink sk = lnv_log_sink_init();
+        LNV_CHECK_EQ_U64(al.size, sizeof(LnvAllocator));
+        LNV_CHECK_EQ_U64(fs.size, sizeof(LnvFileSystem));
+        LNV_CHECK_EQ_U64(ex.size, sizeof(LnvJobExecutor));
+        LNV_CHECK_EQ_U64(sk.size, sizeof(LnvLogSink));
+        LNV_CHECK_EQ_U64(lnv_default_allocator()->size, sizeof(LnvAllocator));
+        LNV_CHECK_EQ_U64(lnv_native_file_system()->size, sizeof(LnvFileSystem));
+        LNV_CHECK_EQ_U64(lnv_job_inline_executor()->size, sizeof(LnvJobExecutor));
+        LNV_CHECK_EQ_U64(lnv_log_default_sink()->size, sizeof(LnvLogSink));
+    }
+
+    /* 2. size == 0 rejected with LNV_ERR_INVALID_ARGUMENT and zero callback calls. */
+    {
+        LnvAllocator z_al = lnv_allocator_init();
+        LnvFileSystem z_fs = lnv_file_system_init();
+        LnvJobExecutor z_ex = lnv_job_executor_init();
+        LnvLogSink z_sk = lnv_log_sink_init();
+        z_al.size = 0u; z_al.alloc = rfc0021_trap_alloc_; z_al.realloc = rfc0021_trap_realloc_; z_al.free = rfc0021_trap_free_;
+        z_fs.size = 0u; z_fs.open_read = rfc0021_trap_open_; z_fs.read = rfc0021_trap_read_; z_fs.file_size = rfc0021_trap_fsize_; z_fs.close = rfc0021_trap_close_;
+        z_ex.size = 0u; z_ex.submit = rfc0021_trap_submit_; z_ex.concurrency = 1u;
+        z_sk.size = 0u; z_sk.write = rfc0021_noop_log_;
+
+        cd = lnv_context_desc_default(); cd.allocator = &z_al;
+        LNV_CHECK_EQ_INT(lnv_context_create(&cd, &ctx), LNV_ERR_INVALID_ARGUMENT);
+        cd = lnv_context_desc_default(); cd.fs = &z_fs;
+        LNV_CHECK_EQ_INT(lnv_context_create(&cd, &ctx), LNV_ERR_INVALID_ARGUMENT);
+        cd = lnv_context_desc_default(); cd.jobs = &z_ex;
+        LNV_CHECK_EQ_INT(lnv_context_create(&cd, &ctx), LNV_ERR_INVALID_ARGUMENT);
+        cd = lnv_context_desc_default(); cd.log = &z_sk;
+        LNV_CHECK_EQ_INT(lnv_context_create(&cd, &ctx), LNV_ERR_INVALID_ARGUMENT);
+
+        LNV_CHECK_EQ_INT(lnv_tracking_allocator_init(&trk, &z_al), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_log_ring_init(&lring, &z_al, 8u, "test"), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_fs_read_all(&z_fs, "x", NULL, 1024u, &data, &dsz), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_fs_view_open(&z_fs, "x", LNV_FS_VIEW_MAP, NULL, 1024u, &fv), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_job_submit(&z_ex, NULL, &job, 1u), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_job_parallel_for(&z_ex, 16u, 4u, rfc0021_noop_range_, NULL), LNV_ERR_INVALID_ARGUMENT);
+
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_pak_open_fs(ctx, &z_fs, "x.lnvpak", NULL, &pak), LNV_ERR_INVALID_ARGUMENT);
+        lnv_context_destroy(ctx);
+        ctx = NULL;
+    }
+
+    /* 3. size == LNV_*_SIZE_1_0 - 1 in exact-sized heap buffers bordering ASan redzone: rejected with zero OOB reads. */
+    {
+        uint32_t bad_sz;
+        void *p_al = malloc(LNV_ALLOCATOR_SIZE_1_0 - 1u);
+        void *p_fs = malloc(LNV_FILE_SYSTEM_SIZE_1_0 - 1u);
+        void *p_ex = malloc(LNV_JOB_EXECUTOR_SIZE_1_0 - 1u);
+        void *p_sk = malloc(LNV_LOG_SINK_SIZE_1_0 - 1u);
+        LNV_REQUIRE(p_al != NULL && p_fs != NULL && p_ex != NULL && p_sk != NULL);
+        memset(p_al, 0xA5, LNV_ALLOCATOR_SIZE_1_0 - 1u);
+        memset(p_fs, 0xA5, LNV_FILE_SYSTEM_SIZE_1_0 - 1u);
+        memset(p_ex, 0xA5, LNV_JOB_EXECUTOR_SIZE_1_0 - 1u);
+        memset(p_sk, 0xA5, LNV_LOG_SINK_SIZE_1_0 - 1u);
+        bad_sz = (uint32_t)(LNV_ALLOCATOR_SIZE_1_0 - 1u);    memcpy(p_al, &bad_sz, sizeof(bad_sz));
+        bad_sz = (uint32_t)(LNV_FILE_SYSTEM_SIZE_1_0 - 1u);  memcpy(p_fs, &bad_sz, sizeof(bad_sz));
+        bad_sz = (uint32_t)(LNV_JOB_EXECUTOR_SIZE_1_0 - 1u); memcpy(p_ex, &bad_sz, sizeof(bad_sz));
+        bad_sz = (uint32_t)(LNV_LOG_SINK_SIZE_1_0 - 1u);     memcpy(p_sk, &bad_sz, sizeof(bad_sz));
+
+        cd = lnv_context_desc_default(); cd.allocator = (const LnvAllocator *)p_al;
+        LNV_CHECK_EQ_INT(lnv_context_create(&cd, &ctx), LNV_ERR_INVALID_ARGUMENT);
+        cd = lnv_context_desc_default(); cd.fs = (const LnvFileSystem *)p_fs;
+        LNV_CHECK_EQ_INT(lnv_context_create(&cd, &ctx), LNV_ERR_INVALID_ARGUMENT);
+        cd = lnv_context_desc_default(); cd.jobs = (const LnvJobExecutor *)p_ex;
+        LNV_CHECK_EQ_INT(lnv_context_create(&cd, &ctx), LNV_ERR_INVALID_ARGUMENT);
+        cd = lnv_context_desc_default(); cd.log = (const LnvLogSink *)p_sk;
+        LNV_CHECK_EQ_INT(lnv_context_create(&cd, &ctx), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_fs_read_all((const LnvFileSystem *)p_fs, "x", NULL, 64u, &data, &dsz), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_job_submit((const LnvJobExecutor *)p_ex, NULL, &job, 1u), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_tracking_allocator_init(&trk, (const LnvAllocator *)p_al), LNV_ERR_INVALID_ARGUMENT);
+
+        free(p_al); free(p_fs); free(p_ex); free(p_sk);
+    }
+
+    /* 4. Exact LNV_*_SIZE_1_0 heap buffers bordering ASan redzone work cleanly (note: on 64-bit
+     *    LNV_LOG_SINK_SIZE_1_0 == 28 < sizeof(LnvLogSink) == 32, directly proving real compiled
+     *    src/core/context.c + log.c accept a table smaller than sizeof(LnvLogSink) with zero OOB reads). */
+    {
+        LnvFileSystem *hfs = (LnvFileSystem *)malloc(LNV_FILE_SYSTEM_SIZE_1_0);
+        LnvJobExecutor *hex = (LnvJobExecutor *)malloc(LNV_JOB_EXECUTOR_SIZE_1_0);
+        void *hsk_raw = malloc(LNV_LOG_SINK_SIZE_1_0);
+        LnvLogSink sk_src = lnv_log_sink_init();
+        LNV_REQUIRE(hfs != NULL && hex != NULL && hsk_raw != NULL);
+        *hfs = *lnv_native_file_system();
+        hfs->size = LNV_FILE_SYSTEM_SIZE_1_0;
+        hfs->map = NULL; hfs->unmap = NULL; hfs->seek = NULL;
+        *hex = *lnv_job_inline_executor();
+        hex->size = LNV_JOB_EXECUTOR_SIZE_1_0;
+        hex->help = NULL;
+        sk_src.size = LNV_LOG_SINK_SIZE_1_0;
+        sk_src.write = rfc0021_noop_log_;
+        memcpy(hsk_raw, &sk_src, LNV_LOG_SINK_SIZE_1_0);
+
+        cd = lnv_context_desc_default();
+        cd.fs = hfs;
+        cd.jobs = hex;
+        cd.log = (const LnvLogSink *)hsk_raw;
+        LNV_CHECK_EQ_INT(lnv_context_create(&cd, &ctx), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_job_submit(hex, NULL, &job, 1u), LNV_OK);
+        lnv_log_write((const LnvLogSink *)hsk_raw, LNV_LOG_INFO, "test", __FILE__, __LINE__, "exact 1.0 sink ok");
+        lnv_context_destroy(ctx);
+        ctx = NULL;
+        free(hfs);
+        free(hex);
+        free(hsk_raw);
+    }
+
+    /* 5. Forward larger size (future 1.x wrapper struct) accepted; trailing fields ignored. */
+    {
+        typedef struct GrownAllocator_ { LnvAllocator base; void *future_hook; } GrownAllocator_;
+        typedef struct GrownFileSystem_ { LnvFileSystem base; void *future_stat; } GrownFileSystem_;
+        typedef struct GrownJobExecutor_ { LnvJobExecutor base; void *future_cancel; } GrownJobExecutor_;
+        typedef struct GrownLogSink_ { LnvLogSink base; void *future_flush; } GrownLogSink_;
+        GrownAllocator_ big_al;
+        GrownFileSystem_ big_fs;
+        GrownJobExecutor_ big_ex;
+        GrownLogSink_ big_sk;
+
+        /* 6. Simulated 1.1+ library (sizeof(Grown*) > LNV_*_SIZE_1_0) receiving a 1.0 table:
+         *    - frozen 1.0 constant equals LNV_SIZE_THROUGH of the grown struct's last 1.0 field;
+         *    - a 1.0 table (size == LNV_*_SIZE_1_0) passes validation while LNV_DESC_HAS for future fields is false;
+         *    - separate TU with LNV_ALLOCATOR_SIZE_1_0 < sizeof(LnvAllocator) proves inline alloc/realloc/free obey the constant. */
+        LNV_STATIC_ASSERT(LNV_SIZE_THROUGH(GrownAllocator_, base.user) == LNV_ALLOCATOR_SIZE_1_0, "frozen 1.0 alloc size");
+        LNV_STATIC_ASSERT(LNV_SIZE_THROUGH(GrownFileSystem_, base.seek) == LNV_FILE_SYSTEM_SIZE_1_0, "frozen 1.0 fs size");
+        LNV_STATIC_ASSERT(LNV_SIZE_THROUGH(GrownJobExecutor_, base.self) == LNV_JOB_EXECUTOR_SIZE_1_0, "frozen 1.0 job size");
+        LNV_STATIC_ASSERT(LNV_SIZE_THROUGH(GrownLogSink_, base.min_level) == LNV_LOG_SINK_SIZE_1_0, "frozen 1.0 log size");
+        LNV_STATIC_ASSERT(LNV_ALLOCATOR_SIZE_1_0 < sizeof(GrownAllocator_), "grown alloc larger than 1.0");
+        LNV_STATIC_ASSERT(LNV_FILE_SYSTEM_SIZE_1_0 < sizeof(GrownFileSystem_), "grown fs larger than 1.0");
+        LNV_STATIC_ASSERT(LNV_JOB_EXECUTOR_SIZE_1_0 < sizeof(GrownJobExecutor_), "grown job larger than 1.0");
+        LNV_STATIC_ASSERT(LNV_LOG_SINK_SIZE_1_0 < sizeof(GrownLogSink_), "grown log larger than 1.0");
+        LNV_CHECK_EQ_INT(lnv_test_rfc0021_smaller_baseline_compat_c(), 0);
+
+        big_al.base = *lnv_default_allocator();
+        big_al.base.size = LNV_ALLOCATOR_SIZE_1_0;
+        LNV_CHECK(!LNV_DESC_HAS(&big_al.base, GrownAllocator_, future_hook));
+        big_al.base.size = (uint32_t)sizeof(big_al);
+        LNV_CHECK(LNV_DESC_HAS(&big_al.base, GrownAllocator_, future_hook));
+        big_al.future_hook = (void *)(uintptr_t)0xDEADBEEFu;
+
+        big_fs.base = *lnv_native_file_system();
+        big_fs.base.size = LNV_FILE_SYSTEM_SIZE_1_0;
+        LNV_CHECK(!LNV_DESC_HAS(&big_fs.base, GrownFileSystem_, future_stat));
+        big_fs.base.size = (uint32_t)sizeof(big_fs);
+        LNV_CHECK(LNV_DESC_HAS(&big_fs.base, GrownFileSystem_, future_stat));
+        big_fs.future_stat = (void *)(uintptr_t)0xDEADBEEFu;
+
+        big_ex.base = *lnv_job_inline_executor();
+        big_ex.base.size = LNV_JOB_EXECUTOR_SIZE_1_0;
+        LNV_CHECK(!LNV_DESC_HAS(&big_ex.base, GrownJobExecutor_, future_cancel));
+        big_ex.base.size = (uint32_t)sizeof(big_ex);
+        LNV_CHECK(LNV_DESC_HAS(&big_ex.base, GrownJobExecutor_, future_cancel));
+        big_ex.future_cancel = (void *)(uintptr_t)0xDEADBEEFu;
+
+        big_sk.base = lnv_log_sink_init();
+        big_sk.base.size = LNV_LOG_SINK_SIZE_1_0;
+        LNV_CHECK(!LNV_DESC_HAS(&big_sk.base, GrownLogSink_, future_flush));
+        big_sk.base.size = (uint32_t)sizeof(big_sk);
+        LNV_CHECK(LNV_DESC_HAS(&big_sk.base, GrownLogSink_, future_flush));
+        big_sk.base.write = rfc0021_noop_log_;
+        big_sk.future_flush = (void *)(uintptr_t)0xDEADBEEFu;
+
+        cd = lnv_context_desc_default();
+        cd.allocator = &big_al.base;
+        cd.fs = &big_fs.base;
+        cd.jobs = &big_ex.base;
+        cd.log = &big_sk.base;
+        LNV_CHECK_EQ_INT(lnv_context_create(&cd, &ctx), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_job_submit(&big_ex.base, NULL, &job, 1u), LNV_OK);
+        lnv_log_write(&big_sk.base, LNV_LOG_INFO, "test", __FILE__, __LINE__, "forward-size ok");
+        lnv_context_destroy(ctx);
+        ctx = NULL;
+    }
+}
+
 LNV_TEST_SUITE(context) = {
     {"context.lifecycle", test_context_lifecycle},
     {"context.native_surface", test_native_surface},
@@ -536,5 +751,6 @@ LNV_TEST_SUITE(context) = {
     {"context.old_desc", test_context_old_desc},
     {"context.jobs", test_context_jobs},
     {"context.next_id", test_context_next_id},
+    {"context.rfc0021_host_interface_versioning", test_rfc0021_host_interface_versioning},
 };
 LNV_TEST_SUITE_COUNT(context);

@@ -1095,13 +1095,63 @@ bool lnvl_parse_number_i64(LnvlStr text, bool negate, int64_t *out_val)
     return true;
 }
 
-bool lnvl_parse_number_f64(LnvlStr text, bool negate, double *out_val)
+static bool lnvl_parse_hex_f64_(LnvlStr text, bool negate, double *out_val)
 {
-    char tmp[128];
-    char *endp = NULL;
+    uint32_t i = 2u;
+    double mant = 0.0;
+    int32_t frac_bits = 0;
+    bool has_digits = false;
+    int32_t bin_exp = 0;
     double v;
 
-    if (text.data == NULL || text.len == 0u || out_val == NULL || text.len >= sizeof(tmp) - 2u) {
+    while (i < text.len && lnvl_is_hex_((unsigned char)text.data[i])) {
+        has_digits = true;
+        mant = mant * 16.0 + (double)lnvl_hex_val_((unsigned char)text.data[i]);
+        i++;
+    }
+    if (i < text.len && text.data[i] == '.') {
+        i++;
+        while (i < text.len && lnvl_is_hex_((unsigned char)text.data[i])) {
+            has_digits = true;
+            if (frac_bits > -1074) {
+                mant = mant * 16.0 + (double)lnvl_hex_val_((unsigned char)text.data[i]);
+                frac_bits -= 4;
+            }
+            i++;
+        }
+    }
+    if (!has_digits) return false;
+    if (i < text.len && (text.data[i] == 'p' || text.data[i] == 'P')) {
+        bool exp_neg = false;
+        bool has_exp = false;
+        i++;
+        if (i < text.len && (text.data[i] == '+' || text.data[i] == '-')) {
+            exp_neg = (text.data[i] == '-');
+            i++;
+        }
+        while (i < text.len && lnvl_is_digit_((unsigned char)text.data[i])) {
+            has_exp = true;
+            if (bin_exp < 100000) {
+                bin_exp = bin_exp * 10 + (int32_t)(text.data[i] - '0');
+            }
+            i++;
+        }
+        if (!has_exp) return false;
+        if (exp_neg) bin_exp = -bin_exp;
+    }
+    if (i != text.len) return false;
+    v = ldexp(mant, (int)(bin_exp + frac_bits));
+    if (!isfinite(v)) return false;
+    *out_val = negate ? -v : v;
+    return true;
+}
+
+bool lnvl_parse_number_f64(LnvlStr text, bool negate, double *out_val)
+{
+    double v = 0.0;
+    size_t consumed = 0u;
+
+    if (text.data == NULL || text.len == 0u || out_val == NULL || text.len >= 126u) {
         return false;
     }
     /* Exact fast-path for <= 15-digit plain decimal integers (all <= 10^15 - 1 < 2^53 are exact in IEEE-754 double). */
@@ -1120,19 +1170,14 @@ bool lnvl_parse_number_f64(LnvlStr text, bool negate, double *out_val)
             return true;
         }
     }
-    if (negate) {
-        tmp[0] = '-';
-        memcpy(tmp + 1, text.data, (size_t)text.len);
-        tmp[text.len + 1u] = '\0';
-    } else {
-        memcpy(tmp, text.data, (size_t)text.len);
-        tmp[text.len] = '\0';
+    /* Lua 5.4/5.5 hex integer & hex float literals (e.g. 0x10, 0x1.8p+2): pure ASCII, locale-independent. */
+    if (text.len > 2u && text.data[0] == '0' && (text.data[1] == 'x' || text.data[1] == 'X')) {
+        return lnvl_parse_hex_f64_(text, negate, out_val);
     }
-    errno = 0;
-    v = strtod(tmp, &endp);
-    if (endp == NULL || *endp != '\0' || errno == ERANGE || !isfinite(v)) {
+    if (lnv_parse_f64(text.data, (size_t)text.len, &v, &consumed) != LNV_OK
+        || consumed != (size_t)text.len || !isfinite(v)) {
         return false;
     }
-    *out_val = v;
+    *out_val = negate ? -v : v;
     return true;
 }

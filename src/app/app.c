@@ -563,7 +563,7 @@ static LnvResult lnv_app_render_(LnvApp *app, LnvWindow *w, bool live, int64_t t
             again = app->cb.frame(app->cb.user, app, &fr);
             app->depth--;
         }
-        if (w->ui != NULL && app->render2d != NULL) {
+        if (!w->dead && w->ui != NULL && app->render2d != NULL) {
             LnvRender2DTarget rt;
             LnvCanvas *canvas = NULL;
             memset(&rt, 0, sizeof(rt));
@@ -589,7 +589,7 @@ static LnvResult lnv_app_render_(LnvApp *app, LnvWindow *w, bool live, int64_t t
         st.t_submit_end_ns = lnv_time_now_ns();
         recorded = true;
     }
-    if (acquired) {
+    if (acquired && !w->dead) {
         r2 = lnv_gpu_swapchain_present(w->sc);
         st.t_present_end_ns = lnv_time_now_ns();
         if (w->frame_number == 1u) {
@@ -608,7 +608,7 @@ static LnvResult lnv_app_render_(LnvApp *app, LnvWindow *w, bool live, int64_t t
     if (recorded) {
         w->dirty = false;
         w->animating = again;
-        if (acquired && r == LNV_OK) {
+        if (acquired && !w->dead && r == LNV_OK) {
             app->counters.frames++;
             if (live) app->counters.live_resize_frames++;
             lnv_app_record_stats_(app, &st, finfo.frame);
@@ -1208,10 +1208,13 @@ void lnv_window_destroy(LnvWindow *window)
         (void)lnv_context_fail(app->ctx, LNV_ERR_WRONG_THREAD, "lnv_window_destroy: called from a thread that does not own the app");
         return;
     }
-    if (app->depth != 0) {   /* inside a callback: hide now, free at the end of the iteration */
+    if (app->depth != 0) {
+        /* Inside a callback: defer platform window teardown until lnv_app_reap_() destroys the
+         * swapchain first. Calling lnv_platform_window_hide() here unmaps a Wayland wl_surface
+         * while its Vulkan swapchain is still live / mid-frame, deadlocking FIFO WSI (KI-056). */
         if (!window->dead) {
             window->dead = true;
-            (void)lnv_platform_window_hide(window->pw);
+            window->visible = false;
         }
         return;
     }

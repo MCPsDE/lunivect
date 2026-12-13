@@ -20,7 +20,9 @@ Checks:
      (not_implemented.py; AGENTS.md §2.1);
  10. no text file contains an unresolved merge conflict marker (a line starting with
      <<<<<<<, ||||||| or >>>>>>>; a bare ======= line is a Markdown heading underline, so it is allowed);
- 11. 1.0 C ABI gate (tools/checks/check_abi.py): schemas/api.schema.json matches specs/abi-1.0.json
+ 11. src/ and include/ never compare `.size`/`->size` of the 6 RFC-0021 versioned structs against
+     `sizeof(<Type>)` — validations must use the frozen `LNV_*_SIZE_1_0` constants instead;
+ 12. 1.0 C ABI gate (tools/checks/check_abi.py): schemas/api.schema.json matches specs/abi-1.0.json
      with zero deleted/mutated stable symbols or constants and zero stable->experimental type back-refs.
 Each check has a deliberately violating case in test_check_repo.py.
 Exit code 0 = clean, 1 = violations found.
@@ -53,6 +55,33 @@ CMAKE_TARGET = re.compile(r"\bLunivect::([A-Za-z0-9_]+)")
 TODO = re.compile(r"\b(TODO|FIXME)\b")
 TODO_OK = re.compile(r"\b(TODO|FIXME)\(T\d+-[A-Z0-9]+(-[A-Z0-9]+)*\)")
 CONFLICT_MARKER = re.compile(r"^(<{7}|\|{7}|>{7})(?: |$)")
+# RFC-0021 §3.3: frozen 1.0 versioned structs whose `.size`/`->size` must never be compared against sizeof(T).
+RFC0021_SIZE_TYPES = (
+    "LnvAllocator",
+    "LnvFileSystem",
+    "LnvJobExecutor",
+    "LnvLogSink",
+    "LnvPlatformHostServices",
+    "LnvGlyphRasterDesc",
+)
+_RFC0021_TYPE_ALT = "|".join(RFC0021_SIZE_TYPES)
+C_COMMENT_OR_STRING = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*.*?\*/|//[^\n]*', re.S)
+RFC0021_SIZE_CMP_LHS = re.compile(
+    r"(?:->|\.)size\s*(?:<=|>=|<|>|==|!=)\s*(?:\([^)]*\)\s*)*sizeof\s*\(\s*(" + _RFC0021_TYPE_ALT + r")\s*\)"
+)
+RFC0021_SIZE_CMP_RHS = re.compile(
+    r"sizeof\s*\(\s*(" + _RFC0021_TYPE_ALT + r")\s*\)\s*(?:<=|>=|<|>|==|!=)\s*(?:\([^)]*\)\s*)*"
+    r"[A-Za-z_][A-Za-z0-9_.\->()\[\]]*(?:->|\.)size\b"
+)
+
+
+def strip_c_comments(text):
+    def _repl(m):
+        s = m.group(0)
+        if s[0] in ('"', "'"):
+            return s
+        return re.sub(r"[^\n]", " ", s)
+    return C_COMMENT_OR_STRING.sub(_repl, text)
 # Headers under include/lunivect/ that belong to no module.
 SHARED_HEADERS = {"config", "backend"}
 # Header-only inline bridges (no library target, no modules.json edge): allowed to include only
@@ -322,6 +351,16 @@ def run_checks(root):
         if suffix in CODE_SUFFIXES:
             if parts[0] in {"include", "src", "tests"} and "SPDX-License-Identifier" not in "\n".join(lines[:8]):
                 errors.append(f"{rel(path)}: missing SPDX-License-Identifier in the first lines")
+            if parts[0] in {"include", "src"}:
+                stripped = strip_c_comments(text)
+                for pat in (RFC0021_SIZE_CMP_LHS, RFC0021_SIZE_CMP_RHS):
+                    for m in pat.finditer(stripped):
+                        lineno = stripped.count("\n", 0, m.start()) + 1
+                        tname = m.group(1)
+                        errors.append(
+                            f"{rel(path)}:{lineno}: compares .size/->size against sizeof({tname}); "
+                            f"use the frozen LNV_*_SIZE_1_0 constant instead (RFC-0021 §3.3)"
+                        )
             src_mod = parts[1] if len(parts) >= 2 and parts[0] == "src" else None
             for lineno, line in enumerate(lines, 1):
                 m = INCLUDE_QUOTED.search(line)

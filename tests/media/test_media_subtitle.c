@@ -484,11 +484,11 @@ static void test_media_subtitle_open_fs(void)
     mfs.size = strlen(vtt);
     mfs.reported_size = (uint64_t)mfs.size;
 
-    memset(&fs, 0, sizeof(fs));
+    fs = lnv_file_system_init();
     fs.user = &mfs;
     fs.open_read = sub_memfs_open_;
     fs.read = sub_memfs_read_;
-    fs.size = sub_memfs_size_;
+    fs.file_size = sub_memfs_size_;
     fs.close = sub_memfs_close_;
 
     LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);

@@ -129,6 +129,7 @@ static bool g_init(GCtx *g, LnvGpuBackend backend)
     const char *hw = getenv("LNV_GOLDEN_HARDWARE");
     const char *validation = getenv("LNV_TEST_VK_VALIDATION");
     memset(g, 0, sizeof(*g));
+    g->sink = lnv_log_sink_init();
     g->sink.write = g_log_write;
     g->sink.user = &g->log;
     g->sink.min_level = LNV_LOG_WARN;

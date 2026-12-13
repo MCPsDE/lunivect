@@ -63,7 +63,14 @@ static void *lnv_alloc_default_realloc_(void *user, void *ptr, size_t old_size, 
 #endif
 }
 
+LNV_STATIC_ASSERT(LNV_ALLOCATOR_SIZE_1_0 <= sizeof(LnvAllocator),
+                  "RFC-0021: frozen 1.0 baseline must never exceed current sizeof");
+/* Pre-1.0 baseline check only: remove when appending 1.1+ fields; NEVER modify LNV_ALLOCATOR_SIZE_1_0. */
+LNV_STATIC_ASSERT(LNV_ALLOCATOR_SIZE_1_0 == sizeof(LnvAllocator),
+                  "RFC-0021 1.0 baseline: remove when appending 1.1+ fields; do not modify LNV_ALLOCATOR_SIZE_1_0");
+
 static const LnvAllocator lnv_alloc_default_ = {
+    (uint32_t)sizeof(LnvAllocator),
     lnv_alloc_default_alloc_, lnv_alloc_default_realloc_, lnv_alloc_default_free_, NULL
 };
 
@@ -201,6 +208,8 @@ LnvResult lnv_tracking_allocator_init(LnvTrackingAllocator *t, const LnvAllocato
     LnvMutex *lock;
     LnvResult r;
     LNV_VERIFY_ARG(t != NULL);
+    LNV_VERIFY_ARG(parent == NULL || (parent->size >= LNV_ALLOCATOR_SIZE_1_0
+                                      && parent->alloc != NULL && parent->realloc != NULL && parent->free != NULL));
     memset(t, 0, sizeof(*t));
     t->parent = parent != NULL ? parent : lnv_default_allocator();
     lock = (LnvMutex *)lnv_alloc(t->parent, sizeof(LnvMutex), LNV_ALIGNOF(LnvMutex));
@@ -213,6 +222,7 @@ LnvResult lnv_tracking_allocator_init(LnvTrackingAllocator *t, const LnvAllocato
     t->lock_ = lock;
     t->fail_after_ = -1;
     t->next_seq_ = 1;
+    t->iface.size = (uint32_t)sizeof(LnvAllocator);
     t->iface.alloc = lnv_tracking_alloc_;
     t->iface.realloc = lnv_tracking_realloc_;
     t->iface.free = lnv_tracking_free_;

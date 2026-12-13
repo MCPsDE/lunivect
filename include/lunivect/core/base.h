@@ -131,9 +131,13 @@ LNV_API LnvResult lnv_verify_arg_failed_(const char *file, int line, const char 
 
 /* ---- Struct-size versioning of descriptor structs ------------------------ */
 
+/** Byte size of `type` from offset 0 through the end of `last_field` (frozen across 1.x trailing-field additions). */
+#define LNV_SIZE_THROUGH(type, last_field) \
+    (offsetof(type, last_field) + sizeof(((const type *)0)->last_field))
+
 /** True if a descriptor that starts with `uint32_t size` contains `field`. */
 #define LNV_DESC_HAS(desc, type, field) \
-    ((desc)->size >= offsetof(type, field) + sizeof(((const type *)0)->field))
+    ((desc)->size >= LNV_SIZE_THROUGH(type, field))
 
 LNV_EXTERN_C_END
 

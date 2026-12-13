@@ -44,6 +44,7 @@ static bool anim_fx_init(AnimFx *f, uint32_t initial_cap)
     LnvAnimDriverDesc dd;
     memset(f, 0, sizeof(*f));
     lnv_tracking_allocator_init(&f->tracker, lnv_default_allocator());
+    f->sink = lnv_log_sink_init();
     f->sink.write = anim_log_cb;
     f->sink.user = &f->log;
     f->sink.min_level = LNV_LOG_WARN;

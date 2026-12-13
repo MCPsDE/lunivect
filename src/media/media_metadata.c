@@ -329,11 +329,14 @@ static bool meta_parse_num_slash_(const char *s, uint32_t *out_num, uint32_t *ou
 
 static bool meta_parse_float_db_(const char *s, float *out_v)
 {
-    char *end = NULL;
-    double v;
-    if (s == NULL || s[0] == '\0') return false;
-    v = strtod(s, &end);
-    if (end == s || !isfinite(v)) return false;
+    double v = 0.0;
+    size_t consumed = 0u;
+    if (s == NULL) return false;
+    while (*s == ' ' || *s == '\t') s++;
+    if (*s == '\0') return false;
+    if (lnv_parse_f64(s, strlen(s), &v, &consumed) != LNV_OK || consumed == 0u || !isfinite(v)) {
+        return false;
+    }
     *out_v = (float)v;
     return true;
 }

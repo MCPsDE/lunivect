@@ -20,7 +20,7 @@ static void fuzz_font_noop_log(void *user, const LnvLogRecord *record)
     (void)record;
 }
 
-static const LnvLogSink g_fuzz_font_log = {fuzz_font_noop_log, NULL, LNV_LOG_OFF};
+static const LnvLogSink g_fuzz_font_log = {(uint32_t)sizeof(LnvLogSink), fuzz_font_noop_log, NULL, LNV_LOG_OFF};
 
 static void fuzz_font_shutdown(void)
 {
@@ -106,7 +106,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                 LnvPathData path;
                 uint32_t si;
 
-                memset(&rd, 0, sizeof(rd));
+                rd = lnv_glyph_raster_desc_default();
                 rd.size_px = 16.0f;
                 rd.subpixel_x = gi & 3u;
                 rd.synthesis = (gi & 1u) ? (LNV_FONT_SYNTHETIC_BOLD | LNV_FONT_SYNTHETIC_ITALIC) : 0u;
@@ -142,7 +142,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
                 for (si = 0u; si < 3u; ++si) {
                     LnvGlyphRasterDesc rd;
                     LnvGlyphBitmap bm;
-                    memset(&rd, 0, sizeof(rd));
+                    rd = lnv_glyph_raster_desc_default();
                     rd.size_px = k_probe_sizes[si];
                     rd.mode = LNV_GLYPH_RASTER_COLOR;
                     rd.foreground = lnv_color8(180u, 90u, 220u, 255u);

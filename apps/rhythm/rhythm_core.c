@@ -279,15 +279,15 @@ static bool rhythm_parse_i64_range_(const char *s, int64_t min_v, int64_t max_v,
     return true;
 }
 
-static bool rhythm_parse_f64_token_(const char *s, char **out_end, double *out_val)
+static bool rhythm_parse_f64_token_(const char *s, const char **out_end, double *out_val)
 {
-    char *ep = NULL;
-    double v;
+    double v = 0.0;
+    size_t consumed = 0u;
     if (s == NULL || s[0] == '\0' || isspace((unsigned char)s[0])) return false;
-    errno = 0;
-    v = strtod(s, &ep);
-    if (errno != 0 || ep == s || !isfinite(v)) return false;
-    if (out_end != NULL) *out_end = ep;
+    if (lnv_parse_f64(s, strlen(s), &v, &consumed) != LNV_OK || consumed == 0u || !isfinite(v)) {
+        return false;
+    }
+    if (out_end != NULL) *out_end = s + consumed;
     *out_val = v;
     return true;
 }
@@ -632,18 +632,23 @@ LnvResult rhythm_chart_serialize(const RhythmChart *chart, char **out_text, size
     if (!rhythm_sb_append_cstr_(&buf, &len, &cap, RHYTHM_MAX_CHART_BYTES, line)) goto oom;
 
     for (i = 0u; i < chart->bpm_count; ++i) {
-        snprintf(line, sizeof(line), "bpm=%.6f,%.6f\n",
-                 chart->bpm_points[i].beat, chart->bpm_points[i].bpm);
+        char b0[48], b1[48];
+        if (lnv_format_f64(chart->bpm_points[i].beat, 12, b0, sizeof(b0), NULL) != LNV_OK
+            || lnv_format_f64(chart->bpm_points[i].bpm, 12, b1, sizeof(b1), NULL) != LNV_OK) {
+            goto oom;
+        }
+        snprintf(line, sizeof(line), "bpm=%s,%s\n", b0, b1);
         if (!rhythm_sb_append_cstr_(&buf, &len, &cap, RHYTHM_MAX_CHART_BYTES, line)) goto oom;
     }
     for (i = 0u; i < chart->note_count; ++i) {
         const RhythmNote *n = &chart->notes[i];
+        char b0[48], b1[48];
+        if (lnv_format_f64(n->beat, 12, b0, sizeof(b0), NULL) != LNV_OK) goto oom;
         if (n->kind == (uint8_t)RHYTHM_NOTE_HOLD) {
-            snprintf(line, sizeof(line), "hold=%u,%.6f,%.6f\n",
-                     (unsigned)n->lane, n->beat, n->end_beat);
+            if (lnv_format_f64(n->end_beat, 12, b1, sizeof(b1), NULL) != LNV_OK) goto oom;
+            snprintf(line, sizeof(line), "hold=%u,%s,%s\n", (unsigned)n->lane, b0, b1);
         } else {
-            snprintf(line, sizeof(line), "tap=%u,%.6f\n",
-                     (unsigned)n->lane, n->beat);
+            snprintf(line, sizeof(line), "tap=%u,%s\n", (unsigned)n->lane, b0);
         }
         if (!rhythm_sb_append_cstr_(&buf, &len, &cap, RHYTHM_MAX_CHART_BYTES, line)) goto oom;
     }
@@ -713,7 +718,7 @@ LnvResult rhythm_chart_parse(const char *text, size_t len, RhythmChart *out_char
             if (!rhythm_parse_u64_strict_(line + 11u, 3600000ULL, &v)) { r = LNV_ERR_INVALID_DATA; goto fail; }
             c.preview_ns = (int64_t)v * LNV_NS_PER_MS;
         } else if (strncmp(line, "bpm=", 4u) == 0) {
-            char *p1 = NULL, *p2 = NULL;
+            const char *p1 = NULL, *p2 = NULL;
             double beat = 0.0, bpm = 0.0;
             if (!rhythm_parse_f64_token_(line + 4u, &p1, &beat) || p1 == NULL || *p1 != ',' ||
                 !rhythm_parse_f64_token_(p1 + 1, &p2, &bpm) || p2 == NULL || *p2 != '\0' ||
@@ -725,7 +730,7 @@ LnvResult rhythm_chart_parse(const char *text, size_t len, RhythmChart *out_char
             if (r != LNV_OK) goto fail;
         } else if (strncmp(line, "tap=", 4u) == 0) {
             char *comma = strchr(line + 4u, ',');
-            char *p2 = NULL;
+            const char *p2 = NULL;
             uint32_t lane = 0u;
             double beat = 0.0;
             if (comma == NULL) { r = LNV_ERR_INVALID_DATA; goto fail; }
@@ -740,7 +745,7 @@ LnvResult rhythm_chart_parse(const char *text, size_t len, RhythmChart *out_char
             if (r != LNV_OK) goto fail;
         } else if (strncmp(line, "hold=", 5u) == 0) {
             char *comma1 = strchr(line + 5u, ',');
-            char *p2 = NULL, *p3 = NULL;
+            const char *p2 = NULL, *p3 = NULL;
             uint32_t lane = 0u;
             double beat = 0.0, end_beat = 0.0;
             if (comma1 == NULL) { r = LNV_ERR_INVALID_DATA; goto fail; }

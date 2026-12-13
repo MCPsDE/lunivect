@@ -3,9 +3,17 @@
  * SPDX-License-Identifier: MIT
  */
 #include "lunivect/core/text.h"
+#include "lunivect/core/thread.h"
 
+#include <errno.h>
+#include <locale.h>
+#include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#if defined(__APPLE__)
+#  include <xlocale.h>
+#endif
 
 /* ==== String views ================================================================= */
 
@@ -471,4 +479,248 @@ LnvStr lnv_str_intern_get(const LnvStrIntern *in, uint32_t id)
 uint32_t lnv_str_intern_count(const LnvStrIntern *in)
 {
     return (uint32_t)in->entries_.count;
+}
+
+/* ==== Locale-independent floating-point parsing & formatting (OQ-7) ================ */
+
+#if defined(_WIN32)
+static LnvOnce   lnv_numfmt_c_locale_once_ = LNV_ONCE_INIT;
+static _locale_t lnv_numfmt_c_locale_      = NULL;
+
+static void lnv_numfmt_c_locale_atexit_(void)
+{
+    if (lnv_numfmt_c_locale_ != NULL) {
+        _free_locale(lnv_numfmt_c_locale_);
+        lnv_numfmt_c_locale_ = NULL;
+    }
+}
+
+static void lnv_numfmt_c_locale_init_(void *user)
+{
+    (void)user;
+    lnv_numfmt_c_locale_ = _create_locale(LC_NUMERIC, "C");
+    if (lnv_numfmt_c_locale_ != NULL) {
+        (void)atexit(lnv_numfmt_c_locale_atexit_);
+    }
+}
+
+static _locale_t lnv_numfmt_get_c_locale_(void)
+{
+    lnv_once(&lnv_numfmt_c_locale_once_, lnv_numfmt_c_locale_init_, NULL);
+    return lnv_numfmt_c_locale_;
+}
+#elif !(defined(__ANDROID__) && __ANDROID_API__ < 26)
+static LnvOnce  lnv_numfmt_c_locale_once_ = LNV_ONCE_INIT;
+static locale_t lnv_numfmt_c_locale_      = (locale_t)0;
+
+static void lnv_numfmt_c_locale_atexit_(void)
+{
+    if (lnv_numfmt_c_locale_ != (locale_t)0) {
+        freelocale(lnv_numfmt_c_locale_);
+        lnv_numfmt_c_locale_ = (locale_t)0;
+    }
+}
+
+static void lnv_numfmt_c_locale_init_(void *user)
+{
+    (void)user;
+    lnv_numfmt_c_locale_ = newlocale(LC_NUMERIC_MASK, "C", (locale_t)0);
+    if (lnv_numfmt_c_locale_ != (locale_t)0) {
+        (void)atexit(lnv_numfmt_c_locale_atexit_);
+    }
+}
+
+static locale_t lnv_numfmt_get_c_locale_(void)
+{
+    lnv_once(&lnv_numfmt_c_locale_once_, lnv_numfmt_c_locale_init_, NULL);
+    return lnv_numfmt_c_locale_;
+}
+#endif
+
+static double lnv_numfmt_strtod_c_(const char *zstr, char **out_end)
+{
+    int saved_errno = errno;
+#if defined(_WIN32)
+    {
+        _locale_t loc = lnv_numfmt_get_c_locale_();
+        errno = saved_errno;
+        return (loc != NULL) ? _strtod_l(zstr, out_end, loc) : strtod(zstr, out_end);
+    }
+#elif defined(__ANDROID__) && __ANDROID_API__ < 26
+    {
+        const struct lconv *lc = localeconv();
+        char dp = (lc != NULL && lc->decimal_point != NULL && lc->decimal_point[0] != '\0')
+                      ? lc->decimal_point[0] : '.';
+        errno = saved_errno;
+        if (dp == '.') {
+            return strtod(zstr, out_end);
+        }
+        {
+            char tmp[128];
+            char *tmp_end = NULL;
+            size_t i = 0u;
+            double v;
+            while (zstr[i] != '\0' && i + 1u < sizeof(tmp)) {
+                tmp[i] = (zstr[i] == '.') ? dp : zstr[i];
+                i++;
+            }
+            tmp[i] = '\0';
+            v = strtod(tmp, &tmp_end);
+            if (out_end != NULL) {
+                size_t consumed = (tmp_end != NULL) ? (size_t)(tmp_end - tmp) : 0u;
+                *out_end = (char *)(uintptr_t)((uintptr_t)zstr + consumed);
+            }
+            return v;
+        }
+    }
+#else
+    {
+        locale_t loc = lnv_numfmt_get_c_locale_();
+        errno = saved_errno;
+        return (loc != (locale_t)0) ? strtod_l(zstr, out_end, loc) : strtod(zstr, out_end);
+    }
+#endif
+}
+
+LnvResult lnv_parse_f64(const char *str, size_t len, double *out_value, size_t *out_consumed)
+{
+    char tmp[128];
+    size_t i = 0u;
+    size_t tok_len;
+    bool has_digits = false;
+    char *endp = NULL;
+    double v;
+
+    if (out_consumed != NULL) *out_consumed = 0u;
+    if (out_value != NULL) *out_value = 0.0;
+    if (str == NULL || out_value == NULL) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    if (len == 0u) {
+        return LNV_ERR_INVALID_DATA;
+    }
+
+    /* Scan strict C-locale decimal float prefix: [+|-] (digits [. digits] | . digits) [(e|E) [+|-] digits]. */
+    if (str[i] == '+' || str[i] == '-') {
+        i++;
+    }
+    while (i < len && str[i] >= '0' && str[i] <= '9') {
+        has_digits = true;
+        i++;
+    }
+    if (i < len && str[i] == '.') {
+        i++;
+        while (i < len && str[i] >= '0' && str[i] <= '9') {
+            has_digits = true;
+            i++;
+        }
+    }
+    if (!has_digits) {
+        return LNV_ERR_INVALID_DATA;
+    }
+    if (i < len && (str[i] == 'e' || str[i] == 'E')) {
+        size_t exp_pos = i + 1u;
+        size_t exp_digits = 0u;
+        if (exp_pos < len && (str[exp_pos] == '+' || str[exp_pos] == '-')) {
+            exp_pos++;
+        }
+        while (exp_pos < len && str[exp_pos] >= '0' && str[exp_pos] <= '9') {
+            exp_pos++;
+            exp_digits++;
+        }
+        if (exp_digits > 0u) {
+            i = exp_pos;
+        }
+    }
+
+    tok_len = i;
+    if (tok_len >= sizeof(tmp)) {
+        return LNV_ERR_INVALID_DATA;
+    }
+    memcpy(tmp, str, tok_len);
+    tmp[tok_len] = '\0';
+
+    errno = 0;
+    v = lnv_numfmt_strtod_c_(tmp, &endp);
+    if (endp == NULL || endp == tmp) {
+        return LNV_ERR_INVALID_DATA;
+    }
+    if (out_consumed != NULL) {
+        *out_consumed = (size_t)(endp - tmp);
+    }
+    if ((errno == ERANGE && (v == HUGE_VAL || v == -HUGE_VAL)) || isinf(v)) {
+        *out_value = v;
+        return LNV_ERR_LIMIT_EXCEEDED;
+    }
+    if (isnan(v)) {
+        *out_value = 0.0;
+        if (out_consumed != NULL) *out_consumed = 0u;
+        return LNV_ERR_INVALID_DATA;
+    }
+    *out_value = v;
+    return LNV_OK;
+}
+
+LnvResult lnv_format_f64(double value, int significant_digits, char *buf, size_t cap, size_t *out_len)
+{
+    char tmp[64];
+    int n;
+
+    if (out_len != NULL) *out_len = 0u;
+    if (!isfinite(value) || significant_digits < 1 || significant_digits > 17) {
+        if (buf != NULL && cap > 0u) buf[0] = '\0';
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    if (buf == NULL && (cap > 0u || out_len == NULL)) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+
+#if defined(_WIN32)
+    {
+        _locale_t loc = lnv_numfmt_get_c_locale_();
+        if (loc != NULL) {
+            n = _snprintf_s_l(tmp, sizeof(tmp), _TRUNCATE, "%.*g", loc, significant_digits, value);
+        } else {
+            n = snprintf(tmp, sizeof(tmp), "%.*g", significant_digits, value);
+        }
+    }
+#elif defined(__ANDROID__) && __ANDROID_API__ < 26
+    {
+        const struct lconv *lc;
+        char dp;
+        n = snprintf(tmp, sizeof(tmp), "%.*g", significant_digits, value);
+        lc = localeconv();
+        dp = (lc != NULL && lc->decimal_point != NULL && lc->decimal_point[0] != '\0')
+                 ? lc->decimal_point[0] : '.';
+        if (n > 0 && (size_t)n < sizeof(tmp) && dp != '.') {
+            int k;
+            for (k = 0; k < n; k++) {
+                if (tmp[k] == dp) tmp[k] = '.';
+            }
+        }
+    }
+#else
+    {
+        locale_t loc = lnv_numfmt_get_c_locale_();
+        locale_t prev = (loc != (locale_t)0) ? uselocale(loc) : (locale_t)0;
+        n = snprintf(tmp, sizeof(tmp), "%.*g", significant_digits, value);
+        if (prev != (locale_t)0) {
+            (void)uselocale(prev);
+        }
+    }
+#endif
+
+    if (n <= 0 || (size_t)n >= sizeof(tmp)) {
+        if (buf != NULL && cap > 0u) buf[0] = '\0';
+        return LNV_ERR_INVALID_DATA;
+    }
+    if (out_len != NULL) {
+        *out_len = (size_t)n;
+    }
+    if (buf == NULL || cap < (size_t)n + 1u) {
+        if (buf != NULL && cap > 0u) buf[0] = '\0';
+        return LNV_ERR_LIMIT_EXCEEDED;
+    }
+    memcpy(buf, tmp, (size_t)n + 1u);
+    return LNV_OK;
 }
