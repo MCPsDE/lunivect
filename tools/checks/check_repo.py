@@ -19,7 +19,9 @@ Checks:
      docs/status/feature-matrix.md, and every registered function still returns it
      (not_implemented.py; AGENTS.md §2.1);
  10. no text file contains an unresolved merge conflict marker (a line starting with
-     <<<<<<<, ||||||| or >>>>>>>; a bare ======= line is a Markdown heading underline, so it is allowed).
+     <<<<<<<, ||||||| or >>>>>>>; a bare ======= line is a Markdown heading underline, so it is allowed);
+ 11. 1.0 C ABI gate (tools/checks/check_abi.py): schemas/api.schema.json matches specs/abi-1.0.json
+     with zero deleted/mutated stable symbols or constants and zero stable->experimental type back-refs.
 Each check has a deliberately violating case in test_check_repo.py.
 Exit code 0 = clean, 1 = violations found.
 SPDX-License-Identifier: MIT
@@ -34,6 +36,7 @@ import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import not_implemented  # noqa: E402  (check 9)
+import check_abi  # noqa: E402  (check 12)
 
 SKIP_DIRS = {".git", ".claude", "build", "out", "node_modules", "__pycache__"}
 # Vendored upstream code lives in third_party/<dir>/ and is checked by tools/deps/deps.py instead;
@@ -358,6 +361,7 @@ def run_checks(root):
     check_generated(root, errors)
     check_fuzz_ci(root, errors)
     errors.extend(not_implemented.check(root))
+    errors.extend(check_abi.check_repo_abi(root))
     return errors
 
 

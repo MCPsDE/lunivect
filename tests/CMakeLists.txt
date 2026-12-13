@@ -823,15 +823,19 @@ if(TARGET Lunivect::GPU)
     add_subdirectory(amalgamation)
 endif()
 
-# ---- liblunivect exports exactly the public API (LNV_BUILD_SHARED, ELF platforms) ------------
+# ---- liblunivect exports exactly the public API (LNV_BUILD_SHARED, ELF/Mach-O/PE) ------------
 # Every function declared LNV_API in the headers of the enabled modules is exported, and nothing
 # else is: no internal function, no third-party (volk, VMA) or C++ runtime symbol. Runs on the
-# build machine (also for Android builds: it reads the library with the toolchain's nm).
-if(LNV_BUILD_SHARED AND NOT WIN32)
+# build machine (also for Android builds: it reads the library with the toolchain's nm; Windows PE
+# uses dumpbin or llvm-readobj per ADR-0018 §2.3).
+if(LNV_BUILD_SHARED)
     file(GLOB _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/core/*.h")
     if(LNV_ENABLE_GPU)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/gpu.h"
                                      "${PROJECT_SOURCE_DIR}/include/lunivect/backend/gpu.h")
+        if(LNV_GPU_D3D11)
+            list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/gpu_d3d11.h")
+        endif()
         if(LNV_GPU_VULKAN)
             list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/gpu_vulkan.h")
         endif()
@@ -877,7 +881,23 @@ if(LNV_BUILD_SHARED AND NOT WIN32)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/game2d.h")
     endif()
     list(JOIN _lnv_api_headers "|" _lnv_api_headers_arg)
-    if(CMAKE_NM)
+    if(WIN32)
+        find_program(_lnv_dumpbin NAMES dumpbin)
+        find_program(_lnv_llvm_readobj NAMES llvm-readobj)
+        if(_lnv_dumpbin)
+            add_test(NAME shared.exports COMMAND ${CMAKE_COMMAND} "-DTOOL_KIND=dumpbin" "-DTOOL=${_lnv_dumpbin}"
+                     "-DLIB=$<TARGET_FILE:lunivect>" "-DHEADERS=${_lnv_api_headers_arg}"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/shared/check_exports.cmake")
+            set_tests_properties(shared.exports PROPERTIES TIMEOUT 60 LABELS "unit")
+        elseif(_lnv_llvm_readobj)
+            add_test(NAME shared.exports COMMAND ${CMAKE_COMMAND} "-DTOOL_KIND=llvm-readobj" "-DTOOL=${_lnv_llvm_readobj}"
+                     "-DLIB=$<TARGET_FILE:lunivect>" "-DHEADERS=${_lnv_api_headers_arg}"
+                     -P "${CMAKE_CURRENT_SOURCE_DIR}/shared/check_exports.cmake")
+            set_tests_properties(shared.exports PROPERTIES TIMEOUT 60 LABELS "unit")
+        else()
+            message(WARNING "Neither dumpbin nor llvm-readobj was found: the shared.exports test is not created.")
+        endif()
+    elseif(CMAKE_NM)
         add_test(NAME shared.exports COMMAND ${CMAKE_COMMAND} "-DNM=${CMAKE_NM}" "-DLIB=$<TARGET_FILE:lunivect>"
                  "-DHEADERS=${_lnv_api_headers_arg}" -P "${CMAKE_CURRENT_SOURCE_DIR}/shared/check_exports.cmake")
         set_tests_properties(shared.exports PROPERTIES TIMEOUT 60 LABELS "unit")
