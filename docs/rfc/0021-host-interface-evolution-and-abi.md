@@ -1,6 +1,6 @@
 # RFC-0021: 宿主接口表演进机制（`TD-004`）与 1.0 C ABI 兼容规则
 
-- 状态：**Draft（待 Claude 审定，2026-12-13）**
+- 状态：**Accepted（2026-12-13，Claude）**
 - 作者：Neon
 - 审查者：Claude
 - 关联任务 / ADR / RFC：`T4S-RFC-01`、`T4S-API-01`、`T4S-ABI-01`、`TD-004`；前置规范 `specs/1.0-stable-scope.md`（Accepted，PR #177）、`docs/tasks/phase4s-taskbook.md`（§4）、`docs/api/01-c-api-conventions.md`（§2.1、§3）、`docs/architecture/12-build-test-release.md`（§5）、`docs/architecture/07-memory-and-lifetime.md`（§1）
@@ -11,7 +11,7 @@
 
 `specs/1.0-stable-scope.md`（Accepted，PR #177）已确定 Lunivect 1.0 的稳定边界（41 份公共文件、**699 个 `@stability stable` 导出符号**）。在 1.0 ABI 冻结之前，必须先解决登记于 `TECH_DEBT.md` 的结构性债务 **`TD-004`**：
 
-1. Core 模块的 4 个核心宿主接口表（`LnvAllocator`、`LnvFileSystem`、`LnvJobExecutor`、`LnvLogSink`）与 Platform 模块的嵌入式宿主服务表（`LnvPlatformHostServices`）目前**缺少 `uint32_t size` 首字段或版本协商机制**。事实上，`LnvFileSystem` 在 Phase 1–4 中已经两次在末尾追加可选回调（`map`/`unmap` 与 `seek`），这仅在 0.x 阶段安全；一旦进入 1.0，若继续追加成员，新版本库读取旧版本宿主传入的结构体会发生**越界读与崩溃**。
+1. Core 模块的 4 个核心宿主接口表（`LnvAllocator`、`LnvFileSystem`、`LnvJobExecutor`、`LnvLogSink`）与 Platform 模块的嵌入式宿主服务表（`LnvPlatformHostServices`）目前**缺少 `uint32_t size` 首字段或版本协商机制**。事实上，`LnvFileSystem` 在 Phase 1–4 中已经两次在末尾追加可选回调（`map`/`unmap` 与 `seek`），这仅在 0.x 阶段安全；一旦进入 1.0，若继续追加成员，新版本库读取旧版本宿主传入的结构体会发生**越界读与崩溃**。此外，Text 模块的 `LnvGlyphRasterDesc` 在 Phase 2 已扩展过一次（`foreground`/`palette`），未来仍需支持可变字体轴或子像素定位等扩展，亦需在 1.0 前补齐 `uint32_t size`。
 2. 仓库中其余 8 个较晚设计的接口表（`LnvUiHostServices`、`LnvModelVtbl`、`LnvListModelVtbl`、`LnvListViewDelegate`、`LnvWidgetCallbacks`、`LnvLayoutResolveHooks`、`LnvMediaReader`、`LnvGpuBackendInterface`）均已采用首字段 `uint32_t size` + `LNV_DESC_HAS` 方案，但全仓尚无统一的 1.0 ABI 兼容规则文档约束结构体分类（带 `size` 可扩展结构、按值嵌入/数组元素固定布局结构、只写输出结构）、枚举演进与废弃标记（`LNV_DEPRECATED`），导致下游 `T4S-API-01` 与 `T4S-ABI-01` 缺少成文依据。
 
 本 RFC 不新增运行时依赖、不新增模块依赖边，在 1.0 冻结前一次性完成宿主接口表演进机制与 1.0 ABI 规则的定型。
@@ -61,20 +61,16 @@
 
 ---
 
-## 3. 演进机制选型与详细设计（解决 `TD-004`）
+## 3. 演进机制与目标结构体定义（已定案：方案 A）
 
-### 3.1 方案对比
+### 3.1 总体选型
 
-| 维度 | 方案 A（推荐）：首字段 `uint32_t size` + `LNV_DESC_HAS` | 方案 B：按版本号查询函数表（`query_interface(user, ver, out)`） |
-|---|---|---|
-| 与全仓一致性 | 与全部 40+ 个 `Desc` 结构及 A/D 组 8 个已有接口表 **100% 一致** | 引入第二套接口表协议，调用方需记两套约定 |
-| C17/C++17 使用体验 | 静态常量表 `{ .size = sizeof(LnvAllocator), .alloc = ... }` 一行写完，零样板 | 即使 1 个函数的 `LnvLogSink` 也得实现版本分发回调并处理查询结果 |
-| 热路径性能 | 1.0 必填字段零额外检查；可选/1.1+ 字段仅 1 次 L1 整数比较 `tbl->size >= K` | 首次查询后需拷贝缓存到内部结构，但 `lnv_alloc`/`lnv_fs_read_all` 等无状态函数每次调用仍需版本握手 |
-| 内存成本 | 每个静态/上下文单例多 8 字节（`uint32_t size` + 4 字节对齐填充），零堆分配增量 | 额外函数指针 + 静态表管理代码 |
+采纳**方案 A（首字段 `uint32_t size` + `LNV_DESC_HAS`）**，放弃“按版本号查询函数表”方案：
+- 与全仓 40+ 个 `Desc` 结构体及 A/D 组 8 个已有接口表 **100% 一致**；
+- 静态常量表 `{ .size = sizeof(LnvAllocator), .alloc = ... }` 一行写完，C17 与 C++17 零样板；
+- 1.0 必填字段零额外开销，1.1+ 追加可选字段仅一次 L1 整数比较；每个静态/上下文单例仅增加 8 字节（`uint32_t size` + 4 字节对齐填充），零堆分配增量。
 
-**推荐采纳方案 A**：为 B 组 5 个宿主接口表统一在首位新增 `uint32_t size;` 字段，彻底关闭 `TD-004`。
-
-### 3.2 五个结构体的目标定义与初始化约定
+### 3.2 六个结构体的目标定义（B 组 5 个接口表 + `LnvGlyphRasterDesc`）
 
 ```c
 /* include/lunivect/core/alloc.h */
@@ -86,12 +82,12 @@ typedef struct LnvAllocator {
     void *user;
 } LnvAllocator;
 
-/* include/lunivect/core/fs.h */
+/* include/lunivect/core/fs.h (OQ-1: callback `size` renamed to `file_size` before 1.0) */
 typedef struct LnvFileSystem {
     uint32_t size; /* = sizeof(LnvFileSystem) */
     LnvResult (*open_read)(void *user, const char *path, LnvFile **out_file);
     LnvResult (*read)(void *user, LnvFile *file, void *dst, size_t size, size_t *out_read);
-    LnvResult (*size)(void *user, LnvFile *file, uint64_t *out_size);
+    LnvResult (*file_size)(void *user, LnvFile *file, uint64_t *out_size);
     void (*close)(void *user, LnvFile *file);
     void *user;
     LnvResult (*map)(void *user, LnvFile *file, const void **out_data, uint64_t *out_size);
@@ -125,30 +121,41 @@ typedef struct LnvPlatformHostServices {
     LnvResult (*set_cursor)(void *user, uint32_t window_id, LnvSystemCursor cursor);
     LnvResult (*set_text_input)(void *user, uint32_t window_id, bool enabled, LnvRect caret);
 } LnvPlatformHostServices;
+
+/* include/lunivect/text.h (OQ-3: add `uint32_t size` before 1.0 for future glyph raster options) */
+typedef struct LnvGlyphRasterDesc {
+    uint32_t size;                   /* = sizeof(LnvGlyphRasterDesc) */
+    float size_px;                   /* physical pixels; > 0 and <= 512 */
+    uint32_t subpixel_x;             /* 0..3: x offset in quarter pixels (Text §4, Render2D cache key) */
+    uint32_t synthesis;              /* LNV_FONT_SYNTHETIC_* from the glyph run */
+    LnvGlyphRasterMode mode;
+    LnvGlyphHinting hinting;         /* part of the Render2D cache key */
+    /* Added for COLOR (T2-TEXT-02); ignored by GRAY. Zero-initialize for defaults. */
+    LnvColor8 foreground;            /* COLR "current color": palette index 0xFFFF and foreground paints; straight alpha */
+    uint32_t palette;                /* CPAL palette index; out of range means 0 */
+} LnvGlyphRasterDesc;
 ```
 
-> **字段命名核查**：注意 `LnvFileSystem` 中已有成员 `LnvResult (*size)(...)` 与首字段 `uint32_t size;` **重名**！这是一个在写代码前就必须规避的编译冲突！
-> - **解决**：在 `LnvFileSystem` 中，首字段命名为 `uint32_t struct_size;`（不可与 `LNV_DESC_HAS` 通用宏冲突），**或**将函数指针 `size` 改名为 `file_size`（1.0 冻结前唯一可改名窗口，且保持全仓所有接口表首字段统一为 `uint32_t size;` 以复用 `LNV_DESC_HAS`）。
-> - **推荐**：1.0 冻结前将 `LnvFileSystem::size` 回调改名为 **`file_size`**（`LnvResult (*file_size)(void *user, LnvFile *file, uint64_t *out_size)`），使首字段与全仓 50+ 结构体 100% 统一为 `uint32_t size` 并无缝适用 `LNV_DESC_HAS`；同步在 `docs/migration/0.x-to-1.0.md` 明确列出该改名（见 **OQ-1**）。
-
 **默认初始化助手（C17/C++17 通用）**：
-- 为 5 个结构体提供零值+尺寸初始化内联函数（与 `lnv_context_desc_default()`、`lnv_app_desc_default()` 风格一致，避免宏魔法与 C++17 聚合初始化差异）：
-  - `lnv_allocator_init()` / `lnv_file_system_init()` / `lnv_job_executor_init()` / `lnv_log_sink_init()` / `lnv_platform_host_services_init()`（均 `LNV_INLINE`，返回全零且 `.size = (uint32_t)sizeof(T)` 的结构体）；
-- 静态常量表与 C99 指定初始化器写法直接设置 `.size = (uint32_t)sizeof(T)`。
+- 提供零值+尺寸初始化内联函数（与 `lnv_context_desc_default()`、`lnv_app_desc_default()` 风格一致，避免宏魔法与 C++17 聚合初始化差异）：
+  - `lnv_allocator_init()` / `lnv_file_system_init()` / `lnv_job_executor_init()` / `lnv_log_sink_init()` / `lnv_platform_host_services_init()` / `lnv_glyph_raster_desc_default()`（均 `LNV_INLINE`，返回全零且 `.size = (uint32_t)sizeof(T)` 的结构体）；
+- 静态常量表与 C99 指定初始化器写法直接设置 `.size = (uint32_t)sizeof(T)`；
 - 全部库内内置实现（`lnv_default_allocator()`、`lnv_native_file_system()`、`lnv_dir_fs_interface()`、`lnv_pak_as_file_system()`、`lnv_job_inline_executor()`、`lnv_job_pool_executor()`、`lnv_log_default_sink()`、`lnv_tracking_allocator_init()`）自动填入 `.size = (uint32_t)sizeof(T)`。
 
 ### 3.3 `size` 校验、最小尺寸与越界防护规则
 
-1. **最小合法尺寸常量**：每个可演进接口表在 1.0 冻结基线时确定最小合法尺寸（记为 `MIN_SIZE_1_0`，见 **OQ-2**），并在对应实现文件以静态断言核对 `MIN_SIZE_1_0 <= sizeof(T)`。
+1. **最小合法尺寸常量（`MIN_SIZE_1_0`）**：每个 1.0 稳定接口表与 `LnvGlyphRasterDesc` 的最小合法尺寸定为 **`1.0.0` 时完整的 `sizeof(T)`**（以具名常量记录于内部实现，并用 `_Static_assert(MIN_SIZE_1_0 == sizeof(T))` 锁定 1.0 基线，进入 `1.1+` 后保持 `MIN_SIZE_1_0 <= sizeof(T)`）。
 2. **`LnvResult` 入口严格拒绝非法 `size`**：
-   - `lnv_context_create`：若 `desc->allocator != NULL`、`desc->fs != NULL`、`desc->log != NULL`、`desc->jobs != NULL`，逐一核对 `tbl->size >= MIN_SIZE_1_0` 及对应必填回调非空；失败时返回 `LNV_ERR_INVALID_ARGUMENT`（注意分配器非法时不调用其 `alloc`）。
-   - `lnv_platform_create`（`host` 后端）：若 `desc->host != NULL`，核对 `desc->host->size >= MIN_SIZE_1_0`，拷贝时仅按 `LNV_DESC_HAS` 逐字段读取（或按 `min(desc->host->size, sizeof(LnvPlatformHostServices))` 拷贝到零初始化内部副本），绝不越界读取旧宿主结构。
+   - `lnv_context_create`：若 `desc->allocator != NULL`、`desc->fs != NULL`、`desc->log != NULL`、`desc->jobs != NULL`，逐一核对 `tbl->size >= MIN_SIZE_1_0` 及对应必填回调非空；失败时返回 `LNV_ERR_INVALID_ARGUMENT`（分配器非法时不调用其 `alloc`）。
+   - `lnv_platform_create`（`host` 后端）：若 `desc->host != NULL`，核对 `desc->host->size >= MIN_SIZE_1_0`，拷贝时按 `LNV_DESC_HAS` 逐字段读取到零初始化内部副本，绝不越界读取旧宿主结构。
+   - `lnv_text_rasterize_glyph`：核对 `desc != NULL && desc->size >= LNV_GLYPH_RASTER_DESC_MIN_SIZE_1_0`，否则返回 `LNV_ERR_INVALID_ARGUMENT`。
    - 独立函数入口：`lnv_tracking_allocator_init`、`lnv_fs_read_all`、`lnv_fs_view_open`、`lnv_dir_fs_create`、`lnv_pak_open_fs`、`lnv_job_submit`、`lnv_job_parallel_for`、`lnv_log_ring_init` 等在调用自定义表前校验 `tbl->size >= MIN_SIZE_1_0`，非法返回 `LNV_ERR_INVALID_ARGUMENT`。
 3. **非 `LnvResult` 热路径的零越界防护**：
-   - `lnv_alloc` / `lnv_realloc` / `lnv_free`、`lnv_log_writev` / `lnv_log_write`、`lnv_job_group_wait` 遇到 `tbl->size < MIN_SIZE_1_0` 时：Debug 下触发 `LNV_ASSERT` 立即暴露漏填 `.size` 的编码错误；Release 下不越界读取（`lnv_alloc`/`realloc` 返回 `NULL`，`lnv_free`/`lnv_log_write*`/`lnv_job_group_wait` 安全空返回）。
-   - `1.0` 已验证通过后，1.0 必填字段在热路径直接调用；任何 `1.1+` 新追加的可选回调必须通过 `LNV_DESC_HAS(tbl, Type, field) && tbl->field != NULL` 守护。
+   - `lnv_alloc` / `lnv_realloc` / `lnv_free`、`lnv_log_writev` / `lnv_log_write`、`lnv_job_group_wait` 遇到 `tbl->size < MIN_SIZE_1_0` 时：Debug 下触发 `LNV_ASSERT` 立即暴露漏填 `.size` 的编码错误；Release 下安全退化、绝不越界读取（`lnv_alloc`/`lnv_realloc` 返回 `NULL`，`lnv_free`/`lnv_log_write*`/`lnv_job_group_wait` 跳过调用）。
+   - **重要契约（写入 `include/lunivect/core/alloc.h` 注释）**：Release 构建下若向 `lnv_free` 传入非法 `size` 的 `LnvAllocator`，`lnv_free` 为防止越界读会安全跳过释放并造成**静默内存泄漏**；调用方须确保自定义 `LnvAllocator` 正确填写 `.size = sizeof(LnvAllocator)`。
+   - 任何 `1.1+` 新追加的可选回调必须通过 `LNV_DESC_HAS(tbl, Type, field) && tbl->field != NULL` 守护。
 4. **前向兼容（`tbl->size > sizeof(Type)`）**：
-   - 当未来 `1.x` 头文件编译的调用方把更大的 `tbl->size` 传入 `1.0` 动态库时，按 **OQ-3** 决定接受并忽略尾部未知可选字段（与现有 `LNV_DESC_HAS` 一致）。
+   - 接受更大的 `size` 并忽略尾部未知字段，同时遵守 §4.2 的“可安全忽略”硬性规则。
 
 ---
 
@@ -166,20 +173,24 @@ typedef struct LnvPlatformHostServices {
 
 | 类别 | 识别特征 | 代表类型 | 1.x 允许的变化 | 1.x 禁止的变化 |
 |---|---|---|---|---|
-| **① 带 `size` 输入/接口表结构** | 首字段为 `uint32_t size`，由调用方填 `sizeof(T)` 并以 `const T *` 传入 | `LnvContextDesc`、`LnvWindowDesc`、`LnvAllocator`、`LnvFileSystem`、`LnvUiHostServices`、`LnvWidgetCallbacks` 等 | 仅允许在**末尾追加可选字段**，且旧程序不传（`size` 较小）或传零值时保持 1.0 语义 | 删除/重排/改类型/改对齐既有字段；要求新追加字段非零才工作 |
+| **① 带 `size` 输入/接口表结构** | 首字段为 `uint32_t size`，由调用方填 `sizeof(T)` 并以 `const T *` 传入 | `LnvContextDesc`、`LnvWindowDesc`、`LnvGlyphRasterDesc`、`LnvAllocator`、`LnvFileSystem`、`LnvJobExecutor`、`LnvLogSink`、`LnvPlatformHostServices`、`LnvUiHostServices`、`LnvWidgetCallbacks` 等 | 仅允许在**末尾追加可安全忽略的可选字段**（见下文硬性规则），且旧程序不传（`size` 较小）或传零值时保持 1.0 语义 | 删除/重排/改类型/改对齐既有字段；要求新追加字段非零才工作；追加“被旧库忽略会导致行为错误”的字段 |
 | **② 带 `size` 输出查询结构** | 首字段为 `uint32_t size`，由调用方先填 `sizeof(T)` 再以 `T *` 传入由库填写 | `LnvPlatformRawInputCaps`（及未来 `1.x` 扩展查询结构） | 仅允许在**末尾追加字段**；库写入不得超出调用方传入的 `out->size` | 不检查 `out->size` 直接整结构 `memset`/`memcpy` 写越界 |
-| **③ 固定布局值 / 输出 / 数组元素 / 值嵌入结构** | 无 `size` 字段（含纯值类型、按值嵌入外层结构的子结构、数组元素、只写 `void` 输出结构） | `LnvRect`、`LnvEvent`、`LnvAppCallbacks`、`LnvGpuCaps`、`LnvPlatformCaps`、`LnvPropertyDesc`、`LnvEventDesc`、`LnvJob`、`LnvAudioSpec`、`LnvAudioPosition`、`LnvGpuRenderPassDesc`、`LnvGpuBindGroupDesc`、`LnvGlyphRasterDesc` | **1.x 内完全冻结**（`sizeof`、`_Alignof`、所有成员 `offsetof` 零变化）；需新能力时新增函数或独立的 ①/② 类结构体 | 追加任何字段、更改任何字段类型/顺序/数组长度 |
+| **③ 固定布局值 / 输出 / 数组元素 / 值嵌入结构** | 无 `size` 字段（含纯值类型、按值嵌入外层结构的子结构、数组元素、只写 `void` 输出结构） | `LnvRect`、`LnvEvent`、`LnvAppCallbacks`、`LnvGpuCaps`、`LnvPlatformCaps`、`LnvGpuRenderPassDesc`、`LnvGpuBindGroupDesc`、`LnvPropertyDesc`、`LnvEventDesc`、`LnvJob`、`LnvAudioSpec`、`LnvAudioPosition` | **1.x 内完全冻结**（`sizeof`、`_Alignof`、所有成员 `offsetof` 零变化）；需新能力时新增函数（如 `_ex`）或独立的 ①/② 类带 `size` 结构体 | 追加任何字段、更改任何字段类型/顺序/数组长度 |
 | **④ 不透明指针与生成式句柄** | 头文件仅前向声明 `typedef struct LnvFoo LnvFoo;` 或 `typedef struct LnvBar { uint64_t id; } LnvBar;` | `LnvContext *`、`LnvUi *`、`LnvNode`、`LnvGpuTexture`、`LnvAudioStream` | 不透明结构内部布局可任意演进；生成式句柄保持 8 字节，新对象从 `07-memory-and-lifetime.md` §1 空闲段分配新标签 | 改变句柄布局或复用已废弃对象标签 |
+
+**第 ① 类结构体尾部追加的硬性“可安全忽略”规则（OQ-3 定案）**：
+- `1.x` 往宿主接口表或 `Desc` 尾部追加的任何字段，都必须是**“被旧版本运行库忽略也安全”**的可选项，其默认语义必须等同于没有该字段（因为旧库遇到更大的 `size` 时会接受并忽略尾部未知字段）。
+- 如果某个新能力在被旧库忽略时会导致静默行为错误、数据损坏或安全降级，**禁止**仅靠在结构体末尾追加字段来引入，而必须配一个**新函数**（旧库链接/加载期即发现缺失）或配一个**旧库会明确拒绝的标志位**（使旧库返回 `LNV_ERR_UNSUPPORTED` / `LNV_ERR_INVALID_ARGUMENT`）。
 
 ### 4.3 枚举与位标志规则
 
 - 所有公共枚举与位标志均以定宽无符号整数 `typedef uint32_t LnvXxx;` + `#define LNV_XXX_... <N>u` 声明（绝不使用依赖编译器位宽的原生 C `enum` 作为结构体成员或参数）；
 - `1.x` 仅允许追加新常量值/新标志位，**禁止修改、删除或复用既有数值**；
-- 所有接收位标志的稳定函数遇到未知标志位必须返回 `LNV_ERR_INVALID_ARGUMENT` 或 `LNV_ERR_UNSUPPORTED`（`LNV_GPU_IMPORT_ASSUME_DIRTY`、`LnvContextDesc::flags` 等既有模式）。
+- 所有接收位标志的稳定函数遇到未知标志位必须返回 `LNV_ERR_INVALID_ARGUMENT` 或 `LNV_ERR_UNSUPPORTED`。
 
 ### 4.4 废弃标记（`LNV_DEPRECATED`）
 
-在 `include/lunivect/config.h` 中定义跨编译器废弃宏（纯标准编译器属性，不引入宏魔法，兼容 C17 与 C++17）：
+在 `include/lunivect/config.h` 中定义跨编译器废弃宏（纯标准编译器属性，兼容 C17 与 C++17）：
 
 ```c
 #if !defined(LNV_DEPRECATED)
@@ -205,45 +216,35 @@ typedef struct LnvPlatformHostServices {
 
 ---
 
-## 5. 待架构师定案的未决问题（OQ-1 – OQ-4）
+## 5. 已定案的决策（OQ-1 – OQ-4）
 
-### OQ-1：`LnvFileSystem` 首字段与现有 `size` 回调重名处理
+以下决策由 Claude（首席架构师）于 2026-12-13 在 PR #178 正式定案并同步记入 `DECISIONS.md`：
 
-- **事实**：`LnvFileSystem` 现有成员 `LnvResult (*size)(void *user, LnvFile *file, uint64_t *out_size)`，与统一首字段 `uint32_t size` 冲突。
-- **方案 A（推荐）**：1.0 冻结前将回调 `size` 改名为 **`file_size`**，使首字段与全仓统一为 `uint32_t size` 并直接复用 `LNV_DESC_HAS`；改名写入 `docs/migration/0.x-to-1.0.md`。
-- **方案 B**：保留回调名 `size`，将 `LnvFileSystem` 首字段命名为 `uint32_t struct_size`，并为其单写专用检查宏（缺点：打破全仓统一的 `.size` 约定与 `LNV_DESC_HAS`）。
-
-### OQ-2：宿主接口表 1.0 最小合法尺寸 `MIN_SIZE_1_0` 口径
-
-- **方案 A（推荐）**：每个 1.0 稳定接口表的最小合法尺寸直接冻结为 **`1.0.0` 的完整 `sizeof(T)`**（例如 `LnvFileSystem` 覆盖到 `seek`，`LnvPlatformHostServices` 覆盖到 `set_text_input`），以具名常量记录于内部实现并用 `_Static_assert` 锁定。理由：1.0.0 是首个稳定版本，不存在“1.0 之前的稳定旧二进制”，统一要求 `size >= MIN_SIZE_1_0`（即 1.0.0 完整尺寸）语义最简单、零半残版本状态；进入 1.1+ 后，新追加的字段位于 `MIN_SIZE_1_0` 之后，1.0 旧程序传 `MIN_SIZE_1_0` 可无缝运行。
-- **方案 B**：仅将最小尺寸设为最后一个“必填”1.0 字段的末尾（如 `LnvFileSystem` 到 `user`，不含 `map`/`unmap`/`seek`），允许调用方只传前半段结构体。缺点：对 1.0 尚无历史包袱时反而增加了结构体截断构造的复杂性。
-
-### OQ-3：前向兼容（`tbl->size > sizeof(CurrentType)`）与其余 3 个无 `size` `Desc` 结构
-
-1. **前向 `size`（`tbl->size > sizeof(CurrentType)`）**：
-   - **方案 A（推荐）**：接受并忽略尾部未知可选字段（与现有 `LNV_DESC_HAS` 全仓行为一致）。
-   - **方案 B**：拒绝 `size > sizeof(CurrentType)` 返回 `LNV_ERR_UNSUPPORTED`。
-2. **审计发现的 3 个无 `size` `stable` `Desc` 结构**（`LnvGlyphRasterDesc`、`LnvGpuRenderPassDesc`、`LnvGpuBindGroupDesc`）与 2 个无 `size` `Caps` 输出结构（`LnvGpuCaps`、`LnvPlatformCaps`）：
-   - **方案 A（推荐）**：五者均归入 §4.2 第 ③ 类（1.0 固定布局结构），不改现有签名；`LnvGpuCaps`/`LnvPlatformCaps` 的 1.x 扩展沿用 `RFC-0018` `LnvPlatformRawInputCaps` 的独立带 `size` 查询结构模式；Phase 6 深度模板渲染通道新增 `lnv_gpu_cmd_begin_render_pass_ex`。
-   - **方案 B**：仅在 1.0 前为 `LnvGlyphRasterDesc`（Phase 2 已扩展过一次 `foreground`/`palette`）和/或 `LnvGpuRenderPassDesc` 补充 `uint32_t size`。
-
-### OQ-4：非 `LnvResult` 热路径函数遇到非法 `size` 的行为
-
-- **方案 A（推荐）**：`lnv_alloc` / `lnv_realloc` / `lnv_free`、`lnv_log_writev` / `lnv_log_write`、`lnv_job_group_wait` 遇到 `tbl->size < MIN_SIZE_1_0` 时，Debug 下 `LNV_ASSERT` 快速失败，Release 下安全空退化（返回 `NULL` 或无操作，绝不越界读取）；全部返回 `LnvResult` 的入口（含 `lnv_context_create`、`lnv_platform_create`、`lnv_fs_*`、`lnv_pak_open_fs`、`lnv_job_submit`）一律返回 `LNV_ERR_INVALID_ARGUMENT`。
-- **方案 B**：热路径函数不做 `size` 检查，仅在 `lnv_context_create` 等构造入口校验（缺点：直接向 `lnv_alloc`/`lnv_log_write` 传自定义表的调用方在 Release 下无越界保护）。
+- **总体方案：采纳方案 A。** B 组 5 个宿主接口表（`LnvAllocator`、`LnvFileSystem`、`LnvJobExecutor`、`LnvLogSink`、`LnvPlatformHostServices`）统一在首字段加 `uint32_t size`，沿用 `LNV_DESC_HAS`，与全仓 `Desc` 与已有 8 个接口表约定完全一致。
+- **OQ-1（`LnvFileSystem::size` 重名）：采纳方案 A。** 1.0 冻结前将回调 `size` 改名为 `file_size`，首字段统一为 `uint32_t size`，改名写入 `docs/migration/0.x-to-1.0.md`。理由：保持全仓 100% 统一的 `.size` 命名与 `LNV_DESC_HAS` 复用。
+- **OQ-2（1.0 最小合法尺寸 `MIN_SIZE_1_0`）：采纳方案 A。** `MIN_SIZE_1_0` 定为 `1.0.0` 完整的 `sizeof(T)`，以具名常量记录并加 `_Static_assert`。理由：1.0 之前不存在需要兼容的稳定旧二进制，无需允许半截构造。
+- **OQ-3 第 1 点（前向更大的 `size`）：采纳方案 A + 硬性规则。** 旧库接受更大的 `size` 并忽略尾部未知字段；同时在 §4.2 强制规定：1.x 尾部追加的字段必须是“被旧库忽略也安全”的可选项，否则必须配新函数或旧库会拒绝的标志位（返回 `LNV_ERR_UNSUPPORTED` / `LNV_ERR_INVALID_ARGUMENT`）。
+- **OQ-3 第 2 点（无 `size` 的 `Desc` 与 `Caps`）：混合定案。**
+  - **`LnvGlyphRasterDesc` 在 1.0 前补上 `uint32_t size`（方案 B）**：它在 Phase 2 已扩展过一次（`foreground`/`palette`），文字渲染未来仍可能追加可变字体轴或子像素定位等选项，1.0 前补 `size` 成本低于日后加 `_ex`。
+  - **`LnvGpuRenderPassDesc`、`LnvGpuBindGroupDesc`、`LnvGpuCaps`、`LnvPlatformCaps` 保持固定布局（方案 A）**：Phase 6 的深度/模板与 3D 渲染通道通过 `_ex` 与独立的带 `size` 查询结构演进更干净，也避免破坏 `void lnv_gpu_device_caps(dev, &caps)` 未初始化栈缓冲的调用习惯。
+- **OQ-4（非 `LnvResult` 热路径非法 `size` 行为）：采纳方案 A。** Debug 下 `LNV_ASSERT`，Release 下安全退化、绝不越界读取；并在 `include/lunivect/core/alloc.h` 注释中明确写明：Release 下向 `lnv_free` 传入非法 `size` 的分配器会安全跳过并导致静默泄漏。
 
 ---
 
 ## 6. 迁移影响与验证计划（在 `T4S-API-01` 落地）
 
-本 RFC 转为 `Accepted` 后，由 `T4S-API-01` 实施并补齐以下自动化验证：
+本 RFC 转为 `Accepted` 并合并后，由 `T4S-API-01` 实施并补齐以下改动与自动化验证：
 
-1. **全仓调用点更新**：为 B 组 5 个结构体添加 `uint32_t size`（及 OQ-1 定案的 `LnvFileSystem::file_size`）并更新 `src/`、`tests/`、`examples/`、`apps/`、`tools/` 全部字面量初始化点与 `SKILL.md` / `docs/api/` / `docs/migration/0.x-to-1.0.md`。
-2. **宿主接口表版本演进单元测试（6 组，ASan+UBSan 全覆盖）**：
-   - 正常 1.0 尺寸（`size == sizeof(T)`）与初始化助手均工作；
-   - `size == 0` 被所有 `LnvResult` 入口以 `LNV_ERR_INVALID_ARGUMENT` 拒绝；
+1. **全仓调用点更新**：
+   - 为 `LnvAllocator`、`LnvFileSystem`（回调 `size` → `file_size`）、`LnvJobExecutor`、`LnvLogSink`、`LnvPlatformHostServices` 与 `LnvGlyphRasterDesc` 添加首字段 `uint32_t size` 与默认初始化内联函数；
+   - 在 `include/lunivect/config.h` 新增 `LNV_DEPRECATED(msg)` 宏；
+   - 在 `include/lunivect/core/alloc.h` 的 `lnv_free` 注释写明 Release 下非法 `size` 会静默泄漏的契约；
+   - 同步更新 `src/`、`tests/`、`examples/`、`apps/`、`tools/` 全部字面量初始化点与 `SKILL.md` / `docs/api/` / `docs/migration/0.x-to-1.0.md`。
+2. **宿主接口表与 `LnvGlyphRasterDesc` 版本演进单元测试（6 组，ASan+UBSan 全覆盖）**：
+   - 正常 1.0 尺寸（`size == sizeof(T)`）与初始化助手均工作（覆盖 5 个接口表 + `LnvGlyphRasterDesc`）；
+   - `size == 0` 被所有 `LnvResult` 入口（含 `lnv_text_rasterize_glyph`）以 `LNV_ERR_INVALID_ARGUMENT` 拒绝；
    - `size == MIN_SIZE_1_0 - 1`（过小尺寸）被拒绝且绝不解引用任何回调或越界读；
-   - 模拟旧版/更小尺寸 + 尾部紧邻不可读保护页（或 ASan 红区），验证可选回调（`map`/`unmap`/`seek`、`help`、`set_text_input` 等）与未来扩展检查绝不越界读；
-   - 模拟前向更大尺寸（`struct { LnvFileSystem base; uintptr_t extra; }`，按 OQ-3 定案验证接受或拒绝）；
+   - 模拟更小/旧尺寸或紧邻尾部红区（ASan），验证可选回调（`map`/`unmap`/`seek`、`help`、`set_text_input` 等）与 `LnvGlyphRasterDesc` 读取绝不越界；
+   - 模拟前向更大尺寸（`struct { LnvFileSystem base; uintptr_t extra; }` 与 `struct { LnvGlyphRasterDesc base; uint64_t extra; }`），验证接受并忽略尾部未知字段；
    - `LNV_DEPRECATED` 在 MSVC / Clang / GCC 下 C17 与 C++17 双编译验证（含 `LNV_DISABLE_DEPRECATION_WARNINGS` 静默开关）。
-3. **跨头 ABI 门禁衔接**：`T4S-ABI-01`（依据 `ADR-0018`）对 §4.2 第 ③ 类固定布局结构体与所有 `stable` 接口表 1.0 字段生成编译期 `_Static_assert(sizeof/alignof/offsetof)` 回归测试，确保 1.x 零静默偏移。
+3. **跨头 ABI 门禁衔接**：`T4S-ABI-01`（依据 `ADR-0018`）对 §4.2 第 ③ 类固定布局结构体与所有 `stable` 接口表及 `LnvGlyphRasterDesc` 的 1.0 字段生成编译期 `_Static_assert(sizeof/alignof/offsetof)` 回归测试，确保 1.x 零静默偏移。
