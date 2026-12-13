@@ -821,6 +821,216 @@ static void test_media_video_mp4_declared_count_not_preallocated(void)
     lnv_tracking_allocator_destroy(&tracker);
 }
 
+/* Regression (KI-069): MP4 stsz entry with size 0 must never be passed to dav1d_send_data
+ * (which aborts in Debug builds via validate_input_or_ret(in->sz > 0)). */
+static void test_media_video_mp4_zero_size_sample(void)
+{
+    uint8_t mp4[512];
+    uint8_t *p = mp4;
+    uint8_t *moov, *trak, *mdia, *minf, *stbl;
+    LnvContext *ctx = NULL;
+    LnvMediaSource *src = NULL;
+    LnvMediaVideoDecoder *dec = NULL;
+    LnvMediaVideoDecoderDesc vd = lnv_media_video_decoder_desc_default();
+    LnvMediaVideoFrame *frame = NULL;
+
+    /* 2-sample stsz: sample 0 has size 0 (empty), sample 1 has size 4 (non-empty). */
+    memset(mp4, 0, sizeof(mp4));
+    wr_u32be_(p, 20u); memcpy(p + 4, "ftypisom", 8); memcpy(p + 16, "isom", 4); p += 20u;
+    moov = p; memcpy(p + 4, "moov", 4); p += 8u;
+    trak = p; memcpy(p + 4, "trak", 4); p += 8u;
+    mdia = p; memcpy(p + 4, "mdia", 4); p += 8u;
+    wr_u32be_(p, 32u); memcpy(p + 4, "hdlr", 4); memcpy(p + 16, "vide", 4); p += 32u;
+    minf = p; memcpy(p + 4, "minf", 4); p += 8u;
+    stbl = p; memcpy(p + 4, "stbl", 4); p += 8u;
+    wr_u32be_(p, 16u + 86u); memcpy(p + 4, "stsd", 4); wr_u32be_(p + 12, 1u); p += 16u;
+    wr_u32be_(p, 86u); memcpy(p + 4, "av01", 4);
+    p[8 + 24] = 0u; p[8 + 25] = 16u; p[8 + 26] = 0u; p[8 + 27] = 16u;
+    p += 86u;
+    /* stsz: fixed=0, count=2, sizes=[0, 4] */
+    wr_u32be_(p, 28u); memcpy(p + 4, "stsz", 4); wr_u32be_(p + 12, 0u); wr_u32be_(p + 16, 2u);
+    wr_u32be_(p + 20, 0u); wr_u32be_(p + 24, 4u); p += 28u;
+    /* stsc: 1 entry, 2 samples per chunk */
+    wr_u32be_(p, 28u); memcpy(p + 4, "stsc", 4); wr_u32be_(p + 12, 1u);
+    wr_u32be_(p + 16, 1u); wr_u32be_(p + 20, 2u); wr_u32be_(p + 24, 1u); p += 28u;
+    /* stco: 1 chunk at offset 0 */
+    wr_u32be_(p, 20u); memcpy(p + 4, "stco", 4); wr_u32be_(p + 12, 1u); wr_u32be_(p + 16, 0u); p += 20u;
+    wr_u32be_(stbl, (uint32_t)(p - stbl));
+    wr_u32be_(minf, (uint32_t)(p - minf));
+    wr_u32be_(mdia, (uint32_t)(p - mdia));
+    wr_u32be_(trak, (uint32_t)(p - trak));
+    wr_u32be_(moov, (uint32_t)(p - moov));
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_media_source_open_memory(ctx, mp4, (size_t)(p - mp4), NULL, &src) == LNV_OK);
+    LNV_CHECK_EQ_U64(lnv_media_source_video_track_count(src), 1u);
+    {
+        LnvMediaVideoTrackInfo vti;
+        LNV_CHECK_OK(lnv_media_source_video_track_info(src, 0u, &vti));
+        /* The 0-byte sample must be stripped during demux, leaving only the 4-byte sample. */
+        LNV_CHECK_EQ_U64(vti.frame_count, 1u);
+    }
+    vd.prefer_hardware = false;
+    vd.max_dav1d_threads = 1u;
+    if (lnv_media_video_decoder_create(src, &vd, &dec) == LNV_OK) {
+        /* Must NOT abort in Debug dav1d_send_data on the 0-byte sample; invalid 4-byte payload fails cleanly. */
+        (void)lnv_media_video_decoder_read_frame(dec, &frame);
+        if (frame != NULL) lnv_media_video_frame_release(frame);
+        lnv_media_video_decoder_destroy(dec);
+    }
+    lnv_media_source_destroy(src);
+    lnv_context_destroy(ctx);
+
+    /* All-zero-size stsz track must fail cleanly with LNV_ERR_INVALID_DATA (no 0-frame video track). */
+    p = mp4;
+    memset(mp4, 0, sizeof(mp4));
+    wr_u32be_(p, 20u); memcpy(p + 4, "ftypisom", 8); memcpy(p + 16, "isom", 4); p += 20u;
+    moov = p; memcpy(p + 4, "moov", 4); p += 8u;
+    trak = p; memcpy(p + 4, "trak", 4); p += 8u;
+    mdia = p; memcpy(p + 4, "mdia", 4); p += 8u;
+    wr_u32be_(p, 32u); memcpy(p + 4, "hdlr", 4); memcpy(p + 16, "vide", 4); p += 32u;
+    minf = p; memcpy(p + 4, "minf", 4); p += 8u;
+    stbl = p; memcpy(p + 4, "stbl", 4); p += 8u;
+    wr_u32be_(p, 16u + 86u); memcpy(p + 4, "stsd", 4); wr_u32be_(p + 12, 1u); p += 16u;
+    wr_u32be_(p, 86u); memcpy(p + 4, "av01", 4);
+    p[8 + 24] = 0u; p[8 + 25] = 16u; p[8 + 26] = 0u; p[8 + 27] = 16u;
+    p += 86u;
+    wr_u32be_(p, 24u); memcpy(p + 4, "stsz", 4); wr_u32be_(p + 12, 0u); wr_u32be_(p + 16, 1u);
+    wr_u32be_(p + 20, 0u); p += 24u;
+    wr_u32be_(p, 28u); memcpy(p + 4, "stsc", 4); wr_u32be_(p + 12, 1u);
+    wr_u32be_(p + 16, 1u); wr_u32be_(p + 20, 1u); wr_u32be_(p + 24, 1u); p += 28u;
+    wr_u32be_(p, 20u); memcpy(p + 4, "stco", 4); wr_u32be_(p + 12, 1u); wr_u32be_(p + 16, 0u); p += 20u;
+    wr_u32be_(stbl, (uint32_t)(p - stbl));
+    wr_u32be_(minf, (uint32_t)(p - minf));
+    wr_u32be_(mdia, (uint32_t)(p - mdia));
+    wr_u32be_(trak, (uint32_t)(p - trak));
+    wr_u32be_(moov, (uint32_t)(p - moov));
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    src = NULL;
+    LNV_CHECK_EQ_INT(lnv_media_source_open_memory(ctx, mp4, (size_t)(p - mp4), NULL, &src), LNV_ERR_INVALID_DATA);
+    LNV_CHECK(src == NULL);
+    lnv_context_destroy(ctx);
+}
+
+/* Regression (KI-070): multi-track MP4 with fixed sample size and overlapping chunk offsets
+ * must NOT amplify ~23 KiB of input into ~1.5 GiB of sample-table allocations. Also tests
+ * cross-track cumulative sample-byte budget when each track individually fits inside file_size. */
+static void test_media_video_mp4_multitrack_sample_amplification(void)
+{
+    /* Case A: 64 tracks x 32 chunks x 16,384 fixed 1-byte samples at offset 0 (~22.9 KiB file).
+     * Before KI-070 fix this opened cleanly and peaked at 1,610,634,256 B (1,536.02 MiB). */
+    {
+        enum { NTRACKS = 64, NCHUNKS = 32, SPC = 16384 };
+        size_t cap = 64u * 1024u;
+        uint8_t *mp4 = (uint8_t *)calloc(1u, cap);
+        uint8_t *p = mp4;
+        uint8_t *moov;
+        uint32_t ti, ci;
+        LnvTrackingAllocator tracker;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvContext *ctx = NULL;
+        LnvMediaSource *src = NULL;
+        LnvAllocStats st;
+
+        LNV_REQUIRE(mp4 != NULL);
+        wr_u32be_(p, 20u); memcpy(p + 4, "ftypisom", 8); memcpy(p + 16, "isom", 4); p += 20u;
+        moov = p; memcpy(p + 4, "moov", 4); p += 8u;
+        for (ti = 0u; ti < NTRACKS; ++ti) {
+            uint8_t *trak = p; memcpy(p + 4, "trak", 4); p += 8u;
+            uint8_t *mdia = p; memcpy(p + 4, "mdia", 4); p += 8u;
+            uint8_t *minf, *stbl;
+            wr_u32be_(p, 32u); memcpy(p + 4, "hdlr", 4); memcpy(p + 16, "vide", 4); p += 32u;
+            minf = p; memcpy(p + 4, "minf", 4); p += 8u;
+            stbl = p; memcpy(p + 4, "stbl", 4); p += 8u;
+            wr_u32be_(p, 16u + 86u); memcpy(p + 4, "stsd", 4); wr_u32be_(p + 12, 1u); p += 16u;
+            wr_u32be_(p, 86u); memcpy(p + 4, "av01", 4);
+            p[8 + 24] = 0u; p[8 + 25] = 16u; p[8 + 26] = 0u; p[8 + 27] = 16u;
+            p += 86u;
+            wr_u32be_(p, 20u); memcpy(p + 4, "stsz", 4); wr_u32be_(p + 12, 1u); wr_u32be_(p + 16, 524288u); p += 20u;
+            wr_u32be_(p, 28u); memcpy(p + 4, "stsc", 4); wr_u32be_(p + 12, 1u);
+            wr_u32be_(p + 16, 1u); wr_u32be_(p + 20, (uint32_t)SPC); wr_u32be_(p + 24, 1u); p += 28u;
+            wr_u32be_(p, 16u + NCHUNKS * 4u); memcpy(p + 4, "stco", 4); wr_u32be_(p + 12, (uint32_t)NCHUNKS); p += 16u;
+            for (ci = 0u; ci < NCHUNKS; ++ci) {
+                wr_u32be_(p, 0u);
+                p += 4u;
+            }
+            wr_u32be_(stbl, (uint32_t)(p - stbl));
+            wr_u32be_(minf, (uint32_t)(p - minf));
+            wr_u32be_(mdia, (uint32_t)(p - mdia));
+            wr_u32be_(trak, (uint32_t)(p - trak));
+        }
+        wr_u32be_(moov, (uint32_t)(p - moov));
+
+        lnv_tracking_allocator_init(&tracker, lnv_default_allocator());
+        cd.allocator = &tracker.iface;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_source_open_memory(ctx, mp4, (size_t)(p - mp4), NULL, &src), LNV_ERR_INVALID_DATA);
+        LNV_CHECK(src == NULL);
+        lnv_tracking_allocator_stats(&tracker, &st);
+        LNV_CHECK(st.peak_bytes < (uint64_t)(1u * 1024u * 1024u));
+        lnv_context_destroy(ctx);
+        lnv_tracking_allocator_stats(&tracker, &st);
+        LNV_CHECK_EQ_INT(st.live_bytes, (uint64_t)0);
+        lnv_tracking_allocator_destroy(&tracker);
+        free(mp4);
+    }
+
+    /* Case B: Cross-track cumulative byte budget: 8 tracks x 2,000 samples x 1 B in a ~2.1 KiB file
+     * (each track alone fits within file_size, but track 0 + track 1 = 4,000 B > file_size). */
+    {
+        enum { NTRACKS = 8, SPC = 2000 };
+        size_t cap = 8u * 1024u;
+        uint8_t *mp4 = (uint8_t *)calloc(1u, cap);
+        uint8_t *p = mp4;
+        uint8_t *moov;
+        uint32_t ti;
+        LnvTrackingAllocator tracker;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvContext *ctx = NULL;
+        LnvMediaSource *src = NULL;
+        LnvAllocStats st;
+
+        LNV_REQUIRE(mp4 != NULL);
+        wr_u32be_(p, 20u); memcpy(p + 4, "ftypisom", 8); memcpy(p + 16, "isom", 4); p += 20u;
+        moov = p; memcpy(p + 4, "moov", 4); p += 8u;
+        for (ti = 0u; ti < NTRACKS; ++ti) {
+            uint8_t *trak = p; memcpy(p + 4, "trak", 4); p += 8u;
+            uint8_t *mdia = p; memcpy(p + 4, "mdia", 4); p += 8u;
+            uint8_t *minf, *stbl;
+            wr_u32be_(p, 32u); memcpy(p + 4, "hdlr", 4); memcpy(p + 16, "vide", 4); p += 32u;
+            minf = p; memcpy(p + 4, "minf", 4); p += 8u;
+            stbl = p; memcpy(p + 4, "stbl", 4); p += 8u;
+            wr_u32be_(p, 16u + 86u); memcpy(p + 4, "stsd", 4); wr_u32be_(p + 12, 1u); p += 16u;
+            wr_u32be_(p, 86u); memcpy(p + 4, "av01", 4);
+            p[8 + 24] = 0u; p[8 + 25] = 16u; p[8 + 26] = 0u; p[8 + 27] = 16u;
+            p += 86u;
+            wr_u32be_(p, 20u); memcpy(p + 4, "stsz", 4); wr_u32be_(p + 12, 1u); wr_u32be_(p + 16, (uint32_t)SPC); p += 20u;
+            wr_u32be_(p, 28u); memcpy(p + 4, "stsc", 4); wr_u32be_(p + 12, 1u);
+            wr_u32be_(p + 16, 1u); wr_u32be_(p + 20, (uint32_t)SPC); wr_u32be_(p + 24, 1u); p += 28u;
+            wr_u32be_(p, 20u); memcpy(p + 4, "stco", 4); wr_u32be_(p + 12, 1u); wr_u32be_(p + 16, 0u); p += 20u;
+            wr_u32be_(stbl, (uint32_t)(p - stbl));
+            wr_u32be_(minf, (uint32_t)(p - minf));
+            wr_u32be_(mdia, (uint32_t)(p - mdia));
+            wr_u32be_(trak, (uint32_t)(p - trak));
+        }
+        wr_u32be_(moov, (uint32_t)(p - moov));
+
+        lnv_tracking_allocator_init(&tracker, lnv_default_allocator());
+        cd.allocator = &tracker.iface;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_source_open_memory(ctx, mp4, (size_t)(p - mp4), NULL, &src), LNV_ERR_INVALID_DATA);
+        LNV_CHECK(src == NULL);
+        lnv_tracking_allocator_stats(&tracker, &st);
+        LNV_CHECK(st.peak_bytes < (uint64_t)(1u * 1024u * 1024u));
+        lnv_context_destroy(ctx);
+        lnv_tracking_allocator_stats(&tracker, &st);
+        LNV_CHECK_EQ_INT(st.live_bytes, (uint64_t)0);
+        lnv_tracking_allocator_destroy(&tracker);
+        free(mp4);
+    }
+}
+
 /* Proof for audit item #4: IVF probe failures (0-frame header & truncated frame) leak 0 bytes
  * because lnv_media_source_finish_open_ always frees demux state via lnv_media_video_demux_free_. */
 static void test_media_video_ivf_probe_fail_no_leak(void)
@@ -1674,6 +1884,8 @@ LNV_TEST_SUITE(media_video) = {
     {"media.video.untrusted_limits", test_media_video_untrusted_limits},
     {"media.video.mp4_short_read_alloc_size", test_media_video_mp4_short_read_alloc_size},
     {"media.video.mp4_declared_count_not_preallocated", test_media_video_mp4_declared_count_not_preallocated},
+    {"media.video.mp4_zero_size_sample", test_media_video_mp4_zero_size_sample},
+    {"media.video.mp4_multitrack_sample_amplification", test_media_video_mp4_multitrack_sample_amplification},
     {"media.video.ivf_probe_fail_no_leak", test_media_video_ivf_probe_fail_no_leak},
     {"media.video.mp4_minf_before_hdlr", test_media_video_mp4_minf_before_hdlr},
     {"media.video.ivf_max_pts_no_overflow", test_media_video_ivf_max_pts_no_overflow},

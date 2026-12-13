@@ -71,6 +71,16 @@
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug", "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++" }
     },
     {
+      "name": "macos-clang-release",
+      "displayName": "macOS AppleClang Release",
+      "description": "Also builds liblunivect.dylib (LNV_BUILD_SHARED) for Release/RC verification.",
+      "inherits": "base",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release", "CMAKE_C_COMPILER": "clang", "CMAKE_CXX_COMPILER": "clang++",
+        "LNV_BUILD_SHARED": "ON"
+      }
+    },
+    {
       "name": "android-arm64-debug",
       "displayName": "Android arm64-v8a Debug (cross; needs ANDROID_NDK_HOME, NDK r30)",
       "description": "API 26 is the floor because AAudio timestamps need it (docs/multimedia/01-time-and-clocks.md). ctest runs the tests on the attached device through tools/android/adb_run.py (ANDROID_SERIAL picks one).",
@@ -100,6 +110,7 @@
     { "name": "linux-clang-tsan", "configurePreset": "linux-clang-tsan" },
     { "name": "linux-clang-fuzz", "configurePreset": "linux-clang-fuzz" },
     { "name": "macos-clang-debug", "configurePreset": "macos-clang-debug" },
+    { "name": "macos-clang-release", "configurePreset": "macos-clang-release" },
     { "name": "android-arm64-debug", "configurePreset": "android-arm64-debug" },
     { "name": "android-arm64-release", "configurePreset": "android-arm64-release" }
   ],
@@ -114,6 +125,7 @@
     { "name": "linux-clang-tsan", "configurePreset": "linux-clang-tsan", "output": { "outputOnFailure": true } },
     { "name": "linux-clang-fuzz", "configurePreset": "linux-clang-fuzz", "output": { "outputOnFailure": true } },
     { "name": "macos-clang-debug", "configurePreset": "macos-clang-debug", "output": { "outputOnFailure": true } },
+    { "name": "macos-clang-release", "configurePreset": "macos-clang-release", "output": { "outputOnFailure": true } },
     { "name": "android-arm64-debug", "configurePreset": "android-arm64-debug", "output": { "outputOnFailure": true } },
     { "name": "android-arm64-release", "configurePreset": "android-arm64-release", "output": { "outputOnFailure": true } }
   ]

@@ -28,6 +28,13 @@ LNV_EXTERN_C_BEGIN
 #define LNV_TEXT_SHAPE_CACHE_MAX_INPUT_BYTES 256u
 #define LNV_TEXT_FT_CACHE_CAP 32u
 
+/* Internal COLRv1/COLRv0 pixel workload budget (KI-068): caps per-glyph shading/compositing
+ * work to max(2^24, 256 * canvas_area) without altering frozen public constants in text.h. */
+#define LNV_TEXT_COLOR_PIXEL_BUDGET_MIN (16777216ull) /* 2^24 */
+#define LNV_TEXT_COLOR_PIXEL_BUDGET_MULT (256ull)
+#define LNV_TEXT_COLOR_PAINT_WORK_BASE (256ull)
+#define LNV_TEXT_COLOR_OUTLINE_WORK_BASE (4096ull)
+
 typedef struct LnvTextPlat_ LnvTextPlat_;
 
 /* Refcounted immutable font byte blob (shared by faces in a TTC or across collections). */
@@ -162,6 +169,10 @@ struct LnvTextEngine {
     /* Reusable COLRv1 compositor scratch arena (owner thread only, capped at LNV_TEXT_MAX_COLOR_SCRATCH_BYTES). */
     uint8_t *color_scratch;
     size_t color_scratch_cap;
+    /* Last COLRv1/COLRv0 rasterization workload telemetry (owner thread only, for unit tests). */
+    uint64_t last_color_pixel_work;
+    uint64_t last_color_pixel_budget;
+    uint32_t last_color_paints_visited;
 
     LnvPathVerb *outline_verbs;
     uint32_t outline_verb_cap;
@@ -293,6 +304,10 @@ bool lnv_text_face_covers_cluster_(const LnvFontFace *face, const uint32_t *code
 
 /* Classify grapheme cluster presentation per UTS #51 (LNV_TEXT_PRES_*). */
 uint32_t lnv_text_classify_cluster_presentation_(const uint32_t *codepoints, uint32_t cp_count);
+
+/* Extract an OpenType `name` table record (e.g. ID 1/16 family, ID 6 PostScript name) as UTF-8. */
+bool lnv_text_sfnt_extract_name_id_(const uint8_t *tbl, uint32_t tbl_len, uint16_t want_id,
+                                    char *out_utf8, size_t out_cap);
 
 /* ---- Platform font discovery, fallback & SA-script line breaking ----------------------------- */
 LnvResult lnv_text_plat_create_(const LnvAllocator *alloc, char *out_default_lang, size_t lang_cap,

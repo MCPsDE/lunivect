@@ -41,6 +41,14 @@ typedef struct LnvlRange {
     uint32_t length;
 } LnvlRange;
 
+LNV_INLINE LnvlRange lnvl_range_make_(uint32_t offset, uint32_t length)
+{
+    LnvlRange r;
+    r.offset = offset;
+    r.length = length;
+    return r;
+}
+
 /* ==== Diagnostics (LNVL1xxx / LNVL2xxx / LNVL6001; RFC-0015 §7.2) ============================ */
 
 typedef uint32_t LnvlDiagSeverity;
@@ -153,6 +161,7 @@ typedef struct LnvlGreenNode {
     uint32_t                       total_green_count;   /* total green nodes in subtree (including self) */
     uint32_t                       subtree_reuse_nodes; /* count of NODE/VALUE_TABLE in subtree */
     uint32_t                       owner_store_id;      /* unique ID of owning LnvlGreenStore_ */
+    uint16_t                       subtree_brace_height;/* max nested NODE/VALUE_TABLE height in subtree */
     const struct LnvlGreenNode   **children;            /* child_count pointers (owned by green store) */
     const char                    *token_text;          /* leaf byte slice (owned by green store; len == text_len) */
 } LnvlGreenNode;

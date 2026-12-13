@@ -1095,6 +1095,211 @@ static void test_d3d11_frame_wait_latency(void)
     render_fx_destroy(&f, __LINE__);
 }
 
+/* T4S-TEST-01: D3D11 low-power adapter selection (IDXGIFactory6 MINIMUM_POWER + WARP fallback)
+ * and offscreen render + readback verification. */
+static void test_d3d11_low_power_adapter(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+    LnvGpuDevice *dev = NULL;
+    LnvGpuCaps caps;
+    LnvGpuTextureDesc td;
+    LnvGpuBufferDesc bd;
+    LnvGpuTexture rt = {0};
+    LnvGpuBuffer rb = {0};
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuColorAttachment att;
+    LnvGpuRenderPassDesc rp;
+    LnvGpuTextureRegion region;
+    unsigned char px[256 * 16];
+    LnvAllocStats stats;
+
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tr, NULL) == LNV_OK);
+    cd.allocator = &tr.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+
+    dd.backend = LNV_GPU_BACKEND_D3D11;
+    dd.flags = LNV_GPU_DEVICE_PREFER_LOW_POWER;
+    LNV_REQUIRE(lnv_gpu_device_create(ctx, &dd, &dev) == LNV_OK);
+    lnv_gpu_device_caps(dev, &caps);
+    printf("  low_power: '%s' (%s)\n", caps.device_name, caps.software ? "software" : "hardware");
+    LNV_CHECK(caps.backend == LNV_GPU_BACKEND_D3D11);
+    LNV_CHECK(caps.device_name[0] != '\0');
+    LNV_CHECK(caps.present_modes & (1u << LNV_GPU_PRESENT_FIFO));
+
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.width = 16u;
+    td.height = 16u;
+    td.mip_levels = 1u;
+    td.sample_count = 1u;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+    LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, NULL, &rt) == LNV_OK);
+
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = sizeof(px);
+    bd.usage = LNV_GPU_BUFFER_COPY_DST;
+    bd.memory = LNV_GPU_MEMORY_READBACK;
+    LNV_REQUIRE(lnv_gpu_buffer_create(dev, &bd, NULL, &rb) == LNV_OK);
+
+    LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+    memset(&att, 0, sizeof(att));
+    att.texture = rt;
+    att.load = LNV_GPU_LOAD_CLEAR;
+    att.store = LNV_GPU_STORE_STORE;
+    att.clear[0] = 64.0f / 255.0f;
+    att.clear[1] = 128.0f / 255.0f;
+    att.clear[2] = 192.0f / 255.0f;
+    att.clear[3] = 1.0f;
+    rp.color = &att;
+    rp.color_count = 1u;
+    lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+    lnv_gpu_cmd_end_render_pass(cmd);
+    memset(&region, 0, sizeof(region));
+    region.width = 16u;
+    region.height = 16u;
+    lnv_gpu_cmd_copy_texture_to_buffer(cmd, rt, &region, rb, 0u, 256u);
+    LNV_REQUIRE(lnv_gpu_submit(dev, cmd) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_end_frame(dev) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_wait_idle(dev) == LNV_OK);
+
+    memset(px, 0, sizeof(px));
+    LNV_REQUIRE(lnv_gpu_buffer_read(dev, rb, 0u, px, sizeof(px)) == LNV_OK);
+    LNV_CHECK(abs((int)px[0] - 64) <= 2);
+    LNV_CHECK(abs((int)px[1] - 128) <= 2);
+    LNV_CHECK(abs((int)px[2] - 192) <= 2);
+    LNV_CHECK(px[3] == 255u);
+
+    lnv_gpu_buffer_destroy(dev, rb);
+    lnv_gpu_texture_destroy(dev, rt);
+    lnv_gpu_device_destroy(dev);
+
+    /* Combining PREFER_LOW_POWER with SOFTWARE must cleanly select WARP. */
+    dev = NULL;
+    dd.flags = LNV_GPU_DEVICE_PREFER_LOW_POWER | LNV_GPU_DEVICE_SOFTWARE;
+    LNV_REQUIRE(lnv_gpu_device_create(ctx, &dd, &dev) == LNV_OK);
+    lnv_gpu_device_caps(dev, &caps);
+    LNV_CHECK(caps.backend == LNV_GPU_BACKEND_D3D11 && caps.software);
+    lnv_gpu_device_destroy(dev);
+
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tr, &stats);
+    LNV_CHECK(stats.live_bytes == 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
+static void run_d3d11_present_mode_frames_(RenderFx *f, HWND hwnd, LnvGpuPresentMode mode)
+{
+    LnvGpuSwapchainDesc sd;
+    LnvGpuSwapchain *sc = NULL;
+    int i;
+
+    memset(&sd, 0, sizeof(sd));
+    sd.size = (uint32_t)sizeof(sd);
+    sd.surface.kind = LNV_NATIVE_SURFACE_WIN32;
+    sd.surface.window = hwnd;
+    sd.width = 96u;
+    sd.height = 64u;
+    sd.format = LNV_GPU_FORMAT_BGRA8_UNORM_SRGB;
+    sd.present_mode = mode;
+    sd.debug_name = (mode == LNV_GPU_PRESENT_FIFO) ? "test fifo" : "test immediate";
+    LNV_CHECK_OK(lnv_gpu_swapchain_create(f->dev, &sd, &sc));
+    LNV_REQUIRE(sc != NULL);
+
+    for (i = 0; i < 4; ++i) {
+        LnvGpuTexture back = {0};
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuColorAttachment att;
+        LnvGpuRenderPassDesc rp;
+        if (i == 2) LNV_CHECK_OK(lnv_gpu_swapchain_resize(sc, 80u, 48u));
+        LNV_CHECK_OK(lnv_gpu_swapchain_wait(sc, 2000000000));
+        LNV_REQUIRE(lnv_gpu_begin_frame(f->dev, NULL) == LNV_OK);
+        LNV_CHECK_OK(lnv_gpu_swapchain_acquire(sc, &back));
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f->dev, &cmd) == LNV_OK);
+        memset(&att, 0, sizeof(att));
+        att.texture = back;
+        att.load = LNV_GPU_LOAD_CLEAR;
+        att.store = LNV_GPU_STORE_STORE;
+        att.clear[0] = (mode == LNV_GPU_PRESENT_FIFO) ? 0.2f : 0.8f;
+        att.clear[3] = 1.0f;
+        rp.color = &att;
+        rp.color_count = 1u;
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_end_render_pass(cmd);
+        LNV_CHECK_OK(lnv_gpu_submit(f->dev, cmd));
+        LNV_CHECK_OK(lnv_gpu_swapchain_present(sc));
+        LNV_CHECK_OK(lnv_gpu_end_frame(f->dev));
+    }
+    LNV_CHECK_OK(lnv_gpu_wait_idle(f->dev));
+    lnv_gpu_swapchain_destroy(sc);
+}
+
+/* T4S-TEST-01: D3D11 FIFO and IMMEDIATE (DXGI tearing) swapchain presentation paths. */
+static void test_d3d11_present_modes(void)
+{
+    RenderFx f;
+    LnvGpuCaps caps;
+    WNDCLASSW wc;
+    HWND hwnd;
+    LnvGpuSwapchainDesc sd;
+    LnvGpuSwapchain *sc = NULL;
+
+    LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_D3D11));
+    lnv_gpu_device_caps(f.dev, &caps);
+    LNV_CHECK((caps.present_modes & (1u << LNV_GPU_PRESENT_FIFO)) != 0u);
+    LNV_CHECK(caps.tearing_supported == ((caps.present_modes & (1u << LNV_GPU_PRESENT_IMMEDIATE)) != 0u));
+
+    memset(&wc, 0, sizeof(wc));
+    wc.lpfnWndProc = test_wndproc;
+    wc.hInstance = GetModuleHandleW(NULL);
+    wc.lpszClassName = L"LunivectTestPresentModesWindow";
+    (void)RegisterClassW(&wc);
+    hwnd = CreateWindowExW(0, L"LunivectTestPresentModesWindow", L"lunivect present modes",
+                           WS_OVERLAPPEDWINDOW, 0, 0, 160, 120, NULL, NULL, wc.hInstance, NULL);
+    LNV_REQUIRE(hwnd != NULL);
+
+    /* 1. FIFO (sync interval 1, always supported). */
+    run_d3d11_present_mode_frames_(&f, hwnd, LNV_GPU_PRESENT_FIFO);
+
+    /* 2. IMMEDIATE (sync interval 0 + DXGI_PRESENT_ALLOW_TEARING when supported). */
+    if (caps.tearing_supported) {
+        run_d3d11_present_mode_frames_(&f, hwnd, LNV_GPU_PRESENT_IMMEDIATE);
+        printf("  d3d11 present_modes: FIFO=pass IMMEDIATE=pass(tearing=1)\n");
+    } else {
+        memset(&sd, 0, sizeof(sd));
+        sd.size = (uint32_t)sizeof(sd);
+        sd.surface.kind = LNV_NATIVE_SURFACE_WIN32;
+        sd.surface.window = hwnd;
+        sd.width = 64u;
+        sd.height = 64u;
+        sd.format = LNV_GPU_FORMAT_BGRA8_UNORM;
+        sd.present_mode = LNV_GPU_PRESENT_IMMEDIATE;
+        LNV_CHECK_EQ_INT(lnv_gpu_swapchain_create(f.dev, &sd, &sc), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK(sc == NULL);
+        printf("  d3d11 present_modes: FIFO=pass IMMEDIATE=unsupported(tearing=0)\n");
+    }
+
+    /* 3. Invalid present mode enum must be rejected with INVALID_ARGUMENT. */
+    memset(&sd, 0, sizeof(sd));
+    sd.size = (uint32_t)sizeof(sd);
+    sd.surface.kind = LNV_NATIVE_SURFACE_WIN32;
+    sd.surface.window = hwnd;
+    sd.width = 64u;
+    sd.height = 64u;
+    sd.format = LNV_GPU_FORMAT_BGRA8_UNORM;
+    sd.present_mode = 99u;
+    LNV_CHECK_EQ_INT(lnv_gpu_swapchain_create(f.dev, &sd, &sc), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(sc == NULL);
+
+    render_fx_destroy(&f, __LINE__);
+    DestroyWindow(hwnd);
+}
+
 LNV_TEST_SUITE(gpu_d3d11) = {
     {"gpu.d3d11.device", test_d3d11_device},
     {"gpu.d3d11.swapchain", test_d3d11_swapchain},
@@ -1105,5 +1310,7 @@ LNV_TEST_SUITE(gpu_d3d11) = {
     {"gpu.d3d11.texture_import", test_d3d11_texture_import},
     {"gpu.d3d11.yuv_plane_and_mt", test_d3d11_yuv_plane_and_mt},
     {"gpu.d3d11.frame_wait_latency", test_d3d11_frame_wait_latency},
+    {"gpu.d3d11.low_power_adapter", test_d3d11_low_power_adapter},
+    {"gpu.d3d11.present_modes", test_d3d11_present_modes},
 };
 LNV_TEST_SUITE_COUNT(gpu_d3d11);

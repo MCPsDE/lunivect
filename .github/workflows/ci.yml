@@ -37,6 +37,8 @@ jobs:
           python3 tools/bench/test_bench.py
       - name: Self-test metagen (schema, semantic rules, append-only IDs, determinism, mutation smoke)
         run: python3 tools/metagen/test_metagen.py
+      - name: Self-test the release readiness & changelog tools
+        run: python3 tools/release/test_release.py
       - name: Verify third_party/ against MANIFEST.json (unmodified upstream sources)
         run: python3 tools/deps/deps.py verify
       - run: python3 tools/checks/check_repo.py
@@ -195,6 +197,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python tools/checks/check_game2d_zero_link.py --map build/win-media-off/lunivect.map --binary build/win-media-off/lunivect.dll
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Out-of-tree installed SDK smoke (static + shared, ADR-0018 / KI-024)
+        if: matrix.preset == 'win-msvc-release'
+        shell: pwsh
+        run: |
+          python tools/checks/check_install_smoke.py --build-dir build/win-msvc-release --require-shared
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload the icons
         if: ${{ !cancelled() && matrix.preset == 'win-msvc-release' }}
         uses: actions/upload-artifact@v7
@@ -309,6 +317,9 @@ jobs:
           cmake --build build/linux-media-ffmpeg --target lnv_media_tests
           ctest --test-dir build/linux-media-ffmpeg -R '^media\.video$' -V
           python3 tools/checks/check_media_zero_link.py --binary build/linux-media-ffmpeg/tests/lnv_media_tests
+      - name: Out-of-tree installed SDK smoke (static + shared, ADR-0018 / KI-024)
+        if: matrix.preset == 'linux-gcc-release'
+        run: python3 tools/checks/check_install_smoke.py --build-dir build/linux-gcc-release --require-shared
       - name: Upload Golden images on failure
         if: failure()
         uses: actions/upload-artifact@v7
@@ -366,6 +377,8 @@ jobs:
           cmake --build build/macos-media-off --target lunivect
           python3 tools/checks/check_media_zero_link.py --map build/macos-media-off/lunivect.map --binary build/macos-media-off/liblunivect.dylib
           python3 tools/checks/check_game2d_zero_link.py --map build/macos-media-off/lunivect.map --binary build/macos-media-off/liblunivect.dylib
+      - name: Out-of-tree installed SDK smoke (static + shared, ADR-0018 / KI-024)
+        run: python3 tools/checks/check_install_smoke.py --build-dir build/macos-clang-debug --require-shared
       - name: Upload Golden images on failure
         if: failure()
         uses: actions/upload-artifact@v7

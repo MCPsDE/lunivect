@@ -1229,6 +1229,129 @@ static void test_incremental_sustained_reuse_50_edits(void)
     LNV_CHECK_EQ_U64(ast.live_bytes, 0u);
 }
 
+/* Regression for KI-067 (G-07 Round 1 crash-f2f7cb43...): incremental reuse must verify
+ * P->depth + subtree_brace_height <= LNVL_MAX_NESTING_DEPTH so a previously valid deep
+ * subtree is never reused at a deeper parent nesting level where full parse emits LNVL2003. */
+static void test_incremental_nesting_depth_limit(void)
+{
+    TestLayAlloc_ ast;
+    LnvAllocator al;
+    char *doc;
+    size_t pos;
+    uint32_t i;
+
+    tlay_init_alloc_(&ast, &al);
+    doc = (char *)malloc(8192u);
+    LNV_CHECK(doc != NULL);
+
+    /* Case 1: 256-level nested NODEs (valid) -> prepend "{Row;" (now 257 -> LNVL2003). */
+    pos = 0u;
+    for (i = 0u; i < LNVL_MAX_NESTING_DEPTH; i++) {
+        memcpy(doc + pos, "{A;", 3u);
+        pos += 3u;
+    }
+    for (i = 0u; i < LNVL_MAX_NESTING_DEPTH; i++) {
+        doc[pos++] = '}';
+    }
+    doc[pos] = '\0';
+    {
+        LnvlCst *orig = NULL, *inc = NULL, *full = NULL;
+        LnvlTextEdit ed;
+        LnvlStr s;
+
+        LNV_CHECK_EQ_INT(lnvl_parse(&al, doc, pos, LNVL_PARSE_DEFAULT, &orig), LNV_OK);
+        LNV_CHECK(!lnvl_cst_has_errors(orig));
+
+        ed.offset = 0u;
+        ed.old_len = 0u;
+        ed.new_text = "{A;";
+        ed.new_len = 3u;
+        LNV_CHECK_EQ_INT(lnvl_parse_incremental(orig, &ed, LNVL_PARSE_DEFAULT, &inc, NULL), LNV_OK);
+        s = lnvl_cst_source(inc);
+        LNV_CHECK_EQ_INT(lnvl_parse(&al, s.data, (size_t)s.len, LNVL_PARSE_DEFAULT, &full), LNV_OK);
+
+        assert_diags_equal_(inc, full);
+        LNV_CHECK(tlay_has_diag_code_(inc, "LNVL2003"));
+        lnvl_cst_destroy(full);
+        lnvl_cst_destroy(inc);
+        lnvl_cst_destroy(orig);
+    }
+
+    /* Case 2: 255-level nested NODEs -> prepend "{A;" (now 256, exactly at limit -> still valid & reusable!). */
+    pos = 0u;
+    for (i = 0u; i < LNVL_MAX_NESTING_DEPTH - 1u; i++) {
+        memcpy(doc + pos, "{A;", 3u);
+        pos += 3u;
+    }
+    for (i = 0u; i < LNVL_MAX_NESTING_DEPTH - 1u; i++) {
+        doc[pos++] = '}';
+    }
+    doc[pos] = '\0';
+    {
+        LnvlCst *orig = NULL, *inc = NULL, *full = NULL;
+        LnvlIncrementalStats st;
+        LnvlTextEdit ed;
+        LnvlStr s;
+
+        LNV_CHECK_EQ_INT(lnvl_parse(&al, doc, pos, LNVL_PARSE_DEFAULT, &orig), LNV_OK);
+        LNV_CHECK(!lnvl_cst_has_errors(orig));
+
+        ed.offset = 0u;
+        ed.old_len = 0u;
+        ed.new_text = "{A;";
+        ed.new_len = 3u;
+        memset(&st, 0, sizeof(st));
+        LNV_CHECK_EQ_INT(lnvl_parse_incremental(orig, &ed, LNVL_PARSE_DEFAULT, &inc, &st), LNV_OK);
+        s = lnvl_cst_source(inc);
+        LNV_CHECK_EQ_INT(lnvl_parse(&al, s.data, (size_t)s.len, LNVL_PARSE_DEFAULT, &full), LNV_OK);
+
+        assert_diags_equal_(inc, full);
+        LNV_CHECK(!tlay_has_diag_code_(inc, "LNVL2003"));
+        LNV_CHECK(st.cst_reused_green_nodes > 0u);
+        lnvl_cst_destroy(full);
+        lnvl_cst_destroy(inc);
+        lnvl_cst_destroy(orig);
+    }
+
+    /* Case 3: 255-level nested VALUE_TABLE inside 1 NODE (= 256 total) -> insert extra '{' to reach 257. */
+    pos = 0u;
+    memcpy(doc + pos, "{A;x=", 5u);
+    pos += 5u;
+    for (i = 0u; i < LNVL_MAX_NESTING_DEPTH - 1u; i++) {
+        doc[pos++] = '{';
+    }
+    for (i = 0u; i < LNVL_MAX_NESTING_DEPTH - 1u; i++) {
+        doc[pos++] = '}';
+    }
+    doc[pos++] = '}';
+    doc[pos] = '\0';
+    {
+        LnvlCst *orig = NULL, *inc = NULL, *full = NULL;
+        LnvlTextEdit ed;
+        LnvlStr s;
+
+        LNV_CHECK_EQ_INT(lnvl_parse(&al, doc, pos, LNVL_PARSE_DEFAULT, &orig), LNV_OK);
+        LNV_CHECK(!lnvl_cst_has_errors(orig));
+
+        ed.offset = 5u;
+        ed.old_len = 0u;
+        ed.new_text = "{";
+        ed.new_len = 1u;
+        LNV_CHECK_EQ_INT(lnvl_parse_incremental(orig, &ed, LNVL_PARSE_DEFAULT, &inc, NULL), LNV_OK);
+        s = lnvl_cst_source(inc);
+        LNV_CHECK_EQ_INT(lnvl_parse(&al, s.data, (size_t)s.len, LNVL_PARSE_DEFAULT, &full), LNV_OK);
+
+        assert_diags_equal_(inc, full);
+        LNV_CHECK(tlay_has_diag_code_(inc, "LNVL2003"));
+        lnvl_cst_destroy(full);
+        lnvl_cst_destroy(inc);
+        lnvl_cst_destroy(orig);
+    }
+
+    free(doc);
+    LNV_CHECK_EQ_U64(ast.live_bytes, 0u);
+}
+
 LNV_TEST_SUITE(layout_syntax) = {
     { "layout.syntax.positive_corpus_300_plus", test_positive_corpus_300_plus },
     { "layout.syntax.negative_corpus_300_plus", test_negative_corpus_300_plus },
@@ -1240,5 +1363,6 @@ LNV_TEST_SUITE(layout_syntax) = {
     { "layout.syntax.limits_fast_mode_and_oom", test_limits_fast_mode_and_oom },
     { "layout.syntax.incremental_diag_preservation", test_incremental_diag_preservation },
     { "layout.syntax.incremental_sustained_reuse_50_edits", test_incremental_sustained_reuse_50_edits },
+    { "layout.syntax.incremental_nesting_depth_limit", test_incremental_nesting_depth_limit },
 };
 LNV_TEST_SUITE_COUNT(layout_syntax);

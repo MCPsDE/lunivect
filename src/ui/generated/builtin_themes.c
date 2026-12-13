@@ -843,6 +843,8 @@ static const LnvStyleRule lnv_theme_light_rules_[] = {
     { "TabView", NULL, 0u, lnv_theme_light_r31_setters_, 4u },
 };
 
+#ifndef LNV_META_BUILTIN_THEME_DEFINED_
+#define LNV_META_BUILTIN_THEME_DEFINED_
 typedef struct LnvMetaBuiltinTheme_ {
     LnvBuiltinTheme id;
     const char *name;
@@ -853,6 +855,7 @@ typedef struct LnvMetaBuiltinTheme_ {
     const LnvStyleRule *rules;
     uint32_t rule_count;
 } LnvMetaBuiltinTheme_;
+#endif
 
 const LnvMetaBuiltinTheme_ lnv_meta_builtin_themes_[] = {
     { LNV_BUILTIN_THEME_DARK, "Default Dark", lnv_theme_dark_tokens_, 33u, { lnv_theme_dark_regular_tokens_, lnv_theme_dark_compact_tokens_, lnv_theme_dark_comfortable_tokens_ }, { 3u, 3u, 3u }, lnv_theme_dark_rules_, 32u },

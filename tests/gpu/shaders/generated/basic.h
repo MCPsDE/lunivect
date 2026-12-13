@@ -7,7 +7,15 @@
 
 #include "lunivect/gpu.h"
 
+/* Prune unused backend shader bytecodes when built against configured GPU backends. */
+#if defined(LNV_GPU_HAS_D3D11) || defined(LNV_GPU_HAS_VULKAN) || defined(LNV_GPU_HAS_METAL)
+#  define LNV_SHADER_PRUNE_ 1
+#else
+#  define LNV_SHADER_PRUNE_ 0
+#endif
+
 /* vertex shader 'vs_main' */
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D11)
 static const unsigned char lnv_shader_basic_vs_main_dxbc[384] = {
     0x44, 0x58, 0x42, 0x43, 0x4d, 0x0d, 0xc0, 0xd7, 0x3f, 0xee, 0x16, 0xc1, 0x1b, 0x7a, 0x5d, 0x2a,
     0xb9, 0xef, 0x42, 0xa4, 0x01, 0x00, 0x00, 0x00, 0x80, 0x01, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00,
@@ -34,6 +42,8 @@ static const unsigned char lnv_shader_basic_vs_main_dxbc[384] = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0x3f, 0x36, 0x00, 0x00, 0x05, 0x32, 0x20, 0x10, 0x00,
     0x01, 0x00, 0x00, 0x00, 0x46, 0x10, 0x10, 0x00, 0x01, 0x00, 0x00, 0x00, 0x3e, 0x00, 0x00, 0x01,
 };
+#endif
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_VULKAN)
 static const uint32_t lnv_shader_basic_vs_main_spirv[240] = {
     0x07230203u, 0x00010300u, 0x000e0000u, 0x00000020u, 0x00000000u, 0x00020011u, 0x00000001u, 0x0003000eu,
     0x00000000u, 0x00000001u, 0x0009000fu, 0x00000000u, 0x00000001u, 0x6d5f7376u, 0x006e6961u, 0x00000002u,
@@ -66,6 +76,8 @@ static const uint32_t lnv_shader_basic_vs_main_spirv[240] = {
     0x00000001u, 0x00070050u, 0x0000000du, 0x0000001fu, 0x0000001du, 0x0000001eu, 0x0000000bu, 0x0000000cu,
     0x0003003eu, 0x00000004u, 0x0000001fu, 0x0003003eu, 0x00000005u, 0x00000018u, 0x000100fdu, 0x00010038u,
 };
+#endif
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_METAL)
 static const unsigned char lnv_shader_basic_vs_main_msl[634] = { /* MSL source + NUL */
     0x23, 0x69, 0x6e, 0x63, 0x6c, 0x75, 0x64, 0x65, 0x20, 0x3c, 0x6d, 0x65, 0x74, 0x61, 0x6c, 0x5f,
     0x73, 0x74, 0x64, 0x6c, 0x69, 0x62, 0x3e, 0x0a, 0x23, 0x69, 0x6e, 0x63, 0x6c, 0x75, 0x64, 0x65,
@@ -108,6 +120,7 @@ static const unsigned char lnv_shader_basic_vs_main_msl[634] = { /* MSL source +
     0x4f, 0x52, 0x44, 0x31, 0x3b, 0x0a, 0x20, 0x20, 0x20, 0x20, 0x72, 0x65, 0x74, 0x75, 0x72, 0x6e,
     0x20, 0x6f, 0x75, 0x74, 0x3b, 0x0a, 0x7d, 0x0a, 0x0a, 0x00,
 };
+#endif
 static const LnvGpuBindingDecl lnv_shader_basic_vs_main_bindings[1] = {
     {0, 0, LNV_GPU_BINDING_UNIFORM_BUFFER, 32, 0}, /* Params */
 };
@@ -122,18 +135,24 @@ LNV_INLINE bool lnv_shader_basic_vs_main(LnvGpuShaderFormat format, LnvGpuShader
     out->binding_count = 1u;
     out->debug_name = "basic.vs_main";
     switch (format) {
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D11)
     case LNV_GPU_SHADER_DXBC:
         out->code = lnv_shader_basic_vs_main_dxbc;
         out->code_size = sizeof(lnv_shader_basic_vs_main_dxbc);
         return true;
+#endif
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_VULKAN)
     case LNV_GPU_SHADER_SPIRV:
         out->code = lnv_shader_basic_vs_main_spirv;
         out->code_size = sizeof(lnv_shader_basic_vs_main_spirv);
         return true;
+#endif
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_METAL)
     case LNV_GPU_SHADER_MSL:
         out->code = lnv_shader_basic_vs_main_msl;
         out->code_size = sizeof(lnv_shader_basic_vs_main_msl) - 1u;
         return true;
+#endif
     default:
         break;
     }
@@ -143,6 +162,7 @@ LNV_INLINE bool lnv_shader_basic_vs_main(LnvGpuShaderFormat format, LnvGpuShader
 }
 
 /* fragment shader 'ps_color' */
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D11)
 static const unsigned char lnv_shader_basic_ps_color_dxbc[260] = {
     0x44, 0x58, 0x42, 0x43, 0x97, 0x01, 0x15, 0x79, 0x08, 0x19, 0xcc, 0x58, 0xca, 0xcb, 0xd9, 0xe2,
     0x9a, 0x0e, 0xd9, 0xaf, 0x01, 0x00, 0x00, 0x00, 0x04, 0x01, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00,
@@ -162,6 +182,8 @@ static const unsigned char lnv_shader_basic_ps_color_dxbc[260] = {
     0x00, 0x00, 0x00, 0x00, 0x46, 0x8e, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x3e, 0x00, 0x00, 0x01,
 };
+#endif
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_VULKAN)
 static const uint32_t lnv_shader_basic_ps_color_spirv[144] = {
     0x07230203u, 0x00010300u, 0x000e0000u, 0x00000011u, 0x00000000u, 0x00020011u, 0x00000001u, 0x0003000eu,
     0x00000000u, 0x00000001u, 0x0007000fu, 0x00000004u, 0x00000001u, 0x635f7370u, 0x726f6c6fu, 0x00000000u,
@@ -182,6 +204,8 @@ static const uint32_t lnv_shader_basic_ps_color_spirv[144] = {
     0x000200f8u, 0x0000000eu, 0x00050041u, 0x0000000du, 0x0000000fu, 0x00000004u, 0x00000007u, 0x0004003du,
     0x00000008u, 0x00000010u, 0x0000000fu, 0x0003003eu, 0x00000002u, 0x00000010u, 0x000100fdu, 0x00010038u,
 };
+#endif
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_METAL)
 static const unsigned char lnv_shader_basic_ps_color_msl[369] = { /* MSL source + NUL */
     0x23, 0x69, 0x6e, 0x63, 0x6c, 0x75, 0x64, 0x65, 0x20, 0x3c, 0x6d, 0x65, 0x74, 0x61, 0x6c, 0x5f,
     0x73, 0x74, 0x64, 0x6c, 0x69, 0x62, 0x3e, 0x0a, 0x23, 0x69, 0x6e, 0x63, 0x6c, 0x75, 0x64, 0x65,
@@ -208,6 +232,7 @@ static const unsigned char lnv_shader_basic_ps_color_msl[369] = { /* MSL source 
     0x20, 0x72, 0x65, 0x74, 0x75, 0x72, 0x6e, 0x20, 0x6f, 0x75, 0x74, 0x3b, 0x0a, 0x7d, 0x0a, 0x0a,
     0x00,
 };
+#endif
 static const LnvGpuBindingDecl lnv_shader_basic_ps_color_bindings[1] = {
     {0, 0, LNV_GPU_BINDING_UNIFORM_BUFFER, 32, 0}, /* Params */
 };
@@ -222,18 +247,24 @@ LNV_INLINE bool lnv_shader_basic_ps_color(LnvGpuShaderFormat format, LnvGpuShade
     out->binding_count = 1u;
     out->debug_name = "basic.ps_color";
     switch (format) {
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D11)
     case LNV_GPU_SHADER_DXBC:
         out->code = lnv_shader_basic_ps_color_dxbc;
         out->code_size = sizeof(lnv_shader_basic_ps_color_dxbc);
         return true;
+#endif
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_VULKAN)
     case LNV_GPU_SHADER_SPIRV:
         out->code = lnv_shader_basic_ps_color_spirv;
         out->code_size = sizeof(lnv_shader_basic_ps_color_spirv);
         return true;
+#endif
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_METAL)
     case LNV_GPU_SHADER_MSL:
         out->code = lnv_shader_basic_ps_color_msl;
         out->code_size = sizeof(lnv_shader_basic_ps_color_msl) - 1u;
         return true;
+#endif
     default:
         break;
     }
@@ -243,6 +274,7 @@ LNV_INLINE bool lnv_shader_basic_ps_color(LnvGpuShaderFormat format, LnvGpuShade
 }
 
 /* fragment shader 'ps_tex' */
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D11)
 static const unsigned char lnv_shader_basic_ps_tex_dxbc[304] = {
     0x44, 0x58, 0x42, 0x43, 0x16, 0x8b, 0xaf, 0xdc, 0xf2, 0xca, 0x52, 0x96, 0x20, 0x06, 0x8a, 0xa9,
     0x24, 0x9e, 0xe5, 0x76, 0x01, 0x00, 0x00, 0x00, 0x30, 0x01, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00,
@@ -264,6 +296,8 @@ static const unsigned char lnv_shader_basic_ps_tex_dxbc[304] = {
     0x00, 0x00, 0x00, 0x00, 0x46, 0x10, 0x10, 0x00, 0x01, 0x00, 0x00, 0x00, 0x46, 0x7e, 0x10, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x60, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3e, 0x00, 0x00, 0x01,
 };
+#endif
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_VULKAN)
 static const uint32_t lnv_shader_basic_ps_tex_spirv[187] = {
     0x07230203u, 0x00010300u, 0x000e0000u, 0x00000018u, 0x00000000u, 0x00020011u, 0x00000001u, 0x0003000eu,
     0x00000000u, 0x00000001u, 0x0007000fu, 0x00000004u, 0x00000001u, 0x745f7370u, 0x00007865u, 0x00000002u,
@@ -290,6 +324,8 @@ static const uint32_t lnv_shader_basic_ps_tex_spirv[187] = {
     0x00060057u, 0x0000000au, 0x00000017u, 0x00000016u, 0x00000013u, 0x00000000u, 0x0003003eu, 0x00000003u,
     0x00000017u, 0x000100fdu, 0x00010038u,
 };
+#endif
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_METAL)
 static const unsigned char lnv_shader_basic_ps_tex_msl[439] = { /* MSL source + NUL */
     0x23, 0x69, 0x6e, 0x63, 0x6c, 0x75, 0x64, 0x65, 0x20, 0x3c, 0x6d, 0x65, 0x74, 0x61, 0x6c, 0x5f,
     0x73, 0x74, 0x64, 0x6c, 0x69, 0x62, 0x3e, 0x0a, 0x23, 0x69, 0x6e, 0x63, 0x6c, 0x75, 0x64, 0x65,
@@ -320,6 +356,7 @@ static const unsigned char lnv_shader_basic_ps_tex_msl[439] = { /* MSL source + 
     0x29, 0x3b, 0x0a, 0x20, 0x20, 0x20, 0x20, 0x72, 0x65, 0x74, 0x75, 0x72, 0x6e, 0x20, 0x6f, 0x75,
     0x74, 0x3b, 0x0a, 0x7d, 0x0a, 0x0a, 0x00,
 };
+#endif
 static const LnvGpuBindingDecl lnv_shader_basic_ps_tex_bindings[2] = {
     {1, 0, LNV_GPU_BINDING_TEXTURE, 0, 0}, /* tex */
     {1, 1, LNV_GPU_BINDING_SAMPLER, 0, 0}, /* smp */
@@ -335,18 +372,24 @@ LNV_INLINE bool lnv_shader_basic_ps_tex(LnvGpuShaderFormat format, LnvGpuShaderD
     out->binding_count = 2u;
     out->debug_name = "basic.ps_tex";
     switch (format) {
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D11)
     case LNV_GPU_SHADER_DXBC:
         out->code = lnv_shader_basic_ps_tex_dxbc;
         out->code_size = sizeof(lnv_shader_basic_ps_tex_dxbc);
         return true;
+#endif
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_VULKAN)
     case LNV_GPU_SHADER_SPIRV:
         out->code = lnv_shader_basic_ps_tex_spirv;
         out->code_size = sizeof(lnv_shader_basic_ps_tex_spirv);
         return true;
+#endif
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_METAL)
     case LNV_GPU_SHADER_MSL:
         out->code = lnv_shader_basic_ps_tex_msl;
         out->code_size = sizeof(lnv_shader_basic_ps_tex_msl) - 1u;
         return true;
+#endif
     default:
         break;
     }
@@ -356,6 +399,7 @@ LNV_INLINE bool lnv_shader_basic_ps_tex(LnvGpuShaderFormat format, LnvGpuShaderD
 }
 
 /* fragment shader 'ps_tex_tint' */
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D11)
 static const unsigned char lnv_shader_basic_ps_tex_tint_dxbc[360] = {
     0x44, 0x58, 0x42, 0x43, 0x9f, 0x46, 0x2b, 0x40, 0x2b, 0x4b, 0x4c, 0x33, 0x24, 0x94, 0xbf, 0xc0,
     0xcb, 0x4f, 0xb3, 0x88, 0x01, 0x00, 0x00, 0x00, 0x68, 0x01, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00,
@@ -381,6 +425,8 @@ static const unsigned char lnv_shader_basic_ps_tex_tint_dxbc[360] = {
     0x46, 0x0e, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46, 0x8e, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x3e, 0x00, 0x00, 0x01,
 };
+#endif
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_VULKAN)
 static const uint32_t lnv_shader_basic_ps_tex_tint_spirv[267] = {
     0x07230203u, 0x00010300u, 0x000e0000u, 0x00000021u, 0x00000000u, 0x00020011u, 0x00000001u, 0x0003000eu,
     0x00000000u, 0x00000001u, 0x0008000fu, 0x00000004u, 0x00000001u, 0x745f7370u, 0x745f7865u, 0x00746e69u,
@@ -417,6 +463,8 @@ static const uint32_t lnv_shader_basic_ps_tex_tint_spirv[267] = {
     0x0000001eu, 0x00050085u, 0x0000000eu, 0x00000020u, 0x0000001du, 0x0000001fu, 0x0003003eu, 0x00000003u,
     0x00000020u, 0x000100fdu, 0x00010038u,
 };
+#endif
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_METAL)
 static const unsigned char lnv_shader_basic_ps_tex_tint_msl[590] = { /* MSL source + NUL */
     0x23, 0x69, 0x6e, 0x63, 0x6c, 0x75, 0x64, 0x65, 0x20, 0x3c, 0x6d, 0x65, 0x74, 0x61, 0x6c, 0x5f,
     0x73, 0x74, 0x64, 0x6c, 0x69, 0x62, 0x3e, 0x0a, 0x23, 0x69, 0x6e, 0x63, 0x6c, 0x75, 0x64, 0x65,
@@ -456,6 +504,7 @@ static const unsigned char lnv_shader_basic_ps_tex_tint_msl[590] = { /* MSL sour
     0x6d, 0x73, 0x2e, 0x63, 0x6f, 0x6c, 0x6f, 0x72, 0x3b, 0x0a, 0x20, 0x20, 0x20, 0x20, 0x72, 0x65,
     0x74, 0x75, 0x72, 0x6e, 0x20, 0x6f, 0x75, 0x74, 0x3b, 0x0a, 0x7d, 0x0a, 0x0a, 0x00,
 };
+#endif
 static const LnvGpuBindingDecl lnv_shader_basic_ps_tex_tint_bindings[3] = {
     {0, 0, LNV_GPU_BINDING_UNIFORM_BUFFER, 32, 0}, /* Params */
     {1, 0, LNV_GPU_BINDING_TEXTURE, 0, 0}, /* tex */
@@ -472,18 +521,24 @@ LNV_INLINE bool lnv_shader_basic_ps_tex_tint(LnvGpuShaderFormat format, LnvGpuSh
     out->binding_count = 3u;
     out->debug_name = "basic.ps_tex_tint";
     switch (format) {
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D11)
     case LNV_GPU_SHADER_DXBC:
         out->code = lnv_shader_basic_ps_tex_tint_dxbc;
         out->code_size = sizeof(lnv_shader_basic_ps_tex_tint_dxbc);
         return true;
+#endif
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_VULKAN)
     case LNV_GPU_SHADER_SPIRV:
         out->code = lnv_shader_basic_ps_tex_tint_spirv;
         out->code_size = sizeof(lnv_shader_basic_ps_tex_tint_spirv);
         return true;
+#endif
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_METAL)
     case LNV_GPU_SHADER_MSL:
         out->code = lnv_shader_basic_ps_tex_tint_msl;
         out->code_size = sizeof(lnv_shader_basic_ps_tex_tint_msl) - 1u;
         return true;
+#endif
     default:
         break;
     }
@@ -493,6 +548,7 @@ LNV_INLINE bool lnv_shader_basic_ps_tex_tint(LnvGpuShaderFormat format, LnvGpuSh
 }
 
 /* vertex shader 'vs_array' */
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D11)
 static const unsigned char lnv_shader_basic_vs_array_dxbc[500] = {
     0x44, 0x58, 0x42, 0x43, 0x34, 0x3b, 0xe1, 0x92, 0x98, 0xf1, 0x80, 0x36, 0xcc, 0x31, 0x7b, 0xec,
     0x65, 0x12, 0x5e, 0x62, 0x01, 0x00, 0x00, 0x00, 0xf4, 0x01, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00,
@@ -527,6 +583,8 @@ static const unsigned char lnv_shader_basic_vs_array_dxbc[500] = {
     0x42, 0x20, 0x10, 0x00, 0x01, 0x00, 0x00, 0x00, 0x0a, 0x10, 0x10, 0x00, 0x03, 0x00, 0x00, 0x00,
     0x3e, 0x00, 0x00, 0x01,
 };
+#endif
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_VULKAN)
 static const uint32_t lnv_shader_basic_vs_array_spirv[252] = {
     0x07230203u, 0x00010300u, 0x000e0000u, 0x00000022u, 0x00000000u, 0x00020011u, 0x00000001u, 0x0003000eu,
     0x00000000u, 0x00000001u, 0x000d000fu, 0x00000000u, 0x00000001u, 0x615f7376u, 0x79617272u, 0x00000000u,
@@ -561,6 +619,8 @@ static const uint32_t lnv_shader_basic_vs_array_spirv[252] = {
     0x0000000bu, 0x0003003eu, 0x00000006u, 0x00000021u, 0x0003003eu, 0x00000007u, 0x00000018u, 0x0003003eu,
     0x00000008u, 0x0000001au, 0x000100fdu, 0x00010038u,
 };
+#endif
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_METAL)
 static const unsigned char lnv_shader_basic_vs_array_msl[752] = { /* MSL source + NUL */
     0x23, 0x69, 0x6e, 0x63, 0x6c, 0x75, 0x64, 0x65, 0x20, 0x3c, 0x6d, 0x65, 0x74, 0x61, 0x6c, 0x5f,
     0x73, 0x74, 0x64, 0x6c, 0x69, 0x62, 0x3e, 0x0a, 0x23, 0x69, 0x6e, 0x63, 0x6c, 0x75, 0x64, 0x65,
@@ -610,6 +670,7 @@ static const unsigned char lnv_shader_basic_vs_array_msl[752] = { /* MSL source 
     0x5f, 0x54, 0x45, 0x58, 0x43, 0x4f, 0x4f, 0x52, 0x44, 0x33, 0x3b, 0x0a, 0x20, 0x20, 0x20, 0x20,
     0x72, 0x65, 0x74, 0x75, 0x72, 0x6e, 0x20, 0x6f, 0x75, 0x74, 0x3b, 0x0a, 0x7d, 0x0a, 0x0a, 0x00,
 };
+#endif
 /** Fill `out` with shader 'vs_array' for `format`; false if this header has no code for it. */
 LNV_INLINE bool lnv_shader_basic_vs_array(LnvGpuShaderFormat format, LnvGpuShaderDesc *out)
 {
@@ -621,18 +682,24 @@ LNV_INLINE bool lnv_shader_basic_vs_array(LnvGpuShaderFormat format, LnvGpuShade
     out->binding_count = 0u;
     out->debug_name = "basic.vs_array";
     switch (format) {
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D11)
     case LNV_GPU_SHADER_DXBC:
         out->code = lnv_shader_basic_vs_array_dxbc;
         out->code_size = sizeof(lnv_shader_basic_vs_array_dxbc);
         return true;
+#endif
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_VULKAN)
     case LNV_GPU_SHADER_SPIRV:
         out->code = lnv_shader_basic_vs_array_spirv;
         out->code_size = sizeof(lnv_shader_basic_vs_array_spirv);
         return true;
+#endif
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_METAL)
     case LNV_GPU_SHADER_MSL:
         out->code = lnv_shader_basic_vs_array_msl;
         out->code_size = sizeof(lnv_shader_basic_vs_array_msl) - 1u;
         return true;
+#endif
     default:
         break;
     }
@@ -642,6 +709,7 @@ LNV_INLINE bool lnv_shader_basic_vs_array(LnvGpuShaderFormat format, LnvGpuShade
 }
 
 /* fragment shader 'ps_tex_array' */
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D11)
 static const unsigned char lnv_shader_basic_ps_tex_array_dxbc[340] = {
     0x44, 0x58, 0x42, 0x43, 0xe2, 0x4e, 0xc2, 0x50, 0xc3, 0x28, 0x6d, 0x1e, 0x6d, 0x03, 0x74, 0xb9,
     0xfd, 0x7c, 0xd9, 0xd6, 0x01, 0x00, 0x00, 0x00, 0x54, 0x01, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00,
@@ -666,6 +734,8 @@ static const unsigned char lnv_shader_basic_ps_tex_array_dxbc[340] = {
     0x46, 0x7e, 0x10, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x60, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x3e, 0x00, 0x00, 0x01,
 };
+#endif
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_VULKAN)
 static const uint32_t lnv_shader_basic_ps_tex_array_spirv[238] = {
     0x07230203u, 0x00010300u, 0x000e0000u, 0x0000001fu, 0x00000000u, 0x00020011u, 0x00000001u, 0x0003000eu,
     0x00000000u, 0x00000001u, 0x000a000fu, 0x00000004u, 0x00000001u, 0x745f7370u, 0x615f7865u, 0x79617272u,
@@ -698,6 +768,8 @@ static const uint32_t lnv_shader_basic_ps_tex_array_spirv[238] = {
     0x0000001du, 0x00000018u, 0x00000019u, 0x00060057u, 0x0000000bu, 0x0000001eu, 0x0000001du, 0x0000001cu,
     0x00000000u, 0x0003003eu, 0x00000004u, 0x0000001eu, 0x000100fdu, 0x00010038u,
 };
+#endif
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_METAL)
 static const unsigned char lnv_shader_basic_ps_tex_array_msl[610] = { /* MSL source + NUL */
     0x23, 0x69, 0x6e, 0x63, 0x6c, 0x75, 0x64, 0x65, 0x20, 0x3c, 0x6d, 0x65, 0x74, 0x61, 0x6c, 0x5f,
     0x73, 0x74, 0x64, 0x6c, 0x69, 0x62, 0x3e, 0x0a, 0x23, 0x69, 0x6e, 0x63, 0x6c, 0x75, 0x64, 0x65,
@@ -739,6 +811,7 @@ static const unsigned char lnv_shader_basic_ps_tex_array_msl[610] = { /* MSL sou
     0x20, 0x20, 0x72, 0x65, 0x74, 0x75, 0x72, 0x6e, 0x20, 0x6f, 0x75, 0x74, 0x3b, 0x0a, 0x7d, 0x0a,
     0x0a, 0x00,
 };
+#endif
 static const LnvGpuBindingDecl lnv_shader_basic_ps_tex_array_bindings[2] = {
     {1, 1, LNV_GPU_BINDING_SAMPLER, 0, 0}, /* smp */
     {1, 2, LNV_GPU_BINDING_TEXTURE_ARRAY, 0, 1}, /* tex_array */
@@ -754,18 +827,24 @@ LNV_INLINE bool lnv_shader_basic_ps_tex_array(LnvGpuShaderFormat format, LnvGpuS
     out->binding_count = 2u;
     out->debug_name = "basic.ps_tex_array";
     switch (format) {
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D11)
     case LNV_GPU_SHADER_DXBC:
         out->code = lnv_shader_basic_ps_tex_array_dxbc;
         out->code_size = sizeof(lnv_shader_basic_ps_tex_array_dxbc);
         return true;
+#endif
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_VULKAN)
     case LNV_GPU_SHADER_SPIRV:
         out->code = lnv_shader_basic_ps_tex_array_spirv;
         out->code_size = sizeof(lnv_shader_basic_ps_tex_array_spirv);
         return true;
+#endif
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_METAL)
     case LNV_GPU_SHADER_MSL:
         out->code = lnv_shader_basic_ps_tex_array_msl;
         out->code_size = sizeof(lnv_shader_basic_ps_tex_array_msl) - 1u;
         return true;
+#endif
     default:
         break;
     }
@@ -774,4 +853,5 @@ LNV_INLINE bool lnv_shader_basic_ps_tex_array(LnvGpuShaderFormat format, LnvGpuS
     return false;
 }
 
+#undef LNV_SHADER_PRUNE_
 #endif /* LUNIVECT_SHADER_BASIC_H */

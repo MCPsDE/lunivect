@@ -762,6 +762,35 @@ static void t_timing(LnvGpuBackend backend)
     render_fx_destroy(&f, __LINE__);
 }
 
+static void t_shader_format_pruning(LnvGpuBackend backend)
+{
+    LnvGpuShaderDesc d;
+    LnvGpuShaderFormat active = LNV_GPU_SHADER_NONE;
+    if (backend == LNV_GPU_BACKEND_D3D11) active = LNV_GPU_SHADER_DXBC;
+    else if (backend == LNV_GPU_BACKEND_VULKAN) active = LNV_GPU_SHADER_SPIRV;
+    else if (backend == LNV_GPU_BACKEND_METAL) active = LNV_GPU_SHADER_MSL;
+    LNV_REQUIRE(active != LNV_GPU_SHADER_NONE);
+
+    memset(&d, 0, sizeof(d));
+    LNV_CHECK(lnv_shader_basic_vs_main(active, &d));
+    LNV_CHECK(d.code != NULL && d.code_size > 0u);
+
+#if defined(LNV_GPU_HAS_D3D11) || defined(LNV_GPU_HAS_VULKAN) || defined(LNV_GPU_HAS_METAL)
+#  if !defined(LNV_GPU_HAS_D3D11)
+    LNV_CHECK(!lnv_shader_basic_vs_main(LNV_GPU_SHADER_DXBC, &d));
+    LNV_CHECK(d.code == NULL && d.code_size == 0u);
+#  endif
+#  if !defined(LNV_GPU_HAS_VULKAN)
+    LNV_CHECK(!lnv_shader_basic_vs_main(LNV_GPU_SHADER_SPIRV, &d));
+    LNV_CHECK(d.code == NULL && d.code_size == 0u);
+#  endif
+#  if !defined(LNV_GPU_HAS_METAL)
+    LNV_CHECK(!lnv_shader_basic_vs_main(LNV_GPU_SHADER_MSL, &d));
+    LNV_CHECK(d.code == NULL && d.code_size == 0u);
+#  endif
+#endif
+}
+
 #define RENDER_TESTS(X) \
     X(clear)            \
     X(uniform_quad)     \
@@ -771,7 +800,8 @@ static void t_timing(LnvGpuBackend backend)
     X(frames)           \
     X(cull_winding)     \
     X(texture_array)    \
-    X(timing)
+    X(timing)           \
+    X(shader_format_pruning)
 
 #if defined(LNV_TEST_D3D11)
 #  define D3D11_WRAP(name) static void d3d11_##name(void) { t_##name(LNV_GPU_BACKEND_D3D11); }

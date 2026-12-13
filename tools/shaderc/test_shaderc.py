@@ -309,6 +309,25 @@ class SpirvTest(Base):
     def test_missing_tools_message(self):
         self.assertRaisesMsg("fetch_toolchain.py", shaderc.check_pinned, None, None)
 
+    def test_emit_entry_has_backend_prune_guards(self):
+        c = {
+            "stage": "vertex",
+            "entry": "vs_main",
+            "decls": [],
+            "dxbc": b"DXBC",
+            "spirv": [0x07230203],
+            "msl": b"// msl",
+            "msl_entry": "vs_main",
+        }
+        body = "\n".join(shaderc.SHADER_PRUNE_PROLOGUE + shaderc.emit_entry("t", c))
+        self.assertIn("#if defined(LNV_GPU_HAS_D3D11) || defined(LNV_GPU_HAS_VULKAN) || defined(LNV_GPU_HAS_METAL)", body)
+        self.assertIn("#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D11)", body)
+        self.assertIn("#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_VULKAN)", body)
+        self.assertIn("#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_METAL)", body)
+        self.assertEqual(body.count("#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D11)"), 2)
+        self.assertEqual(body.count("#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_VULKAN)"), 2)
+        self.assertEqual(body.count("#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_METAL)"), 2)
+
 
 def toolchain_ready():
     try:
