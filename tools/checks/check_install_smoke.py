@@ -51,6 +51,7 @@ def verify_installed_files(prefix):
         prefix / "bin" / f"layoutc{exe}",
         prefix / "bin" / f"lnvl-ls{exe}",
         prefix / "share" / "doc" / "lunivect" / "LICENSE",
+        prefix / "share" / "doc" / "lunivect" / "TRADEMARK.md",
         prefix / "share" / "doc" / "lunivect" / "THIRD_PARTY_NOTICES.txt",
     ]
     missing = [str(p.relative_to(prefix)) for p in required if not p.is_file()]
@@ -213,6 +214,16 @@ def main(argv=None):
 
         # Negative config guards (SDL3 version mismatch, Linux Fontconfig missing for static Text).
         run_negative_config_checks(prefix, cfg, work_dir, cache)
+
+        # Reproducible SDK release archive + SBOM + SHA256SUMS verification (T4S-SDK-01, ADR-0018 §4.2-4.3).
+        sdk_out = work_dir / "sdk-archive"
+        run([
+            sys.executable,
+            str(ROOT / "tools" / "sdk" / "package_sdk.py"),
+            "--prefix", str(prefix),
+            "--out", str(sdk_out),
+            "--check-reproducible",
+        ])
     except RuntimeError as e:
         print(f"install smoke: ERROR: {e}", file=sys.stderr)
         return 1

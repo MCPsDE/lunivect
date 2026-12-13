@@ -1154,6 +1154,16 @@ if(TARGET Lunivect::Layout AND TARGET layoutc AND NOT ANDROID AND EXISTS "${PROJ
         set_tests_properties(ai_eval.self_test PROPERTIES TIMEOUT 180 LABELS "unit")
     endif()
 endif()
+
+# ---- Reproducible SDK release packager self-test (T4S-SDK-01, ADR-0018 §4.2-4.3) ------------
+if(NOT ANDROID AND EXISTS "${PROJECT_SOURCE_DIR}/tools/sdk/test_package_sdk.py")
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME sdk.package.self_test
+            COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/sdk/test_package_sdk.py")
+        set_tests_properties(sdk.package.self_test PROPERTIES TIMEOUT 60 LABELS "unit")
+    endif()
+endif()
 foreach(t ${LNV_FUZZ_TARGETS})
     # Corpus replay (all compilers): regression test over the checked-in seed corpus.
     add_executable(lnv_fuzz_${t}_replay fuzz/fuzz_${t}.c fuzz/replay_main.c)

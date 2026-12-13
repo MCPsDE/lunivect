@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Unit tests for tools/sdk/package_sdk.py (T4S-SDK-01, ADR-0018 §4.2-4.3).
+
+SPDX-License-Identifier: MIT
+"""
+import json
+import os
+import pathlib
+import stat
+import sys
+import tarfile
+import tempfile
+import unittest
+import zipfile
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools" / "sdk"))
+import package_sdk  # noqa: E402
+
+
+def make_fake_prefix(base: pathlib.Path, windows: bool = True, with_media: bool = False) -> pathlib.Path:
+    prefix = base / "prefix"
+    exe = ".exe" if windows else ""
+    lib_prefix = "" if windows else "lib"
+    lib_ext = ".lib" if windows else ".a"
+
+    files = {
+        "include/lunivect.h": b"#pragma once\n#include \"lunivect/core.h\"\n",
+        "include/lunivect/core.h": b"/* core */\n",
+        f"bin/layoutc{exe}": b"FAKE-LAYOUTC-BINARY",
+        f"bin/lnvl-ls{exe}": b"FAKE-LNVL-LS-BINARY",
+        f"lib/{lib_prefix}lunivect_core{lib_ext}": b"FAKE-CORE-LIB",
+        "lib/cmake/Lunivect/LunivectConfig.cmake": b"# config\n",
+        "lib/cmake/Lunivect/LunivectConfigVersion.cmake": b"# version\n",
+        "lib/cmake/Lunivect/LunivectTargets.cmake": b"# targets\n",
+        "share/doc/lunivect/LICENSE": b"MIT License\n",
+        "share/doc/lunivect/TRADEMARK.md": b"# Trademark\n",
+        "share/doc/lunivect/THIRD_PARTY_NOTICES.txt": b"Third party notices\n",
+    }
+    if windows:
+        files["bin/lunivect.dll"] = b"FAKE-DLL"
+    else:
+        files["lib/liblunivect.so.0.1.0"] = b"FAKE-SO"
+    if with_media:
+        files[f"lib/{lib_prefix}lunivect_media{lib_ext}"] = b"FAKE-MEDIA-LIB"
+
+    for rel, content in files.items():
+        p = prefix / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(content)
+    return prefix
+
+
+class PackageSdkTests(unittest.TestCase):
+    def test_zip_reproducible_and_layout(self):
+        with tempfile.TemporaryDirectory(prefix="lnv_sdk_test_") as tmp:
+            tmp_path = pathlib.Path(tmp)
+            prefix = make_fake_prefix(tmp_path, windows=True, with_media=False)
+            out_dir = tmp_path / "out"
+            arc, digest = package_sdk.check_reproducible(
+                prefix, out_dir, ROOT, "1.0.0", "windows-x64", "auto", None, include_docs=True
+            )
+            self.assertIsNotNone(arc)
+            self.assertEqual(arc.name, "lunivect-1.0.0-windows-x64.zip")
+            self.assertEqual(len(digest), 64)
+            self.assertTrue((out_dir / f"{arc.name}.sha256").is_file())
+
+            with zipfile.ZipFile(arc, "r") as zf:
+                names = set(zf.namelist())
+                self.assertIn("lunivect-1.0.0-windows-x64/LICENSE", names)
+                self.assertIn("lunivect-1.0.0-windows-x64/TRADEMARK.md", names)
+                self.assertIn("lunivect-1.0.0-windows-x64/THIRD_PARTY_NOTICES.txt", names)
+                self.assertIn("lunivect-1.0.0-windows-x64/SBOM.spdx.json", names)
+                self.assertIn("lunivect-1.0.0-windows-x64/SHA256SUMS.txt", names)
+                self.assertIn("lunivect-1.0.0-windows-x64/docs/SKILL.md", names)
+
+                # Normalized timestamps and permissions.
+                for zi in zf.infolist():
+                    self.assertEqual(zi.date_time, (1980, 1, 1, 0, 0, 0))
+                    mode = (zi.external_attr >> 16) & 0o777
+                    if zi.filename.endswith(("/layoutc.exe", "/lnvl-ls.exe", "/lunivect.dll")):
+                        self.assertEqual(mode, 0o755)
+                    elif zi.filename.endswith((".h", ".txt", ".md", ".json")):
+                        self.assertEqual(mode, 0o644)
+
+                # Core-only prefix SBOM must not include dav1d/media dependencies.
+                sbom = json.loads(zf.read("lunivect-1.0.0-windows-x64/SBOM.spdx.json").decode("utf-8"))
+                pkg_names = {p["name"] for p in sbom.get("packages", [])}
+                self.assertNotIn("dav1d", pkg_names)
+
+    def test_targz_reproducible_and_zero_metadata(self):
+        with tempfile.TemporaryDirectory(prefix="lnv_sdk_test_") as tmp:
+            tmp_path = pathlib.Path(tmp)
+            prefix = make_fake_prefix(tmp_path, windows=False, with_media=True)
+            out_dir = tmp_path / "out"
+            arc, _ = package_sdk.check_reproducible(
+                prefix, out_dir, ROOT, "1.0.0", "linux-x64", "auto", None, include_docs=False
+            )
+            self.assertEqual(arc.name, "lunivect-1.0.0-linux-x64.tar.gz")
+
+            # Check raw gzip header mtime bytes [4:8] are zero.
+            raw = arc.read_bytes()
+            self.assertEqual(raw[0:2], b"\x1f\x8b")
+            self.assertEqual(raw[4:8], b"\x00\x00\x00\x00")
+
+            with tarfile.open(arc, "r:gz") as tf:
+                members = tf.getmembers()
+                self.assertGreater(len(members), 10)
+                for ti in members:
+                    self.assertEqual(ti.mtime, 0)
+                    self.assertEqual(ti.uid, 0)
+                    self.assertEqual(ti.gid, 0)
+                    self.assertEqual(ti.uname, "")
+                    self.assertEqual(ti.gname, "")
+                    if ti.name.endswith(("/layoutc", "/lnvl-ls", "/liblunivect.so.0.1.0")):
+                        self.assertEqual(ti.mode, 0o755)
+
+                sbom_member = tf.extractfile("lunivect-1.0.0-linux-x64/SBOM.spdx.json")
+                sbom = json.loads(sbom_member.read().decode("utf-8"))
+                pkg_names = {p["name"] for p in sbom.get("packages", [])}
+                self.assertIn("dav1d", pkg_names)
+
+    def test_missing_required_file_rejected(self):
+        with tempfile.TemporaryDirectory(prefix="lnv_sdk_test_") as tmp:
+            tmp_path = pathlib.Path(tmp)
+            prefix = make_fake_prefix(tmp_path, windows=True)
+            (prefix / "share" / "doc" / "lunivect" / "TRADEMARK.md").unlink()
+            with self.assertRaises(package_sdk.SdkPackageError) as ctx:
+                package_sdk.package_sdk(prefix, tmp_path / "out", ROOT, "1.0.0", "windows-x64", "zip")
+            self.assertIn("TRADEMARK.md", str(ctx.exception))
+
+    def test_tampered_archive_rejected(self):
+        with tempfile.TemporaryDirectory(prefix="lnv_sdk_test_") as tmp:
+            tmp_path = pathlib.Path(tmp)
+            prefix = make_fake_prefix(tmp_path, windows=True)
+            out_dir = tmp_path / "out"
+            arc, sidecar, _ = package_sdk.package_sdk(
+                prefix, out_dir, ROOT, "1.0.0", "windows-x64", "zip", include_docs=False
+            )
+            # Rewrite zip with one modified file while keeping old SHA256SUMS.txt.
+            tampered = out_dir / "tampered.zip"
+            with zipfile.ZipFile(arc, "r") as src, zipfile.ZipFile(tampered, "w") as dst:
+                for zi in src.infolist():
+                    data = src.read(zi)
+                    if zi.filename.endswith("/include/lunivect.h"):
+                        data += b"/* tampered */\n"
+                    dst.writestr(zi, data)
+            with self.assertRaises(package_sdk.SdkPackageError) as ctx:
+                package_sdk.verify_archive(tampered)
+            self.assertIn("SHA-256 mismatch", str(ctx.exception))
+            self.assertTrue(sidecar.is_file())
+
+    def test_symlinks_preserved_and_escape_rejected(self):
+        with tempfile.TemporaryDirectory(prefix="lnv_sdk_test_") as tmp:
+            tmp_path = pathlib.Path(tmp)
+            prefix = make_fake_prefix(tmp_path, windows=False)
+            link_ok = prefix / "lib" / "liblunivect.so"
+            try:
+                os.symlink("liblunivect.so.0.1.0", link_ok)
+            except (OSError, NotImplementedError):
+                self.skipTest("host environment does not permit creating symlinks")
+
+            arc, _, _ = package_sdk.package_sdk(
+                prefix, tmp_path / "out", ROOT, "1.0.0", "macos-arm64", "tar.gz", include_docs=False
+            )
+            n_files, n_links = package_sdk.verify_archive(arc)
+            self.assertGreater(n_files, 5)
+            self.assertEqual(n_links, 1)
+
+            # Escaping symlink must be rejected.
+            outside = tmp_path / "outside.txt"
+            outside.write_bytes(b"secret")
+            os.symlink("../../outside.txt", prefix / "lib" / "escape.so")
+            with self.assertRaises(package_sdk.SdkPackageError) as ctx:
+                package_sdk.package_sdk(
+                    prefix, tmp_path / "out2", ROOT, "1.0.0", "macos-arm64", "tar.gz", include_docs=False
+                )
+            self.assertIn("escapes SDK prefix", str(ctx.exception))
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
