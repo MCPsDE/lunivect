@@ -205,10 +205,22 @@ void render_fx_destroy_objects(RenderFx *f)
 /* Fails the test for every warning or error the D3D11 debug layer stored (if it is active). */
 static void check_d3d11_debug_layer(LnvGpuDevice *dev, int line)
 {
+    static bool status_logged = false;
     ID3D11Device *d3d = lnv_gpu_d3d11_device(dev);
     ID3D11InfoQueue *q = NULL;
     UINT64 i, n;
-    if (d3d == NULL || FAILED(ID3D11Device_QueryInterface(d3d, &IID_ID3D11InfoQueue, (void **)&q))) return;
+    if (d3d == NULL) return;
+    if (FAILED(ID3D11Device_QueryInterface(d3d, &IID_ID3D11InfoQueue, (void **)&q))) {
+        if (!status_logged) {
+            printf("  D3D11 debug layer: unavailable (ID3D11InfoQueue missing; Graphics Tools not installed; KI-016)\n");
+            status_logged = true;
+        }
+        return;
+    }
+    if (!status_logged) {
+        printf("  D3D11 debug layer: active (ID3D11InfoQueue zero-warning check enabled; KI-016)\n");
+        status_logged = true;
+    }
     n = ID3D11InfoQueue_GetNumStoredMessages(q);
     for (i = 0; i < n; ++i) {
         SIZE_T len = 0;

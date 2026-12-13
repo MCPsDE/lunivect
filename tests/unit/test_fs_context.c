@@ -2,12 +2,19 @@
  * Tests: path normalization, file systems, context.
  * SPDX-License-Identifier: MIT
  */
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(_POSIX_C_SOURCE)
+#  define _POSIX_C_SOURCE 200809L
+#endif
 #include "lnv_test.h"
 #include "lunivect/core.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if !defined(LNV_PLATFORM_WINDOWS)
+#  include <sys/stat.h>
+#  include <unistd.h>
+#endif
 
 typedef struct PathCase {
     const char *in;
@@ -32,7 +39,11 @@ static void test_path_normalize(void)
         {"a\\b", LNV_ERR_INVALID_ARGUMENT, ""},
         {"\\\\?\\C:\\x", LNV_ERR_INVALID_ARGUMENT, ""},
         {"con", LNV_ERR_INVALID_ARGUMENT, ""},
+        {"CONIN$", LNV_ERR_INVALID_ARGUMENT, ""},
+        {"conout$.txt", LNV_ERR_INVALID_ARGUMENT, ""},
         {"dir/NUL.txt", LNV_ERR_INVALID_ARGUMENT, ""},
+        {"COM0", LNV_ERR_INVALID_ARGUMENT, ""},
+        {"LPT0.log", LNV_ERR_INVALID_ARGUMENT, ""},
         {"COM1", LNV_ERR_INVALID_ARGUMENT, ""},
         {"lpt9.log", LNV_ERR_INVALID_ARGUMENT, ""},
         {"COM\xC2\xB9", LNV_ERR_INVALID_ARGUMENT, ""},
@@ -235,6 +246,103 @@ static void test_fs_seek(void)
     (void)remove(path);
 }
 
+/* KI-008: POSIX LnvDirFileSystem must refuse symlink escape, intra-root links, multi-hop and loops. */
+static void test_dir_symlink_escape(void)
+{
+#if defined(LNV_PLATFORM_WINDOWS)
+    /* Windows final-path verification is covered by test_dir_exact_names; creating symlinks
+     * on Windows requires SeCreateSymbolicLinkPrivilege or Developer Mode. */
+    printf("  fs.dir_symlink_escape: POSIX symlink cases skipped on Windows (final-path check tested in fs.dir_exact_names)\n");
+#else
+    char base[128], root[192], sub[224], root_alias[192];
+    char outside[224], ok_file[224], inner_file[256];
+    char lnk_escape_file[256], lnk_escape_dir[256], lnk_inside[256];
+    char lnk_hop1[256], lnk_chain_dir[256], lnk_loop_a[256], lnk_loop_b[256];
+    LnvDirFileSystem dfs;
+    void *data = NULL;
+    size_t size = 0;
+    unsigned long pid = (unsigned long)getpid();
+
+    (void)snprintf(base, sizeof(base), "lnv_test_ki008_%lu", pid);
+    (void)snprintf(root, sizeof(root), "%s/root", base);
+    (void)snprintf(sub, sizeof(sub), "%s/sub", root);
+    (void)snprintf(root_alias, sizeof(root_alias), "%s/root_alias", base);
+    (void)snprintf(outside, sizeof(outside), "%s/outside.txt", base);
+    (void)snprintf(ok_file, sizeof(ok_file), "%s/ok.txt", root);
+    (void)snprintf(inner_file, sizeof(inner_file), "%s/inner.txt", sub);
+    (void)snprintf(lnk_escape_file, sizeof(lnk_escape_file), "%s/escape_file.txt", root);
+    (void)snprintf(lnk_escape_dir, sizeof(lnk_escape_dir), "%s/escape_dir", root);
+    (void)snprintf(lnk_inside, sizeof(lnk_inside), "%s/inside.txt", root);
+    (void)snprintf(lnk_hop1, sizeof(lnk_hop1), "%s/hop1.txt", sub);
+    (void)snprintf(lnk_chain_dir, sizeof(lnk_chain_dir), "%s/chain_dir", root);
+    (void)snprintf(lnk_loop_a, sizeof(lnk_loop_a), "%s/loop_a", root);
+    (void)snprintf(lnk_loop_b, sizeof(lnk_loop_b), "%s/loop_b", root);
+
+    LNV_REQUIRE(mkdir(base, 0700) == 0);
+    LNV_REQUIRE(mkdir(root, 0700) == 0);
+    LNV_REQUIRE(mkdir(sub, 0700) == 0);
+    {
+        char tmp_out[256];
+        LNV_REQUIRE(write_temp_file(outside, "SECRET", tmp_out, sizeof(tmp_out)) != NULL);
+        LNV_REQUIRE(write_temp_file(ok_file, "OK", tmp_out, sizeof(tmp_out)) != NULL);
+        LNV_REQUIRE(write_temp_file(inner_file, "INNER", tmp_out, sizeof(tmp_out)) != NULL);
+    }
+    LNV_REQUIRE(symlink("../outside.txt", lnk_escape_file) == 0);
+    LNV_REQUIRE(symlink("..", lnk_escape_dir) == 0);
+    LNV_REQUIRE(symlink("ok.txt", lnk_inside) == 0);
+    LNV_REQUIRE(symlink("../escape_file.txt", lnk_hop1) == 0);
+    LNV_REQUIRE(symlink("sub", lnk_chain_dir) == 0);
+    LNV_REQUIRE(symlink("loop_b", lnk_loop_a) == 0);
+    LNV_REQUIRE(symlink("loop_a", lnk_loop_b) == 0);
+    LNV_REQUIRE(symlink("root", root_alias) == 0);
+
+    LNV_CHECK_OK(lnv_dir_file_system_init(&dfs, root));
+
+    /* Legitimate files inside root and nested subdirectories succeed. */
+    LNV_CHECK_OK(lnv_fs_read_all(&dfs.iface, "ok.txt", NULL, 1024, &data, &size));
+    LNV_CHECK(size == 2u && memcmp(data, "OK", 2u) == 0);
+    lnv_free(lnv_default_allocator(), data, size + 1u, 1u);
+    data = NULL;
+    LNV_CHECK_OK(lnv_fs_read_all(&dfs.iface, "sub/inner.txt", NULL, 1024, &data, &size));
+    LNV_CHECK(size == 5u && memcmp(data, "INNER", 5u) == 0);
+    lnv_free(lnv_default_allocator(), data, size + 1u, 1u);
+    data = NULL;
+
+    /* Symlink escape (file and directory), intra-root link, multi-hop, and loops must be rejected. */
+    LNV_CHECK_EQ_INT(lnv_fs_read_all(&dfs.iface, "escape_file.txt", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_fs_read_all(&dfs.iface, "escape_dir/outside.txt", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_fs_read_all(&dfs.iface, "inside.txt", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_fs_read_all(&dfs.iface, "sub/hop1.txt", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_fs_read_all(&dfs.iface, "chain_dir/inner.txt", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_fs_read_all(&dfs.iface, "loop_a", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_fs_read_all(&dfs.iface, "loop_a/x", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_fs_read_all(&dfs.iface, "sub", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
+
+    /* Root itself accessed through a symlink (like macOS /tmp -> /private/tmp) must still work
+     * for real files while still rejecting links below the root. */
+    LNV_CHECK_OK(lnv_dir_file_system_init(&dfs, root_alias));
+    LNV_CHECK_OK(lnv_fs_read_all(&dfs.iface, "ok.txt", NULL, 1024, &data, &size));
+    LNV_CHECK(size == 2u && memcmp(data, "OK", 2u) == 0);
+    lnv_free(lnv_default_allocator(), data, size + 1u, 1u);
+    LNV_CHECK_EQ_INT(lnv_fs_read_all(&dfs.iface, "escape_file.txt", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
+
+    (void)unlink(root_alias);
+    (void)unlink(lnk_loop_b);
+    (void)unlink(lnk_loop_a);
+    (void)unlink(lnk_chain_dir);
+    (void)unlink(lnk_hop1);
+    (void)unlink(lnk_inside);
+    (void)unlink(lnk_escape_dir);
+    (void)unlink(lnk_escape_file);
+    (void)unlink(inner_file);
+    (void)unlink(ok_file);
+    (void)unlink(outside);
+    (void)rmdir(sub);
+    (void)rmdir(root);
+    (void)rmdir(base);
+#endif
+}
+
 LNV_TEST_SUITE(fs) = {
     {"fs.path_normalize", test_path_normalize},
     {"fs.read_all", test_read_all},
@@ -242,6 +350,7 @@ LNV_TEST_SUITE(fs) = {
     {"fs.file_view", test_file_view},
     {"fs.dir_exact_names", test_dir_exact_names},
     {"fs.seek", test_fs_seek},
+    {"fs.dir_symlink_escape", test_dir_symlink_escape},
 };
 LNV_TEST_SUITE_COUNT(fs);
 

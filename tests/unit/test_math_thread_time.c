@@ -5,11 +5,19 @@
 #include "lnv_test.h"
 #include "lunivect/core.h"
 #include "../../src/core/math_internal.h"
+#include "../../src/core/thread_internal.h"
 
 #include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+
+#if defined(LNV_PLATFORM_WINDOWS)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+#endif
 
 /* ---- math ---------------------------------------------------------------------- */
 
@@ -366,6 +374,103 @@ static void test_thread_priority(void)
     LNV_CHECK_EQ_INT(r.invalid, LNV_ERR_INVALID_ARGUMENT);
 }
 
+/* KI-011: cgroup v2 cpu.max, cgroup v1 cfs_quota/period, and /proc/self/cgroup parsing. */
+static void test_cgroup_quota_parse(void)
+{
+    char v2[128], v1[128];
+    LNV_CHECK_EQ_U64(lnv_cpu_parse_cgroup_v2_max_("200000 100000\n"), 2u);
+    LNV_CHECK_EQ_U64(lnv_cpu_parse_cgroup_v2_max_("150000 100000\n"), 2u);   /* ceil(1.5) = 2 */
+    LNV_CHECK_EQ_U64(lnv_cpu_parse_cgroup_v2_max_("50000 100000"), 1u);     /* min 1 core */
+    LNV_CHECK_EQ_U64(lnv_cpu_parse_cgroup_v2_max_("max 100000\n"), 0u);     /* unlimited */
+    LNV_CHECK_EQ_U64(lnv_cpu_parse_cgroup_v2_max_("0 100000"), 0u);
+    LNV_CHECK_EQ_U64(lnv_cpu_parse_cgroup_v2_max_("100000 0"), 0u);
+    LNV_CHECK_EQ_U64(lnv_cpu_parse_cgroup_v2_max_("bad input"), 0u);
+    LNV_CHECK_EQ_U64(lnv_cpu_parse_cgroup_v2_max_("999999999999999999999999 100000"), 0u);
+    LNV_CHECK_EQ_U64(lnv_cpu_parse_cgroup_v2_max_("1000000000 100"), 4096u);
+    LNV_CHECK_EQ_U64(lnv_cpu_parse_cgroup_v2_max_(NULL), 0u);
+
+    LNV_CHECK_EQ_U64(lnv_cpu_parse_cgroup_v1_quota_("-1\n", "100000\n"), 0u);
+    LNV_CHECK_EQ_U64(lnv_cpu_parse_cgroup_v1_quota_("200000\n", "100000\n"), 2u);
+    LNV_CHECK_EQ_U64(lnv_cpu_parse_cgroup_v1_quota_("150000", "100000"), 2u);
+    LNV_CHECK_EQ_U64(lnv_cpu_parse_cgroup_v1_quota_("10000", "100000"), 1u);
+    LNV_CHECK_EQ_U64(lnv_cpu_parse_cgroup_v1_quota_("0", "100000"), 0u);
+    LNV_CHECK_EQ_U64(lnv_cpu_parse_cgroup_v1_quota_("100000", "0"), 0u);
+    LNV_CHECK_EQ_U64(lnv_cpu_parse_cgroup_v1_quota_("abc", "100000"), 0u);
+    LNV_CHECK_EQ_U64(lnv_cpu_parse_cgroup_v1_quota_(NULL, "100000"), 0u);
+
+    LNV_CHECK(lnv_cpu_parse_proc_self_cgroup_("0::/user.slice/app.scope\n", v2, sizeof(v2), v1, sizeof(v1)));
+    LNV_CHECK(strcmp(v2, "/user.slice/app.scope") == 0);
+    LNV_CHECK(v1[0] == '\0');
+
+    LNV_CHECK(lnv_cpu_parse_proc_self_cgroup_(
+        "5:cpuset:/cpuset-only\n4:cpuacct:/acct-only\n3:cpu,cpuacct:/docker/abc123\n0::/system.slice/svc\n",
+        v2, sizeof(v2), v1, sizeof(v1)));
+    LNV_CHECK(strcmp(v2, "/system.slice/svc") == 0);
+    LNV_CHECK(strcmp(v1, "/docker/abc123") == 0);
+
+    /* Path traversal attempts in /proc/self/cgroup must be ignored. */
+    LNV_CHECK(!lnv_cpu_parse_proc_self_cgroup_("0::/../../etc\n3:cpu:/ok/../escape\n", v2, sizeof(v2), v1, sizeof(v1)));
+    LNV_CHECK(v2[0] == '\0' && v1[0] == '\0');
+}
+
+typedef struct AudioChurnCtx {
+    LnvAtomicU32 ok_count;
+    LnvAtomicU32 bad_count;
+} AudioChurnCtx;
+
+static void audio_churn_worker(void *user)
+{
+    AudioChurnCtx *ctx = (AudioChurnCtx *)user;
+    /* Intentionally exit without switching back to NORMAL to test KI-013 cleanup on thread exit. */
+    LnvResult r = lnv_thread_set_current_priority(LNV_THREAD_PRIORITY_AUDIO);
+    if (r == LNV_OK) {
+        (void)lnv_atomic_fetch_add_u32(&ctx->ok_count, 1u, LNV_ORDER_RELAXED);
+    } else if (!priority_result_ok(r)) {
+        (void)lnv_atomic_fetch_add_u32(&ctx->bad_count, 1u, LNV_ORDER_RELAXED);
+    }
+}
+
+/* KI-013: repeated audio-priority thread create/exit must revert MMCSS tasks without handle leaks. */
+static void test_audio_priority_churn(void)
+{
+    AudioChurnCtx ctx;
+    LnvThread *warm = NULL;
+    int round, i;
+#if defined(LNV_PLATFORM_WINDOWS)
+    DWORD handles_before = 0, handles_r1 = 0, handles_r2 = 0;
+#endif
+    lnv_atomic_store_u32(&ctx.ok_count, 0u, LNV_ORDER_RELAXED);
+    lnv_atomic_store_u32(&ctx.bad_count, 0u, LNV_ORDER_RELAXED);
+
+    /* Warm up once so one-time avrt.dll loading / FLS slot allocation settles before baseline. */
+    LNV_REQUIRE(lnv_thread_create(NULL, audio_churn_worker, &ctx, "audio-warm", &warm) == LNV_OK);
+    lnv_thread_join(warm);
+#if defined(LNV_PLATFORM_WINDOWS)
+    LNV_REQUIRE(GetProcessHandleCount(GetCurrentProcess(), &handles_before) != 0);
+#endif
+    for (round = 0; round < 2; ++round) {
+        for (i = 0; i < 24; ++i) {
+            LnvThread *t = NULL;
+            LNV_REQUIRE(lnv_thread_create(NULL, audio_churn_worker, &ctx, "audio-churn", &t) == LNV_OK);
+            lnv_thread_join(t);
+        }
+#if defined(LNV_PLATFORM_WINDOWS)
+        if (round == 0) (void)GetProcessHandleCount(GetCurrentProcess(), &handles_r1);
+        else (void)GetProcessHandleCount(GetCurrentProcess(), &handles_r2);
+#endif
+    }
+    LNV_CHECK_EQ_U64(lnv_atomic_load_u32(&ctx.bad_count, LNV_ORDER_RELAXED), 0u);
+#if defined(LNV_PLATFORM_WINDOWS)
+    printf("  audio churn (48 threads): ok=%u handles before=%lu r1=%lu r2=%lu\n",
+           (unsigned)lnv_atomic_load_u32(&ctx.ok_count, LNV_ORDER_RELAXED),
+           (unsigned long)handles_before, (unsigned long)handles_r1, (unsigned long)handles_r2);
+    /* 48 exiting threads must not leak >= 48 MMCSS / kernel handles. */
+    LNV_CHECK(handles_r2 <= handles_before + 12u);
+#else
+    printf("  audio churn (48 threads): ok=%u\n", (unsigned)lnv_atomic_load_u32(&ctx.ok_count, LNV_ORDER_RELAXED));
+#endif
+}
+
 LNV_TEST_SUITE(thread) = {
     {"thread.mutex", test_mutex_threads},
     {"thread.condvar", test_condvar},
@@ -374,6 +479,8 @@ LNV_TEST_SUITE(thread) = {
     {"thread.semaphore", test_semaphore},
     {"thread.cpu_info", test_cpu_info},
     {"thread.priority", test_thread_priority},
+    {"thread.cgroup_quota_parse", test_cgroup_quota_parse},
+    {"thread.audio_priority_churn", test_audio_priority_churn},
 };
 LNV_TEST_SUITE_COUNT(thread);
 
@@ -491,9 +598,63 @@ static void test_short_sleep_resolution(void)
 #endif
 }
 
+static void sleep_stress_worker(void *user)
+{
+    int i;
+    (void)user;
+    for (i = 0; i < 12; ++i) {
+        lnv_sleep_ns(500000ll);   /* 0.5 ms: reuses per-thread cached timer handle on Windows */
+    }
+}
+
+/* PR #164 follow-up & KI-009: per-thread cached high-res timer must not leak handles across threads. */
+static void test_short_sleep_multithread_stress(void)
+{
+    LnvThread *warm = NULL;
+    int round, i;
+    int64_t t0, elapsed;
+#if defined(LNV_PLATFORM_WINDOWS)
+    DWORD handles_before = 0, handles_r1 = 0, handles_r2 = 0;
+#endif
+    /* Warm up current thread and one worker so FLS slot creation happens before baseline. */
+    lnv_sleep_ns(500000ll);
+    LNV_REQUIRE(lnv_thread_create(NULL, sleep_stress_worker, NULL, "sleep-warm", &warm) == LNV_OK);
+    lnv_thread_join(warm);
+#if defined(LNV_PLATFORM_WINDOWS)
+    LNV_REQUIRE(GetProcessHandleCount(GetCurrentProcess(), &handles_before) != 0);
+#endif
+    for (round = 0; round < 2; ++round) {
+        LnvThread *threads[16];
+        for (i = 0; i < 16; ++i) {
+            LNV_REQUIRE(lnv_thread_create(NULL, sleep_stress_worker, NULL, "sleep-stress", &threads[i]) == LNV_OK);
+        }
+        for (i = 0; i < 16; ++i) lnv_thread_join(threads[i]);
+#if defined(LNV_PLATFORM_WINDOWS)
+        if (round == 0) (void)GetProcessHandleCount(GetCurrentProcess(), &handles_r1);
+        else (void)GetProcessHandleCount(GetCurrentProcess(), &handles_r2);
+#endif
+    }
+
+    /* Repeated calls on the same thread reuse the cached timer and stay sub-tick on Windows. */
+    t0 = lnv_time_now_ns();
+    for (i = 0; i < 20; ++i) lnv_sleep_ns(500000ll);
+    elapsed = lnv_time_now_ns() - t0;
+    LNV_CHECK(elapsed >= 5 * LNV_NS_PER_MS);
+#if defined(LNV_PLATFORM_WINDOWS)
+    printf("  sleep stress (32 threads x 12 + 20 main): 20x0.5ms=%.2f ms, handles before=%lu r1=%lu r2=%lu\n",
+           (double)elapsed / 1e6, (unsigned long)handles_before, (unsigned long)handles_r1, (unsigned long)handles_r2);
+    LNV_CHECK(elapsed < 160 * LNV_NS_PER_MS);
+    /* 32 exiting threads must not leak >= 32 timer handles. */
+    LNV_CHECK(handles_r2 <= handles_before + 10u);
+#else
+    printf("  sleep stress (32 threads x 12 + 20 main): 20x0.5ms=%.2f ms\n", (double)elapsed / 1e6);
+#endif
+}
+
 LNV_TEST_SUITE(time) = {
     {"time.monotonic", test_monotonic},
     {"time.short_sleep_resolution", test_short_sleep_resolution},
+    {"time.short_sleep_multithread_stress", test_short_sleep_multithread_stress},
     {"time.clock_map_drift_and_jitter", test_clock_map_drift_and_jitter},
     {"time.clock_map_reset_and_jump", test_clock_map_reset_and_jump},
 };

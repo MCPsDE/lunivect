@@ -4,6 +4,7 @@
  */
 #include "lunivect/core/thread.h"
 #include "lunivect/core/time.h"
+#include "thread_internal.h"
 #include "os.h"
 
 #include <string.h>
@@ -252,11 +253,15 @@ void lnv_thread_set_current_name(const char *name)
     (void)fn(GetCurrentThread(), wide);
 }
 
+static void lnv_thread_mmcss_revert_current_(void);
+
 static unsigned __stdcall lnv_thread_entry_(void *arg)
 {
     LnvThread *t = (LnvThread *)arg;
     if (t->name[0] != '\0') lnv_thread_set_current_name(t->name);
     t->fn(t->user);
+    /* KI-013: explicitly revert any MMCSS task registered by this thread before exiting. */
+    lnv_thread_mmcss_revert_current_();
     return 0;
 }
 
@@ -276,7 +281,16 @@ typedef BOOL(WINAPI *LnvAvRevertMmThreadFn_)(HANDLE);
 static LnvOnce lnv_thread_avrt_once_ = LNV_ONCE_INIT;
 static LnvAvSetMmThreadFn_ lnv_thread_avrt_set_;
 static LnvAvRevertMmThreadFn_ lnv_thread_avrt_revert_;
+static DWORD lnv_thread_mmcss_fls_ = FLS_OUT_OF_INDEXES;
 static LNV_THREAD_LOCAL void *lnv_thread_mmcss_task_;
+
+static VOID WINAPI lnv_thread_mmcss_fls_cleanup_(PVOID data)
+{
+    /* Fallback cleanup for host-created threads that set AUDIO priority and exit without reverting. */
+    if (data != NULL && lnv_thread_avrt_revert_ != NULL) {
+        (void)lnv_thread_avrt_revert_((HANDLE)data);
+    }
+}
 
 static void lnv_thread_avrt_load_(void *user)
 {
@@ -288,6 +302,21 @@ static void lnv_thread_avrt_load_(void *user)
         if (set != NULL && revert != NULL) {
             memcpy(&lnv_thread_avrt_set_, &set, sizeof(lnv_thread_avrt_set_));
             memcpy(&lnv_thread_avrt_revert_, &revert, sizeof(lnv_thread_avrt_revert_));
+            lnv_thread_mmcss_fls_ = FlsAlloc(lnv_thread_mmcss_fls_cleanup_);
+        }
+    }
+}
+
+static void lnv_thread_mmcss_revert_current_(void)
+{
+    if (lnv_thread_mmcss_task_ != NULL) {
+        HANDLE task = (HANDLE)lnv_thread_mmcss_task_;
+        lnv_thread_mmcss_task_ = NULL;
+        if (lnv_thread_mmcss_fls_ != FLS_OUT_OF_INDEXES) {
+            (void)FlsSetValue(lnv_thread_mmcss_fls_, NULL);
+        }
+        if (lnv_thread_avrt_revert_ != NULL) {
+            (void)lnv_thread_avrt_revert_(task);
         }
     }
 }
@@ -305,12 +334,12 @@ LnvResult lnv_thread_set_current_priority(LnvThreadPriority priority)
         task = lnv_thread_avrt_set_(L"Pro Audio", &task_index);
         if (task == NULL) return GetLastError() == ERROR_ACCESS_DENIED ? LNV_ERR_ACCESS_DENIED : LNV_ERR_UNSUPPORTED;
         lnv_thread_mmcss_task_ = task;
+        if (lnv_thread_mmcss_fls_ != FLS_OUT_OF_INDEXES) {
+            (void)FlsSetValue(lnv_thread_mmcss_fls_, (PVOID)task);
+        }
         return LNV_OK;
     }
-    if (lnv_thread_mmcss_task_ != NULL) {
-        (void)lnv_thread_avrt_revert_((HANDLE)lnv_thread_mmcss_task_);
-        lnv_thread_mmcss_task_ = NULL;
-    }
+    lnv_thread_mmcss_revert_current_();
     level = priority == LNV_THREAD_PRIORITY_LOW    ? THREAD_PRIORITY_BELOW_NORMAL
           : priority == LNV_THREAD_PRIORITY_HIGH   ? THREAD_PRIORITY_ABOVE_NORMAL
                                                    : THREAD_PRIORITY_NORMAL;
@@ -466,6 +495,83 @@ static uint32_t lnv_cpu_physical_from_sysfs_(void)
     return cores;
 }
 
+#if defined(LNV_PLATFORM_LINUX)
+static bool lnv_cpu_read_small_file_(const char *path, char *buf, size_t cap)
+{
+    FILE *f;
+    size_t n;
+    if (cap == 0u) return false;
+    buf[0] = '\0';
+    f = fopen(path, "r");
+    if (f == NULL) return false;
+    n = fread(buf, 1u, cap - 1u, f);
+    buf[n] = '\0';
+    (void)fclose(f);
+    return n > 0u;
+}
+
+static bool lnv_cpu_parent_cgroup_path_(char *path)
+{
+    char *slash;
+    if (path[0] != '/' || path[1] == '\0') return false;
+    slash = strrchr(path, '/');
+    if (slash == NULL || slash == path) {
+        path[0] = '/';
+        path[1] = '\0';
+        return true;
+    }
+    *slash = '\0';
+    return true;
+}
+
+/* KI-011: read effective cgroup v2/v1 CPU quota limit (0 = unlimited / unavailable). */
+static uint32_t lnv_cpu_cgroup_quota_cores_(void)
+{
+    char proc_buf[4096];
+    char v2_rel[256], v1_rel[256];
+    uint32_t best = 0u;
+    if (!lnv_cpu_read_small_file_("/proc/self/cgroup", proc_buf, sizeof(proc_buf))) return 0u;
+    if (!lnv_cpu_parse_proc_self_cgroup_(proc_buf, v2_rel, sizeof(v2_rel), v1_rel, sizeof(v1_rel))) return 0u;
+
+    if (v2_rel[0] == '/') {
+        char cur[256];
+        memcpy(cur, v2_rel, sizeof(cur));
+        for (;;) {
+            char path[512], line[128];
+            const char *suffix = (cur[0] == '/' && cur[1] == '\0') ? "" : cur;
+            (void)snprintf(path, sizeof(path), "/sys/fs/cgroup%s/cpu.max", suffix);
+            if (lnv_cpu_read_small_file_(path, line, sizeof(line))) {
+                uint32_t lim = lnv_cpu_parse_cgroup_v2_max_(line);
+                if (lim > 0u && (best == 0u || lim < best)) best = lim;
+            }
+            if (!lnv_cpu_parent_cgroup_path_(cur)) break;
+        }
+    }
+
+    if (v1_rel[0] == '/') {
+        static const char *const mounts[] = {"/sys/fs/cgroup/cpu,cpuacct", "/sys/fs/cgroup/cpu"};
+        size_t m;
+        for (m = 0; m < LNV_ARRAY_COUNT(mounts); ++m) {
+            char cur[256];
+            memcpy(cur, v1_rel, sizeof(cur));
+            for (;;) {
+                char qpath[512], ppath[512], qbuf[64], pbuf[64];
+                const char *suffix = (cur[0] == '/' && cur[1] == '\0') ? "" : cur;
+                (void)snprintf(qpath, sizeof(qpath), "%s%s/cpu.cfs_quota_us", mounts[m], suffix);
+                (void)snprintf(ppath, sizeof(ppath), "%s%s/cpu.cfs_period_us", mounts[m], suffix);
+                if (lnv_cpu_read_small_file_(qpath, qbuf, sizeof(qbuf)) &&
+                    lnv_cpu_read_small_file_(ppath, pbuf, sizeof(pbuf))) {
+                    uint32_t lim = lnv_cpu_parse_cgroup_v1_quota_(qbuf, pbuf);
+                    if (lim > 0u && (best == 0u || lim < best)) best = lim;
+                }
+                if (!lnv_cpu_parent_cgroup_path_(cur)) break;
+            }
+        }
+    }
+    return best;
+}
+#endif
+
 LnvCpuInfo lnv_cpu_info(void)
 {
     LnvCpuInfo info;
@@ -476,6 +582,17 @@ LnvCpuInfo lnv_cpu_info(void)
     if (n <= 0) n = sysconf(_SC_NPROCESSORS_ONLN);
     info.logical_cores = n > 0 ? (uint32_t)n : 1u;
     info.physical_cores = lnv_cpu_physical_from_sysfs_();
+#if defined(LNV_PLATFORM_LINUX)
+    {
+        uint32_t quota_cores = lnv_cpu_cgroup_quota_cores_();
+        if (quota_cores > 0u && quota_cores < info.logical_cores) {
+            info.logical_cores = quota_cores;
+        }
+        if (info.physical_cores > info.logical_cores) {
+            info.physical_cores = info.logical_cores;
+        }
+    }
+#endif
     return info;
 }
 
@@ -570,4 +687,143 @@ void lnv_thread_join(LnvThread *thread)
     (void)pthread_join(thread->handle, NULL);
 #endif
     lnv_free(thread->allocator, thread, sizeof(LnvThread), LNV_ALIGNOF(LnvThread));
+}
+
+/* ==== cgroup CPU quota parsers (KI-011; compiled on all platforms for unit testing) ==== */
+
+static bool lnv_cpu_is_space_(char c)
+{
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+}
+
+static bool lnv_cpu_parse_u64_dec_(const char **pp, uint64_t *out)
+{
+    const char *p = *pp;
+    uint64_t v = 0u;
+    bool any = false;
+    while (*p == ' ' || *p == '\t') ++p;
+    while (*p >= '0' && *p <= '9') {
+        uint64_t d = (uint64_t)(*p - '0');
+        if (v > (UINT64_MAX - d) / 10u) return false;
+        v = v * 10u + d;
+        any = true;
+        ++p;
+    }
+    if (!any) return false;
+    *pp = p;
+    *out = v;
+    return true;
+}
+
+static bool lnv_cpu_at_end_ws_(const char *p)
+{
+    while (lnv_cpu_is_space_(*p)) ++p;
+    return *p == '\0';
+}
+
+static uint32_t lnv_cpu_quota_to_cores_(uint64_t quota, uint64_t period)
+{
+    uint64_t cores;
+    if (quota == 0u || period == 0u) return 0u;
+    cores = (quota - 1u) / period + 1u;   /* ceil(quota / period), >= 1, overflow-free */
+    if (cores > 4096u) cores = 4096u;
+    return (uint32_t)cores;
+}
+
+uint32_t lnv_cpu_parse_cgroup_v2_max_(const char *text)
+{
+    const char *p = text;
+    uint64_t quota = 0u, period = 0u;
+    if (p == NULL) return 0u;
+    while (*p == ' ' || *p == '\t') ++p;
+    if (strncmp(p, "max", 3u) == 0 && (p[3] == '\0' || lnv_cpu_is_space_(p[3]))) return 0u;
+    if (!lnv_cpu_parse_u64_dec_(&p, &quota)) return 0u;
+    if (*p != ' ' && *p != '\t') return 0u;
+    if (!lnv_cpu_parse_u64_dec_(&p, &period)) return 0u;
+    if (!lnv_cpu_at_end_ws_(p)) return 0u;
+    return lnv_cpu_quota_to_cores_(quota, period);
+}
+
+uint32_t lnv_cpu_parse_cgroup_v1_quota_(const char *quota_text, const char *period_text)
+{
+    const char *qp = quota_text;
+    const char *pp = period_text;
+    uint64_t quota = 0u, period = 0u;
+    if (qp == NULL || pp == NULL) return 0u;
+    while (*qp == ' ' || *qp == '\t') ++qp;
+    if (*qp == '-') return 0u;   /* "-1" means unlimited */
+    if (!lnv_cpu_parse_u64_dec_(&qp, &quota) || !lnv_cpu_at_end_ws_(qp)) return 0u;
+    if (!lnv_cpu_parse_u64_dec_(&pp, &period) || !lnv_cpu_at_end_ws_(pp)) return 0u;
+    return lnv_cpu_quota_to_cores_(quota, period);
+}
+
+static bool lnv_cpu_cgroup_path_safe_(const char *path, size_t len)
+{
+    size_t i;
+    if (len == 0u || path[0] != '/') return false;
+    for (i = 0; i < len; ++i) {
+        unsigned char c = (unsigned char)path[i];
+        if (c < 0x20u || c == 0x7Fu) return false;
+        if (path[i] == '.' && i + 1u < len && path[i + 1u] == '.') {
+            bool prev_sep = (i == 0u || path[i - 1u] == '/');
+            bool next_sep = (i + 2u == len || path[i + 2u] == '/');
+            if (prev_sep && next_sep) return false;
+        }
+    }
+    return true;
+}
+
+static bool lnv_cpu_ctrls_has_cpu_(const char *ctrls, size_t len)
+{
+    size_t i = 0u;
+    while (i < len) {
+        size_t start = i;
+        while (i < len && ctrls[i] != ',') ++i;
+        if (i - start == 3u && memcmp(ctrls + start, "cpu", 3u) == 0) return true;
+        if (i < len) ++i;
+    }
+    return false;
+}
+
+bool lnv_cpu_parse_proc_self_cgroup_(const char *text, char *out_v2_rel, size_t v2_cap,
+                                     char *out_v1_rel, size_t v1_cap)
+{
+    const char *p = text;
+    bool found_v2 = false, found_v1 = false;
+    if (out_v2_rel != NULL && v2_cap > 0u) out_v2_rel[0] = '\0';
+    if (out_v1_rel != NULL && v1_cap > 0u) out_v1_rel[0] = '\0';
+    if (p == NULL) return false;
+
+    while (*p != '\0') {
+        const char *line = p;
+        const char *eol = p;
+        const char *c1, *c2;
+        size_t id_len, ctrl_len, path_len;
+        while (*eol != '\0' && *eol != '\n') ++eol;
+        p = (*eol == '\n') ? (eol + 1) : eol;
+        if (eol > line && eol[-1] == '\r') --eol;
+        c1 = (const char *)memchr(line, ':', (size_t)(eol - line));
+        if (c1 == NULL) continue;
+        c2 = (const char *)memchr(c1 + 1, ':', (size_t)(eol - (c1 + 1)));
+        if (c2 == NULL) continue;
+        id_len = (size_t)(c1 - line);
+        ctrl_len = (size_t)(c2 - (c1 + 1));
+        path_len = (size_t)(eol - (c2 + 1));
+        if (!lnv_cpu_cgroup_path_safe_(c2 + 1, path_len)) continue;
+
+        if (id_len == 1u && line[0] == '0' && ctrl_len == 0u) {
+            if (out_v2_rel != NULL && path_len + 1u <= v2_cap) {
+                memcpy(out_v2_rel, c2 + 1, path_len);
+                out_v2_rel[path_len] = '\0';
+                found_v2 = true;
+            }
+        } else if (lnv_cpu_ctrls_has_cpu_(c1 + 1, ctrl_len)) {
+            if (out_v1_rel != NULL && path_len + 1u <= v1_cap) {
+                memcpy(out_v1_rel, c2 + 1, path_len);
+                out_v1_rel[path_len] = '\0';
+                found_v1 = true;
+            }
+        }
+    }
+    return found_v2 || found_v1;
 }
