@@ -86,6 +86,7 @@ static bool r2d_fx_init_ex(R2dFx *f, LnvGpuBackend backend, LnvGpuFormat rt_fmt,
     memset(f, 0, sizeof(*f));
     f->use_tracker = use_tracker;
     f->rt_fmt = rt_fmt;
+    f->sink = lnv_log_sink_init();
     f->sink.write = r2d_log_cb;
     f->sink.user = &f->log;
     f->sink.min_level = LNV_LOG_WARN;
@@ -1260,6 +1261,7 @@ static void run_frame_reclaim_ki040(LnvGpuBackend backend)
 
     memset(&log, 0, sizeof(log));
     memset(&sink, 0, sizeof(sink));
+    sink = lnv_log_sink_init();
     sink.write = r2d_log_cb;
     sink.user = &log;
     sink.min_level = LNV_LOG_WARN;

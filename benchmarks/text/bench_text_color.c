@@ -183,7 +183,7 @@ int main(int argc, char **argv)
         for (gi = 0u; gi < glyph_count; ++gi) {
             LnvGlyphRasterDesc rd;
             LnvGlyphBitmap bm;
-            memset(&rd, 0, sizeof(rd));
+            rd = lnv_glyph_raster_desc_default();
             rd.size_px = sizes[si];
             rd.mode = LNV_GLYPH_RASTER_COLOR;
             if (lnv_text_rasterize_glyph(eng, face, gids[gi], &rd, &bm) != LNV_OK) {
@@ -198,7 +198,7 @@ int main(int argc, char **argv)
             for (gi = 0u; gi < glyph_count; ++gi) {
                 LnvGlyphRasterDesc rd;
                 LnvGlyphBitmap bm;
-                memset(&rd, 0, sizeof(rd));
+                rd = lnv_glyph_raster_desc_default();
                 rd.size_px = sizes[si];
                 rd.mode = LNV_GLYPH_RASTER_COLOR;
                 (void)lnv_text_rasterize_glyph(eng, face, gids[gi], &rd, &bm);

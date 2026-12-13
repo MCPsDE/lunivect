@@ -133,6 +133,7 @@ static void test_checkbox_tristate_and_semantics(void)
 
     memset(&stats, 0, sizeof(stats));
     memset(&spy, 0, sizeof(spy));
+    alloc = lnv_allocator_init();
     alloc.alloc = wc_alloc;
     alloc.realloc = wc_realloc;
     alloc.free = wc_free;
@@ -381,6 +382,7 @@ static void test_slider_drag_keys_step_rtl_and_zero_alloc(void)
 
     memset(&stats, 0, sizeof(stats));
     memset(&spy, 0, sizeof(spy));
+    alloc = lnv_allocator_init();
     alloc.alloc = wc_alloc;
     alloc.realloc = wc_realloc;
     alloc.free = wc_free;
@@ -595,6 +597,7 @@ static void test_radiobutton_large_group_and_text_hover_zero_alloc(void)
     int64_t t_ms;
 
     memset(&stats, 0, sizeof(stats));
+    alloc = lnv_allocator_init();
     alloc.alloc = wc_alloc;
     alloc.realloc = wc_realloc;
     alloc.free = wc_free;

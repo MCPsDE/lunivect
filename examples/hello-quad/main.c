@@ -356,6 +356,7 @@ int main(int argc, char **argv)
     }
 
     if (st.enabled) {
+        log_sink = lnv_log_sink_init();
         log_sink.write = hq_startup_log_sink;
         log_sink.user = &st;
         log_sink.min_level = LNV_LOG_TRACE;

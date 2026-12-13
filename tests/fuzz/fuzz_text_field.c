@@ -33,7 +33,7 @@ static void fuzz_tf_noop_log(void *user, const LnvLogRecord *record)
     (void)record;
 }
 
-static const LnvLogSink g_fuzz_tf_log = {fuzz_tf_noop_log, NULL, LNV_LOG_OFF};
+static const LnvLogSink g_fuzz_tf_log = {(uint32_t)sizeof(LnvLogSink), fuzz_tf_noop_log, NULL, LNV_LOG_OFF};
 
 static LnvResult fuzz_tf_set_clip(void *user, const char *utf8)
 {

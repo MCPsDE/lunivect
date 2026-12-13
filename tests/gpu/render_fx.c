@@ -121,6 +121,7 @@ bool render_fx_context(RenderFx *f)
 {
     LnvContextDesc cd = lnv_context_desc_default();
     memset(f, 0, sizeof(*f));
+    f->sink = lnv_log_sink_init();
     f->sink.write = render_log_write;
     f->sink.user = &f->log;
     f->sink.min_level = LNV_LOG_WARN;

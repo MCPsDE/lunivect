@@ -12,8 +12,14 @@
 #include <cstdio>
 #include <cstring>
 
+LNV_DEPRECATED("RFC-0021 C++17 deprecation attribute syntax check")
+extern int rfc0021_cpp_deprecated_decl_only_();
+
+extern int lnv_test_rfc0021_call_deprecated_cpp();
+
 int main()
 {
+    if (lnv_test_rfc0021_call_deprecated_cpp() != 42) return 10;
     LnvContext *ctx = nullptr;
     LnvContextDesc desc = lnv_context_desc_default();
     if (lnv_context_create(&desc, &ctx) != LNV_OK) return 1;
@@ -23,6 +29,22 @@ int main()
         if (lnv_vec_push(&v, &i) != LNV_OK) return 2;
     }
     int ok = *LNV_VEC_AT(&v, int, 9) == 9;
+    {
+        LnvAllocator al = lnv_allocator_init();
+        LnvFileSystem fs = lnv_file_system_init();
+        LnvJobExecutor ex = lnv_job_executor_init();
+        LnvLogSink sk = lnv_log_sink_init();
+        ok = ok && al.size == sizeof(LnvAllocator) && fs.size == sizeof(LnvFileSystem)
+                && ex.size == sizeof(LnvJobExecutor) && sk.size == sizeof(LnvLogSink);
+#if defined(LNV_HAS_PLATFORM)
+        LnvPlatformHostServices hs = lnv_platform_host_services_init();
+        ok = ok && hs.size == sizeof(LnvPlatformHostServices);
+#endif
+#if defined(LNV_HAS_TEXT)
+        LnvGlyphRasterDesc grd = lnv_glyph_raster_desc_default();
+        ok = ok && grd.size == sizeof(LnvGlyphRasterDesc);
+#endif
+    }
     {
         LnvSystemCursor cur = LNV_CURSOR_POINTER;
         LnvWindowHit hit = LNV_WINDOW_HIT_MAXIMIZE;

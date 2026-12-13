@@ -44,6 +44,7 @@ passed back on free/realloc, which enables sized deallocation and cheap tracking
 
 ```c
 typedef struct LnvAllocator {
+    uint32_t size; /* = sizeof(LnvAllocator) */
     void *(*alloc)(void *user, size_t size, size_t align);
     void *(*realloc)(void *user, void *ptr, size_t old_size, size_t new_size, size_t align);
     void (*free)(void *user, void *ptr, size_t size, size_t align);
@@ -51,9 +52,17 @@ typedef struct LnvAllocator {
 } LnvAllocator;
 ```
 
-Allocator interface. `align` is a power of two. `alloc` returns NULL on failure.
+Allocator interface (RFC-0021 §3.2). Set `size = sizeof(LnvAllocator)` (or use lnv_allocator_init()).
+`align` is a power of two. `alloc` returns NULL on failure.
 `realloc` returns NULL on failure and leaves the old block untouched.
 `free` accepts NULL. Implementations used by more than one thread must be thread-safe.
+
+#### `lnv_allocator_init`
+
+```c
+LNV_INLINE LnvAllocator lnv_allocator_init(void)
+;
+```
 
 #### `lnv_default_allocator`
 
@@ -83,6 +92,11 @@ LNV_INLINE void *lnv_realloc(const LnvAllocator *a, void *ptr, size_t old_size, 
 LNV_INLINE void lnv_free(const LnvAllocator *a, void *ptr, size_t size, size_t align)
 ;
 ```
+
+Release a block allocated from `a`. Accepts NULL `ptr`.
+Contract (RFC-0021 §3.3 / OQ-4): if `a` has an invalid `size` (`< LNV_ALLOCATOR_SIZE_1_0`),
+Debug builds assert via LNV_ASSERT, while Release builds safely skip the call without
+out-of-bounds reads — which silently leaks `ptr`. Callers must initialize `a->size = sizeof(LnvAllocator)`.
 
 #### `lnv_alloc_array`
 
@@ -1531,9 +1545,10 @@ typedef struct LnvFile LnvFile;
 
 ```c
 typedef struct LnvFileSystem {
+    uint32_t size; /* = sizeof(LnvFileSystem) (RFC-0021 §3.2) */
     LnvResult (*open_read)(void *user, const char *path, LnvFile **out_file);
     LnvResult (*read)(void *user, LnvFile *file, void *dst, size_t size, size_t *out_read);
-    LnvResult (*size)(void *user, LnvFile *file, uint64_t *out_size);
+    LnvResult (*file_size)(void *user, LnvFile *file, uint64_t *out_size);
     void (*close)(void *user, LnvFile *file);
     void *user;
     /* Optional, both NULL when unsupported. Map the whole open file read-only; the mapping
@@ -1545,6 +1560,13 @@ typedef struct LnvFileSystem {
      * without changing the current position. */
     LnvResult (*seek)(void *user, LnvFile *file, uint64_t offset);
 } LnvFileSystem;
+```
+
+#### `lnv_file_system_init`
+
+```c
+LNV_INLINE LnvFileSystem lnv_file_system_init(void)
+;
 ```
 
 #### `lnv_native_file_system`
@@ -1710,6 +1732,7 @@ LNV_INLINE LnvJob lnv_job_make(LnvJobFn fn, void *user, LnvJobPriority priority)
 
 ```c
 typedef struct LnvJobExecutor {
+    uint32_t size; /* = sizeof(LnvJobExecutor) (RFC-0021 §3.2) */
     LnvResult (*submit)(void *self, LnvJob *jobs, size_t count);
     bool (*help)(void *self);
     uint32_t concurrency;
@@ -1725,6 +1748,13 @@ Executor interface. Implementations:
    returns true if it ran one. Waiting threads use it instead of sleeping.
  - `concurrency` is the number of threads that may run jobs at the same time (>= 1).
 @thread any-thread for all members
+
+#### `lnv_job_executor_init`
+
+```c
+LNV_INLINE LnvJobExecutor lnv_job_executor_init(void)
+;
+```
 
 #### `lnv_job_group_init`
 
@@ -1936,13 +1966,22 @@ typedef struct LnvLogRecord {
 
 ```c
 typedef struct LnvLogSink {
+    uint32_t size; /* = sizeof(LnvLogSink) (RFC-0021 §3.2) */
     void (*write)(void *user, const LnvLogRecord *record);
     void *user;
     LnvLogLevel min_level;   /* records below this level are discarded before formatting */
 } LnvLogSink;
 ```
 
-A sink receives records. `write` must be thread-safe if the sink is shared across threads.
+A sink receives records. Set `size = sizeof(LnvLogSink)` (or use lnv_log_sink_init()).
+ `write` must be thread-safe if the sink is shared across threads.
+
+#### `lnv_log_sink_init`
+
+```c
+LNV_INLINE LnvLogSink lnv_log_sink_init(void)
+;
+```
 
 #### `lnv_log_default_sink`
 

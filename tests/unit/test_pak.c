@@ -152,9 +152,10 @@ static void memvfs_init_(MemVfs_ *v, const uint8_t *data, size_t size, bool allo
     memset(v, 0, sizeof(*v));
     v->data = data;
     v->size = size;
+    v->iface = lnv_file_system_init();
     v->iface.open_read = memvfs_open_;
     v->iface.read = memvfs_read_;
-    v->iface.size = memvfs_size_;
+    v->iface.file_size = memvfs_size_;
     v->iface.close = memvfs_close_;
     v->iface.user = v;
     v->iface.seek = allow_seek ? memvfs_seek_ : NULL;
@@ -347,7 +348,7 @@ static void test_pak_vfs_streaming_crc_and_seek(void)
     LNV_CHECK(!lnv_pak_file_crc_verified(NULL));
 
     LNV_CHECK_OK(pfs->open_read(pfs->user, "stream/msg.txt", &fh));
-    LNV_CHECK_OK(pfs->size(pfs->user, fh, &fsz));
+    LNV_CHECK_OK(pfs->file_size(pfs->user, fh, &fsz));
     LNV_CHECK_EQ_U64(fsz, strlen(msg));
     LNV_CHECK(!lnv_pak_file_crc_verified(fh));
 

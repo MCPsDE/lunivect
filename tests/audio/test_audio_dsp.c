@@ -74,6 +74,7 @@ static LnvContext *tdsp_make_ctx_(TestDspAlloc_ *st, LnvAllocator *al)
     LnvContextDesc cd = lnv_context_desc_default();
     LnvContext *ctx = NULL;
     memset(st, 0, sizeof(*st));
+    *al = lnv_allocator_init();
     al->alloc = tdsp_alloc_;
     al->realloc = tdsp_realloc_;
     al->free = tdsp_free_;

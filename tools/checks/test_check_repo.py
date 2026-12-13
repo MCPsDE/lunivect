@@ -288,6 +288,49 @@ class CheckRepoTest(unittest.TestCase):
         (self.t.root / "tests/fuzz/corpus/beta/seed.bin").unlink()
         self.assertFlags("tests/fuzz/fuzz_beta.c: missing non-empty corpus directory tests/fuzz/corpus/beta/")
 
+    # ---- check 11: RFC-0021 versioned struct size must not compare against sizeof(T) ----------
+
+    def test_rfc0021_no_sizeof_size_compare(self):
+        # Allowed: initialization, static_assert against frozen constant, comments, and constant checks.
+        self.t.write(
+            "include/lunivect/core/alloc.h",
+            SPDX
+            + "/* a->size < sizeof(LnvAllocator) in a comment is fine */\n"
+            + "static inline void ok_init(LnvAllocator *a) {\n"
+            + "    a->size = (uint32_t)sizeof(LnvAllocator);\n"
+            + "    if (a->size < LNV_ALLOCATOR_SIZE_1_0) return;\n"
+            + "}\n",
+        )
+        self.t.write(
+            "src/core/alloc.c",
+            SPDX
+            + "_Static_assert(LNV_ALLOCATOR_SIZE_1_0 <= sizeof(LnvAllocator), \"ok\");\n"
+            + "int ok_fn(const LnvFileSystem *fs) { return fs->size >= LNV_FILE_SYSTEM_SIZE_1_0; }\n",
+        )
+        self.assertEqual(self.t.errors(), [])
+
+        # Violation in include/ (LHS ->size < sizeof(LnvAllocator))
+        self.t.write(
+            "include/lunivect/core/alloc.h",
+            SPDX + "static inline int bad(const LnvAllocator *a) { return a->size < sizeof(LnvAllocator); }\n",
+        )
+        self.assertFlags("include/lunivect/core/alloc.h:2: compares .size/->size against sizeof(LnvAllocator)")
+
+        # Violation in src/ with cast and dot access (.size >= (uint32_t)sizeof(LnvGlyphRasterDesc))
+        (self.t.root / "include/lunivect/core/alloc.h").unlink()
+        self.t.write(
+            "src/core/alloc.c",
+            SPDX + "int bad2(LnvGlyphRasterDesc d) { return d.size >= (uint32_t)sizeof(LnvGlyphRasterDesc); }\n",
+        )
+        self.assertFlags("src/core/alloc.c:2: compares .size/->size against sizeof(LnvGlyphRasterDesc)")
+
+        # Violation in reversed operand order (sizeof(LnvFileSystem) > fs->size)
+        self.t.write(
+            "src/core/alloc.c",
+            SPDX + "int bad3(const LnvFileSystem *fs) { return sizeof(LnvFileSystem) > fs->size; }\n",
+        )
+        self.assertFlags("src/core/alloc.c:2: compares .size/->size against sizeof(LnvFileSystem)")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

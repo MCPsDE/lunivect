@@ -122,7 +122,7 @@ static int bench_full_relayout_1000(uint32_t warmup, uint32_t frames)
     double *ms = NULL;
 
     memset(&st, 0, sizeof(st));
-    memset(&al, 0, sizeof(al));
+    al = lnv_allocator_init();
     al.alloc = la_alloc;
     al.realloc = la_realloc;
     al.free = la_free;
@@ -249,7 +249,7 @@ static int bench_scroll_frame_1000(uint32_t warmup, uint32_t frames)
     double *ms = NULL;
 
     memset(&st, 0, sizeof(st));
-    memset(&al, 0, sizeof(al));
+    al = lnv_allocator_init();
     al.alloc = la_alloc;
     al.realloc = la_realloc;
     al.free = la_free;

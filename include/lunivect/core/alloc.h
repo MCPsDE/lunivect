@@ -16,16 +16,34 @@
 LNV_EXTERN_C_BEGIN
 
 /**
- * Allocator interface. `align` is a power of two. `alloc` returns NULL on failure.
+ * Allocator interface (RFC-0021 §3.2). Set `size = sizeof(LnvAllocator)` (or use lnv_allocator_init()).
+ * `align` is a power of two. `alloc` returns NULL on failure.
  * `realloc` returns NULL on failure and leaves the old block untouched.
  * `free` accepts NULL. Implementations used by more than one thread must be thread-safe.
  */
 typedef struct LnvAllocator {
+    uint32_t size; /* = sizeof(LnvAllocator) */
     void *(*alloc)(void *user, size_t size, size_t align);
     void *(*realloc)(void *user, void *ptr, size_t old_size, size_t new_size, size_t align);
     void (*free)(void *user, void *ptr, size_t size, size_t align);
     void *user;
 } LnvAllocator;
+
+/** Frozen 1.0 minimum byte size of LnvAllocator (RFC-0021 §3.3). Never update when appending 1.1+ fields. */
+#if !defined(LNV_ALLOCATOR_SIZE_1_0)
+#  define LNV_ALLOCATOR_SIZE_1_0 ((uint32_t)LNV_SIZE_THROUGH(LnvAllocator, user))
+#endif
+
+LNV_INLINE LnvAllocator lnv_allocator_init(void)
+{
+    LnvAllocator a;
+    a.size = (uint32_t)sizeof(LnvAllocator);
+    a.alloc = NULL;
+    a.realloc = NULL;
+    a.free = NULL;
+    a.user = NULL;
+    return a;
+}
 
 /** System allocator (malloc / aligned allocation). Thread-safe. Never NULL. @thread any-thread */
 LNV_API const LnvAllocator *lnv_default_allocator(void);
@@ -33,19 +51,38 @@ LNV_API const LnvAllocator *lnv_default_allocator(void);
 LNV_INLINE void *lnv_alloc(const LnvAllocator *a, size_t size, size_t align)
 {
     if (size == 0 || !lnv_is_pow2_size(align)) return NULL;
+    LNV_ASSERT(a != NULL && a->size >= LNV_ALLOCATOR_SIZE_1_0 && a->alloc != NULL);
+    if (LNV_UNLIKELY(a == NULL || a->size < LNV_ALLOCATOR_SIZE_1_0 || a->alloc == NULL)) return NULL;
     return a->alloc(a->user, size, align);
 }
 
 LNV_INLINE void *lnv_realloc(const LnvAllocator *a, void *ptr, size_t old_size, size_t new_size, size_t align)
 {
     if (new_size == 0 || !lnv_is_pow2_size(align)) return NULL;
-    if (ptr == NULL) return a->alloc(a->user, new_size, align);
+    LNV_ASSERT(a != NULL && a->size >= LNV_ALLOCATOR_SIZE_1_0);
+    if (LNV_UNLIKELY(a == NULL || a->size < LNV_ALLOCATOR_SIZE_1_0)) return NULL;
+    if (ptr == NULL) {
+        LNV_ASSERT(a->alloc != NULL);
+        if (LNV_UNLIKELY(a->alloc == NULL)) return NULL;
+        return a->alloc(a->user, new_size, align);
+    }
+    LNV_ASSERT(a->realloc != NULL);
+    if (LNV_UNLIKELY(a->realloc == NULL)) return NULL;
     return a->realloc(a->user, ptr, old_size, new_size, align);
 }
 
+/**
+ * Release a block allocated from `a`. Accepts NULL `ptr`.
+ * Contract (RFC-0021 §3.3 / OQ-4): if `a` has an invalid `size` (`< LNV_ALLOCATOR_SIZE_1_0`),
+ * Debug builds assert via LNV_ASSERT, while Release builds safely skip the call without
+ * out-of-bounds reads — which silently leaks `ptr`. Callers must initialize `a->size = sizeof(LnvAllocator)`.
+ */
 LNV_INLINE void lnv_free(const LnvAllocator *a, void *ptr, size_t size, size_t align)
 {
-    if (ptr != NULL) a->free(a->user, ptr, size, align);
+    if (ptr == NULL) return;
+    LNV_ASSERT(a != NULL && a->size >= LNV_ALLOCATOR_SIZE_1_0 && a->free != NULL);
+    if (LNV_UNLIKELY(a == NULL || a->size < LNV_ALLOCATOR_SIZE_1_0 || a->free == NULL)) return;
+    a->free(a->user, ptr, size, align);
 }
 
 /** Allocate count*elem_size bytes with overflow check. */

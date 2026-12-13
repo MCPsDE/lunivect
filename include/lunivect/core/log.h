@@ -37,12 +37,29 @@ typedef struct LnvLogRecord {
     int64_t timestamp_ns;   /* lnv_time_now_ns() */
 } LnvLogRecord;
 
-/** A sink receives records. `write` must be thread-safe if the sink is shared across threads. */
+/** A sink receives records. Set `size = sizeof(LnvLogSink)` (or use lnv_log_sink_init()).
+ *  `write` must be thread-safe if the sink is shared across threads. */
 typedef struct LnvLogSink {
+    uint32_t size; /* = sizeof(LnvLogSink) (RFC-0021 §3.2) */
     void (*write)(void *user, const LnvLogRecord *record);
     void *user;
     LnvLogLevel min_level;   /* records below this level are discarded before formatting */
 } LnvLogSink;
+
+/** Frozen 1.0 minimum byte size of LnvLogSink (RFC-0021 §3.3). Never update when appending 1.1+ fields. */
+#if !defined(LNV_LOG_SINK_SIZE_1_0)
+#  define LNV_LOG_SINK_SIZE_1_0 ((uint32_t)LNV_SIZE_THROUGH(LnvLogSink, min_level))
+#endif
+
+LNV_INLINE LnvLogSink lnv_log_sink_init(void)
+{
+    LnvLogSink s;
+    s.size = (uint32_t)sizeof(LnvLogSink);
+    s.write = NULL;
+    s.user = NULL;
+    s.min_level = LNV_LOG_TRACE;
+    return s;
+}
 
 /** Default sink: writes "[level] module: message" to stderr under a lock; min level WARN in
  *  release builds, DEBUG in debug builds. @thread any-thread */

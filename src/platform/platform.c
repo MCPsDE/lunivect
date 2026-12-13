@@ -191,6 +191,12 @@ void lnv_platform_wait_wake_(LnvPlatform *p, int64_t timeout_ns)
 
 /* ==== Creation ================================================================================= */
 
+LNV_STATIC_ASSERT(LNV_PLATFORM_HOST_SERVICES_SIZE_1_0 <= sizeof(LnvPlatformHostServices),
+                  "RFC-0021: frozen 1.0 baseline must never exceed current sizeof");
+/* Pre-1.0 baseline check only: remove when appending 1.1+ fields; NEVER modify LNV_PLATFORM_HOST_SERVICES_SIZE_1_0. */
+LNV_STATIC_ASSERT(LNV_PLATFORM_HOST_SERVICES_SIZE_1_0 == sizeof(LnvPlatformHostServices),
+                  "RFC-0021 1.0 baseline: remove when appending 1.1+ fields; do not modify LNV_PLATFORM_HOST_SERVICES_SIZE_1_0");
+
 LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *desc, LnvPlatform **out_platform)
 {
     static const char fn[] = "lnv_platform_create";
@@ -228,6 +234,10 @@ LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *desc, LnvP
     if (d.host != NULL && d.backend != LNV_PLATFORM_BACKEND_HOST) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: host services are for the host backend", fn);
     }
+    if (d.host != NULL && d.host->size < LNV_PLATFORM_HOST_SERVICES_SIZE_1_0) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: host->size %u is too small", fn,
+                                (unsigned)d.host->size);
+    }
     a = lnv_context_allocator(ctx);
     p = (LnvPlatform *)lnv_alloc(a, sizeof(LnvPlatform), LNV_ALIGNOF(LnvPlatform));
     if (p == NULL) return lnv_context_fail(ctx, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
@@ -237,7 +247,18 @@ LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *desc, LnvP
     p->kind = d.backend;
     p->next_window_id = 1;
     if (d.host != NULL) {
-        p->host = *d.host;
+        p->host = lnv_platform_host_services_init();
+        if (LNV_DESC_HAS(d.host, LnvPlatformHostServices, user)) p->host.user = d.host->user;
+        if (LNV_DESC_HAS(d.host, LnvPlatformHostServices, set_clipboard_text)) {
+            p->host.set_clipboard_text = d.host->set_clipboard_text;
+        }
+        if (LNV_DESC_HAS(d.host, LnvPlatformHostServices, get_clipboard_text)) {
+            p->host.get_clipboard_text = d.host->get_clipboard_text;
+        }
+        if (LNV_DESC_HAS(d.host, LnvPlatformHostServices, set_cursor)) p->host.set_cursor = d.host->set_cursor;
+        if (LNV_DESC_HAS(d.host, LnvPlatformHostServices, set_text_input)) {
+            p->host.set_text_input = d.host->set_text_input;
+        }
         p->has_host = true;
     }
     lnv_vec_init(&p->queue, a, sizeof(LnvQueuedEvent_), LNV_ALIGNOF(LnvQueuedEvent_));

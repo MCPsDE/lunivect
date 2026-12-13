@@ -23,6 +23,8 @@ add_executable(lnv_unit_tests
     unit/test_text.c
     unit/test_math_thread_time.c
     unit/test_fs_context.c
+    unit/test_rfc0021_deprecated.c
+    unit/test_rfc0021_compat.c
     unit/test_pak.c
     unit/test_jobs.c)
 target_link_libraries(lnv_unit_tests PRIVATE Lunivect::Core)
@@ -45,7 +47,7 @@ add_library(lnv_core_cpp_unity OBJECT cpp/core_unity.cpp)
 target_include_directories(lnv_core_cpp_unity PRIVATE ${PROJECT_SOURCE_DIR}/include)
 lnv_apply_defaults(lnv_core_cpp_unity)
 
-add_executable(lnv_header_cpp cpp/header_cpp.cpp)
+add_executable(lnv_header_cpp cpp/header_cpp.cpp cpp/deprecated_silence.cpp)
 target_link_libraries(lnv_header_cpp PRIVATE Lunivect::Core)
 if(TARGET Lunivect::GPU)
     target_link_libraries(lnv_header_cpp PRIVATE Lunivect::GPU)   # lunivect.h then includes gpu.h
