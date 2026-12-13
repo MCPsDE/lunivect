@@ -333,8 +333,8 @@ static void test_cpu_info(void)
     LNV_CHECK(info.logical_cores >= 1);
     LNV_CHECK(info.physical_cores <= 4096);
     printf("  cpu: %u logical, %u physical\n", (unsigned)info.logical_cores, (unsigned)info.physical_cores);
-#if defined(LNV_PLATFORM_WINDOWS) || defined(LNV_PLATFORM_LINUX)
-    LNV_CHECK(info.physical_cores >= 1);   /* both platforms report topology */
+#if defined(LNV_PLATFORM_WINDOWS) || defined(LNV_PLATFORM_LINUX) || defined(LNV_PLATFORM_APPLE)
+    LNV_CHECK(info.physical_cores >= 1);   /* all three desktop platforms report topology */
 #endif
 }
 
@@ -366,8 +366,14 @@ static void test_thread_priority(void)
     lnv_thread_join(t);
     printf("  priority: low=%s normal=%s high=%s audio=%s back=%s\n", lnv_result_name(r.low),
            lnv_result_name(r.normal), lnv_result_name(r.high), lnv_result_name(r.audio), lnv_result_name(r.back));
-#if defined(LNV_PLATFORM_WINDOWS) || defined(LNV_PLATFORM_LINUX)
+#if defined(LNV_PLATFORM_WINDOWS) || defined(LNV_PLATFORM_LINUX) || defined(LNV_PLATFORM_APPLE)
     LNV_CHECK_OK(r.low);   /* lowering one's own priority never needs privileges */
+#endif
+#if defined(LNV_PLATFORM_APPLE)
+    LNV_CHECK_OK(r.normal);
+    LNV_CHECK_OK(r.high);
+    LNV_CHECK_OK(r.audio);
+    LNV_CHECK_OK(r.back);
 #endif
     LNV_CHECK(priority_result_ok(r.low) && priority_result_ok(r.normal) && priority_result_ok(r.high));
     LNV_CHECK(priority_result_ok(r.audio) && priority_result_ok(r.back));
