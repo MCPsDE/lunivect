@@ -1,0 +1,486 @@
+{
+  "commit": "f0695900b482",
+  "date": "2026-12-14",
+  "dual_backend": {
+    "exe_bytes": 4442624,
+    "section_totals": {
+      "text": 3022451,
+      "idata": 18004,
+      "rdata": 976088,
+      "other": 0,
+      "xdata": 196564,
+      "data": 50560,
+      "bss": 17728,
+      "pdata": 163788,
+      "rsrc": 480
+    },
+    "unattributed_by_bucket": {
+      "idata": 2268
+    },
+    "shader_rdata_by_format": {
+      "dxbc": 51152,
+      "spirv": 82752,
+      "msl": 107056,
+      "other": 656
+    },
+    "sub_highlights": {
+      "a11y_win32": {
+        "text": 41408,
+        "rdata": 5024
+      },
+      "app_core": {
+        "text": 12416,
+        "rdata": 2176
+      },
+      "ui_widgets": {
+        "text": 123744,
+        "rdata": 24336
+      },
+      "ui_core_and_themes": {
+        "text": 151296,
+        "rdata": 59120
+      }
+    },
+    "modules": {
+      "SDL3": {
+        "text": 1089616,
+        "rdata": 130416,
+        "text_plus_rdata": 1220032,
+        "xdata": 61548,
+        "idata": 0,
+        "data": 33664,
+        "bss": 8704,
+        "other": 0,
+        "total_on_disk": 1315244
+      },
+      "HarfBuzz": {
+        "text": 644732,
+        "rdata": 116992,
+        "text_plus_rdata": 761724,
+        "xdata": 32795,
+        "idata": 0,
+        "data": 1528,
+        "bss": 736,
+        "other": 0,
+        "total_on_disk": 796047
+      },
+      "FreeType": {
+        "text": 317024,
+        "rdata": 95504,
+        "text_plus_rdata": 412528,
+        "xdata": 20776,
+        "idata": 0,
+        "data": 7480,
+        "bss": 0,
+        "other": 0,
+        "total_on_disk": 440784
+      },
+      "SheenBidi": {
+        "text": 14896,
+        "rdata": 60672,
+        "text_plus_rdata": 75568,
+        "xdata": 844,
+        "idata": 0,
+        "data": 80,
+        "bss": 16,
+        "other": 0,
+        "total_on_disk": 76492
+      },
+      "libunibreak": {
+        "text": 6800,
+        "rdata": 117248,
+        "text_plus_rdata": 124048,
+        "xdata": 456,
+        "idata": 0,
+        "data": 6132,
+        "bss": 0,
+        "other": 0,
+        "total_on_disk": 130636
+      },
+      "Built-in Shaders": {
+        "text": 0,
+        "rdata": 241616,
+        "text_plus_rdata": 241616,
+        "xdata": 0,
+        "idata": 0,
+        "data": 0,
+        "bss": 0,
+        "other": 0,
+        "total_on_disk": 241616
+      },
+      "GPU: Vulkan (vulkan.c + volk + VMA)": {
+        "text": 96438,
+        "rdata": 32928,
+        "text_plus_rdata": 129366,
+        "xdata": 5686,
+        "idata": 0,
+        "data": 232,
+        "bss": 6368,
+        "other": 0,
+        "total_on_disk": 135284
+      },
+      "GPU: D3D11 + RHI Core": {
+        "text": 66848,
+        "rdata": 16128,
+        "text_plus_rdata": 82976,
+        "xdata": 6048,
+        "idata": 0,
+        "data": 0,
+        "bss": 0,
+        "other": 0,
+        "total_on_disk": 89024
+      },
+      "Lunivect::UI": {
+        "text": 275040,
+        "rdata": 83456,
+        "text_plus_rdata": 358496,
+        "xdata": 27216,
+        "idata": 0,
+        "data": 0,
+        "bss": 0,
+        "other": 0,
+        "total_on_disk": 385712
+      },
+      "Lunivect::Image (Wuffs)": {
+        "text": 155536,
+        "rdata": 37360,
+        "text_plus_rdata": 192896,
+        "xdata": 10596,
+        "idata": 0,
+        "data": 0,
+        "bss": 0,
+        "other": 0,
+        "total_on_disk": 203492
+      },
+      "Lunivect::Render2D (excl. shaders)": {
+        "text": 108784,
+        "rdata": 7104,
+        "text_plus_rdata": 115888,
+        "xdata": 7880,
+        "idata": 0,
+        "data": 0,
+        "bss": 0,
+        "other": 0,
+        "total_on_disk": 123768
+      },
+      "Lunivect::Text": {
+        "text": 104016,
+        "rdata": 6144,
+        "text_plus_rdata": 110160,
+        "xdata": 7332,
+        "idata": 0,
+        "data": 200,
+        "bss": 16,
+        "other": 0,
+        "total_on_disk": 117692
+      },
+      "Lunivect::App (app + a11y_win32)": {
+        "text": 53824,
+        "rdata": 7200,
+        "text_plus_rdata": 61024,
+        "xdata": 7112,
+        "idata": 0,
+        "data": 896,
+        "bss": 104,
+        "other": 0,
+        "total_on_disk": 69032
+      },
+      "Lunivect::Animation": {
+        "text": 30768,
+        "rdata": 1472,
+        "text_plus_rdata": 32240,
+        "xdata": 2468,
+        "idata": 0,
+        "data": 0,
+        "bss": 0,
+        "other": 0,
+        "total_on_disk": 34708
+      },
+      "Lunivect::Platform": {
+        "text": 23760,
+        "rdata": 4304,
+        "text_plus_rdata": 28064,
+        "xdata": 2040,
+        "idata": 0,
+        "data": 0,
+        "bss": 8,
+        "other": 0,
+        "total_on_disk": 30104
+      },
+      "Lunivect::Core": {
+        "text": 22060,
+        "rdata": 5424,
+        "text_plus_rdata": 27484,
+        "xdata": 2568,
+        "idata": 0,
+        "data": 44,
+        "bss": 160,
+        "other": 0,
+        "total_on_disk": 30096
+      },
+      "Example Entry (hello-quad)": {
+        "text": 6496,
+        "rdata": 1680,
+        "text_plus_rdata": 8176,
+        "xdata": 460,
+        "idata": 0,
+        "data": 0,
+        "bss": 0,
+        "other": 0,
+        "total_on_disk": 8636
+      },
+      "CRT / OS / Linker": {
+        "text": 5813,
+        "rdata": 10440,
+        "text_plus_rdata": 16253,
+        "xdata": 739,
+        "idata": 15736,
+        "data": 304,
+        "bss": 1616,
+        "other": 0,
+        "total_on_disk": 33032
+      }
+    }
+  },
+  "d3d11_only": {
+    "exe_bytes": 4302336,
+    "section_totals": {
+      "text": 2925955,
+      "idata": 17844,
+      "rdata": 942552,
+      "other": 0,
+      "xdata": 190980,
+      "data": 50288,
+      "bss": 11360,
+      "pdata": 159720,
+      "rsrc": 480
+    },
+    "unattributed_by_bucket": {
+      "idata": 2268
+    },
+    "shader_rdata_by_format": {
+      "dxbc": 51152,
+      "spirv": 82752,
+      "msl": 107056,
+      "other": 656
+    },
+    "sub_highlights": {
+      "a11y_win32": {
+        "text": 41408,
+        "rdata": 5024
+      },
+      "app_core": {
+        "text": 12416,
+        "rdata": 2176
+      },
+      "ui_widgets": {
+        "text": 123744,
+        "rdata": 24336
+      },
+      "ui_core_and_themes": {
+        "text": 151296,
+        "rdata": 59112
+      }
+    },
+    "modules": {
+      "SDL3": {
+        "text": 1089664,
+        "rdata": 130152,
+        "text_plus_rdata": 1219816,
+        "xdata": 61564,
+        "idata": 0,
+        "data": 33664,
+        "bss": 8704,
+        "other": 0,
+        "total_on_disk": 1315044
+      },
+      "HarfBuzz": {
+        "text": 644732,
+        "rdata": 116992,
+        "text_plus_rdata": 761724,
+        "xdata": 32817,
+        "idata": 0,
+        "data": 1528,
+        "bss": 736,
+        "other": 0,
+        "total_on_disk": 796069
+      },
+      "FreeType": {
+        "text": 317024,
+        "rdata": 95504,
+        "text_plus_rdata": 412528,
+        "xdata": 20792,
+        "idata": 0,
+        "data": 7480,
+        "bss": 0,
+        "other": 0,
+        "total_on_disk": 440800
+      },
+      "SheenBidi": {
+        "text": 14896,
+        "rdata": 60672,
+        "text_plus_rdata": 75568,
+        "xdata": 844,
+        "idata": 0,
+        "data": 80,
+        "bss": 16,
+        "other": 0,
+        "total_on_disk": 76492
+      },
+      "libunibreak": {
+        "text": 6800,
+        "rdata": 117248,
+        "text_plus_rdata": 124048,
+        "xdata": 456,
+        "idata": 0,
+        "data": 6132,
+        "bss": 0,
+        "other": 0,
+        "total_on_disk": 130636
+      },
+      "Built-in Shaders": {
+        "text": 0,
+        "rdata": 241616,
+        "text_plus_rdata": 241616,
+        "xdata": 0,
+        "idata": 0,
+        "data": 0,
+        "bss": 0,
+        "other": 0,
+        "total_on_disk": 241616
+      },
+      "GPU: Vulkan (vulkan.c + volk + VMA)": {
+        "text": 0,
+        "rdata": 0,
+        "text_plus_rdata": 0,
+        "xdata": 0,
+        "idata": 0,
+        "data": 0,
+        "bss": 0,
+        "other": 0,
+        "total_on_disk": 0
+      },
+      "GPU: D3D11 + RHI Core": {
+        "text": 66789,
+        "rdata": 16128,
+        "text_plus_rdata": 82917,
+        "xdata": 6048,
+        "idata": 0,
+        "data": 0,
+        "bss": 0,
+        "other": 0,
+        "total_on_disk": 88965
+      },
+      "Lunivect::UI": {
+        "text": 275040,
+        "rdata": 83448,
+        "text_plus_rdata": 358488,
+        "xdata": 27232,
+        "idata": 0,
+        "data": 0,
+        "bss": 0,
+        "other": 0,
+        "total_on_disk": 385720
+      },
+      "Lunivect::Image (Wuffs)": {
+        "text": 155536,
+        "rdata": 37360,
+        "text_plus_rdata": 192896,
+        "xdata": 10596,
+        "idata": 0,
+        "data": 0,
+        "bss": 0,
+        "other": 0,
+        "total_on_disk": 203492
+      },
+      "Lunivect::Render2D (excl. shaders)": {
+        "text": 108784,
+        "rdata": 7104,
+        "text_plus_rdata": 115888,
+        "xdata": 7900,
+        "idata": 0,
+        "data": 0,
+        "bss": 0,
+        "other": 0,
+        "total_on_disk": 123788
+      },
+      "Lunivect::Text": {
+        "text": 104016,
+        "rdata": 6144,
+        "text_plus_rdata": 110160,
+        "xdata": 7332,
+        "idata": 0,
+        "data": 200,
+        "bss": 16,
+        "other": 0,
+        "total_on_disk": 117692
+      },
+      "Lunivect::App (app + a11y_win32)": {
+        "text": 53824,
+        "rdata": 7200,
+        "text_plus_rdata": 61024,
+        "xdata": 7112,
+        "idata": 0,
+        "data": 896,
+        "bss": 104,
+        "other": 0,
+        "total_on_disk": 69032
+      },
+      "Lunivect::Animation": {
+        "text": 30768,
+        "rdata": 1472,
+        "text_plus_rdata": 32240,
+        "xdata": 2468,
+        "idata": 0,
+        "data": 0,
+        "bss": 0,
+        "other": 0,
+        "total_on_disk": 34708
+      },
+      "Lunivect::Platform": {
+        "text": 23760,
+        "rdata": 4304,
+        "text_plus_rdata": 28064,
+        "xdata": 2052,
+        "idata": 0,
+        "data": 0,
+        "bss": 8,
+        "other": 0,
+        "total_on_disk": 30116
+      },
+      "Lunivect::Core": {
+        "text": 22092,
+        "rdata": 5424,
+        "text_plus_rdata": 27516,
+        "xdata": 2568,
+        "idata": 0,
+        "data": 12,
+        "bss": 160,
+        "other": 0,
+        "total_on_disk": 30096
+      },
+      "Example Entry (hello-quad)": {
+        "text": 6496,
+        "rdata": 1680,
+        "text_plus_rdata": 8176,
+        "xdata": 460,
+        "idata": 0,
+        "data": 0,
+        "bss": 0,
+        "other": 0,
+        "total_on_disk": 8636
+      },
+      "CRT / OS / Linker": {
+        "text": 5734,
+        "rdata": 10104,
+        "text_plus_rdata": 15838,
+        "xdata": 739,
+        "idata": 15576,
+        "data": 296,
+        "bss": 1616,
+        "other": 0,
+        "total_on_disk": 32449
+      }
+    }
+  }
+}
