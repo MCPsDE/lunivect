@@ -1309,19 +1309,17 @@ static void test_locale_numeric_independence(void)
     (void)snprintf(raw_crt, sizeof(raw_crt), "%.1f", 0.5);
     LNV_CHECK_EQ_STR(raw_crt, "0,5");
 
-    /* 1. Direct C-locale parser rejects locale comma and accepts '.' strictly. */
+    /* 1. Direct Core C-locale parser rejects locale comma and accepts '.' strictly. */
     {
-        char *endp = NULL;
-        double v_dot = lnvl_strtod_c("0.5", &endp);
-        LNV_CHECK(endp != NULL && *endp == '\0');
+        double v_dot = 0.0, v_comma = 0.0;
+        size_t consumed = 0u;
+        LNV_CHECK_EQ_INT(lnv_parse_f64("0.5", 3u, &v_dot, &consumed), LNV_OK);
+        LNV_CHECK_EQ_U64(consumed, 3u);
         LNV_CHECK(fabs(v_dot - 0.5) < 1e-12);
 
-        endp = NULL;
-        {
-            double v_comma = lnvl_strtod_c("0,5", &endp);
-            LNV_CHECK(endp != NULL && *endp == ',');
-            LNV_CHECK(fabs(v_comma - 0.0) < 1e-12);
-        }
+        LNV_CHECK_EQ_INT(lnv_parse_f64("0,5", 3u, &v_comma, &consumed), LNV_OK);
+        LNV_CHECK_EQ_U64(consumed, 1u);
+        LNV_CHECK(fabs(v_comma - 0.0) < 1e-12);
     }
 
     /* 2. .lnvl lexer + semantic value parsers (float, dp/%, cornerRadius) under German locale. */

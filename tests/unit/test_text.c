@@ -5,6 +5,8 @@
 #include "lnv_test.h"
 #include "lunivect/core.h"
 
+#include <locale.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -211,6 +213,152 @@ static void test_intern(void)
     lnv_str_intern_destroy(&in);
 }
 
+static void test_numfmt_c_locale(void)
+{
+    double v = 0.0;
+    size_t consumed = 0u;
+    char buf[64];
+    size_t out_len = 0u;
+
+    /* 1. Argument validation & empty / non-numeric / leading whitespace rejection */
+    LNV_CHECK_EQ_INT(lnv_parse_f64(NULL, 3u, &v, &consumed), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_parse_f64("1.5", 3u, NULL, &consumed), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_parse_f64("", 0u, &v, &consumed), LNV_ERR_INVALID_DATA);
+    LNV_CHECK_EQ_U64(consumed, 0u);
+    LNV_CHECK_EQ_INT(lnv_parse_f64(" 1.5", 4u, &v, &consumed), LNV_ERR_INVALID_DATA);
+    LNV_CHECK_EQ_INT(lnv_parse_f64("abc", 3u, &v, &consumed), LNV_ERR_INVALID_DATA);
+    LNV_CHECK_EQ_INT(lnv_parse_f64(".", 1u, &v, &consumed), LNV_ERR_INVALID_DATA);
+    LNV_CHECK_EQ_INT(lnv_parse_f64("+", 1u, &v, &consumed), LNV_ERR_INVALID_DATA);
+    LNV_CHECK_EQ_INT(lnv_parse_f64("-", 1u, &v, &consumed), LNV_ERR_INVALID_DATA);
+
+    /* 2. inf / nan / hex rejection */
+    LNV_CHECK_EQ_INT(lnv_parse_f64("inf", 3u, &v, &consumed), LNV_ERR_INVALID_DATA);
+    LNV_CHECK_EQ_INT(lnv_parse_f64("-inf", 4u, &v, &consumed), LNV_ERR_INVALID_DATA);
+    LNV_CHECK_EQ_INT(lnv_parse_f64("infinity", 8u, &v, &consumed), LNV_ERR_INVALID_DATA);
+    LNV_CHECK_EQ_INT(lnv_parse_f64("nan", 3u, &v, &consumed), LNV_ERR_INVALID_DATA);
+    LNV_CHECK_EQ_INT(lnv_parse_f64("+NaN", 4u, &v, &consumed), LNV_ERR_INVALID_DATA);
+    /* Hex literal stops after '0' (not parsed as hex 16) */
+    LNV_CHECK_EQ_INT(lnv_parse_f64("0x10", 4u, &v, &consumed), LNV_OK);
+    LNV_CHECK_EQ_U64(consumed, 1u);
+    LNV_CHECK(v == 0.0);
+
+    /* 3. Slice length truncation & non-NUL-terminated input */
+    {
+        const char raw_no_nul[5] = {'1', '2', '.', '5', '9'};
+        LNV_CHECK_EQ_INT(lnv_parse_f64(raw_no_nul, 4u, &v, &consumed), LNV_OK);
+        LNV_CHECK_EQ_U64(consumed, 4u);
+        LNV_CHECK(fabs(v - 12.5) < 1e-12);
+    }
+    /* Truncated mid-exponent ("1.5e" -> consumes "1.5", leaves "e") */
+    LNV_CHECK_EQ_INT(lnv_parse_f64("1.5e2", 4u, &v, &consumed), LNV_OK);
+    LNV_CHECK_EQ_U64(consumed, 3u);
+    LNV_CHECK(fabs(v - 1.5) < 1e-12);
+    /* Trailing unit ("12.5dp" -> consumes 4) */
+    LNV_CHECK_EQ_INT(lnv_parse_f64("12.5dp", 6u, &v, &consumed), LNV_OK);
+    LNV_CHECK_EQ_U64(consumed, 4u);
+    LNV_CHECK(fabs(v - 12.5) < 1e-12);
+    /* Optional out_consumed = NULL */
+    LNV_CHECK_EQ_INT(lnv_parse_f64("-.25e+2", 7u, &v, NULL), LNV_OK);
+    LNV_CHECK(fabs(v - (-25.0)) < 1e-12);
+
+    /* 4. Overflow -> LNV_ERR_LIMIT_EXCEEDED with +/-HUGE_VAL; underflow -> LNV_OK (0.0) */
+    LNV_CHECK_EQ_INT(lnv_parse_f64("1e500", 5u, &v, &consumed), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_EQ_U64(consumed, 5u);
+    LNV_CHECK(isinf(v) && v > 0.0);
+    LNV_CHECK_EQ_INT(lnv_parse_f64("-1e500", 6u, &v, &consumed), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_EQ_U64(consumed, 6u);
+    LNV_CHECK(isinf(v) && v < 0.0);
+    LNV_CHECK_EQ_INT(lnv_parse_f64("1e-500", 6u, &v, &consumed), LNV_OK);
+    LNV_CHECK_EQ_U64(consumed, 6u);
+    LNV_CHECK(v == 0.0);
+
+    /* 5. Overlong decimal token (> 127 bytes) rejected cleanly */
+    {
+        char big[140];
+        memset(big, '1', sizeof(big));
+        LNV_CHECK_EQ_INT(lnv_parse_f64(big, sizeof(big), &v, &consumed), LNV_ERR_INVALID_DATA);
+        LNV_CHECK_EQ_U64(consumed, 0u);
+    }
+
+    /* 6. lnv_format_f64 validation, non-finite rejection, length query & truncation */
+    LNV_CHECK_EQ_INT(lnv_format_f64(0.5, 0, buf, sizeof(buf), &out_len), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_format_f64(0.5, 18, buf, sizeof(buf), &out_len), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_format_f64((double)HUGE_VAL, 6, buf, sizeof(buf), &out_len), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_format_f64(-(double)HUGE_VAL, 6, buf, sizeof(buf), &out_len), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_format_f64((double)NAN, 6, buf, sizeof(buf), &out_len),
+                     LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_format_f64(0.5, 6, NULL, 10u, &out_len), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_format_f64(0.5, 6, NULL, 0u, NULL), LNV_ERR_INVALID_ARGUMENT);
+
+    LNV_CHECK_EQ_INT(lnv_format_f64(-12.345, 6, NULL, 0u, &out_len), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_EQ_U64(out_len, 7u); /* "-12.345" */
+    buf[0] = 'X';
+    LNV_CHECK_EQ_INT(lnv_format_f64(-12.345, 6, buf, 7u, &out_len), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_EQ_U64(out_len, 7u);
+    LNV_CHECK_EQ_INT(buf[0], '\0');
+    LNV_CHECK_EQ_INT(lnv_format_f64(-12.345, 6, buf, 8u, &out_len), LNV_OK);
+    LNV_CHECK_EQ_U64(out_len, 7u);
+    LNV_CHECK(strcmp(buf, "-12.345") == 0);
+
+    /* 7. German / comma-decimal locale independence */
+    {
+        static const char *const k_cands[] = {
+#if defined(_WIN32)
+            "de-DE", "de_DE.UTF-8", "German_Germany.1252", "fr-FR"
+#else
+            "de_DE.UTF-8", "de_DE.utf8", "de_DE", "fr_FR.UTF-8"
+#endif
+        };
+        char saved[256];
+        const char *orig = setlocale(LC_ALL, NULL);
+        bool active = false;
+        size_t i;
+        if (orig == NULL || strlen(orig) >= sizeof(saved)) {
+            fprintf(stdout, "[SKIP] text.numfmt_c_locale (comma locale): failed to snapshot current locale\n");
+            return;
+        }
+        memcpy(saved, orig, strlen(orig) + 1u);
+        for (i = 0u; i < sizeof(k_cands) / sizeof(k_cands[0]); i++) {
+            if (setlocale(LC_ALL, k_cands[i]) != NULL) {
+                const struct lconv *lc = localeconv();
+                if (lc != NULL && lc->decimal_point != NULL && lc->decimal_point[0] == ',') {
+                    active = true;
+                    break;
+                }
+            }
+        }
+        if (!active) {
+            (void)setlocale(LC_ALL, saved);
+            fprintf(stdout, "[SKIP] text.numfmt_c_locale (comma locale): no comma-decimal locale installed\n");
+            return;
+        }
+
+        /* Prove CRT uses ',' under this locale, while Core API strictly uses '.' */
+        (void)snprintf(buf, sizeof(buf), "%.1f", 0.5);
+        LNV_CHECK(strcmp(buf, "0,5") == 0);
+
+        LNV_CHECK_EQ_INT(lnv_parse_f64("0.5", 3u, &v, &consumed), LNV_OK);
+        LNV_CHECK_EQ_U64(consumed, 3u);
+        LNV_CHECK(fabs(v - 0.5) < 1e-12);
+
+        LNV_CHECK_EQ_INT(lnv_parse_f64("-12.75e-2", 9u, &v, &consumed), LNV_OK);
+        LNV_CHECK_EQ_U64(consumed, 9u);
+        LNV_CHECK(fabs(v - (-0.1275)) < 1e-12);
+
+        /* Comma is NOT accepted as a decimal separator */
+        LNV_CHECK_EQ_INT(lnv_parse_f64("0,5", 3u, &v, &consumed), LNV_OK);
+        LNV_CHECK_EQ_U64(consumed, 1u);
+        LNV_CHECK(v == 0.0);
+
+        LNV_CHECK_EQ_INT(lnv_format_f64(0.5, 6, buf, sizeof(buf), &out_len), LNV_OK);
+        LNV_CHECK(strcmp(buf, "0.5") == 0);
+        LNV_CHECK_EQ_INT(lnv_format_f64(-12.345, 14, buf, sizeof(buf), &out_len), LNV_OK);
+        LNV_CHECK(strcmp(buf, "-12.345") == 0);
+
+        (void)setlocale(LC_ALL, saved);
+    }
+}
+
 LNV_TEST_SUITE(text) = {
     {"text.str_views", test_str_views},
     {"text.strbuf", test_strbuf},
@@ -221,5 +369,6 @@ LNV_TEST_SUITE(text) = {
     {"text.hash", test_hash},
     {"text.crc32c", test_crc32c},
     {"text.intern", test_intern},
+    {"text.numfmt_c_locale", test_numfmt_c_locale},
 };
 LNV_TEST_SUITE_COUNT(text);

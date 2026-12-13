@@ -888,9 +888,9 @@ static void test_locale_numeric_chart_roundtrip(void)
             LNV_CHECK(fabs(c1.notes[1].beat - 2.5) < 1e-9);
             LNV_CHECK(fabs(c1.notes[1].end_beat - 3.75) < 1e-9);
             if (rhythm_chart_serialize(&c1, &ser, &ser_len) == LNV_OK && ser != NULL) {
-                LNV_CHECK(strstr(ser, "bpm=0.000000,128.500000\n") != NULL);
-                LNV_CHECK(strstr(ser, "tap=0,1.250000\n") != NULL);
-                LNV_CHECK(strstr(ser, "hold=2,2.500000,3.750000\n") != NULL);
+                LNV_CHECK(strstr(ser, "bpm=0,128.5\n") != NULL);
+                LNV_CHECK(strstr(ser, "tap=0,1.25\n") != NULL);
+                LNV_CHECK(strstr(ser, "hold=2,2.5,3.75\n") != NULL);
                 if (rhythm_chart_parse(ser, ser_len, &c2) == LNV_OK) {
                     LNV_CHECK_EQ_U64(c2.note_count, 2u);
                     LNV_CHECK(fabs(c2.bpm_points[0].bpm - 128.5) < 1e-6);

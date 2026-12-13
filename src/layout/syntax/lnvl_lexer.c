@@ -7,205 +7,11 @@
  * line/block comments, and line-1 version pragma (--! lnvl <N>).
  * Every byte of the input is covered by exactly one token (zero gaps, zero overlaps).
  */
-#if !defined(_WIN32)
-#  if defined(__linux__) && !defined(_GNU_SOURCE)
-#    define _GNU_SOURCE
-#  endif
-#  if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
-#    define _DARWIN_C_SOURCE
-#  endif
-#  if !defined(_POSIX_C_SOURCE)
-#    define _POSIX_C_SOURCE 200809L
-#  endif
-#endif
-
 #include "lnvl_syntax_internal.h"
-#include "lunivect/core/thread.h"
 
 #include <errno.h>
-#include <locale.h>
 #include <math.h>
-#include <stdio.h>
 #include <stdlib.h>
-#if defined(__APPLE__)
-#  include <xlocale.h>
-#endif
-
-/* ==== Locale-Independent C-Locale Float Helpers (OQ-7, specs/1.0-stable-scope.md) ============ */
-
-#if defined(_WIN32)
-static LnvOnce    lnvl_c_locale_once_ = LNV_ONCE_INIT;
-static _locale_t  lnvl_c_locale_      = NULL;
-
-static void lnvl_c_locale_atexit_(void)
-{
-    if (lnvl_c_locale_ != NULL) {
-        _free_locale(lnvl_c_locale_);
-        lnvl_c_locale_ = NULL;
-    }
-}
-
-static void lnvl_c_locale_init_(void *user)
-{
-    (void)user;
-    lnvl_c_locale_ = _create_locale(LC_NUMERIC, "C");
-    if (lnvl_c_locale_ != NULL) {
-        (void)atexit(lnvl_c_locale_atexit_);
-    }
-}
-
-static _locale_t lnvl_get_c_locale_(void)
-{
-    lnv_once(&lnvl_c_locale_once_, lnvl_c_locale_init_, NULL);
-    return lnvl_c_locale_;
-}
-#elif !(defined(__ANDROID__) && __ANDROID_API__ < 26)
-static LnvOnce  lnvl_c_locale_once_ = LNV_ONCE_INIT;
-static locale_t lnvl_c_locale_      = (locale_t)0;
-
-static void lnvl_c_locale_atexit_(void)
-{
-    if (lnvl_c_locale_ != (locale_t)0) {
-        freelocale(lnvl_c_locale_);
-        lnvl_c_locale_ = (locale_t)0;
-    }
-}
-
-static void lnvl_c_locale_init_(void *user)
-{
-    (void)user;
-    lnvl_c_locale_ = newlocale(LC_NUMERIC_MASK, "C", (locale_t)0);
-    if (lnvl_c_locale_ != (locale_t)0) {
-        (void)atexit(lnvl_c_locale_atexit_);
-    }
-}
-
-static locale_t lnvl_get_c_locale_(void)
-{
-    lnv_once(&lnvl_c_locale_once_, lnvl_c_locale_init_, NULL);
-    return lnvl_c_locale_;
-}
-#endif
-
-double lnvl_strtod_c(const char *s, char **out_end)
-{
-    int saved_errno;
-    if (s == NULL) {
-        if (out_end != NULL) *out_end = NULL;
-        return 0.0;
-    }
-    saved_errno = errno;
-#if defined(_WIN32)
-    {
-        _locale_t loc = lnvl_get_c_locale_();
-        errno = saved_errno;
-        if (loc != NULL) {
-            return _strtod_l(s, out_end, loc);
-        }
-        return strtod(s, out_end);
-    }
-#elif defined(__ANDROID__) && __ANDROID_API__ < 26
-    {
-        const struct lconv *lc = localeconv();
-        char dp = (lc != NULL && lc->decimal_point != NULL && lc->decimal_point[0] != '\0')
-                      ? lc->decimal_point[0] : '.';
-        errno = saved_errno;
-        if (dp == '.') {
-            return strtod(s, out_end);
-        }
-        {
-            char tmp[128];
-            char *tmp_end = NULL;
-            size_t i = 0u;
-            bool seen_dot = false;
-            double v;
-            while (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' ||
-                   s[i] == '\r' || s[i] == '\f' || s[i] == '\v') {
-                if (i + 1u >= sizeof(tmp)) break;
-                tmp[i] = s[i];
-                i++;
-            }
-            if ((s[i] == '+' || s[i] == '-') && i + 1u < sizeof(tmp)) {
-                tmp[i] = s[i];
-                i++;
-            }
-            while (s[i] != '\0' && i + 1u < sizeof(tmp)) {
-                char c = s[i];
-                if ((c >= '0' && c <= '9') || c == 'e' || c == 'E' || c == '+' || c == '-') {
-                    tmp[i] = c;
-                } else if (c == '.' && !seen_dot) {
-                    tmp[i] = dp;
-                    seen_dot = true;
-                } else {
-                    break;
-                }
-                i++;
-            }
-            tmp[i] = '\0';
-            v = strtod(tmp, &tmp_end);
-            if (out_end != NULL) {
-                size_t consumed = (tmp_end != NULL) ? (size_t)(tmp_end - tmp) : 0u;
-                *out_end = (char *)(uintptr_t)((uintptr_t)s + consumed);
-            }
-            return v;
-        }
-    }
-#else
-    {
-        locale_t loc = lnvl_get_c_locale_();
-        errno = saved_errno;
-        if (loc != (locale_t)0) {
-            return strtod_l(s, out_end, loc);
-        }
-        return strtod(s, out_end);
-    }
-#endif
-}
-
-int lnvl_format_f64_g14_c(double value, char *buf, size_t cap)
-{
-    if (buf == NULL || cap == 0u) return -1;
-#if defined(_WIN32)
-    {
-        _locale_t loc = lnvl_get_c_locale_();
-        int n;
-        if (loc != NULL) {
-            n = _snprintf_s_l(buf, cap, _TRUNCATE, "%.14g", loc, value);
-        } else {
-            n = snprintf(buf, cap, "%.14g", value);
-        }
-        if (n < 0 || (size_t)n >= cap) {
-            buf[cap - 1u] = '\0';
-            return -1;
-        }
-        return n;
-    }
-#elif defined(__ANDROID__) && __ANDROID_API__ < 26
-    {
-        int n = snprintf(buf, cap, "%.14g", value);
-        const struct lconv *lc = localeconv();
-        char dp = (lc != NULL && lc->decimal_point != NULL && lc->decimal_point[0] != '\0')
-                      ? lc->decimal_point[0] : '.';
-        if (n > 0 && (size_t)n < cap && dp != '.') {
-            int i;
-            for (i = 0; i < n; i++) {
-                if (buf[i] == dp) buf[i] = '.';
-            }
-        }
-        return n;
-    }
-#else
-    {
-        locale_t loc = lnvl_get_c_locale_();
-        locale_t prev = (loc != (locale_t)0) ? uselocale(loc) : (locale_t)0;
-        int n = snprintf(buf, cap, "%.14g", value);
-        if (prev != (locale_t)0) {
-            (void)uselocale(prev);
-        }
-        return n;
-    }
-#endif
-}
 
 /* ==== Character Class Helpers (pure ASCII, locale-independent) =============================== */
 
@@ -1289,13 +1095,63 @@ bool lnvl_parse_number_i64(LnvlStr text, bool negate, int64_t *out_val)
     return true;
 }
 
-bool lnvl_parse_number_f64(LnvlStr text, bool negate, double *out_val)
+static bool lnvl_parse_hex_f64_(LnvlStr text, bool negate, double *out_val)
 {
-    char tmp[128];
-    char *endp = NULL;
+    uint32_t i = 2u;
+    double mant = 0.0;
+    int32_t frac_bits = 0;
+    bool has_digits = false;
+    int32_t bin_exp = 0;
     double v;
 
-    if (text.data == NULL || text.len == 0u || out_val == NULL || text.len >= sizeof(tmp) - 2u) {
+    while (i < text.len && lnvl_is_hex_((unsigned char)text.data[i])) {
+        has_digits = true;
+        mant = mant * 16.0 + (double)lnvl_hex_val_((unsigned char)text.data[i]);
+        i++;
+    }
+    if (i < text.len && text.data[i] == '.') {
+        i++;
+        while (i < text.len && lnvl_is_hex_((unsigned char)text.data[i])) {
+            has_digits = true;
+            if (frac_bits > -1074) {
+                mant = mant * 16.0 + (double)lnvl_hex_val_((unsigned char)text.data[i]);
+                frac_bits -= 4;
+            }
+            i++;
+        }
+    }
+    if (!has_digits) return false;
+    if (i < text.len && (text.data[i] == 'p' || text.data[i] == 'P')) {
+        bool exp_neg = false;
+        bool has_exp = false;
+        i++;
+        if (i < text.len && (text.data[i] == '+' || text.data[i] == '-')) {
+            exp_neg = (text.data[i] == '-');
+            i++;
+        }
+        while (i < text.len && lnvl_is_digit_((unsigned char)text.data[i])) {
+            has_exp = true;
+            if (bin_exp < 100000) {
+                bin_exp = bin_exp * 10 + (int32_t)(text.data[i] - '0');
+            }
+            i++;
+        }
+        if (!has_exp) return false;
+        if (exp_neg) bin_exp = -bin_exp;
+    }
+    if (i != text.len) return false;
+    v = ldexp(mant, (int)(bin_exp + frac_bits));
+    if (!isfinite(v)) return false;
+    *out_val = negate ? -v : v;
+    return true;
+}
+
+bool lnvl_parse_number_f64(LnvlStr text, bool negate, double *out_val)
+{
+    double v = 0.0;
+    size_t consumed = 0u;
+
+    if (text.data == NULL || text.len == 0u || out_val == NULL || text.len >= 126u) {
         return false;
     }
     /* Exact fast-path for <= 15-digit plain decimal integers (all <= 10^15 - 1 < 2^53 are exact in IEEE-754 double). */
@@ -1314,19 +1170,14 @@ bool lnvl_parse_number_f64(LnvlStr text, bool negate, double *out_val)
             return true;
         }
     }
-    if (negate) {
-        tmp[0] = '-';
-        memcpy(tmp + 1, text.data, (size_t)text.len);
-        tmp[text.len + 1u] = '\0';
-    } else {
-        memcpy(tmp, text.data, (size_t)text.len);
-        tmp[text.len] = '\0';
+    /* Lua 5.4/5.5 hex integer & hex float literals (e.g. 0x10, 0x1.8p+2): pure ASCII, locale-independent. */
+    if (text.len > 2u && text.data[0] == '0' && (text.data[1] == 'x' || text.data[1] == 'X')) {
+        return lnvl_parse_hex_f64_(text, negate, out_val);
     }
-    errno = 0;
-    v = lnvl_strtod_c(tmp, &endp);
-    if (endp == NULL || *endp != '\0' || errno == ERANGE || !isfinite(v)) {
+    if (lnv_parse_f64(text.data, (size_t)text.len, &v, &consumed) != LNV_OK
+        || consumed != (size_t)text.len || !isfinite(v)) {
         return false;
     }
-    *out_val = v;
+    *out_val = negate ? -v : v;
     return true;
 }

@@ -17,26 +17,27 @@
 bool lnvl_bind_format_double(double value, char *out_buf, size_t cap, size_t *out_len)
 {
     char tmp[64];
-    int n;
+    size_t n = 0u;
     size_t i, w = 0u;
     if (out_buf == NULL || cap < 2u) return false;
     if (!isfinite(value)) return false;
     if (value == 0.0) value = 0.0; /* canonicalize -0.0 -> 0.0 */
 
-    n = lnvl_format_f64_g14_c(value, tmp, sizeof(tmp));
-    if (n <= 0 || (size_t)n >= sizeof(tmp)) return false;
+    if (lnv_format_f64(value, 14, tmp, sizeof(tmp), &n) != LNV_OK || n == 0u || n >= sizeof(tmp)) {
+        return false;
+    }
 
     /* Copy while forcing '.' decimal separator, lowercase 'e', and stripping leading '0' from
      * 3-digit CRT exponents (e.g., MSVC "1e+021" -> "1e+21", "1e-007" -> "1e-07"). */
     i = 0u;
-    while (i < (size_t)n) {
+    while (i < n) {
         char c = tmp[i];
         if (c == ',') c = '.';
         if (c == 'E') c = 'e';
         if (w + 1u >= cap) return false;
         out_buf[w++] = c;
         i++;
-        if (c == 'e' && i < (size_t)n) {
+        if (c == 'e' && i < n) {
             if (tmp[i] == '+' || tmp[i] == '-') {
                 if (w + 1u >= cap) return false;
                 out_buf[w++] = tmp[i++];
@@ -44,7 +45,7 @@ bool lnvl_bind_format_double(double value, char *out_buf, size_t cap, size_t *ou
             /* Count exponent digits. */
             {
                 size_t dstart = i;
-                while (i < (size_t)n && tmp[i] >= '0' && tmp[i] <= '9') i++;
+                while (i < n && tmp[i] >= '0' && tmp[i] <= '9') i++;
                 {
                     size_t dlen = i - dstart;
                     /* Strip leading zeros while keeping at least 2 exponent digits (RFC-0015 §3.2). */

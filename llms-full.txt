@@ -12,7 +12,7 @@
   - [Module animation](#module-animation) (59 functions, 40 types)
   - [Module app](#module-app) (28 functions, 10 types)
   - [Module audio](#module-audio) (46 functions, 31 types)
-  - [Module core](#module-core) (230 functions, 89 types)
+  - [Module core](#module-core) (232 functions, 89 types)
   - [Module game2d](#module-game2d) (81 functions, 35 types)
   - [Module gpu](#module-gpu) (82 functions, 72 types)
   - [Module image](#module-image) (5 functions, 6 types)
@@ -866,6 +866,8 @@ LNV_API LnvResult lnv_str_intern(LnvStrIntern *in, LnvStr s, uint32_t *out_id);;
 LNV_API uint32_t lnv_str_intern_find(const LnvStrIntern *in, LnvStr s);;
 LNV_API LnvStr lnv_str_intern_get(const LnvStrIntern *in, uint32_t id);;
 LNV_API uint32_t lnv_str_intern_count(const LnvStrIntern *in);;
+LNV_API LnvResult lnv_parse_f64(const char *str, size_t len, double *out_value, size_t *out_consumed);;
+LNV_API LnvResult lnv_format_f64(double value, int significant_digits, char *buf, size_t cap, size_t *out_len);;
 LNV_API LnvResult lnv_mutex_init(LnvMutex *mutex);;
 LNV_API void lnv_mutex_destroy(LnvMutex *mutex);;
 LNV_API void lnv_mutex_lock(LnvMutex *mutex);;

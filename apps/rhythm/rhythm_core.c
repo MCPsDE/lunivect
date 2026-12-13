@@ -2,31 +2,15 @@
  * Lunivect Rhythm - original 4K vertical-scrolling rhythm game core implementation (T4-VAL-02).
  * SPDX-License-Identifier: MIT
  */
-#if !defined(_WIN32)
-#  if defined(__linux__) && !defined(_GNU_SOURCE)
-#    define _GNU_SOURCE
-#  endif
-#  if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
-#    define _DARWIN_C_SOURCE
-#  endif
-#  if !defined(_POSIX_C_SOURCE)
-#    define _POSIX_C_SOURCE 200809L
-#  endif
-#endif
 #include "rhythm_core.h"
-#include "lunivect/core/thread.h"
 #include "lunivect/render2d_text.h"
 
 #include <ctype.h>
 #include <errno.h>
-#include <locale.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#if defined(__APPLE__)
-#  include <xlocale.h>
-#endif
 
 #ifndef RHYTHM_PI_
 #  define RHYTHM_PI_ 3.14159265358979323846
@@ -295,148 +279,15 @@ static bool rhythm_parse_i64_range_(const char *s, int64_t min_v, int64_t max_v,
     return true;
 }
 
-#if defined(_WIN32)
-static LnvOnce   rhythm_c_locale_once_ = LNV_ONCE_INIT;
-static _locale_t rhythm_c_locale_      = NULL;
-
-static void rhythm_c_locale_atexit_(void)
+static bool rhythm_parse_f64_token_(const char *s, const char **out_end, double *out_val)
 {
-    if (rhythm_c_locale_ != NULL) {
-        _free_locale(rhythm_c_locale_);
-        rhythm_c_locale_ = NULL;
-    }
-}
-
-static void rhythm_c_locale_init_(void *user)
-{
-    (void)user;
-    rhythm_c_locale_ = _create_locale(LC_NUMERIC, "C");
-    if (rhythm_c_locale_ != NULL) (void)atexit(rhythm_c_locale_atexit_);
-}
-
-static _locale_t rhythm_get_c_locale_(void)
-{
-    lnv_once(&rhythm_c_locale_once_, rhythm_c_locale_init_, NULL);
-    return rhythm_c_locale_;
-}
-#elif !(defined(__ANDROID__) && __ANDROID_API__ < 26)
-static LnvOnce  rhythm_c_locale_once_ = LNV_ONCE_INIT;
-static locale_t rhythm_c_locale_      = (locale_t)0;
-
-static void rhythm_c_locale_atexit_(void)
-{
-    if (rhythm_c_locale_ != (locale_t)0) {
-        freelocale(rhythm_c_locale_);
-        rhythm_c_locale_ = (locale_t)0;
-    }
-}
-
-static void rhythm_c_locale_init_(void *user)
-{
-    (void)user;
-    rhythm_c_locale_ = newlocale(LC_NUMERIC_MASK, "C", (locale_t)0);
-    if (rhythm_c_locale_ != (locale_t)0) (void)atexit(rhythm_c_locale_atexit_);
-}
-
-static locale_t rhythm_get_c_locale_(void)
-{
-    lnv_once(&rhythm_c_locale_once_, rhythm_c_locale_init_, NULL);
-    return rhythm_c_locale_;
-}
-#endif
-
-static double rhythm_strtod_c_(const char *s, char **out_end)
-{
-    int saved_errno = errno;
-#if defined(_WIN32)
-    _locale_t loc = rhythm_get_c_locale_();
-    errno = saved_errno;
-    return (loc != NULL) ? _strtod_l(s, out_end, loc) : strtod(s, out_end);
-#elif defined(__ANDROID__) && __ANDROID_API__ < 26
-    const struct lconv *lc = localeconv();
-    char dp = (lc != NULL && lc->decimal_point != NULL && lc->decimal_point[0] != '\0')
-                  ? lc->decimal_point[0] : '.';
-    errno = saved_errno;
-    if (dp == '.') return strtod(s, out_end);
-    {
-        char tmp[128];
-        char *tmp_end = NULL;
-        size_t i = 0u;
-        bool seen_dot = false;
-        double v;
-        if ((s[i] == '+' || s[i] == '-') && i + 1u < sizeof(tmp)) {
-            tmp[i] = s[i];
-            i++;
-        }
-        while (s[i] != '\0' && i + 1u < sizeof(tmp)) {
-            char c = s[i];
-            if ((c >= '0' && c <= '9') || c == 'e' || c == 'E' || c == '+' || c == '-') {
-                tmp[i] = c;
-            } else if (c == '.' && !seen_dot) {
-                tmp[i] = dp;
-                seen_dot = true;
-            } else {
-                break;
-            }
-            i++;
-        }
-        tmp[i] = '\0';
-        v = strtod(tmp, &tmp_end);
-        if (out_end != NULL) {
-            size_t consumed = (tmp_end != NULL) ? (size_t)(tmp_end - tmp) : 0u;
-            *out_end = (char *)(uintptr_t)((uintptr_t)s + consumed);
-        }
-        return v;
-    }
-#else
-    locale_t loc = rhythm_get_c_locale_();
-    errno = saved_errno;
-    return (loc != (locale_t)0) ? strtod_l(s, out_end, loc) : strtod(s, out_end);
-#endif
-}
-
-static void rhythm_fmt_f64_6_c_(double value, char *buf, size_t cap)
-{
-    if (buf == NULL || cap == 0u) return;
-#if defined(_WIN32)
-    {
-        _locale_t loc = rhythm_get_c_locale_();
-        int n = (loc != NULL) ? _snprintf_s_l(buf, cap, _TRUNCATE, "%.6f", loc, value)
-                              : snprintf(buf, cap, "%.6f", value);
-        if (n < 0 || (size_t)n >= cap) buf[cap - 1u] = '\0';
-    }
-#elif defined(__ANDROID__) && __ANDROID_API__ < 26
-    {
-        int n = snprintf(buf, cap, "%.6f", value);
-        const struct lconv *lc = localeconv();
-        char dp = (lc != NULL && lc->decimal_point != NULL && lc->decimal_point[0] != '\0')
-                      ? lc->decimal_point[0] : '.';
-        if (n > 0 && (size_t)n < cap && dp != '.') {
-            int i;
-            for (i = 0; i < n; i++) {
-                if (buf[i] == dp) buf[i] = '.';
-            }
-        }
-    }
-#else
-    {
-        locale_t loc = rhythm_get_c_locale_();
-        locale_t prev = (loc != (locale_t)0) ? uselocale(loc) : (locale_t)0;
-        (void)snprintf(buf, cap, "%.6f", value);
-        if (prev != (locale_t)0) (void)uselocale(prev);
-    }
-#endif
-}
-
-static bool rhythm_parse_f64_token_(const char *s, char **out_end, double *out_val)
-{
-    char *ep = NULL;
-    double v;
+    double v = 0.0;
+    size_t consumed = 0u;
     if (s == NULL || s[0] == '\0' || isspace((unsigned char)s[0])) return false;
-    errno = 0;
-    v = rhythm_strtod_c_(s, &ep);
-    if (errno != 0 || ep == s || !isfinite(v)) return false;
-    if (out_end != NULL) *out_end = ep;
+    if (lnv_parse_f64(s, strlen(s), &v, &consumed) != LNV_OK || consumed == 0u || !isfinite(v)) {
+        return false;
+    }
+    if (out_end != NULL) *out_end = s + consumed;
     *out_val = v;
     return true;
 }
@@ -782,17 +633,19 @@ LnvResult rhythm_chart_serialize(const RhythmChart *chart, char **out_text, size
 
     for (i = 0u; i < chart->bpm_count; ++i) {
         char b0[48], b1[48];
-        rhythm_fmt_f64_6_c_(chart->bpm_points[i].beat, b0, sizeof(b0));
-        rhythm_fmt_f64_6_c_(chart->bpm_points[i].bpm, b1, sizeof(b1));
+        if (lnv_format_f64(chart->bpm_points[i].beat, 12, b0, sizeof(b0), NULL) != LNV_OK
+            || lnv_format_f64(chart->bpm_points[i].bpm, 12, b1, sizeof(b1), NULL) != LNV_OK) {
+            goto oom;
+        }
         snprintf(line, sizeof(line), "bpm=%s,%s\n", b0, b1);
         if (!rhythm_sb_append_cstr_(&buf, &len, &cap, RHYTHM_MAX_CHART_BYTES, line)) goto oom;
     }
     for (i = 0u; i < chart->note_count; ++i) {
         const RhythmNote *n = &chart->notes[i];
         char b0[48], b1[48];
-        rhythm_fmt_f64_6_c_(n->beat, b0, sizeof(b0));
+        if (lnv_format_f64(n->beat, 12, b0, sizeof(b0), NULL) != LNV_OK) goto oom;
         if (n->kind == (uint8_t)RHYTHM_NOTE_HOLD) {
-            rhythm_fmt_f64_6_c_(n->end_beat, b1, sizeof(b1));
+            if (lnv_format_f64(n->end_beat, 12, b1, sizeof(b1), NULL) != LNV_OK) goto oom;
             snprintf(line, sizeof(line), "hold=%u,%s,%s\n", (unsigned)n->lane, b0, b1);
         } else {
             snprintf(line, sizeof(line), "tap=%u,%s\n", (unsigned)n->lane, b0);
@@ -865,7 +718,7 @@ LnvResult rhythm_chart_parse(const char *text, size_t len, RhythmChart *out_char
             if (!rhythm_parse_u64_strict_(line + 11u, 3600000ULL, &v)) { r = LNV_ERR_INVALID_DATA; goto fail; }
             c.preview_ns = (int64_t)v * LNV_NS_PER_MS;
         } else if (strncmp(line, "bpm=", 4u) == 0) {
-            char *p1 = NULL, *p2 = NULL;
+            const char *p1 = NULL, *p2 = NULL;
             double beat = 0.0, bpm = 0.0;
             if (!rhythm_parse_f64_token_(line + 4u, &p1, &beat) || p1 == NULL || *p1 != ',' ||
                 !rhythm_parse_f64_token_(p1 + 1, &p2, &bpm) || p2 == NULL || *p2 != '\0' ||
@@ -877,7 +730,7 @@ LnvResult rhythm_chart_parse(const char *text, size_t len, RhythmChart *out_char
             if (r != LNV_OK) goto fail;
         } else if (strncmp(line, "tap=", 4u) == 0) {
             char *comma = strchr(line + 4u, ',');
-            char *p2 = NULL;
+            const char *p2 = NULL;
             uint32_t lane = 0u;
             double beat = 0.0;
             if (comma == NULL) { r = LNV_ERR_INVALID_DATA; goto fail; }
@@ -892,7 +745,7 @@ LnvResult rhythm_chart_parse(const char *text, size_t len, RhythmChart *out_char
             if (r != LNV_OK) goto fail;
         } else if (strncmp(line, "hold=", 5u) == 0) {
             char *comma1 = strchr(line + 5u, ',');
-            char *p2 = NULL, *p3 = NULL;
+            const char *p2 = NULL, *p3 = NULL;
             uint32_t lane = 0u;
             double beat = 0.0, end_beat = 0.0;
             if (comma1 == NULL) { r = LNV_ERR_INVALID_DATA; goto fail; }

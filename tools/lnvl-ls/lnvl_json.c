@@ -3,7 +3,6 @@
  * SPDX-License-Identifier: MIT
  */
 #include "lnvl_json.h"
-#include "lnvl_syntax.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -286,27 +285,12 @@ static LnvlJsonVal *jp_parse_number_(JsonParser_ *p)
 
     {
         size_t num_len = p->pos - start;
-        char tmp[128];
-        const char *num_cstr;
-        char *endp = NULL;
-        double dval;
+        double dval = 0.0;
+        size_t consumed = 0u;
         LnvlJsonVal *v;
 
-        if (num_len < sizeof(tmp)) {
-            memcpy(tmp, p->src + start, num_len);
-            tmp[num_len] = '\0';
-            num_cstr = tmp;
-        } else {
-            lnv_strbuf_clear(&p->scratch);
-            if (lnv_strbuf_append(&p->scratch, lnv_str_make(p->src + start, num_len)) != LNV_OK) {
-                p->err = LNV_ERR_OUT_OF_MEMORY;
-                return NULL;
-            }
-            num_cstr = lnv_strbuf_cstr(&p->scratch);
-        }
-        errno = 0;
-        dval = lnvl_strtod_c(num_cstr, &endp);
-        if (endp == num_cstr || (size_t)(endp - num_cstr) != num_len || !isfinite(dval)) {
+        if (lnv_parse_f64(p->src + start, num_len, &dval, &consumed) != LNV_OK
+            || consumed != num_len || !isfinite(dval)) {
             p->err = LNV_ERR_PARSE;
             return NULL;
         }
