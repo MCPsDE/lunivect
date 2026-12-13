@@ -471,6 +471,23 @@ bool lnv_text_plat_match_family_(LnvTextPlat_ *plat, const LnvAllocator *alloc, 
     return false;
 }
 
+static bool ct_is_last_resort_font_(CTFontRef font)
+{
+    CFStringRef ps;
+    char buf[64];
+    bool is_lr = false;
+    if (font == NULL) return false;
+    ps = CTFontCopyPostScriptName(font);
+    if (ps != NULL) {
+        if (CFStringGetCString(ps, buf, (CFIndex)sizeof(buf), kCFStringEncodingUTF8)) {
+            const char *p = (buf[0] == '.') ? buf + 1 : buf;
+            if (ct_ascii_icmp_(p, "LastResort") == 0) is_lr = true;
+        }
+        CFRelease(ps);
+    }
+    return is_lr;
+}
+
 bool lnv_text_plat_fallback_cluster_(LnvTextPlat_ *plat, const LnvAllocator *alloc, const uint32_t *codepoints,
                                      uint32_t cp_count, const char *base_family, uint16_t weight, LnvFontStyle style,
                                      float stretch, const char *lang, bool prefer_monochrome, LnvTextBlob_ **out_blob,
@@ -539,7 +556,8 @@ bool lnv_text_plat_fallback_cluster_(LnvTextPlat_ *plat, const LnvAllocator *all
                     CTFontDescriptorRef cdesc = (CTFontDescriptorRef)CFArrayGetValueAtIndex(cascade, ci);
                     CTFontRef cand = CTFontCreateWithFontDescriptor(cdesc, (CGFloat)16.0, NULL);
                     if (cand != NULL) {
-                        if ((CTFontGetSymbolicTraits(cand) & kCTFontTraitColorGlyphs) == 0u &&
+                        if (!ct_is_last_resort_font_(cand) &&
+                            (CTFontGetSymbolicTraits(cand) & kCTFontTraitColorGlyphs) == 0u &&
                             ct_font_covers_u16_(cand, u16, u16_len)) {
                             CFRelease(fb_ct);
                             fb_ct = cand;
@@ -554,7 +572,11 @@ bool lnv_text_plat_fallback_cluster_(LnvTextPlat_ *plat, const LnvAllocator *all
         }
 
         if (fb_ct != NULL) {
-            ok = ct_load_font_(plat, alloc, fb_ct, out_blob, out_face_index, out_family, family_cap);
+            /* Reject Apple's LastResort synthetic tofu font so uncovered codepoints fall back
+             * uniformly to engine .notdef across Windows, Linux, and macOS (PR #203 follow-up). */
+            if (!ct_is_last_resort_font_(fb_ct)) {
+                ok = ct_load_font_(plat, alloc, fb_ct, out_blob, out_face_index, out_family, family_cap);
+            }
             CFRelease(fb_ct);
         }
         CFRelease(base_ct);
