@@ -214,6 +214,10 @@ class VerifyTest(unittest.TestCase):
 
         doc_all = json.loads(deps.sbom(self.t.root, modules=None, version="1.0.0"))
         self.assertIn("Med", [p["name"] for p in doc_all["packages"]])
+        med_pkg = next(p for p in doc_all["packages"] if p["name"] == "Med")
+        self.assertEqual(med_pkg["downloadLocation"], "git+https://example.invalid/med@" + "1" * 40)
+        self.assertNotIn("checksums", med_pkg)
+        self.assertIn("tree_sha256=", med_pkg["comment"])
 
 
 @unittest.skipUnless(shutil.which("git"), "git not available")

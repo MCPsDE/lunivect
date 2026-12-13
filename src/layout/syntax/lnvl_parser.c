@@ -256,6 +256,7 @@ static const LnvlGreenNode *lnvl_p_make_token_leaf_(LnvlParser_ *P, const LnvlTo
     g->total_green_count = 1u;
     g->subtree_reuse_nodes = 0u;
     g->owner_store_id = P->store->store_id;
+    g->subtree_brace_height = 0u;
     g->children = NULL;
     g->token_text = P->src + tok->offset;
     return g;
@@ -275,6 +276,7 @@ static const LnvlGreenNode *lnvl_p_finish_(LnvlParser_ *P, uint32_t mark, LnvlCs
     uint32_t total_len = 0u;
     uint32_t total_green = 1u;
     uint32_t sub_reuse = (kind == LNVL_CST_NODE || kind == LNVL_CST_VALUE_TABLE) ? 1u : 0u;
+    uint32_t max_brace_h = 0u;
     uint16_t gflags = (kind == LNVL_CST_ERROR) ? (uint16_t)LNVL_GREEN_FLAG_HAS_ERROR : 0u;
     uint32_t my_sid = P->store->store_id;
     uint64_t h;
@@ -317,6 +319,9 @@ static const LnvlGreenNode *lnvl_p_finish_(LnvlParser_ *P, uint32_t mark, LnvlCs
         total_len += c->text_len;
         total_green += c->total_green_count;
         sub_reuse += c->subtree_reuse_nodes;
+        if ((uint32_t)c->subtree_brace_height > max_brace_h) {
+            max_brace_h = (uint32_t)c->subtree_brace_height;
+        }
         gflags |= (uint16_t)(c->token_flags & (LNVL_GREEN_FLAG_HAS_ERROR | LNVL_GREEN_FLAG_FOREIGN_CHILD));
         if (c->owner_store_id != my_sid) {
             gflags |= (uint16_t)LNVL_GREEN_FLAG_FOREIGN_CHILD;
@@ -324,6 +329,9 @@ static const LnvlGreenNode *lnvl_p_finish_(LnvlParser_ *P, uint32_t mark, LnvlCs
         h = lnvl_fnv1a_u64_(h, c->hash);
     }
 
+    if (kind == LNVL_CST_NODE || kind == LNVL_CST_VALUE_TABLE) {
+        max_brace_h++;
+    }
     g->kind = kind;
     g->token_kind = LNVL_TOK_EOF;
     g->intrinsic_kind = ik;
@@ -334,6 +342,7 @@ static const LnvlGreenNode *lnvl_p_finish_(LnvlParser_ *P, uint32_t mark, LnvlCs
     g->total_green_count = total_green;
     g->subtree_reuse_nodes = sub_reuse;
     g->owner_store_id = my_sid;
+    g->subtree_brace_height = (max_brace_h > 0xFFFFu) ? (uint16_t)0xFFFFu : (uint16_t)max_brace_h;
     g->children = arr;
     g->token_text = NULL;
 
@@ -444,11 +453,12 @@ static bool lnvl_p_try_reuse_(LnvlParser_ *P, LnvlCstKind expected_kind)
     }
     if (hit == NULL) return false;
 
-    /* Verify exact token alignment at target_end and node budget. */
+    /* Verify exact token alignment at target_end, node budget, and nesting depth budget (KI-067). */
     {
         uint32_t target_end = cur_off + hit->text_len;
         uint32_t q = P->pos;
         if (P->node_count + hit->subtree_nodes > LNVL_MAX_NODE_COUNT) return false;
+        if (P->depth + (uint32_t)hit->green->subtree_brace_height > LNVL_MAX_NESTING_DEPTH) return false;
         while (q < P->token_count && P->tokens[q].offset < target_end) {
             q++;
         }

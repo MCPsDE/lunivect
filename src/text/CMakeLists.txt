@@ -31,6 +31,9 @@ endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     find_package(Fontconfig QUIET)
+    if(TARGET Fontconfig::Fontconfig)
+        set(LNV_CONFIG_HAS_FONTCONFIG ON PARENT_SCOPE)
+    endif()
 endif()
 
 # Settings of the Text sources, for the static module library and for liblunivect.
