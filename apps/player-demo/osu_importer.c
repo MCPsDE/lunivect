@@ -150,7 +150,7 @@ static bool osu_segment_is_safe_(const char *seg, size_t seg_len)
     while (stem_len > 0u && seg[stem_len - 1u] == ' ') {
         stem_len--;
     }
-    if (stem_len == 3u || stem_len == 4u) {
+    if (stem_len >= 3u && stem_len <= 7u) {
         for (i = 0u; i < stem_len; ++i) {
             unsigned char c = (unsigned char)seg[i];
             lower[i] = (char)((c >= 'A' && c <= 'Z') ? (c - 'A' + 'a') : c);
@@ -161,11 +161,23 @@ static bool osu_segment_is_safe_(const char *seg, size_t seg_len)
                 memcmp(lower, "aux", 3u) == 0 || memcmp(lower, "nul", 3u) == 0) {
                 return false;
             }
-        } else {
+        } else if (stem_len == 4u) {
+            /* COM0-9 / LPT0-9 (aligned with src/core/fs.c:41-43). */
             if ((memcmp(lower, "com", 3u) == 0 || memcmp(lower, "lpt", 3u) == 0) &&
-                lower[3] >= '1' && lower[3] <= '9') {
+                lower[3] >= '0' && lower[3] <= '9') {
                 return false;
             }
+        } else if (stem_len == 5u) {
+            /* COM¹ COM² COM³ LPT¹ LPT² LPT³ (UTF-8 C2 B9 / C2 B2 / C2 B3, aligned with src/core/fs.c:45-49). */
+            if ((memcmp(lower, "com", 3u) == 0 || memcmp(lower, "lpt", 3u) == 0) &&
+                (unsigned char)seg[3] == 0xC2u &&
+                ((unsigned char)seg[4] == 0xB9u || (unsigned char)seg[4] == 0xB2u || (unsigned char)seg[4] == 0xB3u)) {
+                return false;
+            }
+        } else if (stem_len == 6u) {
+            if (memcmp(lower, "conin$", 6u) == 0) return false;
+        } else if (stem_len == 7u) {
+            if (memcmp(lower, "conout$", 7u) == 0) return false;
         }
     }
     return true;
@@ -201,7 +213,7 @@ bool lnv_osu_sanitize_rel_path(const char *raw, char *out, size_t out_cap)
     for (i = 0u; i < len; ++i) {
         unsigned char ch = (unsigned char)raw[i];
         char norm;
-        if (ch < 0x20u || ch == ':' || ch == '*' || ch == '?' || ch == '"' ||
+        if (ch < 0x20u || ch == 0x7Fu || ch == ':' || ch == '*' || ch == '?' || ch == '"' ||
             ch == '<' || ch == '>' || ch == '|') {
             out[0] = '\0';
             return false;
