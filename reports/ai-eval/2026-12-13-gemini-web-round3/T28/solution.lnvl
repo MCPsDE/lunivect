@@ -1,0 +1,24 @@
+--! lnvl 1
+{ Column;
+    id = "dspPanel";
+    width = 520;
+    padding = 14;
+    gap = 10;
+
+    { Switch;
+        id = "bypassSwitch";
+        text = "Bypass DSP";
+        checked = bind { "dsp.bypass", mode = "twoway" };
+    };
+    { Slider;
+        id = "tempoSlider";
+        width = "100%";
+        min = 0.5;
+        max = 2.0;
+        value = bind { "dsp.tempo", mode = "twoway" };
+    };
+    { Text;
+        id = "tempoLabel";
+        text = bind "fmt('{0}x', dsp.tempo)";
+    };
+}

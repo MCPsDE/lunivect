@@ -1148,6 +1148,86 @@ static void test_incremental_diag_preservation(void)
     LNV_CHECK_EQ_U64(ast.live_bytes, 0u);
 }
 
+/* ==== Test 8: Sustained Incremental Reuse (50 consecutive edits + >8 dispersed edits) ======== */
+
+static void test_incremental_sustained_reuse_50_edits(void)
+{
+    TestLayAlloc_ ast;
+    LnvAllocator al;
+    char doc[8192];
+    size_t pos = 0u;
+    uint32_t row_offsets[16];
+    uint32_t r, iter;
+    LnvlCst *cst = NULL;
+
+    tlay_init_alloc_(&ast, &al);
+
+    pos += (size_t)snprintf(doc + pos, sizeof(doc) - pos, "--! lnvl 1\n{ Column;\n");
+    for (r = 0u; r < 16u; r++) {
+        size_t rstart = pos;
+        pos += (size_t)snprintf(doc + pos, sizeof(doc) - pos,
+                                "  { Row; gap = 8; { Text; text = \"Item %02u\"; }; { Button; text = \"Go\"; }; };\n",
+                                (unsigned)r);
+        /* Byte offset of '8' in "  { Row; gap = 8;" */
+        row_offsets[r] = (uint32_t)(rstart + 15u);
+    }
+    pos += (size_t)snprintf(doc + pos, sizeof(doc) - pos, "}\n");
+
+    LNV_CHECK_EQ_INT(lnvl_parse(&al, doc, pos, LNVL_PARSE_DEFAULT, &cst), LNV_OK);
+    LNV_CHECK(!lnvl_cst_has_errors(cst));
+
+    /* 1. 50 consecutive single-character edits on the same line: MUST reuse green nodes on EVERY edit
+     * (regression for period-8 store-cap full-reparse spike). */
+    for (iter = 0u; iter < 50u; iter++) {
+        char d = (char)('1' + (iter % 9u));
+        LnvlTextEdit ed;
+        LnvlCst *ncst = NULL;
+        LnvlIncrementalStats st;
+        ed.offset = row_offsets[8];
+        ed.old_len = 1u;
+        ed.new_text = &d;
+        ed.new_len = 1u;
+        memset(&st, 0, sizeof(st));
+        LNV_CHECK_EQ_INT(lnvl_parse_incremental(cst, &ed, LNVL_PARSE_DEFAULT, &ncst, &st), LNV_OK);
+        LNV_CHECK(ncst != NULL && !lnvl_cst_has_errors(ncst));
+        LNV_CHECK(st.cst_reused_green_nodes > 0u);
+        LNV_CHECK(st.lex_reused_prefix_tokens > 0u);
+        LNV_CHECK(st.lex_reused_suffix_tokens > 0u);
+        doc[row_offsets[8]] = d;
+        lnvl_cst_destroy(cst);
+        cst = ncst;
+    }
+    tlay_assert_roundtrip_(&al, cst, doc, pos);
+
+    /* 2. 12 dispersed edits across 12 distinct Row blocks (> LNVL_MAX_STORES_PER_CST = 8):
+     * amortized single-store eviction must keep green reuse > 0 on EVERY edit and match full parse. */
+    for (iter = 0u; iter < 12u; iter++) {
+        char d = (char)('1' + ((iter + 3u) % 9u));
+        LnvlTextEdit ed;
+        LnvlCst *ncst = NULL;
+        LnvlCst *full = NULL;
+        LnvlIncrementalStats st;
+        ed.offset = row_offsets[iter];
+        ed.old_len = 1u;
+        ed.new_text = &d;
+        ed.new_len = 1u;
+        memset(&st, 0, sizeof(st));
+        LNV_CHECK_EQ_INT(lnvl_parse_incremental(cst, &ed, LNVL_PARSE_DEFAULT, &ncst, &st), LNV_OK);
+        LNV_CHECK(ncst != NULL && !lnvl_cst_has_errors(ncst));
+        LNV_CHECK(st.cst_reused_green_nodes > 0u);
+        doc[row_offsets[iter]] = d;
+        LNV_CHECK_EQ_INT(lnvl_parse(&al, doc, pos, LNVL_PARSE_DEFAULT, &full), LNV_OK);
+        assert_diags_equal_(ncst, full);
+        LNV_CHECK_EQ_U64(lnvl_cst_green_root(ncst)->hash, lnvl_cst_green_root(full)->hash);
+        lnvl_cst_destroy(full);
+        lnvl_cst_destroy(cst);
+        cst = ncst;
+    }
+    tlay_assert_roundtrip_(&al, cst, doc, pos);
+    lnvl_cst_destroy(cst);
+    LNV_CHECK_EQ_U64(ast.live_bytes, 0u);
+}
+
 LNV_TEST_SUITE(layout_syntax) = {
     { "layout.syntax.positive_corpus_300_plus", test_positive_corpus_300_plus },
     { "layout.syntax.negative_corpus_300_plus", test_negative_corpus_300_plus },
@@ -1158,5 +1238,6 @@ LNV_TEST_SUITE(layout_syntax) = {
     { "layout.syntax.formatter_comment_between_return_and_node", test_formatter_comment_between_return_and_node },
     { "layout.syntax.limits_fast_mode_and_oom", test_limits_fast_mode_and_oom },
     { "layout.syntax.incremental_diag_preservation", test_incremental_diag_preservation },
+    { "layout.syntax.incremental_sustained_reuse_50_edits", test_incremental_sustained_reuse_50_edits },
 };
 LNV_TEST_SUITE_COUNT(layout_syntax);

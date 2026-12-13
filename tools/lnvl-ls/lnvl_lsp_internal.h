@@ -18,15 +18,16 @@ LNV_EXTERN_C_BEGIN
 #define LNVL_RPC_ERR_SERVER_NOT_INIT  (-32002)
 
 typedef struct LnvlLspDoc_ {
-    char             *uri;
-    size_t            uri_len;
-    int64_t           version;
-    char             *text;
-    size_t            text_len;
-    size_t            text_cap;
-    LnvlCst          *cst;
-    LnvlLineIndex     line_index;
-    LnvlSemaDiagList *diags;
+    char              *uri;
+    size_t             uri_len;
+    int64_t            version;
+    char              *text;
+    size_t             text_len;
+    size_t             text_cap;
+    LnvlCst           *cst;
+    LnvlLineIndex      line_index;
+    LnvlSemaDiagList  *diags;
+    LnvlSemaDiagCache *sema_cache;
 } LnvlLspDoc_;
 
 struct LnvlLspServer {

@@ -422,6 +422,18 @@ LnvResult lnvl_sema_analyze(const LnvAllocator *alloc, const LnvlCst *cst,
 
 void lnvl_sema_doc_destroy(LnvlSemaDoc *doc);
 
+/* Opaque incremental semantic diagnostics cache for IDE / LSP single-document editing
+ * (T4-LSP-01 followup). Caches per-green-subtree semantic + lint diagnostics keyed by
+ * immutable (green pointer, store_id, structural hash, parent lint context). Produces
+ * exact diagnostic-for-diagnostic equivalence with full lnvl_sema_analyze. */
+typedef struct LnvlSemaDiagCache LnvlSemaDiagCache;
+LnvlSemaDiagCache *lnvl_sema_diag_cache_create(const LnvAllocator *alloc);
+void               lnvl_sema_diag_cache_destroy(LnvlSemaDiagCache *cache);
+LnvResult          lnvl_sema_analyze_incremental(const LnvAllocator *alloc, const LnvlCst *cst,
+                                                 const LnvlSemaOptions *opts,
+                                                 LnvlSemaDiagCache *cache,
+                                                 LnvlSemaDiagList **out_diags);
+
 /* Internal allocation helper shared with binary decoder. */
 LnvlSemaDoc *lnvl_sema_doc_new_(const LnvAllocator *alloc);
 bool lnvl_sema_doc_intern_str_(LnvlSemaDoc *doc, const char *s, size_t len, uint32_t *out_idx);

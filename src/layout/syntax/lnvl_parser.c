@@ -11,13 +11,19 @@
 
 /* ==== Refcounted Immutable Green Store ======================================================= */
 
+static LnvAtomicU32 g_lnvl_next_store_id_ = { 1u };
+
 LnvlGreenStore_ *lnvl_green_store_create_(const LnvAllocator *alloc, const char *src, size_t len)
 {
     LnvlGreenStore_ *s = (LnvlGreenStore_ *)lnv_alloc(alloc, sizeof(LnvlGreenStore_), LNV_ALIGNOF(LnvlGreenStore_));
+    uint32_t sid;
     if (s == NULL) return NULL;
     memset(s, 0, sizeof(*s));
     s->alloc = alloc;
     lnv_atomic_store_u32(&s->refcount, 1u, LNV_ORDER_RELAXED);
+    sid = lnv_atomic_fetch_add_u32(&g_lnvl_next_store_id_, 1u, LNV_ORDER_RELAXED);
+    if (sid == 0u) sid = lnv_atomic_fetch_add_u32(&g_lnvl_next_store_id_, 1u, LNV_ORDER_RELAXED);
+    s->store_id = sid;
 
     s->source_copy = (char *)lnv_alloc(alloc, len + 1u, 1u);
     if (s->source_copy == NULL) {
@@ -102,6 +108,7 @@ void *lnvl_green_store_alloc_(LnvlGreenStore_ *s, size_t size, size_t align)
         ch->cap = need_cap;
         ch->used = 0u;
         s->chunks = ch;
+        s->total_chunk_bytes += need_cap;
     }
     {
         uintptr_t base = (uintptr_t)ch->data;
@@ -159,8 +166,10 @@ typedef struct LnvlParser_ {
     bool                   node_limit_reported;
     bool                   oom;
 
-    /* Optional incremental reuse table. */
+    /* Optional incremental reuse table + exact live-store tracking. */
     const LnvlReuseTable_ *reuse;
+    const LnvlCst         *shared_old_cst;
+    uint32_t               used_store_mask;
     uint32_t               reused_green_nodes;
 } LnvlParser_;
 
@@ -240,10 +249,13 @@ static const LnvlGreenNode *lnvl_p_make_token_leaf_(LnvlParser_ *P, const LnvlTo
     g->kind = LNVL_CST_TOKEN;
     g->token_kind = tok->kind;
     g->intrinsic_kind = tok->intrinsic_kind;
-    g->token_flags = (uint16_t)tok->flags;
+    g->token_flags = (uint16_t)(tok->flags | ((tok->flags & LNVL_TOK_FLAG_ERROR) ? LNVL_GREEN_FLAG_HAS_ERROR : 0u));
     g->text_len = tok->length;
     g->hash = h;
     g->child_count = 0u;
+    g->total_green_count = 1u;
+    g->subtree_reuse_nodes = 0u;
+    g->owner_store_id = P->store->store_id;
     g->children = NULL;
     g->token_text = P->src + tok->offset;
     return g;
@@ -261,6 +273,10 @@ static const LnvlGreenNode *lnvl_p_finish_(LnvlParser_ *P, uint32_t mark, LnvlCs
     LnvlGreenNode *g;
     const LnvlGreenNode **arr = NULL;
     uint32_t total_len = 0u;
+    uint32_t total_green = 1u;
+    uint32_t sub_reuse = (kind == LNVL_CST_NODE || kind == LNVL_CST_VALUE_TABLE) ? 1u : 0u;
+    uint16_t gflags = (kind == LNVL_CST_ERROR) ? (uint16_t)LNVL_GREEN_FLAG_HAS_ERROR : 0u;
+    uint32_t my_sid = P->store->store_id;
     uint64_t h;
     uint32_t i;
 
@@ -299,16 +315,25 @@ static const LnvlGreenNode *lnvl_p_finish_(LnvlParser_ *P, uint32_t mark, LnvlCs
         const LnvlGreenNode *c = P->child_stack[mark + i];
         arr[i] = c;
         total_len += c->text_len;
+        total_green += c->total_green_count;
+        sub_reuse += c->subtree_reuse_nodes;
+        gflags |= (uint16_t)(c->token_flags & (LNVL_GREEN_FLAG_HAS_ERROR | LNVL_GREEN_FLAG_FOREIGN_CHILD));
+        if (c->owner_store_id != my_sid) {
+            gflags |= (uint16_t)LNVL_GREEN_FLAG_FOREIGN_CHILD;
+        }
         h = lnvl_fnv1a_u64_(h, c->hash);
     }
 
     g->kind = kind;
     g->token_kind = LNVL_TOK_EOF;
     g->intrinsic_kind = ik;
-    g->token_flags = 0u;
+    g->token_flags = gflags;
     g->text_len = total_len;
     g->hash = h;
     g->child_count = count;
+    g->total_green_count = total_green;
+    g->subtree_reuse_nodes = sub_reuse;
+    g->owner_store_id = my_sid;
     g->children = arr;
     g->token_text = NULL;
 
@@ -369,6 +394,29 @@ static uint32_t lnvl_p_cur_len_(const LnvlParser_ *P)
     return idx < P->token_count ? P->tokens[idx].length : 0u;
 }
 
+/* Record exact ancestor store bitmask referenced by reused green node `g` (O(1) when homogeneous). */
+static void lnvl_mark_used_stores_(const LnvlGreenNode *g, const LnvlCst *old_cst, uint32_t *io_mask)
+{
+    uint32_t k;
+    if (g == NULL || old_cst == NULL) return;
+    for (k = 0u; k < old_cst->store_count; k++) {
+        if (old_cst->stores[k]->store_id == g->owner_store_id) {
+            *io_mask |= (1u << k);
+            break;
+        }
+    }
+    if ((g->token_flags & LNVL_GREEN_FLAG_FOREIGN_CHILD) != 0u) {
+        uint32_t i;
+        for (i = 0u; i < g->child_count; i++) {
+            const LnvlGreenNode *c = g->children[i];
+            if (c->owner_store_id != g->owner_store_id
+                || (c->token_flags & LNVL_GREEN_FLAG_FOREIGN_CHILD) != 0u) {
+                lnvl_mark_used_stores_(c, old_cst, io_mask);
+            }
+        }
+    }
+}
+
 /* Attempt O(1) incremental reuse of an unchanged balanced green subtree at current `{` offset. */
 static bool lnvl_p_try_reuse_(LnvlParser_ *P, LnvlCstKind expected_kind)
 {
@@ -410,6 +458,7 @@ static bool lnvl_p_try_reuse_(LnvlParser_ *P, LnvlCstKind expected_kind)
         P->pos = q;
         P->node_count += hit->subtree_nodes;
         P->reused_green_nodes++;
+        lnvl_mark_used_stores_(hit->green, P->shared_old_cst, &P->used_store_mask);
         lnvl_p_push_child_(P, hit->green);
         return true;
     }
@@ -1042,6 +1091,7 @@ static LnvResult lnvl_finish_cst_(const LnvAllocator *alloc,
     P.tokens = lex->tokens;
     P.token_count = lex->count;
     P.reuse = reuse;
+    P.shared_old_cst = shared_old_cst;
 
     /* Copy lexer diagnostics into parser's diagnostic list. */
     if (lex->diag_count > 0u) {
@@ -1078,11 +1128,13 @@ static LnvResult lnvl_finish_cst_(const LnvAllocator *alloc,
         cst->store_count = 1u;
         lnvl_green_store_retain_(store);
 
-        /* Retain shared ancestor green stores if any green nodes were reused. */
-        if (shared_old_cst != NULL && P.reused_green_nodes > 0u) {
+        /* Retain ONLY ancestor green stores actually referenced by reused green nodes. */
+        if (shared_old_cst != NULL && P.used_store_mask != 0u) {
             for (i = 0u; i < shared_old_cst->store_count && cst->store_count < LNVL_MAX_STORES_PER_CST; i++) {
-                cst->stores[cst->store_count++] = shared_old_cst->stores[i];
-                lnvl_green_store_retain_(shared_old_cst->stores[i]);
+                if ((P.used_store_mask & (1u << i)) != 0u) {
+                    cst->stores[cst->store_count++] = shared_old_cst->stores[i];
+                    lnvl_green_store_retain_(shared_old_cst->stores[i]);
+                }
             }
         }
 
@@ -1177,25 +1229,6 @@ LnvResult lnvl_parse(const LnvAllocator *alloc, const char *src, size_t len,
 
 /* ==== Incremental Subtree Collector & Incremental Reparse ==================================== */
 
-static bool lnvl_green_subtree_clean_and_count_(const LnvlGreenNode *g, uint32_t *io_nodes)
-{
-    uint32_t i;
-    if (g == NULL) return false;
-    if (g->kind == LNVL_CST_ERROR) return false;
-    if (g->kind == LNVL_CST_TOKEN) {
-        return (g->token_flags & LNVL_TOK_FLAG_ERROR) == 0u;
-    }
-    if (g->kind == LNVL_CST_NODE || g->kind == LNVL_CST_VALUE_TABLE) {
-        (*io_nodes)++;
-    }
-    for (i = 0u; i < g->child_count; i++) {
-        if (!lnvl_green_subtree_clean_and_count_(g->children[i], io_nodes)) {
-            return false;
-        }
-    }
-    return true;
-}
-
 static bool lnvl_reuse_push_(const LnvAllocator *alloc, LnvlReuseTable_ *tbl,
                              uint32_t new_off, uint32_t len, uint32_t sub_nodes, const LnvlGreenNode *g)
 {
@@ -1244,17 +1277,87 @@ static bool lnvl_has_diag_in_range_(const uint32_t *sorted_offs, uint32_t count,
     return lo < count && sorted_offs[lo] < end;
 }
 
+static bool lnvl_green_uses_store_(const LnvlGreenNode *g, uint32_t store_id)
+{
+    if (g == NULL || store_id == 0u) return false;
+    if (g->owner_store_id == store_id) return true;
+    if ((g->token_flags & LNVL_GREEN_FLAG_FOREIGN_CHILD) != 0u) {
+        uint32_t i;
+        for (i = 0u; i < g->child_count; i++) {
+            const LnvlGreenNode *c = g->children[i];
+            if (c->owner_store_id == store_id
+                || (c->token_flags & LNVL_GREEN_FLAG_FOREIGN_CHILD) != 0u) {
+                if (lnvl_green_uses_store_(c, store_id)) return true;
+            }
+        }
+    }
+    return false;
+}
+
+typedef struct LnvlReuseCollectCtx_ {
+    const LnvAllocator *alloc;
+    const LnvlCst      *old_cst;
+    uint32_t            edit_start;
+    uint32_t            edit_old_end;
+    int64_t             delta;
+    const uint32_t     *diag_offs;
+    uint32_t            dcount;
+    uint32_t            evict_store_id;
+    LnvlReuseTable_    *tbl;
+    bool                failed;
+} LnvlReuseCollectCtx_;
+
+static void lnvl_collect_reusable_walk_(LnvlReuseCollectCtx_ *C, uint32_t red_idx)
+{
+    const LnvlRedEntry_ *re = &C->old_cst->red_entries[red_idx];
+    const LnvlGreenNode *g = re->green;
+    uint32_t s = re->offset;
+    uint32_t e = s + g->text_len;
+    bool outside_edit = (e <= C->edit_start || s >= C->edit_old_end);
+
+    if (C->failed) return;
+    if (g->subtree_reuse_nodes == 0u) return;
+
+    if (outside_edit
+        && (g->kind == LNVL_CST_NODE || g->kind == LNVL_CST_VALUE_TABLE)
+        && g->child_count >= 2u
+        && g->children[0]->kind == LNVL_CST_TOKEN && g->children[0]->token_kind == LNVL_TOK_LBRACE
+        && g->children[g->child_count - 1u]->kind == LNVL_CST_TOKEN
+        && g->children[g->child_count - 1u]->token_kind == LNVL_TOK_RBRACE
+        && (g->token_flags & LNVL_GREEN_FLAG_HAS_ERROR) == 0u
+        && (C->dcount == 0u || !lnvl_has_diag_in_range_(C->diag_offs, C->dcount, s, e))
+        && (C->evict_store_id == 0u || !lnvl_green_uses_store_(g, C->evict_store_id))) {
+        uint32_t new_off = (e <= C->edit_start) ? s : (uint32_t)((int64_t)s + C->delta);
+        if (C->tbl->count == 0u || C->tbl->entries[C->tbl->count - 1u].new_offset != new_off) {
+            if (!lnvl_reuse_push_(C->alloc, C->tbl, new_off, g->text_len, g->subtree_reuse_nodes, g)) {
+                C->failed = true;
+            }
+        }
+        /* Outermost clean subtree wins: do not descend into its children. */
+        return;
+    }
+
+    if (re->first_child_idx != UINT32_MAX) {
+        uint32_t i;
+        for (i = 0u; i < g->child_count; i++) {
+            lnvl_collect_reusable_walk_(C, re->first_child_idx + i);
+            if (C->failed) return;
+        }
+    }
+}
+
 static void lnvl_collect_reusable_(const LnvAllocator *alloc, const LnvlCst *old_cst,
                                    uint32_t edit_start, uint32_t edit_old_end, int64_t delta,
-                                   LnvlReuseTable_ *tbl)
+                                   uint32_t evict_store_id, LnvlReuseTable_ *tbl)
 {
     uint32_t i;
     uint32_t diag_offs[LNVL_MAX_DIAGNOSTICS];
     uint32_t dcount = old_cst->diag_count;
+    LnvlReuseCollectCtx_ ctx;
 
     /* If the old parse saturated LNVL_MAX_DIAGNOSTICS, some diagnostics in later subtrees
      * may have been truncated, so we cannot safely tell which subtrees were diagnostic-free. */
-    if (dcount >= LNVL_MAX_DIAGNOSTICS) {
+    if (dcount >= LNVL_MAX_DIAGNOSTICS || old_cst->red_count == 0u) {
         return;
     }
     if (dcount > 0u) {
@@ -1266,40 +1369,17 @@ static void lnvl_collect_reusable_(const LnvAllocator *alloc, const LnvlCst *old
         }
     }
 
-    /* Red entries are already in pre-order (strictly non-decreasing offset!). */
-    for (i = 0u; i < old_cst->red_count; i++) {
-        const LnvlRedEntry_ *re = &old_cst->red_entries[i];
-        const LnvlGreenNode *g = re->green;
-        uint32_t s = re->offset;
-        uint32_t e = s + g->text_len;
-        uint32_t new_off;
-        uint32_t sub_nodes = 0u;
-
-        if (g->kind != LNVL_CST_NODE && g->kind != LNVL_CST_VALUE_TABLE) continue;
-        if (g->child_count < 2u) continue;
-        if (g->children[0]->kind != LNVL_CST_TOKEN || g->children[0]->token_kind != LNVL_TOK_LBRACE) continue;
-        if (g->children[g->child_count - 1u]->kind != LNVL_CST_TOKEN
-            || g->children[g->child_count - 1u]->token_kind != LNVL_TOK_RBRACE) {
-            continue;
-        }
-
-        if (e <= edit_start) {
-            new_off = s;
-        } else if (s >= edit_old_end) {
-            new_off = (uint32_t)((int64_t)s + delta);
-        } else {
-            continue; /* overlaps edit */
-        }
-
-        /* Must not reuse any subtree containing an old diagnostic (some diagnostics such as
-         * LNVL2001 missing type name do not emit an ERROR CST node). */
-        if (dcount > 0u && lnvl_has_diag_in_range_(diag_offs, dcount, s, e)) continue;
-
-        /* Must not duplicate an offset already recorded (outermost clean node wins). */
-        if (tbl->count > 0u && tbl->entries[tbl->count - 1u].new_offset == new_off) continue;
-        if (!lnvl_green_subtree_clean_and_count_(g, &sub_nodes)) continue;
-        if (!lnvl_reuse_push_(alloc, tbl, new_off, g->text_len, sub_nodes, g)) break;
-    }
+    ctx.alloc = alloc;
+    ctx.old_cst = old_cst;
+    ctx.edit_start = edit_start;
+    ctx.edit_old_end = edit_old_end;
+    ctx.delta = delta;
+    ctx.diag_offs = diag_offs;
+    ctx.dcount = dcount;
+    ctx.evict_store_id = evict_store_id;
+    ctx.tbl = tbl;
+    ctx.failed = false;
+    lnvl_collect_reusable_walk_(&ctx, 0u);
 }
 
 /* Safe-point incremental lexing: reuse clean line-boundary prefix & suffix tokens around edit. */
@@ -1330,12 +1410,23 @@ static LnvResult lnvl_lex_incremental_(const LnvAllocator *alloc,
         return lnvl_lex(alloc, new_src, (size_t)new_len, out);
     }
 
-    /* Find the latest safe line-start token strictly before edit_start (must be AFTER line 1). */
+    /* Find the latest safe line-start token strictly before edit_start (must be AFTER line 1)
+     * using O(log N) binary search over sorted token offsets. */
     {
-        bool past_line1 = false;
-        for (i = 0u; i < old_cst->token_count; i++) {
-            const LnvlToken *t = &old_cst->tokens[i];
-            if (t->offset + t->length > edit_start) break;
+        uint32_t lo = 0u, hi = old_cst->token_count;
+        while (lo < hi) {
+            uint32_t m = lo + (hi - lo) / 2u;
+            const LnvlToken *t = &old_cst->tokens[m];
+            if (t->offset + t->length <= edit_start) {
+                lo = m + 1u;
+            } else {
+                hi = m;
+            }
+        }
+        /* Walk backward from `lo` to find the nearest safe NEWLINE strictly before edit_start. */
+        i = lo;
+        while (i > 0u) {
+            const LnvlToken *t = &old_cst->tokens[--i];
             if (t->kind == LNVL_TOK_NEWLINE) {
                 uint32_t after = t->offset + t->length;
                 /* Do not split between a standalone '\r' in the prefix and a newly inserted '\n'
@@ -1343,15 +1434,10 @@ static LnvResult lnvl_lex_incremental_(const LnvAllocator *alloc,
                 if (after > 0u && after < new_len && new_src[after - 1u] == '\r' && new_src[after] == '\n') {
                     continue;
                 }
-                past_line1 = true;
-                /* The token right after a NEWLINE is guaranteed outside any multi-line string/comment. */
                 prefix_toks = i + 1u;
                 lex_start_off = after;
+                break;
             }
-        }
-        if (!past_line1) {
-            prefix_toks = 0u;
-            lex_start_off = 0u;
         }
     }
 
@@ -1410,10 +1496,17 @@ static LnvResult lnvl_lex_incremental_(const LnvAllocator *alloc,
             if (mid.count > 0u) {
                 memcpy(all + prefix_toks, mid.tokens, (size_t)mid.count * sizeof(LnvlToken));
             }
-            for (i = 0u; i < suffix_cnt; i++) {
-                LnvlToken t = old_cst->tokens[suffix_old_idx + i];
-                t.offset = (uint32_t)((int64_t)t.offset + delta);
-                all[prefix_toks + mid.count + i] = t;
+            if (suffix_cnt > 0u) {
+                if (delta == 0) {
+                    memcpy(all + prefix_toks + mid.count, old_cst->tokens + suffix_old_idx,
+                           (size_t)suffix_cnt * sizeof(LnvlToken));
+                } else {
+                    for (i = 0u; i < suffix_cnt; i++) {
+                        LnvlToken t = old_cst->tokens[suffix_old_idx + i];
+                        t.offset = (uint32_t)((int64_t)t.offset + delta);
+                        all[prefix_toks + mid.count + i] = t;
+                    }
+                }
             }
             out->tokens = all;
             out->count = total;
@@ -1502,10 +1595,21 @@ LnvResult lnvl_parse_incremental(const LnvlCst *old_cst, const LnvlTextEdit *edi
     }
 
     memset(&reuse, 0, sizeof(reuse));
-    can_share_stores = (old_cst->flags == flags)
-                    && (old_cst->store_count < LNVL_MAX_STORES_PER_CST);
+    can_share_stores = (old_cst->flags == flags);
     if (can_share_stores) {
-        lnvl_collect_reusable_(alloc, old_cst, edit->offset, edit->offset + edit->old_len, delta, &reuse);
+        uint32_t evict_store_id = 0u;
+        if (old_cst->store_count >= LNVL_MAX_STORES_PER_CST) {
+            /* Evict only the smallest retained store so incremental reuse never drops to 0%. */
+            uint32_t k, best = 0u;
+            for (k = 1u; k < old_cst->store_count; k++) {
+                if (old_cst->stores[k]->total_chunk_bytes < old_cst->stores[best]->total_chunk_bytes) {
+                    best = k;
+                }
+            }
+            evict_store_id = old_cst->stores[best]->store_id;
+        }
+        lnvl_collect_reusable_(alloc, old_cst, edit->offset, edit->offset + edit->old_len,
+                               delta, evict_store_id, &reuse);
     }
 
     r = lnvl_finish_cst_(alloc, store, can_share_stores ? old_cst : NULL, flags,

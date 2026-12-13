@@ -1,0 +1,394 @@
+{
+  "schema_version": 1,
+  "kind": "ai_eval_report",
+  "agent": "Gemini Web (round 3, isolated browser prompt, first-try)",
+  "context_provided": "SKILL.md v1 + llms.txt + tasks prompts only (isolated browser session, first-try without compiler/layoutc feedback; run 3 of 3)",
+  "solutions_dir": "reports/ai-eval/2026-12-13-gemini-web-round3",
+  "created_utc": "2026-12-13T03:33:00Z",
+  "commit": "89376dbedf1d80d054016d6f3e7715ba045e2974",
+  "platform": "Windows 10 (AMD64)",
+  "summary": {
+    "total": 30,
+    "passed": 30,
+    "failed": 0,
+    "pass_rate_pct": 100.0,
+    "median_ref_similarity": 0.9405,
+    "max_ref_similarity": 1.0,
+    "contamination_threshold": 0.95,
+    "contamination_flagged_count": 13,
+    "contamination_flagged_ids": [
+      "T03",
+      "T05",
+      "T08",
+      "T09",
+      "T10",
+      "T11",
+      "T13",
+      "T16",
+      "T18",
+      "T23",
+      "T24",
+      "T29",
+      "T30"
+    ]
+  },
+  "by_category": {
+    "forms": {
+      "passed": 5,
+      "total": 5
+    },
+    "settings_bindings": {
+      "passed": 5,
+      "total": 5
+    },
+    "lists_shell": {
+      "passed": 5,
+      "total": 5
+    },
+    "dialogs_menus_tabs": {
+      "passed": 5,
+      "total": 5
+    },
+    "components_hotreload": {
+      "passed": 5,
+      "total": 5
+    },
+    "audio_media_canvas": {
+      "passed": 5,
+      "total": 5
+    }
+  },
+  "failure_stages": {},
+  "results": [
+    {
+      "id": "T01",
+      "passed": true,
+      "stage": "pass",
+      "detail": "",
+      "category": "forms",
+      "title": "Support Ticket Form with Conditional Escalation Notice",
+      "difficulty": "easy",
+      "ref_similarity": 0.8705,
+      "contamination_suspect": false
+    },
+    {
+      "id": "T02",
+      "passed": true,
+      "stage": "pass",
+      "detail": "",
+      "category": "forms",
+      "title": "Registration Form with Bound Enabled State",
+      "difficulty": "medium",
+      "ref_similarity": 0.935,
+      "contamination_suspect": false
+    },
+    {
+      "id": "T03",
+      "passed": true,
+      "stage": "pass",
+      "detail": "",
+      "category": "forms",
+      "title": "Search Filter Bar with Live Match Counter",
+      "difficulty": "easy",
+      "ref_similarity": 1.0,
+      "contamination_suspect": true
+    },
+    {
+      "id": "T04",
+      "passed": true,
+      "stage": "pass",
+      "detail": "",
+      "category": "forms",
+      "title": "Conditional Validation Error Banner with when",
+      "difficulty": "medium",
+      "ref_similarity": 0.8164,
+      "contamination_suspect": false
+    },
+    {
+      "id": "T05",
+      "passed": true,
+      "stage": "pass",
+      "detail": "",
+      "category": "forms",
+      "title": "Two-Column Grid Address Form with Attached Properties",
+      "difficulty": "medium",
+      "ref_similarity": 0.9692,
+      "contamination_suspect": true
+    },
+    {
+      "id": "T06",
+      "passed": true,
+      "stage": "pass",
+      "detail": "",
+      "category": "settings_bindings",
+      "title": "Settings Page with Switch, Slider & RadioButton",
+      "difficulty": "medium",
+      "ref_similarity": 0.8023,
+      "contamination_suspect": false
+    },
+    {
+      "id": "T07",
+      "passed": true,
+      "stage": "pass",
+      "detail": "",
+      "category": "settings_bindings",
+      "title": "Custom Dark Theme Document with Tokens and Rules",
+      "difficulty": "medium",
+      "ref_similarity": 0.8369,
+      "contamination_suspect": false
+    },
+    {
+      "id": "T08",
+      "passed": true,
+      "stage": "pass",
+      "detail": "",
+      "category": "settings_bindings",
+      "title": "Pure Binding Expressions (fmt, round, clamp, bytes)",
+      "difficulty": "medium",
+      "ref_similarity": 0.9579,
+      "contamination_suspect": true
+    },
+    {
+      "id": "T09",
+      "passed": true,
+      "stage": "pass",
+      "detail": "",
+      "category": "settings_bindings",
+      "title": "Localization Intrinsic tr() with Static & Bound Args",
+      "difficulty": "medium",
+      "ref_similarity": 0.9703,
+      "contamination_suspect": true
+    },
+    {
+      "id": "T10",
+      "passed": true,
+      "stage": "pass",
+      "detail": "",
+      "category": "settings_bindings",
+      "title": "Scoped dataContext Profile Card",
+      "difficulty": "medium",
+      "ref_similarity": 1.0,
+      "contamination_suspect": true
+    },
+    {
+      "id": "T11",
+      "passed": true,
+      "stage": "pass",
+      "detail": "",
+      "category": "lists_shell",
+      "title": "Vertical SplitView Preview & Filterable Log Console",
+      "difficulty": "medium",
+      "ref_similarity": 0.9858,
+      "contamination_suspect": true
+    },
+    {
+      "id": "T12",
+      "passed": true,
+      "stage": "pass",
+      "detail": "",
+      "category": "lists_shell",
+      "title": "Media Inspector Dock Shell with Right Drawer & Job Progress",
+      "difficulty": "medium",
+      "ref_similarity": 0.914,
+      "contamination_suspect": false
+    },
+    {
+      "id": "T13",
+      "passed": true,
+      "stage": "pass",
+      "detail": "",
+      "category": "lists_shell",
+      "title": "Virtualized 1,000-Row ListView (.lnvl + C17 LnvListModel)",
+      "difficulty": "hard",
+      "ref_similarity": 0.959,
+      "contamination_suspect": true
+    },
+    {
+      "id": "T14",
+      "passed": true,
+      "stage": "pass",
+      "detail": "",
+      "category": "lists_shell",
+      "title": "Dynamic Repeat List with key and Empty-State when",
+      "difficulty": "medium",
+      "ref_similarity": 0.8671,
+      "contamination_suspect": false
+    },
+    {
+      "id": "T15",
+      "passed": true,
+      "stage": "pass",
+      "detail": "",
+      "category": "lists_shell",
+      "title": "Filtered Master-Detail Library with Counter & ListView",
+      "difficulty": "hard",
+      "ref_similarity": 0.9335,
+      "contamination_suspect": false
+    },
+    {
+      "id": "T16",
+      "passed": true,
+      "stage": "pass",
+      "detail": "",
+      "category": "dialogs_menus_tabs",
+      "title": "Modal Export Settings Dialog with Grid & Slider",
+      "difficulty": "medium",
+      "ref_similarity": 0.9633,
+      "contamination_suspect": true
+    },
+    {
+      "id": "T17",
+      "passed": true,
+      "stage": "pass",
+      "detail": "",
+      "category": "dialogs_menus_tabs",
+      "title": "Non-Modal Floating Codec & Stream Telemetry Dialog",
+      "difficulty": "medium",
+      "ref_similarity": 0.9472,
+      "contamination_suspect": false
+    },
+    {
+      "id": "T18",
+      "passed": true,
+      "stage": "pass",
+      "detail": "",
+      "category": "dialogs_menus_tabs",
+      "title": "Editor View & File Menu with Bound Enabled & Checkable Toggles",
+      "difficulty": "medium",
+      "ref_similarity": 1.0,
+      "contamination_suspect": true
+    },
+    {
+      "id": "T19",
+      "passed": true,
+      "stage": "pass",
+      "detail": "",
+      "category": "dialogs_menus_tabs",
+      "title": "3-Tab Bottom-Placed Diagnostics TabView with Active Tab 1",
+      "difficulty": "medium",
+      "ref_similarity": 0.9038,
+      "contamination_suspect": false
+    },
+    {
+      "id": "T20",
+      "passed": true,
+      "stage": "pass",
+      "detail": "",
+      "category": "dialogs_menus_tabs",
+      "title": "Custom Chrome Window with Titlebar Commands",
+      "difficulty": "medium",
+      "ref_similarity": 0.9306,
+      "contamination_suspect": false
+    },
+    {
+      "id": "T21",
+      "passed": true,
+      "stage": "pass",
+      "detail": "",
+      "category": "components_hotreload",
+      "title": "Reusable Component with param and Slot in a Library",
+      "difficulty": "hard",
+      "ref_similarity": 0.9449,
+      "contamination_suspect": false
+    },
+    {
+      "id": "T22",
+      "passed": true,
+      "stage": "pass",
+      "detail": "",
+      "category": "components_hotreload",
+      "title": "2-Component Composed Library with StyleSheet Hover Transition",
+      "difficulty": "hard",
+      "ref_similarity": 0.9059,
+      "contamination_suspect": false
+    },
+    {
+      "id": "T23",
+      "passed": true,
+      "stage": "pass",
+      "detail": "",
+      "category": "components_hotreload",
+      "title": "Inline Style & Scoped Hierarchical Path Lookup",
+      "difficulty": "medium",
+      "ref_similarity": 0.954,
+      "contamination_suspect": true
+    },
+    {
+      "id": "T24",
+      "passed": true,
+      "stage": "pass",
+      "detail": "",
+      "category": "components_hotreload",
+      "title": "Dynamic Array Subscript Binding (tracks[sel].title)",
+      "difficulty": "hard",
+      "ref_similarity": 0.9906,
+      "contamination_suspect": true
+    },
+    {
+      "id": "T25",
+      "passed": true,
+      "stage": "pass",
+      "detail": "",
+      "category": "components_hotreload",
+      "title": "Hot Reload Patch Preserving TextField State (.lnvl + patch.lnvl + C17)",
+      "difficulty": "hard",
+      "ref_similarity": 0.9127,
+      "contamination_suspect": false
+    },
+    {
+      "id": "T26",
+      "passed": true,
+      "stage": "pass",
+      "detail": "",
+      "category": "audio_media_canvas",
+      "title": "Audio Deck UI + Offline Dual-Stream Mixing & Gain Control",
+      "difficulty": "medium",
+      "ref_similarity": 0.8141,
+      "contamination_suspect": false
+    },
+    {
+      "id": "T27",
+      "passed": true,
+      "stage": "pass",
+      "detail": "",
+      "category": "audio_media_canvas",
+      "title": "Hi-Fi BITPERFECT Toggle UI + C17 Passthrough & DSP-Rejection Check",
+      "difficulty": "hard",
+      "ref_similarity": 0.9362,
+      "contamination_suspect": false
+    },
+    {
+      "id": "T28",
+      "passed": true,
+      "stage": "pass",
+      "detail": "",
+      "category": "audio_media_canvas",
+      "title": "10-Band EQ + Limiter + Stretch DSP Panel & C17 Pipeline",
+      "difficulty": "hard",
+      "ref_similarity": 0.7328,
+      "contamination_suspect": false
+    },
+    {
+      "id": "T29",
+      "passed": true,
+      "stage": "pass",
+      "detail": "",
+      "category": "audio_media_canvas",
+      "title": "Dual-Readout 2048-Point FFT Spectrum Analyzer (.lnvl + C17 Canvas)",
+      "difficulty": "hard",
+      "ref_similarity": 0.9526,
+      "contamination_suspect": true
+    },
+    {
+      "id": "T30",
+      "passed": true,
+      "stage": "pass",
+      "detail": "",
+      "category": "audio_media_canvas",
+      "title": "Metadata + Waveform Mini Media Player (Source + Metadata + Decoder + Feeder)",
+      "difficulty": "hard",
+      "ref_similarity": 0.9517,
+      "contamination_suspect": true
+    }
+  ]
+}

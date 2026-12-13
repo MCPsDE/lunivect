@@ -312,17 +312,24 @@ static DXGI_FORMAT lnv_d3d_vertex_format_(LnvGpuVertexFormat f)
 
 static void lnv_d3d_release_saved_(LnvD3DSavedState_ *s);
 
+static bool lnv_d3d_removed_(const LnvD3D11_ *d)
+{
+    if (d->device == NULL) return true;
+    return FAILED(LNV_COM0(d->device, GetDeviceRemovedReason));
+}
+
 /* Release the device, its context and every device-level helper; the backend state stays, ready
  * for lnv_d3d_open_ (device loss recovery) or to be freed. */
 static void lnv_d3d_release_device_(LnvD3D11_ *d)
 {
     uint32_t i;
+    bool removed = lnv_d3d_removed_(d);
     for (i = 0; i < d->pending_count; ++i) {
         LNV_D3D_RELEASE(d->pending_query[(d->pending_head + i) % LNV_D3D_MAX_PENDING_FRAMES]);
     }
     for (i = 0; i < d->free_count; ++i) LNV_D3D_RELEASE(d->free_query[i]);
     d->pending_head = d->pending_count = d->free_count = 0;
-    if (d->context != NULL && !d->imported) LNV_COM0(d->context, ClearState);
+    if (d->context != NULL && !d->imported && !removed) LNV_COM0(d->context, ClearState);
     for (i = 0; i < LNV_GPU_MAX_FRAMES_IN_FLIGHT; ++i) {
         LnvD3DTimingSlot_ *tslot = &d->timing[i];
         if (tslot->ts != NULL) {
@@ -334,17 +341,19 @@ static void lnv_d3d_release_device_(LnvD3D11_ *d)
         LNV_D3D_RELEASE(tslot->disjoint);
     }
     d->timing_count = 0;
+    /* Release the fence and every D3D11 context/device interface BEFORE closing frame_fence_event
+     * so no D3D11/D3D11On12 completion path can observe a closed event handle (KI-065). */
     LNV_D3D_RELEASE(d->frame_fence);
-    if (d->frame_fence_event != NULL) {
-        (void)CloseHandle(d->frame_fence_event);
-        d->frame_fence_event = NULL;
-    }
     LNV_D3D_RELEASE(d->context4);
     LNV_D3D_RELEASE(d->no_depth);
     LNV_D3D_RELEASE(d->factory);
     LNV_D3D_RELEASE(d->context1);
     LNV_D3D_RELEASE(d->context);
     LNV_D3D_RELEASE(d->device);
+    if (d->frame_fence_event != NULL) {
+        (void)CloseHandle(d->frame_fence_event);
+        d->frame_fence_event = NULL;
+    }
     /* Execution caches hold no references between executes; forget the stale pointers. */
     d->pipeline = NULL;
     memset(d->vb, 0, sizeof(d->vb));
@@ -1387,6 +1396,9 @@ static LnvResult lnv_d3d_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
     LnvResult r = LNV_OK;
     size_t i;
     if (count == 0) return LNV_OK;
+    if (lnv_d3d_removed_(d)) {
+        return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "D3D11: the device was removed");
+    }
     if (d->preserve_state) lnv_d3d_save_state_(d);
     /* Our cache must describe what is really bound: on an imported context the host changed it. */
     if (d->imported) lnv_d3d_reset_caches_(d);
@@ -1550,13 +1562,9 @@ static LnvResult lnv_d3d_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
 
 /* ==== Frame completion ===================================================================================== */
 
-static bool lnv_d3d_removed_(const LnvD3D11_ *d)
-{
-    return FAILED(LNV_COM0(d->device, GetDeviceRemovedReason));
-}
-
 static void lnv_d3d_poll_(LnvD3D11_ *d, UINT flags)
 {
+    if (lnv_d3d_removed_(d)) return;
     if (d->frame_fence != NULL) {
         UINT64 v = LNV_COM0(d->frame_fence, GetCompletedValue);
         if (v != UINT64_MAX && v > d->completed) d->completed = v;
@@ -1578,6 +1586,9 @@ static void lnv_d3d_poll_(LnvD3D11_ *d, UINT flags)
 static LnvResult lnv_d3d_end_frame(void *self, uint64_t frame)
 {
     LnvD3D11_ *d = lnv_d3d_(self);
+    if (lnv_d3d_removed_(d)) {
+        return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "D3D11: the device was removed");
+    }
     if (d->frame_fence != NULL && d->context4 != NULL) {
         HRESULT hr = LNV_COM(d->context4, Signal, d->frame_fence, frame);
         if (FAILED(hr)) return lnv_d3d_result_(d, hr, "ID3D11DeviceContext4::Signal");
@@ -1630,6 +1641,9 @@ static LnvResult lnv_d3d_wait_frame(void *self, uint64_t frame)
         for (;;) {
             HRESULT hr;
             DWORD wr;
+            if (lnv_d3d_removed_(d)) {
+                return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "D3D11: the device was removed while waiting");
+            }
             lnv_d3d_poll_(d, 0);
             if (d->completed >= target) return LNV_OK;
             if (lnv_d3d_removed_(d)) {
@@ -1642,11 +1656,11 @@ static LnvResult lnv_d3d_wait_frame(void *self, uint64_t frame)
             }
             wr = WaitForSingleObject(d->frame_fence_event, 1000u);
             if (wr == WAIT_OBJECT_0 || wr == WAIT_TIMEOUT) {
-                lnv_d3d_poll_(d, 0);
-                if (d->completed >= target) return LNV_OK;
                 if (lnv_d3d_removed_(d)) {
                     return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "D3D11: the device was removed while waiting");
                 }
+                lnv_d3d_poll_(d, 0);
+                if (d->completed >= target) return LNV_OK;
             } else {
                 return lnv_context_fail(d->ctx, LNV_ERR_IO, "D3D11: WaitForSingleObject on frame fence failed");
             }

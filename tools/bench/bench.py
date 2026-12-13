@@ -28,6 +28,7 @@ import platform
 import random
 import re
 import shutil
+import statistics
 import struct
 import subprocess
 import sys
@@ -1260,6 +1261,49 @@ def suite_audio_dsp(prog, raw_dir, quick, block_frames=512, sample_rate=48000):
     }]
 
 
+def detect_env_interference(samples):
+    """Detect environmental load interference / throttling in an ordered time-series of samples.
+
+    Flags two conditions (requires >= 20 samples and non-near-zero baseline > 0.05):
+      1. First-half vs second-half median differs by > 20%.
+      2. A step change at any split point k (both sides >= max(10, n//10)) where the
+         prefix and suffix medians differ by > 35%.
+    Returns a human-readable warning string prefixed with 'ENV WARNING: ', or None if clean.
+    """
+    n = len(samples)
+    if n < 20:
+        return None
+    half = n // 2
+    m1 = statistics.median(samples[:half])
+    m2 = statistics.median(samples[half:])
+    reasons = []
+    lo_half = min(m1, m2)
+    if lo_half > 0.05:
+        rel_half = abs(m2 - m1) / lo_half
+        if rel_half > 0.20:
+            reasons.append(f"half-split median drift {rel_half * 100.0:.1f}% ({m1:.3f} -> {m2:.3f})")
+
+    min_seg = max(10, n // 10)
+    best_rel = 0.0
+    best_info = None
+    for k in range(min_seg, n - min_seg + 1):
+        mp = statistics.median(samples[:k])
+        ms = statistics.median(samples[k:])
+        lo = min(mp, ms)
+        if lo > 0.05:
+            rel = abs(ms - mp) / lo
+            if rel > best_rel:
+                best_rel = rel
+                best_info = (k, mp, ms, rel)
+    if best_info is not None and best_rel > 0.35:
+        k, mp, ms, rel = best_info
+        reasons.append(f"step change at sample {k}/{n} ({mp:.3f} -> {ms:.3f}, {rel * 100.0:.1f}%)")
+
+    if not reasons:
+        return None
+    return "ENV WARNING: possible background load or throttling (" + "; ".join(reasons) + ")"
+
+
 def suite_lsp_inc(prog, raw_dir, quick, lines=10000):
     edits, warmup = (10, 2) if quick else (200, 10)
     out_csv = raw_dir / "bench-lsp-inc.csv"
@@ -1276,8 +1320,10 @@ def suite_lsp_inc(prog, raw_dir, quick, lines=10000):
     edit_ms = [float(r["edit_ms"]) for r in rows]
     open_ms = float(rows[0]["open_ms"])
     reused_green = int(rows[-1]["reused_green_nodes"])
+    min_reused_green = min(int(r["reused_green_nodes"]) for r in rows)
     reused_tokens = int(rows[-1]["reused_tokens"])
     edit_st = stats(edit_ms)
+    env_warn = detect_env_interference(edit_ms)
     p95_pass = edit_st["p95"] <= 20.0
     p99_over = edit_st["p99"] > 20.0
     verdict = (
@@ -1291,6 +1337,8 @@ def suite_lsp_inc(prog, raw_dir, quick, lines=10000):
         f"P99={edit_st['p99']:.3f} ms <= 20.0 ms target"
     )
     verdict_note = f"criterion: P95 <= 20.0 ms -> {verdict}; {p99_note}"
+    if env_warn:
+        verdict_note = f"{verdict_note}; {env_warn}"
     return [{
         "id": "B-LSP-INC",
         "subject": {"program": "bench-lsp-inc", "path": prog.path.name,
@@ -1307,6 +1355,8 @@ def suite_lsp_inc(prog, raw_dir, quick, lines=10000):
              "note": verdict_note},
             {"name": "initial_open_diag_ms", "unit": "ms", "value": round(open_ms, 4),
              "source": f"bench-lsp-inc --csv: initial full textDocument/didOpen ({lines} lines)"},
+            {"name": "min_reused_green_nodes", "unit": "count", "value": min_reused_green,
+             "source": "minimum LnvlIncrementalStats::cst_reused_green_nodes across all measured edits (must stay > 0)"},
             {"name": "last_edit_reused_green_nodes", "unit": "count", "value": reused_green,
              "source": "LnvlIncrementalStats::cst_reused_green_nodes on last incremental edit"},
             {"name": "last_edit_reused_tokens", "unit": "count", "value": reused_tokens,
@@ -1340,9 +1390,15 @@ def suite_g2d_rhythm(prog, raw_dir, quick, width=1280, height=720):
     top1 = max(1, len(sorted_tot) // 100)
     mean_slow1 = sum(sorted_tot[-top1:]) / top1
     fps_1pct_low = round(1000.0 / mean_slow1, 2) if mean_slow1 > 0.0 else 0.0
+    tot_warn = detect_env_interference(tot_ms)
+    frame_cpu_metric = {
+        "name": "frame_cpu_ms", "unit": "ms", "stats": stats(tot_ms), "raw": raw_rel,
+        "source": "bench-g2d-rhythm --csv: 240 Hz fixed-step sim + Game2D sprite/particle draw + Render2D/GPU submit",
+    }
+    if tot_warn:
+        frame_cpu_metric["note"] = tot_warn
     metrics = [
-        {"name": "frame_cpu_ms", "unit": "ms", "stats": stats(tot_ms), "raw": raw_rel,
-         "source": "bench-g2d-rhythm --csv: 240 Hz fixed-step sim + Game2D sprite/particle draw + Render2D/GPU submit"},
+        frame_cpu_metric,
         {"name": "fps_1pct_low", "unit": "fps", "value": fps_1pct_low,
          "source": "1000 / mean(slowest 1% frame_cpu_ms) across measured offscreen frames"},
         {"name": "sim_ms", "unit": "ms", "stats": stats(sim_ms), "raw": raw_rel,
@@ -1397,11 +1453,19 @@ def suite_media_video(prog, raw_dir, quick):
     sync_ms = [float(r["value_ms"]) for r in rows if r.get("phase") == "av_sync"]
     metrics = []
     if ff_ms:
-        metrics.append({"name": "first_frame_ms", "unit": "ms", "stats": stats(ff_ms), "raw": raw_rel,
-                        "source": "bench-media-video --csv: open AV1 fixture -> LnvMediaPlayer decode+upload -> Render2D draw"})
+        ff_m = {"name": "first_frame_ms", "unit": "ms", "stats": stats(ff_ms), "raw": raw_rel,
+                "source": "bench-media-video --csv: open AV1 fixture -> LnvMediaPlayer decode+upload -> Render2D draw"}
+        ff_warn = detect_env_interference(ff_ms)
+        if ff_warn:
+            ff_m["note"] = ff_warn
+        metrics.append(ff_m)
     if seek_ms:
-        metrics.append({"name": "exact_seek_ms", "unit": "ms", "stats": stats(seek_ms), "raw": raw_rel,
-                        "source": f"bench-media-video --csv: {seeks} deterministic EXACT seeks across GOP=15 AV1 MP4"})
+        sk_m = {"name": "exact_seek_ms", "unit": "ms", "stats": stats(seek_ms), "raw": raw_rel,
+                "source": f"bench-media-video --csv: {seeks} deterministic EXACT seeks across GOP=15 AV1 MP4"}
+        sk_warn = detect_env_interference(seek_ms)
+        if sk_warn:
+            sk_m["note"] = sk_warn
+        metrics.append(sk_m)
         metrics.append({"name": "exact_seek_max_pts_error_ms", "unit": "ms", "value": round(max(seek_err), 4),
                         "source": "max |landed_pts - target_pts| across EXACT seeks (target <= 33.34 ms / 1 frame)"})
     if sync_ms:
@@ -1446,6 +1510,13 @@ def render_md(report):
         lines += [f"## {s['id']}: {s['subject']['program']}", ""]
         if s.get("method"):
             lines += [s["method"], ""]
+        env_warnings = []
+        for m in s["metrics"]:
+            note = m.get("note", "")
+            if "ENV WARNING:" in note and note not in env_warnings:
+                env_warnings.append(f"`{m['name']}`: {note[note.index('ENV WARNING:'):]}")
+        for w in env_warnings:
+            lines += [f"> **Environment interference warning:** {w}", ""]
         lines += ["| Metric | Unit | Value / P50 | P95 | P99 | min | max | n | Source |", "|---|---|---|---|---|---|---|---|---|"]
         for m in s["metrics"]:
             if "not_measured" in m:
