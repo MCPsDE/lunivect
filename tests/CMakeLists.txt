@@ -528,6 +528,112 @@ if(TARGET Lunivect::Media)
         add_test(NAME media.feeder COMMAND lnv_media_tests media.feeder.)
         set_tests_properties(media.feeder PROPERTIES TIMEOUT 180 LABELS "unit")
     endif()
+
+    # Optional dynamic FFmpeg ABI 59/57, 61/59, and mismatch-rejection tests (T4S-TEST-01, ADR-0008 §5).
+    # Compiles src/media/media_video_ffmpeg.c with LNV_MEDIA_HAS_FFMPEG=1 (runtime dlopen/LoadLibraryExW
+    # only; never statically links FFmpeg) against isolated mock shared libraries per ABI pair.
+    if(NOT ANDROID)
+        function(lnv_add_mock_ffmpeg_lib target out_dir role file_major reported_major)
+            add_library(${target} SHARED media/mock_ffmpeg_stub.c)
+            if(role STREQUAL "avutil")
+                target_compile_definitions(${target} PRIVATE MOCK_IS_AVUTIL=1 MOCK_AVUTIL_MAJOR=${reported_major})
+            else()
+                target_compile_definitions(${target} PRIVATE MOCK_IS_AVCODEC=1 MOCK_AVCODEC_MAJOR=${reported_major})
+            endif()
+            if(WIN32)
+                set_target_properties(${target} PROPERTIES
+                    PREFIX ""
+                    OUTPUT_NAME "${role}-${file_major}"
+                    SUFFIX ".dll"
+                    RUNTIME_OUTPUT_DIRECTORY "${out_dir}"
+                    LIBRARY_OUTPUT_DIRECTORY "${out_dir}"
+                    ARCHIVE_OUTPUT_DIRECTORY "${out_dir}")
+            elseif(APPLE)
+                set_target_properties(${target} PROPERTIES
+                    PREFIX "lib"
+                    OUTPUT_NAME "${role}.${file_major}"
+                    SUFFIX ".dylib"
+                    LIBRARY_OUTPUT_DIRECTORY "${out_dir}")
+            else()
+                set_target_properties(${target} PROPERTIES
+                    PREFIX "lib"
+                    OUTPUT_NAME "${role}"
+                    SUFFIX ".so.${file_major}"
+                    NO_SONAME ON
+                    LIBRARY_OUTPUT_DIRECTORY "${out_dir}")
+            endif()
+            lnv_apply_defaults(${target})
+        endfunction()
+
+        function(lnv_add_ffmpeg_abi_case tag expect_avcodec expect_avutil)
+            set(_dir "${CMAKE_CURRENT_BINARY_DIR}/ffmpeg_abi_${tag}")
+            set(_exe "lnv_test_ffmpeg_abi_${tag}")
+            add_executable(${_exe}
+                media/test_ffmpeg_abi.c
+                "${CMAKE_SOURCE_DIR}/src/media/media_video_ffmpeg.c")
+            target_include_directories(${_exe} PRIVATE "${CMAKE_SOURCE_DIR}/src/media")
+            target_link_libraries(${_exe} PRIVATE Lunivect::Core)
+            target_compile_definitions(${_exe} PRIVATE
+                LNV_HAS_MEDIA=1
+                LNV_MEDIA_HAS_FFMPEG=1
+                LNV_TEST_EXPECT_AVCODEC_MAJOR=${expect_avcodec}
+                LNV_TEST_EXPECT_AVUTIL_MAJOR=${expect_avutil})
+            if(WIN32)
+                target_compile_definitions(${_exe} PRIVATE _CRT_SECURE_NO_WARNINGS)
+            elseif(NOT APPLE)
+                target_link_libraries(${_exe} PRIVATE dl)
+            endif()
+            set_target_properties(${_exe} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${_dir}")
+            if(APPLE)
+                set_target_properties(${_exe} PROPERTIES BUILD_RPATH "@loader_path")
+            elseif(UNIX)
+                set_target_properties(${_exe} PROPERTIES BUILD_RPATH "$ORIGIN")
+            endif()
+            lnv_apply_defaults(${_exe})
+            add_test(NAME media.ffmpeg_abi.${tag} COMMAND ${_exe})
+            set_tests_properties(media.ffmpeg_abi.${tag} PROPERTIES TIMEOUT 60 LABELS "unit")
+            if(APPLE)
+                set_tests_properties(media.ffmpeg_abi.${tag} PROPERTIES ENVIRONMENT "DYLD_LIBRARY_PATH=${_dir}")
+            elseif(UNIX)
+                set_tests_properties(media.ffmpeg_abi.${tag} PROPERTIES ENVIRONMENT "LD_LIBRARY_PATH=${_dir}")
+            endif()
+        endfunction()
+
+        # Case 1: ABI 59/57 (FFmpeg 5.1) with wrong-major blockers for 61/59 and 60/58 so system FFmpeg is bypassed.
+        set(_ff59_dir "${CMAKE_CURRENT_BINARY_DIR}/ffmpeg_abi_59_57")
+        lnv_add_mock_ffmpeg_lib(lnv_mock_ff59_u57 "${_ff59_dir}" avutil 57 57)
+        lnv_add_mock_ffmpeg_lib(lnv_mock_ff59_c59 "${_ff59_dir}" avcodec 59 59)
+        lnv_add_mock_ffmpeg_lib(lnv_mock_ff59_blk_u58 "${_ff59_dir}" avutil 58 99)
+        lnv_add_mock_ffmpeg_lib(lnv_mock_ff59_blk_c60 "${_ff59_dir}" avcodec 60 99)
+        lnv_add_mock_ffmpeg_lib(lnv_mock_ff59_blk_u59 "${_ff59_dir}" avutil 59 99)
+        lnv_add_mock_ffmpeg_lib(lnv_mock_ff59_blk_c61 "${_ff59_dir}" avcodec 61 99)
+        lnv_add_ffmpeg_abi_case(59_57 59 57)
+        add_dependencies(lnv_test_ffmpeg_abi_59_57
+            lnv_mock_ff59_u57 lnv_mock_ff59_c59
+            lnv_mock_ff59_blk_u58 lnv_mock_ff59_blk_c60
+            lnv_mock_ff59_blk_u59 lnv_mock_ff59_blk_c61)
+
+        # Case 2: ABI 61/59 (FFmpeg 7.1, highest priority pair).
+        set(_ff61_dir "${CMAKE_CURRENT_BINARY_DIR}/ffmpeg_abi_61_59")
+        lnv_add_mock_ffmpeg_lib(lnv_mock_ff61_u59 "${_ff61_dir}" avutil 59 59)
+        lnv_add_mock_ffmpeg_lib(lnv_mock_ff61_c61 "${_ff61_dir}" avcodec 61 61)
+        lnv_add_ffmpeg_abi_case(61_59 61 59)
+        add_dependencies(lnv_test_ffmpeg_abi_61_59 lnv_mock_ff61_u59 lnv_mock_ff61_c61)
+
+        # Case 3: Major-version mismatch rejection (all 3 pairs report wrong majors).
+        set(_ffmm_dir "${CMAKE_CURRENT_BINARY_DIR}/ffmpeg_abi_version_mismatch")
+        lnv_add_mock_ffmpeg_lib(lnv_mock_ffmm_u59 "${_ffmm_dir}" avutil 59 59)
+        lnv_add_mock_ffmpeg_lib(lnv_mock_ffmm_c61 "${_ffmm_dir}" avcodec 61 60)
+        lnv_add_mock_ffmpeg_lib(lnv_mock_ffmm_u58 "${_ffmm_dir}" avutil 58 99)
+        lnv_add_mock_ffmpeg_lib(lnv_mock_ffmm_c60 "${_ffmm_dir}" avcodec 60 99)
+        lnv_add_mock_ffmpeg_lib(lnv_mock_ffmm_u57 "${_ffmm_dir}" avutil 57 99)
+        lnv_add_mock_ffmpeg_lib(lnv_mock_ffmm_c59 "${_ffmm_dir}" avcodec 59 99)
+        lnv_add_ffmpeg_abi_case(version_mismatch 0 0)
+        add_dependencies(lnv_test_ffmpeg_abi_version_mismatch
+            lnv_mock_ffmm_u59 lnv_mock_ffmm_c61
+            lnv_mock_ffmm_u58 lnv_mock_ffmm_c60
+            lnv_mock_ffmm_u57 lnv_mock_ffmm_c59)
+    endif()
 endif()
 
 # ---- Layout v1 syntax, sema, bytecode, binary & layoutc CLI (T3-LAY-01/02, RFC-0015, Core-only) ----
