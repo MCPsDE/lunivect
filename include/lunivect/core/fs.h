@@ -76,8 +76,20 @@ LNV_API const LnvFileSystem *lnv_native_file_system(void);
 /**
  * File system rooted at a directory: paths are normalized relative paths inside the root.
  * Names are case-sensitive on every platform: on Windows a request whose spelling differs from
- * the name on disk (case, 8.3 short name, or a path through a link inside the root) fails with
- * LNV_ERR_NOT_FOUND, as it would on Linux and Android. Supports map and seek.
+ * the name on disk (case, 8.3 short name, or a link whose resolved path differs from the requested
+ * relative path) fails with LNV_ERR_NOT_FOUND, as it would on Linux and Android. Supports map and
+ * seek.
+ *
+ * Symlink / reparse-point rules differ intentionally across platforms (KI-008):
+ *  - POSIX (Linux, macOS, Android): every symlink *below* `root` is rejected with LNV_ERR_NOT_FOUND,
+ *    even when its target stays inside `root` (enforced via Linux `openat2(RESOLVE_BENEATH |
+ *    RESOLVE_NO_SYMLINKS)` or component-wise `openat(..., O_NOFOLLOW)`, plus macOS `F_GETPATH`).
+ *    `root` itself may traverse symlinks (e.g. macOS `/tmp` -> `/private/tmp`).
+ *  - Windows: verified after open via `GetFinalPathNameByHandleW`; reparse points / links inside
+ *    `root` whose resolved final path remains inside `root` and matches the requested relative path
+ *    (including non-redirecting reparse points such as OneDrive placeholder files) are permitted,
+ *    while links that redirect to another name or outside `root` fail with LNV_ERR_NOT_FOUND.
+ * Portable resource trees must not rely on symlinks inside `root`.
  */
 typedef struct LnvDirFileSystem {
     LnvFileSystem iface;
@@ -85,7 +97,12 @@ typedef struct LnvDirFileSystem {
     size_t root_len_;
 } LnvDirFileSystem;
 
-/** @param root Native directory path (UTF-8). Does not check that it exists. */
+/**
+ * Initialize a directory-rooted file system (see `LnvDirFileSystem` for per-platform symlink rules:
+ * POSIX rejects all symlinks below `root` including intra-root links; Windows allows intra-root
+ * links/reparse points whose final path remains under `root` and matches the requested relative path).
+ * @param root Native directory path (UTF-8). Does not check that it exists.
+ */
 LNV_API LnvResult lnv_dir_file_system_init(LnvDirFileSystem *fs, const char *root);
 
 /* ---- Whole-file views ------------------------------------------------------------------- */
