@@ -1,6 +1,6 @@
 # 任务书 · Phase 4S（1.0 稳定化：API/ABI 冻结、文档、安全审计、SDK 与 macOS 升 Tier 1）
 
-> 版本：v0.1 **草案（待审定）** · 起草：Neon · 审定：Claude（首席架构师；负责人 2026-12-04 授权决定开发方向）· 执行：Neon · 审查：Claude 或 GPT/Codex（`AGENTS.md` §3）
+> 版本：v1.0 **已审定（2026-12-13，Claude，PR #173）** · 起草：Neon · 审定：Claude（首席架构师；负责人 2026-12-04 授权决定开发方向）· 执行：Neon · 审查：Claude 或 GPT/Codex（`AGENTS.md` §3）
 > 输入：`ROADMAP.md` 的 Phase 4S 条目与 Phase 4S（1.0）DoD、`DECISIONS.md`（含 2026-12-01 / 2026-12-10 R-01 决定）、`docs/tasks/phase4-taskbook.md`、`KNOWN_ISSUES.md`、`TECH_DEBT.md`、`docs/status/feature-matrix.md`、`docs/performance/01-budget.md`、`docs/validation/01-reference-apps.md`、`assets/branding/BRAND.md`、`docs/adr/0001`–`0017`、`docs/rfc/0001`–`0020`。
 > 使用方式与 Phase 1–4 任务书相同：审定后同步任务表至 `TASKS.md`，按编号领取，开始前将状态改为 `in progress (<名字>, 日期)`；完成后附 PR 与验收清单。**验收标准中的每一条都必须可由 CI 或脚本复现**，人工/硬件/法务/外审验收项单独标注。**所有前置 RFC/ADR 在状态转为 `Accepted` 之前不写破坏性或公共 API 变更代码；本任务书不预设或提前决定任何未审定的公共 API 签名。**
 
@@ -12,11 +12,12 @@ Phase 4S 是负责人于 2026-12-10 定案（`DECISIONS.md` R-01）插入在 Pha
 
 1. **只稳定、不扩功能，严格划定 1.0 稳定范围与 1.x 边界（`DECISIONS.md` R-01）**：
    - 拟进入 1.0 稳定范围（`@stability stable`，纳入 1.0 ABI 兼容承诺）的候选模块清单，由 `T4S-SPEC-01` 逐项审定：
-     - **桌面核心与 UI 链路**：`Core`（含已迁入 Core 的 `core/pak.h` 与 `lnv_crc32c`）、`Image`、`Platform`（桌面 SDL3 + Host；含 `RFC-0018` 精确输入时间戳）、`GPU`（D3D11 + Vulkan + Metal）、`Render2D`、`Text`、`Animation`（基础动画；`RFC-0016` 时间线是否随 1.0 冻结或标 `experimental` 待 `T4S-SPEC-01` 审定）、`UI`（核心 + Phase 2 基础控件 + Phase 3 扩展控件 + `RFC-0017` Windows UIA 语义树）、`Layout`（`.lnvl` v1 + `.lnvlb` + `layoutc` + 运行时加载器 + `lnvl-ls`）、`App`、`Audio`（核心播放、四种播放模式与 DSP）。
+     - **桌面核心与 UI 链路**：`Core`（含已迁入 Core 的 `core/pak.h` 与 `lnv_crc32c`）、`Image`、`Platform`（桌面 SDL3 + Host；含 `RFC-0018` 精确输入时间戳）、`GPU`（D3D11 + Vulkan + Metal）、`Render2D`、`Text`、`Animation`（基础动画；`RFC-0016` 时间线已于 `T4S-SPEC-01` 定案为 `experimental`）、`UI`（核心 + Phase 2 基础控件 + Phase 3 扩展控件 + `RFC-0017` Windows UIA 语义树）、`Layout`（`.lnvl` v1 + `.lnvlb` + `layoutc` + 运行时加载器 + `lnvl-ls`）、`App`、**`基础 Audio`**（核心播放、四种播放模式、内容时钟、总线、EQ、限幅与 FFT tap；Stretch/BPM/波形构建器已于 `T4S-SPEC-01` 拆出标 `experimental`）。
    - **明确留在 1.x / `@stability experimental`（不随 1.0 冻结 ABI）**：
-     - `Media`（视频解码、`LnvMediaPlayer`、字幕、`VideoView` 与可选动态 FFmpeg 后端按 R-01 属于 1.x；音频解码/元数据部分是否随 1.0 稳定或整体归 1.x 待 `T4S-SPEC-01` 审定）；
-     - `Game2D`（Phase 4 新增，是否随 1.0 稳定或保持 `experimental` 待 `T4S-SPEC-01` 审定）；
-     - `Render3D` / `Scene3D`（Phase 6）、移动端完整适配（Android / iOS，Phase 7）、Windows ARM64（Phase 7）、语言绑定（Phase 8）、Lunivect Studio（独立项目）。
+     - **Studio MVP 随 Phase 5 顺延到 1.x，不在 1.0 范围（依据 R-01 定案）**；
+     - `Media`（整份 `media.h` 与 `media_ui.h` 含音频与视频解码、`LnvMediaPlayer`、字幕、`VideoView` 与可选动态 FFmpeg 后端，按 R-01 与 `T4S-SPEC-01` 标 `experimental`）；
+     - `Game2D`（Phase 4 新增，按 `T4S-SPEC-01` 标 `experimental`）；
+     - `Render3D` / `Scene3D`（Phase 6）、移动端完整适配（Android / iOS，Phase 7）、Windows ARM64（Phase 7）、语言绑定（Phase 8）。
    - Phase 4 遗留的 UIA 扩展能力（`ITextRangeProvider` 的 `Line`/`Paragraph` 单位、`GetBoundingRectangles`、`RangeFromPoint` 及除 `IsReadOnly` 外的富文本属性返回 `E_NOTIMPL`，审查项 `#156`）留至 Phase 5，不纳入 1.0 范围，但在文档与 `docs/status/feature-matrix.md` 中清晰标注。
 2. **先清 ABI 阻塞债务，再冻结接口**：
    - `TD-004`（宿主实现的接口表 `LnvAllocator`、`LnvFileSystem`、`LnvLogSink`、`LnvJobExecutor` 等缺少 `size`/版本字段）是 1.0 ABI 冻结前必须解决的结构性破坏性变更，必须在冻结前通过 `T4S-RFC-01` 统一落地，避免 1.0 发布后无法安全追加成员。
@@ -103,7 +104,7 @@ Phase 1 任务书 §0、Phase 2 任务书 §1、Phase 3 任务书 §1 与 Phase 
 
 | ID | 编号 | 内容 | 必须决定的事 | 依赖 | 尺寸 | 状态 |
 |---|---|---|---|---|---|---|
-| T4S-SPEC-01 | 1.0 稳定范围清单（写入 `DECISIONS.md`） | 1.0 稳定模块边界与 `LNV_ERR_NOT_IMPLEMENTED` 处置 | 逐模块确定 1.0 `@stability stable` vs `@stability experimental` 清单（重点明确：`Animation` 时间线、`Audio`、`Media` 音频与视频、`Game2D`、`lnvl-ls` 的归属）；确认 `docs/status/feature-matrix.md` 中 6 个仍返回 `LNV_ERR_NOT_IMPLEMENTED` 的 GPU 函数在 1.0 中的保留策略与文档表述；确认公共解析器是否继续约定进程使用 `"C"` locale 还是在 Core 新增 locale 无关浮点解析 | — | S | `not started` |
+| T4S-SPEC-01 | 1.0 稳定范围清单（`specs/1.0-stable-scope.md`，写入 `DECISIONS.md`） | 1.0 稳定模块边界与 `LNV_ERR_NOT_IMPLEMENTED` 处置 | 逐模块确定 1.0 `@stability stable` vs `@stability experimental` 清单（重点明确：`Animation` 时间线、**`基础 Audio`**、`Media` 音频与视频、`Game2D`、`lnvl-ls` 的归属）；确认 `docs/status/feature-matrix.md` 中 6 个仍返回 `LNV_ERR_NOT_IMPLEMENTED` 的 GPU 函数在 1.0 中的保留策略与文档表述；确认公共解析器是否继续约定进程使用 `"C"` locale 还是在 Core 新增 locale 无关浮点解析 | — | S | `done (PR #177, Accepted)` |
 | T4S-RFC-01 | `RFC-0021`（`docs/rfc/0021-...`） | 宿主接口表演进机制（解决 `TD-004`）与 1.0 ABI 兼容规则 | 盘点全部由宿主填充并传入库内的接口表/回调结构体（至少包括 `LnvAllocator`、`LnvFileSystem`、`LnvLogSink`、`LnvJobExecutor`、`LnvPlatformHostServices`、`LnvListModel`、`LnvMediaReader`、`LnvWidgetCallbacks`、`LnvGpuBackend`，核查各自是否属于 1.0 稳定面并需要演进保护），统一决定加 `size` 字段还是按版本号查询函数表；定义 1.0 之后结构体追加成员、枚举扩展与废弃标记的兼容规则 | T4S-SPEC-01 | M | `not started` |
 | T4S-ADR-01 | `ADR-0018`（`docs/adr/0018-...`） | 1.0 ABI 门禁工具、静态安装依赖（`KI-024`）与 SDK/合并发行版方案 | 1) 选定 CI ABI 兼容性检查工具/脚本与基线文件位置（例如基于公共头反射/导出符号表 + 跨平台布局 `_Static_assert` 测试，覆盖 Windows/Linux/macOS）；2) 决定 `KI-024` 二选一方案（将 `SDL3::SDL3-static` 一并安装进导出集，或在 `LunivectConfig.cmake` 中 `find_dependency(SDL3)`）；3) 确定 `tools/amalgamate/amalgamate.py` 的 `ui`/`full` 配置档范围、三桌面 SDK 归档目录布局及可复现构建校验方法 | T4S-SPEC-01 | S | `not started` |
 
