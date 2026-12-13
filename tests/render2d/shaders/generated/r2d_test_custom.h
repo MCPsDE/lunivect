@@ -7,7 +7,15 @@
 
 #include "lunivect/render2d.h"
 
+/* Prune unused backend shader bytecodes when built against configured GPU backends. */
+#if defined(LNV_GPU_HAS_D3D11) || defined(LNV_GPU_HAS_VULKAN) || defined(LNV_GPU_HAS_METAL)
+#  define LNV_SHADER_PRUNE_ 1
+#else
+#  define LNV_SHADER_PRUNE_ 0
+#endif
+
 /* fragment shader 'ps_custom' */
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D11)
 static const unsigned char lnv_shader_r2d_test_custom_ps_custom_dxbc[5048] = {
     0x44, 0x58, 0x42, 0x43, 0x9a, 0x88, 0xf7, 0xef, 0x44, 0x49, 0x9e, 0x6d, 0x15, 0x97, 0x2e, 0x47,
     0xfe, 0xa4, 0x6a, 0x4e, 0x01, 0x00, 0x00, 0x00, 0xb8, 0x13, 0x00, 0x00, 0x03, 0x00, 0x00, 0x00,
@@ -326,6 +334,8 @@ static const unsigned char lnv_shader_r2d_test_custom_ps_custom_dxbc[5048] = {
     0xf2, 0x20, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46, 0x0e, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x15, 0x00, 0x00, 0x01, 0x3e, 0x00, 0x00, 0x01,
 };
+#endif
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_VULKAN)
 static const uint32_t lnv_shader_r2d_test_custom_ps_custom_spirv[2526] = {
     0x07230203u, 0x00010300u, 0x000e0000u, 0x000001a7u, 0x00000000u, 0x00020011u, 0x00000001u, 0x0006000bu,
     0x00000001u, 0x4c534c47u, 0x6474732eu, 0x3035342eu, 0x00000000u, 0x0003000eu, 0x00000000u, 0x00000001u,
@@ -644,6 +654,8 @@ static const uint32_t lnv_shader_r2d_test_custom_ps_custom_spirv[2526] = {
     0x000200f8u, 0x0000017du, 0x000700f5u, 0x0000001fu, 0x000001a6u, 0x0000016cu, 0x00000178u, 0x000001a5u,
     0x00000180u, 0x0003003eu, 0x00000008u, 0x000001a6u, 0x000100fdu, 0x00010038u,
 };
+#endif
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_METAL)
 static const unsigned char lnv_shader_r2d_test_custom_ps_custom_msl[8263] = { /* MSL source + NUL */
     0x23, 0x69, 0x6e, 0x63, 0x6c, 0x75, 0x64, 0x65, 0x20, 0x3c, 0x6d, 0x65, 0x74, 0x61, 0x6c, 0x5f,
     0x73, 0x74, 0x64, 0x6c, 0x69, 0x62, 0x3e, 0x0a, 0x23, 0x69, 0x6e, 0x63, 0x6c, 0x75, 0x64, 0x65,
@@ -1163,6 +1175,7 @@ static const unsigned char lnv_shader_r2d_test_custom_ps_custom_msl[8263] = { /*
     0x32, 0x3b, 0x0a, 0x20, 0x20, 0x20, 0x20, 0x72, 0x65, 0x74, 0x75, 0x72, 0x6e, 0x20, 0x6f, 0x75,
     0x74, 0x3b, 0x0a, 0x7d, 0x0a, 0x0a, 0x00,
 };
+#endif
 static const LnvGpuBindingDecl lnv_shader_r2d_test_custom_ps_custom_bindings[7] = {
     {0, 0, LNV_GPU_BINDING_UNIFORM_BUFFER, 32, 0}, /* FrameParams */
     {0, 1, LNV_GPU_BINDING_UNIFORM_BUFFER, 20480, 2}, /* ClipTable */
@@ -1183,18 +1196,24 @@ LNV_INLINE bool lnv_shader_r2d_test_custom_ps_custom(LnvGpuShaderFormat format, 
     out->binding_count = 7u;
     out->debug_name = "r2d_test_custom.ps_custom";
     switch (format) {
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D11)
     case LNV_GPU_SHADER_DXBC:
         out->code = lnv_shader_r2d_test_custom_ps_custom_dxbc;
         out->code_size = sizeof(lnv_shader_r2d_test_custom_ps_custom_dxbc);
         return true;
+#endif
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_VULKAN)
     case LNV_GPU_SHADER_SPIRV:
         out->code = lnv_shader_r2d_test_custom_ps_custom_spirv;
         out->code_size = sizeof(lnv_shader_r2d_test_custom_ps_custom_spirv);
         return true;
+#endif
+#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_METAL)
     case LNV_GPU_SHADER_MSL:
         out->code = lnv_shader_r2d_test_custom_ps_custom_msl;
         out->code_size = sizeof(lnv_shader_r2d_test_custom_ps_custom_msl) - 1u;
         return true;
+#endif
     default:
         break;
     }
@@ -1203,17 +1222,19 @@ LNV_INLINE bool lnv_shader_r2d_test_custom_ps_custom(LnvGpuShaderFormat format, 
     return false;
 }
 
-/** Fill `out_frags[3]` and `out_desc` for lnv_render2d_shader_create (uniform_size = 32). */
+/** Fill `out_frags` (up to 3 enabled formats) and `out_desc` for lnv_render2d_shader_create (uniform_size = 32). */
 LNV_INLINE void lnv_r2d_custom_shader_r2d_test_custom(LnvGpuShaderDesc out_frags[3], LnvRender2DShaderDesc *out_desc)
 {
-    (void)lnv_shader_r2d_test_custom_ps_custom(LNV_GPU_SHADER_DXBC, &out_frags[0]);
-    (void)lnv_shader_r2d_test_custom_ps_custom(LNV_GPU_SHADER_SPIRV, &out_frags[1]);
-    (void)lnv_shader_r2d_test_custom_ps_custom(LNV_GPU_SHADER_MSL, &out_frags[2]);
+    uint32_t n = 0u;
+    if (lnv_shader_r2d_test_custom_ps_custom(LNV_GPU_SHADER_DXBC, &out_frags[n])) n++;
+    if (lnv_shader_r2d_test_custom_ps_custom(LNV_GPU_SHADER_SPIRV, &out_frags[n])) n++;
+    if (lnv_shader_r2d_test_custom_ps_custom(LNV_GPU_SHADER_MSL, &out_frags[n])) n++;
     out_desc->size = (uint32_t)sizeof(LnvRender2DShaderDesc);
     out_desc->fragment = out_frags;
-    out_desc->fragment_count = 3u;
+    out_desc->fragment_count = n;
     out_desc->uniform_size = 32u;
     out_desc->debug_name = "r2d_test_custom";
 }
 
+#undef LNV_SHADER_PRUNE_
 #endif /* LUNIVECT_SHADER_R2D_TEST_CUSTOM_H */
