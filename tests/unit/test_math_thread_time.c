@@ -479,9 +479,16 @@ static void test_short_sleep_resolution(void)
         for (j = i - 1; j >= 0 && samples[j] > v; --j) samples[j + 1] = samples[j];
         samples[j + 1] = v;
     }
-    /* Median of 1 ms sleeps: must actually sleep (>= 0.5 ms) and stay well below 15.6 ms (< 8 ms). */
+    /* Median of 1 ms sleeps: must actually sleep (>= 0.5 ms). On Windows it must stay well below the
+     * 15.6 ms default timer tick (< 8 ms), which is what KI-058 is about. Other platforms have no tick
+     * quantization, but hosted CI VMs (macOS especially) schedule with multi-ms jitter, so only a gross
+     * regression is checked there; a fixed 8 ms bound failed intermittently on macOS runners. */
     LNV_CHECK(samples[3] >= 500000ll);
+#if defined(_WIN32)
     LNV_CHECK(samples[3] < 8 * LNV_NS_PER_MS);
+#else
+    LNV_CHECK(samples[3] < 50 * LNV_NS_PER_MS);
+#endif
 }
 
 LNV_TEST_SUITE(time) = {
