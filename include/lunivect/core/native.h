@@ -6,6 +6,7 @@
  * on Platform (docs/architecture/04-modules.md §2): an embedding host passes its own window.
  * The struct carries untyped pointers so that public headers include no OS headers; each
  * field's meaning depends on `kind` (table below). All handles are borrowed.
+ * @stability stable
  */
 #ifndef LUNIVECT_CORE_NATIVE_H
 #define LUNIVECT_CORE_NATIVE_H

@@ -5,6 +5,7 @@
  * LnvVec and LnvHashMapU64 are not synchronized. LnvSpscRing and LnvMpmcQueue are
  * lock-free for their documented producer/consumer counts and are [realtime-safe] after
  * initialization (no allocation, no locks).
+ * @stability stable
  */
 #ifndef LUNIVECT_CORE_CONTAINERS_H
 #define LUNIVECT_CORE_CONTAINERS_H

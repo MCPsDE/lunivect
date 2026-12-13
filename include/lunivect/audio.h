@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: MIT
  *
  * Depends ONLY on Core (04-modules); does NOT depend on GPU, Platform, UI, or Media.
- * All declarations are @stability experimental in Phase 3.
+ * @stability stable (basic playback, clock, bus, EQ, limiter & FFT tap; Stretch, Waveform & BPM section below is @stability experimental)
  */
 #ifndef LUNIVECT_AUDIO_H
 #define LUNIVECT_AUDIO_H
@@ -38,8 +38,6 @@ LNV_EXTERN_C_BEGIN
 
 typedef struct LnvAudioEngine          LnvAudioEngine;          /* system object: Context-bound, device registry */
 typedef struct LnvAudioOutput          LnvAudioOutput;          /* system object: one opened output device or offline sink */
-typedef struct LnvAudioWaveform        LnvAudioWaveform;        /* immutable peak pyramid; owned by caller */
-typedef struct LnvAudioWaveformBuilder LnvAudioWaveformBuilder; /* incremental streaming builder; single-caller */
 
 typedef struct LnvAudioStream { uint64_t id; } LnvAudioStream;  /* generational handle; {0} = none */
 typedef struct LnvAudioBus    { uint64_t id; } LnvAudioBus;
@@ -117,7 +115,7 @@ typedef struct LnvAudioPosition {
  * @return Extrapolated content time in nanoseconds (clamped >= 0).
  * @ownership Pure value query.
  * @thread any-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_INLINE int64_t lnv_audio_position_at(const LnvAudioPosition *pos, int64_t target_h_ns)
 {
@@ -164,7 +162,7 @@ typedef struct LnvAudioDeviceInfo {
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_IO.
  * @ownership Caller owns `*out_engine` and destroys it with lnv_audio_engine_destroy; borrows `ctx`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_audio_engine_create(LnvContext *ctx, const LnvAudioEngineDesc *desc,
                                           LnvAudioEngine **out_engine);
@@ -175,7 +173,7 @@ LNV_API LnvResult lnv_audio_engine_create(LnvContext *ctx, const LnvAudioEngineD
  * @return None.
  * @ownership Releases `engine`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_audio_engine_destroy(LnvAudioEngine *engine);
 
@@ -186,7 +184,7 @@ LNV_API void lnv_audio_engine_destroy(LnvAudioEngine *engine);
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, or LNV_ERR_IO.
  * @ownership Writes up to `max` entries into caller-owned `out_devices`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_audio_engine_list_devices(LnvAudioEngine *engine, LnvAudioDeviceInfo *out_devices,
                                                 uint32_t max, uint32_t *out_count);
@@ -198,7 +196,7 @@ LNV_API LnvResult lnv_audio_engine_list_devices(LnvAudioEngine *engine, LnvAudio
  *         LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
  * @ownership Pure query (may cache probe metadata inside `engine`).
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_audio_engine_probe_format(LnvAudioEngine *engine, const char *device_id,
                                                 LnvAudioMode mode, LnvAudioSpec spec);
@@ -262,7 +260,7 @@ LNV_INLINE LnvAudioOutputDesc lnv_audio_output_desc_default(void)
  *         LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_IO.
  * @ownership Caller owns `*out_output` and closes it with lnv_audio_output_close; copies `desc->device_id`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_audio_output_open(LnvAudioEngine *engine, const LnvAudioOutputDesc *desc,
                                         LnvAudioOutput **out_output);
@@ -274,7 +272,7 @@ LNV_API LnvResult lnv_audio_output_open(LnvAudioEngine *engine, const LnvAudioOu
  * @return None.
  * @ownership Releases `output`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_audio_output_close(LnvAudioOutput *output);
 
@@ -284,7 +282,7 @@ LNV_API void lnv_audio_output_close(LnvAudioOutput *output);
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_IO.
  * @ownership Borrows `output`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_audio_output_poll(LnvAudioOutput *output);
 
@@ -293,7 +291,7 @@ LNV_API LnvResult lnv_audio_output_poll(LnvAudioOutput *output);
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
  * @ownership Writes into caller-owned `*out_info`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_audio_output_chain_info(const LnvAudioOutput *output, LnvAudioChainInfo *out_info);
 
@@ -302,7 +300,7 @@ LNV_API LnvResult lnv_audio_output_chain_info(const LnvAudioOutput *output, LnvA
  * @return Master LnvAudioBus handle, or `{0}` if `output` is NULL or called off the owner thread.
  * @ownership Borrowed handle owned by `output`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvAudioBus lnv_audio_output_master_bus(const LnvAudioOutput *output);
 
@@ -312,7 +310,7 @@ LNV_API LnvAudioBus lnv_audio_output_master_bus(const LnvAudioOutput *output);
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
  * @ownership Pure control call.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_audio_output_set_hardware_volume(LnvAudioOutput *output, float volume);
 
@@ -322,7 +320,7 @@ LNV_API LnvResult lnv_audio_output_set_hardware_volume(LnvAudioOutput *output, f
  * @return LNV_OK, LNV_ERR_PRECONDITION (not an offline output), LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
  * @ownership Writes into caller-owned `out_pcm`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_audio_output_render_offline(LnvAudioOutput *output, void *out_pcm, uint32_t frame_count);
 
@@ -358,7 +356,7 @@ LNV_INLINE LnvAudioStreamDesc lnv_audio_stream_desc_default(void)
  *         LNV_ERR_STALE_HANDLE, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
  * @ownership Owned by `output`; caller releases with lnv_audio_stream_destroy.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_audio_stream_create(LnvAudioOutput *output, const LnvAudioStreamDesc *desc,
                                           LnvAudioStream *out_stream);
@@ -369,7 +367,7 @@ LNV_API LnvResult lnv_audio_stream_create(LnvAudioOutput *output, const LnvAudio
  * @return None.
  * @ownership Releases the stream owned by `output`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_audio_stream_destroy(LnvAudioOutput *output, LnvAudioStream stream);
 
@@ -378,7 +376,7 @@ LNV_API void lnv_audio_stream_destroy(LnvAudioOutput *output, LnvAudioStream str
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_STALE_HANDLE, or LNV_ERR_BUSY.
  * @ownership Non-blocking command post.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_audio_stream_play(LnvAudioOutput *output, LnvAudioStream stream);
 
@@ -387,7 +385,7 @@ LNV_API LnvResult lnv_audio_stream_play(LnvAudioOutput *output, LnvAudioStream s
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_STALE_HANDLE, or LNV_ERR_BUSY.
  * @ownership Non-blocking command post.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_audio_stream_pause(LnvAudioOutput *output, LnvAudioStream stream);
 
@@ -396,7 +394,7 @@ LNV_API LnvResult lnv_audio_stream_pause(LnvAudioOutput *output, LnvAudioStream 
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_STALE_HANDLE, or LNV_ERR_BUSY.
  * @ownership Non-blocking command post.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_audio_stream_stop(LnvAudioOutput *output, LnvAudioStream stream);
 
@@ -408,7 +406,7 @@ LNV_API LnvResult lnv_audio_stream_stop(LnvAudioOutput *output, LnvAudioStream s
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_STALE_HANDLE, or LNV_ERR_BUSY.
  * @ownership Non-blocking command post.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_audio_stream_seek_reset(LnvAudioOutput *output, LnvAudioStream stream, int64_t content_ns);
 
@@ -418,7 +416,7 @@ LNV_API LnvResult lnv_audio_stream_seek_reset(LnvAudioOutput *output, LnvAudioSt
  *         LNV_ERR_PRECONDITION, or LNV_ERR_BUSY.
  * @ownership Non-blocking command post.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_audio_stream_set_gain(LnvAudioOutput *output, LnvAudioStream stream, float linear_gain);
 
@@ -428,7 +426,7 @@ LNV_API LnvResult lnv_audio_stream_set_gain(LnvAudioOutput *output, LnvAudioStre
  *         LNV_ERR_PRECONDITION, or LNV_ERR_BUSY.
  * @ownership Non-blocking command post.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_audio_stream_set_pan(LnvAudioOutput *output, LnvAudioStream stream, float pan);
 
@@ -438,7 +436,7 @@ LNV_API LnvResult lnv_audio_stream_set_pan(LnvAudioOutput *output, LnvAudioStrea
  *         LNV_ERR_PRECONDITION, or LNV_ERR_BUSY.
  * @ownership Non-blocking command post.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_audio_stream_set_muted(LnvAudioOutput *output, LnvAudioStream stream, bool muted);
 
@@ -447,7 +445,7 @@ LNV_API LnvResult lnv_audio_stream_set_muted(LnvAudioOutput *output, LnvAudioStr
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, or LNV_ERR_STALE_HANDLE.
  * @ownership Writes into caller-owned `*out_pos`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_audio_stream_position(const LnvAudioOutput *output, LnvAudioStream stream,
                                             LnvAudioPosition *out_pos);
@@ -457,7 +455,7 @@ LNV_API LnvResult lnv_audio_stream_position(const LnvAudioOutput *output, LnvAud
  * @return Writable frame count, or 0 on invalid/stale handle.
  * @ownership Lock-free query.
  * @thread feeder-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API uint32_t lnv_audio_stream_writable_frames(const LnvAudioOutput *output, LnvAudioStream stream);
 
@@ -467,7 +465,7 @@ LNV_API uint32_t lnv_audio_stream_writable_frames(const LnvAudioOutput *output, 
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_PRECONDITION (concurrent writer / EOS).
  * @ownership Borrows `pcm` and copies frames into the pre-allocated ring.
  * @thread feeder-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_audio_stream_write_pcm(LnvAudioOutput *output, LnvAudioStream stream,
                                              const void *pcm, uint32_t frame_count, uint32_t *out_written);
@@ -477,7 +475,7 @@ LNV_API LnvResult lnv_audio_stream_write_pcm(LnvAudioOutput *output, LnvAudioStr
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_PRECONDITION.
  * @ownership Atomic state update.
  * @thread feeder-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_audio_stream_mark_eos(LnvAudioOutput *output, LnvAudioStream stream);
 
@@ -504,7 +502,7 @@ LNV_INLINE LnvAudioBusDesc lnv_audio_bus_desc_default(void)
  *         LNV_ERR_STALE_HANDLE, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
  * @ownership Owned by `output`; caller releases with lnv_audio_bus_destroy.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_audio_bus_create(LnvAudioOutput *output, const LnvAudioBusDesc *desc,
                                        LnvAudioBus *out_bus);
@@ -514,7 +512,7 @@ LNV_API LnvResult lnv_audio_bus_create(LnvAudioOutput *output, const LnvAudioBus
  * @return None.
  * @ownership Releases the bus owned by `output`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_audio_bus_destroy(LnvAudioOutput *output, LnvAudioBus bus);
 
@@ -524,7 +522,7 @@ LNV_API void lnv_audio_bus_destroy(LnvAudioOutput *output, LnvAudioBus bus);
  *         LNV_ERR_PRECONDITION, or LNV_ERR_BUSY.
  * @ownership Non-blocking command post.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_audio_bus_set_gain(LnvAudioOutput *output, LnvAudioBus bus, float linear_gain);
 
@@ -534,14 +532,14 @@ LNV_API LnvResult lnv_audio_bus_set_gain(LnvAudioOutput *output, LnvAudioBus bus
  *         LNV_ERR_PRECONDITION, or LNV_ERR_BUSY.
  * @ownership Non-blocking command post.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_audio_bus_set_muted(LnvAudioOutput *output, LnvAudioBus bus, bool muted);
 
 typedef uint32_t LnvAudioDspKind;
 #define LNV_AUDIO_DSP_EQ      1u /* cascaded biquad parametric / 10-band graphic EQ */
 #define LNV_AUDIO_DSP_LIMITER 2u /* lookahead brickwall limiter */
-#define LNV_AUDIO_DSP_STRETCH 3u /* Signalsmith Stretch: tempo 0.5..2.0x, pitch -12..+12 st */
+/* LNV_AUDIO_DSP_STRETCH (3u) is declared in the experimental section below. */
 
 typedef uint32_t LnvAudioEqBandType;
 #define LNV_AUDIO_EQ_PEAK       0u
@@ -563,12 +561,6 @@ typedef struct LnvAudioLimiterParams {
     float lookahead_ms; /* e.g. 5.0 ms */
     float release_ms;   /* e.g. 50.0 ms */
 } LnvAudioLimiterParams;
-
-typedef struct LnvAudioStretchParams {
-    float tempo;           /* [0.5f, 2.0f]; 1.0f = normal speed */
-    float pitch_semitones; /* [-12.0f, +12.0f]; 0.0f = normal pitch */
-    bool  cheaper_mode;    /* true -> presetCheaper(), false -> presetDefault() */
-} LnvAudioStretchParams;
 
 typedef struct LnvAudioDspDesc {
     uint32_t        size;
@@ -594,10 +586,10 @@ LNV_INLINE LnvAudioDspDesc lnv_audio_dsp_desc_default(void)
 /**
  * Create a DSP node attached to one stream or bus (forbidden in BITPERFECT; STRETCH only in STANDARD/CREATIVE).
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_PRECONDITION,
- *         LNV_ERR_STALE_HANDLE, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_NOT_IMPLEMENTED.
+ *         LNV_ERR_STALE_HANDLE, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_UNSUPPORTED, or LNV_ERR_OUT_OF_MEMORY.
  * @ownership Owned by `output`; caller releases with lnv_audio_dsp_destroy.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_audio_dsp_create(LnvAudioOutput *output, const LnvAudioDspDesc *desc,
                                        LnvAudioDsp *out_dsp);
@@ -607,27 +599,27 @@ LNV_API LnvResult lnv_audio_dsp_create(LnvAudioOutput *output, const LnvAudioDsp
  * @return None.
  * @ownership Releases the DSP node owned by `output`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_audio_dsp_destroy(LnvAudioOutput *output, LnvAudioDsp dsp);
 
 /**
  * Enable or disable bypass on `dsp` (RFC-0012 §5.4).
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_STALE_HANDLE,
- *         LNV_ERR_BUSY, or LNV_ERR_NOT_IMPLEMENTED.
+ *         or LNV_ERR_BUSY.
  * @ownership Non-blocking command post.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_audio_dsp_set_bypass(LnvAudioOutput *output, LnvAudioDsp dsp, bool bypass);
 
 /**
  * Update EQ band parameters on an LNV_AUDIO_DSP_EQ node (RFC-0012 §5.4).
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_STALE_HANDLE,
- *         LNV_ERR_PRECONDITION, LNV_ERR_BUSY, or LNV_ERR_NOT_IMPLEMENTED.
+ *         LNV_ERR_PRECONDITION, or LNV_ERR_BUSY.
  * @ownership Copies `bands[0..count)`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_audio_dsp_set_eq_bands(LnvAudioOutput *output, LnvAudioDsp dsp,
                                              const LnvAudioEqBand *bands, uint32_t count);
@@ -635,24 +627,13 @@ LNV_API LnvResult lnv_audio_dsp_set_eq_bands(LnvAudioOutput *output, LnvAudioDsp
 /**
  * Update limiter parameters on an LNV_AUDIO_DSP_LIMITER node (RFC-0012 §5.4).
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_STALE_HANDLE,
- *         LNV_ERR_PRECONDITION, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_BUSY, or LNV_ERR_NOT_IMPLEMENTED.
+ *         LNV_ERR_PRECONDITION, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_BUSY.
  * @ownership Copies `*params`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_audio_dsp_set_limiter(LnvAudioOutput *output, LnvAudioDsp dsp,
                                             const LnvAudioLimiterParams *params);
-
-/**
- * Update tempo/pitch parameters on an LNV_AUDIO_DSP_STRETCH node (RFC-0012 §5.4).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_STALE_HANDLE,
- *         LNV_ERR_PRECONDITION, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_BUSY, or LNV_ERR_NOT_IMPLEMENTED.
- * @ownership Copies `*params`.
- * @thread owner-thread
- * @stability experimental
- */
-LNV_API LnvResult lnv_audio_dsp_set_stretch(LnvAudioOutput *output, LnvAudioDsp dsp,
-                                            const LnvAudioStretchParams *params);
 
 typedef uint32_t LnvAudioFftWindow;
 #define LNV_AUDIO_WINDOW_HANN            0u
@@ -692,7 +673,7 @@ typedef struct LnvAudioMeter {
  *         LNV_ERR_STALE_HANDLE, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
  * @ownership Owned by `output`; caller releases with lnv_audio_tap_destroy.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_audio_tap_create(LnvAudioOutput *output, const LnvAudioTapDesc *desc,
                                        LnvAudioTap *out_tap);
@@ -702,7 +683,7 @@ LNV_API LnvResult lnv_audio_tap_create(LnvAudioOutput *output, const LnvAudioTap
  * @return None.
  * @ownership Releases the tap owned by `output`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_audio_tap_destroy(LnvAudioOutput *output, LnvAudioTap tap);
 
@@ -711,22 +692,44 @@ LNV_API void lnv_audio_tap_destroy(LnvAudioOutput *output, LnvAudioTap tap);
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, or LNV_ERR_STALE_HANDLE.
  * @ownership Writes into caller-owned `*out_meter`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_audio_tap_read_meter(LnvAudioOutput *output, LnvAudioTap tap, LnvAudioMeter *out_meter);
 
 /**
  * Pull recent audio from `tap` and compute FFT magnitude spectrum in dBFS (RFC-0012 §5.4).
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_STALE_HANDLE,
- *         LNV_ERR_PRECONDITION (`fft_size == 0`), or LNV_ERR_NOT_IMPLEMENTED.
+ *         or LNV_ERR_PRECONDITION (`fft_size == 0`).
  * @ownership Writes up to `bin_count` bins into caller-owned `out_bins_db`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_audio_tap_read_spectrum(LnvAudioOutput *output, LnvAudioTap tap,
                                               float *out_bins_db, uint32_t bin_count, uint32_t *out_written);
 
-/* ==== Non-Real-Time Analysis: Waveform Pyramid & BPM Detection (RFC-0012 §5.5) =============== */
+/* ==== Experimental DSP & Offline Analysis: Stretch, Waveform Pyramid & BPM (@stability experimental) ==== */
+
+#define LNV_AUDIO_DSP_STRETCH 3u /* Signalsmith Stretch: tempo 0.5..2.0x, pitch -12..+12 st (@stability experimental) */
+
+typedef struct LnvAudioStretchParams {
+    float tempo;           /* [0.5f, 2.0f]; 1.0f = normal speed */
+    float pitch_semitones; /* [-12.0f, +12.0f]; 0.0f = normal pitch */
+    bool  cheaper_mode;    /* true -> presetCheaper(), false -> presetDefault() */
+} LnvAudioStretchParams;
+
+/**
+ * Update tempo/pitch parameters on an LNV_AUDIO_DSP_STRETCH node (RFC-0012 §5.4).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_PRECONDITION, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_BUSY.
+ * @ownership Copies `*params`.
+ * @thread owner-thread
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_audio_dsp_set_stretch(LnvAudioOutput *output, LnvAudioDsp dsp,
+                                            const LnvAudioStretchParams *params);
+
+typedef struct LnvAudioWaveform        LnvAudioWaveform;        /* immutable peak pyramid; owned by caller */
+typedef struct LnvAudioWaveformBuilder LnvAudioWaveformBuilder; /* incremental streaming builder; single-caller */
 
 typedef struct LnvAudioPeak {
     float min_sample;
@@ -756,7 +759,7 @@ typedef struct LnvAudioBpmResult {
 
 /**
  * Create a streaming peak-pyramid waveform builder (RFC-0012 §5.5).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_NOT_IMPLEMENTED.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
  * @ownership Caller owns `*out_builder` (destroy with lnv_audio_waveform_builder_destroy); `ctx` must outlive it.
  * @thread any-thread
  * @stability experimental
@@ -766,7 +769,7 @@ LNV_API LnvResult lnv_audio_waveform_builder_create(LnvContext *ctx, const LnvAu
 
 /**
  * Push interleaved F32 frames into a waveform builder (single-caller per instance; RFC-0012 §5.5).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_NOT_IMPLEMENTED.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
  * @ownership Borrows `interleaved_pcm`.
  * @thread any-thread
  * @stability experimental
@@ -776,7 +779,7 @@ LNV_API LnvResult lnv_audio_waveform_builder_push_f32(LnvAudioWaveformBuilder *b
 
 /**
  * Finalize a waveform builder into an immutable peak pyramid (RFC-0012 §5.5).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_NOT_IMPLEMENTED.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
  * @ownership Caller owns `*out_waveform` (destroy with lnv_audio_waveform_destroy); `b` still requires destroy.
  * @thread any-thread
  * @stability experimental
@@ -823,7 +826,7 @@ LNV_API uint32_t lnv_audio_waveform_level_peaks(const LnvAudioWaveform *wf, uint
 
 /**
  * Detect tempo (BPM), phase, and confidence from interleaved F32 PCM (RFC-0012 §5.5).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_NOT_IMPLEMENTED.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
  * @ownership Borrows `interleaved_pcm`; writes into caller-owned `*out_result`.
  * @thread any-thread
  * @stability experimental

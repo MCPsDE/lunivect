@@ -5,6 +5,8 @@
  *
  * Depends strictly on Lunivect::Core. Does NOT read any OS/audio/GPU clock internally; callers
  * supply explicit sample timestamps and discontinuity generations per clock slot.
+ *
+ * @stability stable (RFC-0010 core; Storyboard & Timeline section below is @stability experimental)
  */
 #ifndef LUNIVECT_ANIMATION_H
 #define LUNIVECT_ANIMATION_H
@@ -608,7 +610,7 @@ LNV_API int64_t lnv_anim_driver_next_deadline_ns(const LnvAnimDriver *driver, Ln
  */
 LNV_API uint32_t lnv_anim_driver_count(const LnvAnimDriver *driver);
 
-/* ==== Storyboard & Timeline Orchestration (T4-ANIM-02, RFC-0016) ========= */
+/* ==== Storyboard & Timeline Orchestration (T4-ANIM-02, RFC-0016, @stability experimental) ==== */
 
 /** Generational handle type tag for LnvTimeline (07-memory-and-lifetime.md §1: 0x70-0x7F). */
 #define LNV_HANDLE_TAG_TIMELINE 0x72u

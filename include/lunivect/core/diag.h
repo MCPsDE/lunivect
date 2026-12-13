@@ -5,6 +5,7 @@
  * Named 64-bit counters per context (draw calls, glyph cache misses, decoded frames, ...).
  * Modules register their counters once; updating is one relaxed atomic operation and is safe
  * on real-time threads. Inspect and the benchmark tools read them with lnv_diag_snapshot.
+ * @stability stable
  */
 #ifndef LUNIVECT_CORE_DIAG_H
 #define LUNIVECT_CORE_DIAG_H

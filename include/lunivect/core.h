@@ -1,6 +1,7 @@
 /*
  * Lunivect Core - umbrella header.
  * SPDX-License-Identifier: MIT
+ * @stability stable
  */
 #ifndef LUNIVECT_CORE_H
 #define LUNIVECT_CORE_H

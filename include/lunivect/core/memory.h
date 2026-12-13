@@ -4,6 +4,7 @@
  *
  * Ownership rules: docs/architecture/07-memory-and-lifetime.md.
  * None of these types are internally synchronized; they belong to one thread at a time.
+ * @stability stable
  */
 #ifndef LUNIVECT_CORE_MEMORY_H
 #define LUNIVECT_CORE_MEMORY_H

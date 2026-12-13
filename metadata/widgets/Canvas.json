@@ -1,7 +1,7 @@
 {
   "name": "Canvas",
   "since": "0.1",
-  "stability": "experimental",
+  "stability": "stable",
   "category": "display",
   "summary": "Custom Render2D drawing surface participating in UI layout and clipping.",
   "base": "Control",

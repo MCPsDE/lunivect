@@ -1,7 +1,7 @@
 {
   "name": "Icon",
   "since": "0.1",
-  "stability": "experimental",
+  "stability": "stable",
   "category": "display",
   "summary": "Vector or glyph icon rendered at a specified DIP size using the inherited foreground color.",
   "base": "Control",

@@ -3,8 +3,9 @@
  * self-written read-only metadata parsing, and LnvAudioStream feeder bridge.
  *
  * SPDX-License-Identifier: MIT
- * Spec: docs/rfc/0013-media-audio-api.md (Accepted), docs/adr/0015-media-audio-layers-and-metadata.md (Accepted)
- * Stability: experimental (Phase 3 audio-only subset; forward-compatible with Phase 4-5 video/subtitles)
+ * Spec: docs/rfc/0013-media-audio-api.md (Accepted), docs/adr/0015-media-audio-layers-and-metadata.md (Accepted),
+ *       docs/rfc/0019-media-video-player-and-subtitles.md (Accepted)
+ * @stability experimental
  */
 #ifndef LUNIVECT_MEDIA_H
 #define LUNIVECT_MEDIA_H

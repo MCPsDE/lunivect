@@ -1,7 +1,7 @@
 {
   "name": "Control",
   "since": "0.1",
-  "stability": "experimental",
+  "stability": "stable",
   "category": "basic",
   "summary": "Abstract base class for styled controls, adding box model, brush, and inherited typography properties.",
   "base": "Node",

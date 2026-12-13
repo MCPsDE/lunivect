@@ -1,7 +1,7 @@
 {
   "name": "Dialog",
   "since": "0.2",
-  "stability": "experimental",
+  "stability": "stable",
   "category": "container",
   "summary": "Modal or modeless overlay dialog with themed backdrop scrim, title bar, close button, and focus trap.",
   "base": "Control",

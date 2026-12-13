@@ -6,6 +6,7 @@
  * Includes <vulkan/vulkan_core.h>; Lunivect builds and installs the Vulkan-Headers it was
  * built with (third_party/MANIFEST.json). Ownership rules: docs/architecture/05-context-and-embedding.md
  * §3 and §4.1.
+ * @stability stable (except LnvGpuVulkanAhbPlaneImport and lnv_gpu_texture_import_vulkan_ahb_plane: @stability experimental)
  */
 #ifndef LUNIVECT_GPU_VULKAN_H
 #define LUNIVECT_GPU_VULKAN_H
@@ -85,6 +86,10 @@ typedef struct LnvGpuVulkanImageImport {
 LNV_API LnvResult lnv_gpu_texture_import_vulkan(LnvGpuDevice *device, const LnvGpuVulkanImageImport *import,
                                                 LnvGpuTexture *out_texture);
 
+/**
+ * Descriptor for planar Android AHardwareBuffer import into Vulkan (RFC-0019 §2.4).
+ * @stability experimental
+ */
 typedef struct LnvGpuVulkanAhbPlaneImport {
     uint32_t     size;             /* = sizeof(LnvGpuVulkanAhbPlaneImport) */
     void        *ahardware_buffer; /* borrowed AHardwareBuffer* (Android API 28+); retained via AHardwareBuffer_acquire */

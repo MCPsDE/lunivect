@@ -4,7 +4,7 @@ Clickable push button supporting text, optional child content, and command bindi
 
 - **ID**: `LNV_WIDGET_BUTTON` (`4`)
 - **Base**: `Control`
-- **Category**: `basic` · **Content**: `single` · **Focusable**: `true` · **Stability**: `experimental` (since `0.1`)
+- **Category**: `basic` · **Content**: `single` · **Focusable**: `true` · **Stability**: `stable` (since `0.1`)
 
 ## Properties
 

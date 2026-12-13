@@ -4,7 +4,7 @@ Multi-script Unicode text display widget backed by Lunivect Text layout and Rend
 
 - **ID**: `LNV_WIDGET_TEXT` (`21`)
 - **Base**: `Control`
-- **Category**: `display` · **Content**: `none` · **Focusable**: `false` · **Stability**: `experimental` (since `0.1`)
+- **Category**: `display` · **Content**: `none` · **Focusable**: `false` · **Stability**: `stable` (since `0.1`)
 
 ## Properties
 

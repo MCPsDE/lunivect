@@ -11,6 +11,7 @@
  *    `submit` by scheduling a task that calls lnv_job_run(job).
  *  - Nothing in Lunivect requires worker threads: with the inline executor every job runs
  *    on the submitting thread (Embedded mode default).
+ * @stability stable
  */
 #ifndef LUNIVECT_CORE_JOB_H
 #define LUNIVECT_CORE_JOB_H

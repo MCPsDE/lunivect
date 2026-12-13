@@ -1,5 +1,6 @@
 // Lunivect Render2D custom fragment shader template (T2-R2D-02, RFC-0007 §7, 02-renderer2d §9).
 // SPDX-License-Identifier: MIT
+// @stability stable
 //
 // Usage:
 //   Write a user HLSL file implementing:

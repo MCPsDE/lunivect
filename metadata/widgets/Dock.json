@@ -1,7 +1,7 @@
 {
   "name": "Dock",
   "since": "0.1",
-  "stability": "experimental",
+  "stability": "stable",
   "category": "layout",
   "summary": "Edge-docking layout container arranging children against left, top, right, bottom, or remaining fill area.",
   "base": "Control",

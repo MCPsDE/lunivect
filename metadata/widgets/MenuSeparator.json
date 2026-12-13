@@ -1,7 +1,7 @@
 {
   "name": "MenuSeparator",
   "since": "0.2",
-  "stability": "experimental",
+  "stability": "stable",
   "category": "display",
   "summary": "Non-focusable horizontal rule separating groups of items inside a Menu.",
   "base": "Node",

@@ -4,7 +4,7 @@ Multi-page tabbed container preserving inactive page state with attached tab met
 
 - **ID**: `LNV_WIDGET_TAB_VIEW` (`31`)
 - **Base**: `Control`
-- **Category**: `container` · **Content**: `multiple` · **Focusable**: `true` · **Stability**: `experimental` (since `0.2`)
+- **Category**: `container` · **Content**: `multiple` · **Focusable**: `true` · **Stability**: `stable` (since `0.2`)
 
 ## Properties
 

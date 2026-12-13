@@ -4,7 +4,7 @@ Continuous or stepped range input control supporting pointer drag and keyboard s
 
 - **ID**: `LNV_WIDGET_SLIDER` (`18`)
 - **Base**: `Control`
-- **Category**: `input` · **Content**: `none` · **Focusable**: `true` · **Stability**: `experimental` (since `0.1`)
+- **Category**: `input` · **Content**: `none` · **Focusable**: `true` · **Stability**: `stable` (since `0.1`)
 
 ## Properties
 

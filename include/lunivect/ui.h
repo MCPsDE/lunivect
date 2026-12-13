@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: MIT
  *
  * Depends on Core, Render2D, Text, and Animation (04-modules); does NOT depend on Platform or App.
- * All declarations are @stability experimental in Phase 2.
+ * @stability stable (except VideoView section below: @stability stable)
  */
 #ifndef LUNIVECT_UI_H
 #define LUNIVECT_UI_H
@@ -794,7 +794,7 @@ typedef void (*LnvUiTaskFn)(LnvUi *ui, void *user);
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Caller owns `*out_ui`; destroy with lnv_ui_destroy on the owner thread.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui);
 
@@ -804,7 +804,7 @@ LNV_API LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **
  * @return none.
  * @ownership Releases `ui`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_ui_destroy(LnvUi *ui);
 
@@ -814,7 +814,7 @@ LNV_API void lnv_ui_destroy(LnvUi *ui);
  * @thread ui-thread
  * @ownership Retains `fonts` if non-NULL and releases any previously retained collection.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, or LNV_ERR_WRONG_THREAD.
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_ui_set_fonts(LnvUi *ui, LnvFontCollection *fonts);
 
@@ -823,7 +823,7 @@ LNV_API LnvResult lnv_ui_set_fonts(LnvUi *ui, LnvFontCollection *fonts);
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_PRECONDITION.
  * @ownership Borrows `ui` and `info`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_ui_begin_frame(LnvUi *ui, const LnvUiFrameInfo *info);
 
@@ -833,7 +833,7 @@ LNV_API LnvResult lnv_ui_begin_frame(LnvUi *ui, const LnvUiFrameInfo *info);
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_PRECONDITION, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Borrows `ui`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_ui_update(LnvUi *ui);
 
@@ -842,7 +842,7 @@ LNV_API LnvResult lnv_ui_update(LnvUi *ui);
  * @return true if a frame is needed immediately, false when idle.
  * @ownership Borrows `ui` and `out_deadline_ns`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API bool lnv_ui_needs_frame(const LnvUi *ui, int64_t *out_deadline_ns);
 
@@ -851,7 +851,7 @@ LNV_API bool lnv_ui_needs_frame(const LnvUi *ui, int64_t *out_deadline_ns);
  * @return none.
  * @ownership Borrows `ui`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_ui_invalidate(LnvUi *ui);
 
@@ -861,7 +861,7 @@ LNV_API void lnv_ui_invalidate(LnvUi *ui);
  * @thread ui-thread
  * @ownership Borrows `ui`.
  * @return void.
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_node_invalidate_render(LnvUi *ui, LnvNode node);
 
@@ -870,7 +870,7 @@ LNV_API void lnv_node_invalidate_render(LnvUi *ui, LnvNode node);
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Borrows `ui` and `user` until `fn` executes or `ui` is destroyed.
  * @thread any-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_ui_post(LnvUi *ui, LnvUiTaskFn fn, void *user);
 
@@ -879,7 +879,7 @@ LNV_API LnvResult lnv_ui_post(LnvUi *ui, LnvUiTaskFn fn, void *user);
  * @return Borrowed driver pointer, or NULL if `ui` is NULL.
  * @ownership Owned by `ui`; valid until lnv_ui_destroy.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvAnimDriver *lnv_ui_anim_driver(LnvUi *ui);
 
@@ -888,7 +888,7 @@ LNV_API LnvAnimDriver *lnv_ui_anim_driver(LnvUi *ui);
  * @return Borrowed context pointer, or NULL if `ui` is NULL.
  * @ownership Owned by caller.
  * @thread any-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvContext *lnv_ui_context(const LnvUi *ui);
 
@@ -899,7 +899,7 @@ LNV_API LnvContext *lnv_ui_context(const LnvUi *ui);
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or widget init error.
  * @ownership Owned by `ui`; destroy with lnv_node_destroy or wait for lnv_ui_destroy.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_node_create(LnvUi *ui, LnvWidgetClassId widget, LnvNode *out_node);
 
@@ -908,7 +908,7 @@ LNV_API LnvResult lnv_node_create(LnvUi *ui, LnvWidgetClassId widget, LnvNode *o
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or widget init error.
  * @ownership Owned by `ui`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_node_create_by_name(LnvUi *ui, const char *widget_name, LnvNode *out_node);
 
@@ -918,7 +918,7 @@ LNV_API LnvResult lnv_node_create_by_name(LnvUi *ui, const char *widget_name, Ln
  * @return none.
  * @ownership Releases `node` and its descendants.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_node_destroy(LnvUi *ui, LnvNode node);
 
@@ -927,7 +927,7 @@ LNV_API void lnv_node_destroy(LnvUi *ui, LnvNode node);
  * @return Root node handle, or {0} if `ui` is NULL.
  * @ownership Owned by `ui`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvNode lnv_ui_root(const LnvUi *ui);
 
@@ -936,7 +936,7 @@ LNV_API LnvNode lnv_ui_root(const LnvUi *ui);
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_WRONG_THREAD.
  * @ownership `ui` retains ownership of both nodes.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_node_append(LnvUi *ui, LnvNode parent, LnvNode child);
 
@@ -945,7 +945,7 @@ LNV_API LnvResult lnv_node_append(LnvUi *ui, LnvNode parent, LnvNode child);
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_WRONG_THREAD.
  * @ownership `ui` retains ownership of nodes.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_node_insert_before(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode before);
 
@@ -954,25 +954,25 @@ LNV_API LnvResult lnv_node_insert_before(LnvUi *ui, LnvNode parent, LnvNode chil
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (root), LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
  * @ownership `ui` retains ownership of `node`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_node_detach(LnvUi *ui, LnvNode node);
 
-/** @return Parent handle, or {0} if detached/root/invalid. @ownership Borrowed handle. @thread owner-thread @stability experimental */
+/** @return Parent handle, or {0} if detached/root/invalid. @ownership Borrowed handle. @thread owner-thread @stability stable */
 LNV_API LnvNode lnv_node_parent(const LnvUi *ui, LnvNode node);
-/** @return First child handle, or {0}. @ownership Borrowed handle. @thread owner-thread @stability experimental */
+/** @return First child handle, or {0}. @ownership Borrowed handle. @thread owner-thread @stability stable */
 LNV_API LnvNode lnv_node_first_child(const LnvUi *ui, LnvNode node);
-/** @return Last child handle, or {0}. @ownership Borrowed handle. @thread owner-thread @stability experimental */
+/** @return Last child handle, or {0}. @ownership Borrowed handle. @thread owner-thread @stability stable */
 LNV_API LnvNode lnv_node_last_child(const LnvUi *ui, LnvNode node);
-/** @return Next sibling handle, or {0}. @ownership Borrowed handle. @thread owner-thread @stability experimental */
+/** @return Next sibling handle, or {0}. @ownership Borrowed handle. @thread owner-thread @stability stable */
 LNV_API LnvNode lnv_node_next_sibling(const LnvUi *ui, LnvNode node);
-/** @return Previous sibling handle, or {0}. @ownership Borrowed handle. @thread owner-thread @stability experimental */
+/** @return Previous sibling handle, or {0}. @ownership Borrowed handle. @thread owner-thread @stability stable */
 LNV_API LnvNode lnv_node_prev_sibling(const LnvUi *ui, LnvNode node);
-/** @return Direct child count, or 0 if invalid. @ownership Pure query. @thread owner-thread @stability experimental */
+/** @return Direct child count, or 0 if invalid. @ownership Pure query. @thread owner-thread @stability stable */
 LNV_API uint32_t lnv_node_child_count(const LnvUi *ui, LnvNode node);
-/** @return true if `node` is a live handle belonging to `ui`. @ownership Pure query. @thread owner-thread @stability experimental */
+/** @return true if `node` is a live handle belonging to `ui`. @ownership Pure query. @thread owner-thread @stability stable */
 LNV_API bool lnv_node_is_valid(const LnvUi *ui, LnvNode node);
-/** @return Widget class ID of `node`, or 0 if invalid. @ownership Pure query. @thread owner-thread @stability experimental */
+/** @return Widget class ID of `node`, or 0 if invalid. @ownership Pure query. @thread owner-thread @stability stable */
 LNV_API LnvWidgetClassId lnv_node_widget(const LnvUi *ui, LnvNode node);
 
 /**
@@ -981,7 +981,7 @@ LNV_API LnvWidgetClassId lnv_node_widget(const LnvUi *ui, LnvNode node);
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Copies `name`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_node_set_name(LnvUi *ui, LnvNode node, const char *name);
 
@@ -991,7 +991,7 @@ LNV_API LnvResult lnv_node_set_name(LnvUi *ui, LnvNode node, const char *name);
  *         or NULL if unnamed/invalid/wrong thread.
  * @ownership Borrowed pointer owned by `ui`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API const char *lnv_node_name(const LnvUi *ui, LnvNode node);
 
@@ -1002,7 +1002,7 @@ LNV_API const char *lnv_node_name(const LnvUi *ui, LnvNode node);
  * @return Matching node handle, or {0} if not found or invalid path.
  * @ownership Borrowed handle.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvNode lnv_ui_find(const LnvUi *ui, LnvNode scope, const char *path);
 
@@ -1011,7 +1011,7 @@ LNV_API LnvNode lnv_ui_find(const LnvUi *ui, LnvNode scope, const char *path);
  * @return none.
  * @ownership Borrowed `user` pointer.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_node_set_user(LnvUi *ui, LnvNode node, void *user);
 
@@ -1020,7 +1020,7 @@ LNV_API void lnv_node_set_user(LnvUi *ui, LnvNode node, void *user);
  * @return Stored pointer, or NULL if unset/invalid.
  * @ownership Borrowed pointer.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void *lnv_node_user(const LnvUi *ui, LnvNode node);
 
@@ -1032,7 +1032,7 @@ LNV_API void *lnv_node_user(const LnvUi *ui, LnvNode node);
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Copies metadata; borrows `desc->callbacks` which must outlive `ui`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_ui_register_widget(LnvUi *ui, const LnvWidgetClassDesc *desc, LnvWidgetClassId *out_widget);
 
@@ -1041,7 +1041,7 @@ LNV_API LnvResult lnv_ui_register_widget(LnvUi *ui, const LnvWidgetClassDesc *de
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_WRONG_THREAD.
  * @ownership Borrows `ui` and `name`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_ui_find_widget(const LnvUi *ui, const char *name, LnvWidgetClassId *out_widget);
 
@@ -1050,7 +1050,7 @@ LNV_API LnvResult lnv_ui_find_widget(const LnvUi *ui, const char *name, LnvWidge
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_WRONG_THREAD.
  * @ownership Borrows `ui` and `name`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_ui_find_event(const LnvUi *ui, const char *name, LnvUiEventType *out_type);
 
@@ -1059,7 +1059,7 @@ LNV_API LnvResult lnv_ui_find_event(const LnvUi *ui, const char *name, LnvUiEven
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Copies `name`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_ui_register_event(LnvUi *ui, const char *name, uint32_t routing, LnvUiEventType *out_type);
 
@@ -1073,7 +1073,7 @@ LNV_API LnvResult lnv_ui_register_event(LnvUi *ui, const char *name, uint32_t ro
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_IMPLEMENTED, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Registers static built-in metadata into `ui`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_ui_register_builtin_widgets(LnvUi *ui, uint32_t groups);
 
@@ -1090,7 +1090,7 @@ typedef void (*LnvUiCanvasDrawFn)(LnvUi *ui, LnvNode node, LnvCanvas *canvas, Ln
  * @ownership Borrows `ui` and `user`; `user` must remain valid while the callback is installed.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (not a Canvas/subclass), LNV_ERR_STALE_HANDLE,
  *         LNV_ERR_PRECONDITION, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_ui_canvas_set_draw(LnvUi *ui, LnvNode node, LnvUiCanvasDrawFn fn, void *user);
 
@@ -1101,7 +1101,7 @@ LNV_API LnvResult lnv_ui_canvas_set_draw(LnvUi *ui, LnvNode node, LnvUiCanvasDra
  * @return Zero rect if `ui`/`node` is invalid, collapsed, never laid out, or called off the owner thread.
  * @ownership Pure query.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvRect lnv_node_bounds(const LnvUi *ui, LnvNode node);
 
@@ -1110,7 +1110,7 @@ LNV_API LnvRect lnv_node_bounds(const LnvUi *ui, LnvNode node);
  * @return Zero rect if `ui`/`node` is invalid, collapsed, never laid out, or called off the owner thread.
  * @ownership Pure query.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvRect lnv_node_window_bounds(const LnvUi *ui, LnvNode node);
 
@@ -1119,7 +1119,7 @@ LNV_API LnvRect lnv_node_window_bounds(const LnvUi *ui, LnvNode node);
  * @return Desired border-box size and optional baseline (NaN = none); zero size if called out of phase or invalid.
  * @ownership Pure layout computation; caches result on `child`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvMeasureResult lnv_widget_measure_child(const LnvWidgetSelf *self, LnvNode child, LnvConstraints c);
 
@@ -1129,7 +1129,7 @@ LNV_API LnvMeasureResult lnv_widget_measure_child(const LnvWidgetSelf *self, Lnv
  * @return None.
  * @ownership Updates `child`'s arranged bounds and recurses into `child`'s `arrange` callback.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_widget_arrange_child(const LnvWidgetSelf *self, LnvNode child, LnvRect rect);
 
@@ -1139,7 +1139,7 @@ LNV_API void lnv_widget_arrange_child(const LnvWidgetSelf *self, LnvNode child, 
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Updates `scrollOffset` property or starts an animation owned by `ui`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_scroll_view_scroll_to(LnvUi *ui, LnvNode scroll_view, LnvVec2 offset, bool animate);
 
@@ -1148,7 +1148,7 @@ LNV_API LnvResult lnv_scroll_view_scroll_to(LnvUi *ui, LnvNode scroll_view, LnvV
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Updates ancestor `scrollOffset` properties or starts animations owned by `ui`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_node_scroll_into_view(LnvUi *ui, LnvNode node, bool animate);
 
@@ -1157,7 +1157,7 @@ LNV_API LnvResult lnv_node_scroll_into_view(LnvUi *ui, LnvNode node, bool animat
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_WRONG_THREAD.
  * @ownership Borrows `ui` and `name`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_ui_find_property(const LnvUi *ui, const char *name, LnvPropId *out_prop);
 
@@ -1166,7 +1166,7 @@ LNV_API LnvResult lnv_ui_find_property(const LnvUi *ui, const char *name, LnvPro
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_WRONG_THREAD.
  * @ownership Borrowed pointers inside `*out_info` remain valid until `ui` is destroyed.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_ui_property_info(const LnvUi *ui, LnvPropId prop, LnvPropertyInfo *out_info);
 
@@ -1175,7 +1175,7 @@ LNV_API LnvResult lnv_ui_property_info(const LnvUi *ui, LnvPropId prop, LnvPrope
  * @return true if defined on `widget`, false otherwise.
  * @ownership Pure query.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API bool lnv_ui_widget_has_property(const LnvUi *ui, LnvWidgetClassId widget, LnvPropId prop);
 
@@ -1186,7 +1186,7 @@ LNV_API bool lnv_ui_widget_has_property(const LnvUi *ui, LnvWidgetClassId widget
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Deep-copies `value`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_node_set(LnvUi *ui, LnvNode node, LnvPropId prop, const LnvValue *value);
 
@@ -1195,7 +1195,7 @@ LNV_API LnvResult lnv_node_set(LnvUi *ui, LnvNode node, LnvPropId prop, const Ln
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
  * @ownership Releases local storage for `prop`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_node_clear(LnvUi *ui, LnvNode node, LnvPropId prop);
 
@@ -1205,7 +1205,7 @@ LNV_API LnvResult lnv_node_clear(LnvUi *ui, LnvNode node, LnvPropId prop);
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
  * @ownership Borrowed sub-pointers owned by `ui`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_node_get(const LnvUi *ui, LnvNode node, LnvPropId prop, LnvValue *out_value);
 
@@ -1214,39 +1214,39 @@ LNV_API LnvResult lnv_node_get(const LnvUi *ui, LnvNode node, LnvPropId prop, Ln
  * @return One of LNV_SOURCE_* (LNV_SOURCE_DEFAULT on invalid node/prop).
  * @ownership Pure query.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvValueSource lnv_node_value_source(const LnvUi *ui, LnvNode node, LnvPropId prop);
 
-/** @return LNV_OK or validation/handle error. @ownership Value copy. @thread owner-thread @stability experimental */
+/** @return LNV_OK or validation/handle error. @ownership Value copy. @thread owner-thread @stability stable */
 LNV_API LnvResult lnv_node_set_bool(LnvUi *ui, LnvNode node, LnvPropId prop, bool v);
-/** @return LNV_OK or validation/handle error. @ownership Value copy. @thread owner-thread @stability experimental */
+/** @return LNV_OK or validation/handle error. @ownership Value copy. @thread owner-thread @stability stable */
 LNV_API LnvResult lnv_node_set_int(LnvUi *ui, LnvNode node, LnvPropId prop, int32_t v);
-/** @return LNV_OK or validation/handle error. @ownership Value copy. @thread owner-thread @stability experimental */
+/** @return LNV_OK or validation/handle error. @ownership Value copy. @thread owner-thread @stability stable */
 LNV_API LnvResult lnv_node_set_float(LnvUi *ui, LnvNode node, LnvPropId prop, float v);
-/** @return LNV_OK or validation/handle error. @ownership Value copy. @thread owner-thread @stability experimental */
+/** @return LNV_OK or validation/handle error. @ownership Value copy. @thread owner-thread @stability stable */
 LNV_API LnvResult lnv_node_set_length(LnvUi *ui, LnvNode node, LnvPropId prop, LnvLength v);
-/** @return LNV_OK or validation/handle error. @ownership Value copy. @thread owner-thread @stability experimental */
+/** @return LNV_OK or validation/handle error. @ownership Value copy. @thread owner-thread @stability stable */
 LNV_API LnvResult lnv_node_set_color(LnvUi *ui, LnvNode node, LnvPropId prop, LnvColor8 v);
-/** @return LNV_OK or validation/handle error. @ownership Deep-copies `utf8`. @thread owner-thread @stability experimental */
+/** @return LNV_OK or validation/handle error. @ownership Deep-copies `utf8`. @thread owner-thread @stability stable */
 LNV_API LnvResult lnv_node_set_string(LnvUi *ui, LnvNode node, LnvPropId prop, const char *utf8);
-/** @return LNV_OK or validation/handle error. @ownership Deep-copies `utf8[0..len)`. @thread owner-thread @stability experimental */
+/** @return LNV_OK or validation/handle error. @ownership Deep-copies `utf8[0..len)`. @thread owner-thread @stability stable */
 LNV_API LnvResult lnv_node_set_string_n(LnvUi *ui, LnvNode node, LnvPropId prop, const char *utf8, size_t len);
-/** @return LNV_OK or validation/handle error. @ownership Value copy. @thread owner-thread @stability experimental */
+/** @return LNV_OK or validation/handle error. @ownership Value copy. @thread owner-thread @stability stable */
 LNV_API LnvResult lnv_node_set_enum(LnvUi *ui, LnvNode node, LnvPropId prop, uint32_t v);
 
-/** @return Effective bool value, or false on mismatch/error. @ownership Pure query. @thread owner-thread @stability experimental */
+/** @return Effective bool value, or false on mismatch/error. @ownership Pure query. @thread owner-thread @stability stable */
 LNV_API bool lnv_node_get_bool(const LnvUi *ui, LnvNode node, LnvPropId prop);
-/** @return Effective int32 value, or 0 on mismatch/error. @ownership Pure query. @thread owner-thread @stability experimental */
+/** @return Effective int32 value, or 0 on mismatch/error. @ownership Pure query. @thread owner-thread @stability stable */
 LNV_API int32_t lnv_node_get_int(const LnvUi *ui, LnvNode node, LnvPropId prop);
-/** @return Effective float value, or 0.0f on mismatch/error. @ownership Pure query. @thread owner-thread @stability experimental */
+/** @return Effective float value, or 0.0f on mismatch/error. @ownership Pure query. @thread owner-thread @stability stable */
 LNV_API float lnv_node_get_float(const LnvUi *ui, LnvNode node, LnvPropId prop);
 /**
  * Return effective UTF-8 string pointer (NUL-terminated) and optional byte length, or NULL on mismatch/error.
  * @return Borrowed pointer valid until next mutating UI call or lnv_ui_update, or NULL.
  * @ownership Borrowed pointer owned by `ui`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API const char *lnv_node_get_string(const LnvUi *ui, LnvNode node, LnvPropId prop, size_t *out_len);
 
@@ -1258,7 +1258,7 @@ LNV_API const char *lnv_node_get_string(const LnvUi *ui, LnvNode node, LnvPropId
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Animation is owned by the UI's driver and automatically cancelled when `node` is destroyed.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_node_animate(LnvUi *ui, LnvNode node, LnvPropId prop, const LnvAnimDesc *desc,
                                    LnvAnim *out_anim);
@@ -1269,21 +1269,21 @@ LNV_API LnvResult lnv_node_animate(LnvUi *ui, LnvNode node, LnvPropId prop, cons
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Animation is owned by the UI's driver and cancelled when `node` is destroyed.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_node_animate_to(LnvUi *ui, LnvNode node, LnvPropId prop, const LnvValue *to,
                                       int64_t duration_ns, LnvEasing easing, LnvAnim *out_anim);
 
 /* ==== Styles & Themes (RFC-0011 §8) ========================================================== */
 
-/** @return Default LnvThemeDesc with `size` initialized. @ownership Value return. @thread any-thread @stability experimental */
+/** @return Default LnvThemeDesc with `size` initialized. @ownership Value return. @thread any-thread @stability stable */
 LNV_INLINE LnvThemeDesc lnv_theme_desc_default(void)
 {
     LnvThemeDesc d = { (uint32_t)sizeof(LnvThemeDesc), NULL, NULL, 0u, NULL, 0u };
     return d;
 }
 
-/** @return Default LnvBuiltinThemeOptions (default accent, LNV_DENSITY_REGULAR). @ownership Value return. @thread any-thread @stability experimental */
+/** @return Default LnvBuiltinThemeOptions (default accent, LNV_DENSITY_REGULAR). @ownership Value return. @thread any-thread @stability stable */
 LNV_INLINE LnvBuiltinThemeOptions lnv_builtin_theme_options_default(void)
 {
     LnvBuiltinThemeOptions o = { (uint32_t)sizeof(LnvBuiltinThemeOptions), { 0u, 0u, 0u, 0u }, LNV_DENSITY_REGULAR };
@@ -1295,7 +1295,7 @@ LNV_INLINE LnvBuiltinThemeOptions lnv_builtin_theme_options_default(void)
  * @return State bitmask, or 0 if `ui`/`node` is invalid or called off the owner thread.
  * @ownership Pure query.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvStates lnv_node_states(const LnvUi *ui, LnvNode node);
 
@@ -1305,7 +1305,7 @@ LNV_API LnvStates lnv_node_states(const LnvUi *ui, LnvNode node);
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
  * @ownership Mutates node state in place; marks the node style-dirty when the bitmask changes.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_node_set_state(LnvUi *ui, LnvNode node, LnvStates states, bool on);
 
@@ -1315,7 +1315,7 @@ LNV_API LnvResult lnv_node_set_state(LnvUi *ui, LnvNode node, LnvStates states, 
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership String is interned inside `ui`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_node_add_class(LnvUi *ui, LnvNode node, const char *style_class);
 
@@ -1324,7 +1324,7 @@ LNV_API LnvResult lnv_node_add_class(LnvUi *ui, LnvNode node, const char *style_
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
  * @ownership Releases the node's reference to the interned class name.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_node_remove_class(LnvUi *ui, LnvNode node, const char *style_class);
 
@@ -1333,7 +1333,7 @@ LNV_API LnvResult lnv_node_remove_class(LnvUi *ui, LnvNode node, const char *sty
  * @return true if attached, false otherwise or on invalid arguments/wrong thread.
  * @ownership Pure query.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API bool lnv_node_has_class(const LnvUi *ui, LnvNode node, const char *style_class);
 
@@ -1343,7 +1343,7 @@ LNV_API bool lnv_node_has_class(const LnvUi *ui, LnvNode node, const char *style
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Caller owns one reference in `*out_theme` and releases it via lnv_theme_release.
  * @thread any-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_theme_create(LnvContext *ctx, const LnvThemeDesc *desc, LnvTheme **out_theme);
 
@@ -1352,7 +1352,7 @@ LNV_API LnvResult lnv_theme_create(LnvContext *ctx, const LnvThemeDesc *desc, Ln
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Caller owns one reference in `*out_theme` and releases it via lnv_theme_release.
  * @thread any-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_theme_create_builtin(LnvContext *ctx, LnvBuiltinTheme which,
                                            const LnvBuiltinThemeOptions *options, LnvTheme **out_theme);
@@ -1362,7 +1362,7 @@ LNV_API LnvResult lnv_theme_create_builtin(LnvContext *ctx, LnvBuiltinTheme whic
  * @return None.
  * @ownership Caller acquires an additional reference balanced by lnv_theme_release.
  * @thread any-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_theme_retain(LnvTheme *theme);
 
@@ -1371,7 +1371,7 @@ LNV_API void lnv_theme_retain(LnvTheme *theme);
  * @return None.
  * @ownership Releases one reference to `theme`.
  * @thread any-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_theme_release(LnvTheme *theme);
 
@@ -1380,7 +1380,7 @@ LNV_API void lnv_theme_release(LnvTheme *theme);
  * @return LNV_OK, LNV_ERR_NOT_FOUND, LNV_ERR_INVALID_ARGUMENT.
  * @ownership Any pointers inside `*out_value` (string, gradient stops, tracks) are borrowed from `theme` while it remains alive.
  * @thread any-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_theme_token(const LnvTheme *theme, const char *name, LnvValue *out_value);
 
@@ -1389,7 +1389,7 @@ LNV_API LnvResult lnv_theme_token(const LnvTheme *theme, const char *name, LnvVa
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership `ui` retains `theme` and releases any previously bound root theme.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_ui_set_theme(LnvUi *ui, LnvTheme *theme);
 
@@ -1398,7 +1398,7 @@ LNV_API LnvResult lnv_ui_set_theme(LnvUi *ui, LnvTheme *theme);
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership `node` retains `theme` and releases any previously bound override.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_node_set_theme(LnvUi *ui, LnvNode node, LnvTheme *theme);
 
@@ -1412,7 +1412,7 @@ LNV_API LnvResult lnv_node_set_theme(LnvUi *ui, LnvNode node, LnvTheme *theme);
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_WRONG_THREAD, or LNV_ERR_OUT_OF_MEMORY.
  * @ownership Copies `event` and any referenced strings into `ui`; does not retain `event`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_ui_push_event(LnvUi *ui, const LnvEvent *event);
 
@@ -1422,7 +1422,7 @@ LNV_API LnvResult lnv_ui_push_event(LnvUi *ui, const LnvEvent *event);
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, or LNV_ERR_OUT_OF_MEMORY.
  * @ownership Writes an optional subscription handle to `*out_sub` (cancel via lnv_ui_unsubscribe); auto-removed when `node` is destroyed.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_node_on(LnvUi *ui, LnvNode node, LnvUiEventType type, uint32_t flags,
                               LnvUiHandlerFn fn, void *user, LnvSubscription *out_sub);
@@ -1433,7 +1433,7 @@ LNV_API LnvResult lnv_node_on(LnvUi *ui, LnvNode node, LnvUiEventType type, uint
  * @return None.
  * @ownership Releases the subscription owned by `ui`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_ui_unsubscribe(LnvUi *ui, LnvSubscription sub);
 
@@ -1448,7 +1448,7 @@ LNV_API void lnv_ui_unsubscribe(LnvUi *ui, LnvSubscription sub);
  *         LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @ownership Copies `name`; borrows `user`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_ui_register_handler(LnvUi *ui, const char *name, LnvUiHandlerFn fn, void *user);
 
@@ -1459,7 +1459,7 @@ LNV_API LnvResult lnv_ui_register_handler(LnvUi *ui, const char *name, LnvUiHand
  * @return None.
  * @ownership Releases the internal registration entry.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_ui_unregister_handler(LnvUi *ui, const char *name);
 
@@ -1469,7 +1469,7 @@ LNV_API void lnv_ui_unregister_handler(LnvUi *ui, const char *name);
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION, or LNV_ERR_WRONG_THREAD.
  * @ownership Borrows `args` only for the duration of the synchronous dispatch.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_ui_dispatch(LnvUi *ui, LnvNode target, LnvUiEventType type, const void *args);
 
@@ -1480,7 +1480,7 @@ LNV_API LnvResult lnv_ui_dispatch(LnvUi *ui, LnvNode target, LnvUiEventType type
  * @return The hit LnvNode handle, or `{0}` if nothing was hit or on invalid arguments/wrong thread.
  * @ownership Pure query.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvNode lnv_ui_hit_test(const LnvUi *ui, LnvVec2 point);
 
@@ -1490,7 +1490,7 @@ LNV_API LnvNode lnv_ui_hit_test(const LnvUi *ui, LnvVec2 point);
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, or LNV_ERR_OUT_OF_MEMORY.
  * @ownership Borrows `node` handle; automatically released if `node` is destroyed, hidden, or disabled.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_node_capture_pointer(LnvUi *ui, LnvNode node, uint64_t pointer_id);
 
@@ -1499,7 +1499,7 @@ LNV_API LnvResult lnv_node_capture_pointer(LnvUi *ui, LnvNode node, uint64_t poi
  * @return None.
  * @ownership Releases internal capture entry.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_ui_release_pointer(LnvUi *ui, uint64_t pointer_id);
 
@@ -1509,7 +1509,7 @@ LNV_API void lnv_ui_release_pointer(LnvUi *ui, uint64_t pointer_id);
  * @return None.
  * @ownership Borrows `self`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_widget_set_text_input(const LnvWidgetSelf *self, bool enabled, LnvRect caret);
 
@@ -1519,7 +1519,7 @@ LNV_API void lnv_widget_set_text_input(const LnvWidgetSelf *self, bool enabled, 
  * @return None.
  * @ownership Borrows `self`; timer is automatically cancelled if `self->node` is destroyed.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_widget_request_timer(const LnvWidgetSelf *self, int64_t time_ns);
 
@@ -1529,7 +1529,7 @@ LNV_API void lnv_widget_request_timer(const LnvWidgetSelf *self, int64_t time_ns
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
  * @ownership Updates UI focus state in place.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_node_focus(LnvUi *ui, LnvNode node, LnvFocusReason reason);
 
@@ -1538,7 +1538,7 @@ LNV_API LnvResult lnv_node_focus(LnvUi *ui, LnvNode node, LnvFocusReason reason)
  * @return Focused LnvNode handle or `{0}`.
  * @ownership Pure query.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvNode lnv_ui_focused(const LnvUi *ui);
 
@@ -1548,7 +1548,7 @@ LNV_API LnvNode lnv_ui_focused(const LnvUi *ui);
  * @return true if focus moved to a valid focusable node, false otherwise.
  * @ownership Updates UI focus state in place.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API bool lnv_ui_move_focus(LnvUi *ui, LnvFocusMove move);
 
@@ -1557,7 +1557,7 @@ LNV_API bool lnv_ui_move_focus(LnvUi *ui, LnvFocusMove move);
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD, or LNV_ERR_OUT_OF_MEMORY.
  * @ownership Writes command handle to `*out_command`; destroy via lnv_ui_command_destroy or let `ui` reclaim on destroy.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_ui_command_create(LnvUi *ui, const LnvCommandDesc *desc, LnvCommand *out_command);
 
@@ -1566,7 +1566,7 @@ LNV_API LnvResult lnv_ui_command_create(LnvUi *ui, const LnvCommandDesc *desc, L
  * @return None.
  * @ownership Releases the command owned by `ui`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_ui_command_destroy(LnvUi *ui, LnvCommand command);
 
@@ -1575,7 +1575,7 @@ LNV_API void lnv_ui_command_destroy(LnvUi *ui, LnvCommand command);
  * @return None.
  * @ownership Mutates command state in place; nodes bound to the command reflect disabled state on next update.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_ui_command_set_enabled(LnvUi *ui, LnvCommand command, bool enabled);
 
@@ -1584,7 +1584,7 @@ LNV_API void lnv_ui_command_set_enabled(LnvUi *ui, LnvCommand command, bool enab
  * @return true if valid and enabled, false otherwise.
  * @ownership Pure query.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API bool lnv_ui_command_is_enabled(const LnvUi *ui, LnvCommand command);
 
@@ -1593,7 +1593,7 @@ LNV_API bool lnv_ui_command_is_enabled(const LnvUi *ui, LnvCommand command);
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_PRECONDITION, or LNV_ERR_WRONG_THREAD.
  * @ownership Invokes the command callback; `command` remains valid unless destroyed by the callback.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_ui_command_execute(LnvUi *ui, LnvCommand command);
 
@@ -1606,7 +1606,7 @@ LNV_API LnvResult lnv_ui_command_execute(LnvUi *ui, LnvCommand command);
  *         LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
  * @ownership Writes borrowed handle to `*out_command` (valid until destroyed with lnv_ui_command_destroy or `ui`).
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_ui_find_command(const LnvUi *ui, const char *name, LnvNode scope, LnvCommand *out_command);
 
@@ -1617,7 +1617,7 @@ LNV_API LnvResult lnv_ui_find_command(const LnvUi *ui, const char *name, LnvNode
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_WRONG_THREAD.
  * @ownership Writes NUL-terminated UTF-8 into caller-owned `buf`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_ui_shortcut_text(const LnvUi *ui, LnvShortcut shortcut, char *buf, size_t cap, size_t *out_len);
 
@@ -1629,7 +1629,7 @@ LNV_API LnvResult lnv_ui_shortcut_text(const LnvUi *ui, LnvShortcut shortcut, ch
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @ownership Borrows `canvas` for the duration of the call; widget `draw` callbacks are read-only.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_ui_draw(LnvUi *ui, LnvCanvas *canvas);
 
@@ -1639,7 +1639,7 @@ LNV_API LnvResult lnv_ui_draw(LnvUi *ui, LnvCanvas *canvas);
  * @return LnvWindowHit (LNV_WINDOW_HIT_CLIENT..LNV_WINDOW_HIT_CLOSE).
  * @ownership Pure query; safe to call from the platform hit-test callback without pumping events.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvWindowHit lnv_ui_window_hit_test(const LnvUi *ui, LnvVec2 point);
 
@@ -1650,7 +1650,7 @@ LNV_API LnvWindowHit lnv_ui_window_hit_test(const LnvUi *ui, LnvVec2 point);
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @ownership Caller owns `*out_store` and must destroy it with `lnv_store_destroy`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_store_create(LnvContext *ctx, const LnvStoreDesc *desc, LnvStore **out_store);
 
@@ -1659,7 +1659,7 @@ LNV_API LnvResult lnv_store_create(LnvContext *ctx, const LnvStoreDesc *desc, Ln
  * @return None.
  * @ownership Releases all stored values and subscriptions owned by `store`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_store_destroy(LnvStore *store);
 
@@ -1668,7 +1668,7 @@ LNV_API void lnv_store_destroy(LnvStore *store);
  * @return Borrowed `LnvModel *` valid until `lnv_store_destroy(store)`, or NULL if `store` is NULL.
  * @ownership Borrowed pointer owned by `store`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvModel *lnv_store_model(LnvStore *store);
 
@@ -1677,7 +1677,7 @@ LNV_API LnvModel *lnv_store_model(LnvStore *store);
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @ownership Copies `value` into `store`; caller retains ownership of input buffers.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_store_set(LnvStore *store, const char *path, const LnvValue *value);
 
@@ -1686,7 +1686,7 @@ LNV_API LnvResult lnv_store_set(LnvStore *store, const char *path, const LnvValu
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, or LNV_ERR_WRONG_THREAD.
  * @ownership Returned views (strings, brush stops, tracks) are borrowed and valid until the next `lnv_store_set` or destroy.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_store_get(LnvStore *store, const char *path, LnvValue *out_value);
 
@@ -1698,7 +1698,7 @@ LNV_API LnvResult lnv_store_get(LnvStore *store, const char *path, LnvValue *out
  *         LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @ownership `desc->model` is borrowed and must outlive the binding; optional `*out_sub` receives the subscription handle.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_node_bind(LnvUi *ui, LnvNode node, LnvPropId prop, const LnvBindingDesc *desc,
                                 LnvSubscription *out_sub);
@@ -1711,7 +1711,7 @@ LNV_API LnvResult lnv_node_bind(LnvUi *ui, LnvNode node, LnvPropId prop, const L
  *         or LNV_ERR_WRONG_THREAD.
  * @ownership `desc->content` must be a valid detached non-root node; remains owned by `ui` and is detached on close.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_ui_open_popup(LnvUi *ui, const LnvPopupDesc *desc);
 
@@ -1721,7 +1721,7 @@ LNV_API LnvResult lnv_ui_open_popup(LnvUi *ui, const LnvPopupDesc *desc);
  * @return None.
  * @ownership `content` remains alive and detached; caller may reuse or destroy it.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_ui_close_popup(LnvUi *ui, LnvNode content);
 
@@ -1732,7 +1732,7 @@ LNV_API void lnv_ui_close_popup(LnvUi *ui, LnvNode content);
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
  * @ownership Returned string pointers in `*out` are borrowed and valid until the next `lnv_ui_update` or node mutation.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_ui_semantics(const LnvUi *ui, LnvNode node, LnvSemantics *out);
 
@@ -1742,7 +1742,7 @@ LNV_API LnvResult lnv_ui_semantics(const LnvUi *ui, LnvNode node, LnvSemantics *
  * @return Total number of semantic children (may exceed `max`).
  * @ownership Writes up to `max` node handles into caller-owned `out`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API uint32_t lnv_ui_semantic_children(const LnvUi *ui, LnvNode node, LnvNode *out, uint32_t max);
 
@@ -1752,7 +1752,7 @@ LNV_API uint32_t lnv_ui_semantic_children(const LnvUi *ui, LnvNode node, LnvNode
  *         or LNV_ERR_WRONG_THREAD.
  * @ownership Borrows optional `arg` (required for `LNV_SEM_ACTION_SET_VALUE`) for the duration of the call.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_ui_semantic_action(LnvUi *ui, LnvNode node, uint32_t action, const LnvValue *arg);
 
@@ -1761,7 +1761,7 @@ LNV_API LnvResult lnv_ui_semantic_action(LnvUi *ui, LnvNode node, uint32_t actio
  * @return Root semantic ID, or `{ {0}, 0, 0 }` on error.
  * @ownership Pure query.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvSemanticId lnv_ui_semantic_root(const LnvUi *ui);
 
@@ -1772,7 +1772,7 @@ LNV_API LnvSemanticId lnv_ui_semantic_root(const LnvUi *ui);
  *         or LNV_ERR_WRONG_THREAD.
  * @ownership Borrowed strings inside `out_info->base` remain valid until the next mutation of `ui`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_ui_semantic_info(const LnvUi *ui, LnvSemanticId id, LnvSemanticInfo *out_info);
 
@@ -1782,7 +1782,7 @@ LNV_API LnvResult lnv_ui_semantic_info(const LnvUi *ui, LnvSemanticId id, LnvSem
  * @return Parent semantic ID, or `{ {0}, 0, 0 }` for root or invalid/stale IDs.
  * @ownership Pure query.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvSemanticId lnv_ui_semantic_parent(const LnvUi *ui, LnvSemanticId id);
 
@@ -1793,7 +1793,7 @@ LNV_API LnvSemanticId lnv_ui_semantic_parent(const LnvUi *ui, LnvSemanticId id);
  * @return Total semantic child count (may exceed `max`; 0 on error or invalid ID).
  * @ownership Writes up to `max` semantic IDs into caller-owned `out`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API uint32_t lnv_ui_semantic_children_ex(const LnvUi *ui, LnvSemanticId id,
                                              LnvSemanticId *out, uint32_t max);
@@ -1804,7 +1804,7 @@ LNV_API uint32_t lnv_ui_semantic_children_ex(const LnvUi *ui, LnvSemanticId id,
  * @return Focused semantic ID, or `{ {0}, 0, 0 }`.
  * @ownership Pure query.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvSemanticId lnv_ui_semantic_focused(const LnvUi *ui);
 
@@ -1814,7 +1814,7 @@ LNV_API LnvSemanticId lnv_ui_semantic_focused(const LnvUi *ui);
  * @return Hit semantic ID, or `{ {0}, 0, 0 }` if outside window/root.
  * @ownership Pure query.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvSemanticId lnv_ui_semantic_hit_test(const LnvUi *ui, LnvVec2 point_dip);
 
@@ -1825,7 +1825,7 @@ LNV_API LnvSemanticId lnv_ui_semantic_hit_test(const LnvUi *ui, LnvVec2 point_di
  *         LNV_ERR_PRECONDITION, LNV_ERR_UNSUPPORTED, or LNV_ERR_WRONG_THREAD.
  * @ownership Borrows optional `arg` for the duration of the call.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_ui_semantic_action_ex(LnvUi *ui, LnvSemanticId id, uint32_t action, const LnvValue *arg);
 
@@ -1836,7 +1836,7 @@ LNV_API LnvResult lnv_ui_semantic_action_ex(LnvUi *ui, LnvSemanticId id, uint32_
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
  * @ownership Borrows `user` until cleared or `lnv_ui_destroy`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_ui_set_semantic_observer(LnvUi *ui, LnvSemanticObserverFn fn, void *user);
 
@@ -1846,7 +1846,7 @@ LNV_API LnvResult lnv_ui_set_semantic_observer(LnvUi *ui, LnvSemanticObserverFn 
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @ownership Copies `utf8_text` into internal frame scratch buffer until delivered at end of `lnv_ui_update`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_ui_semantic_announce(LnvUi *ui, LnvSemanticId source,
                                            LnvLiveRegion politeness, const char *utf8_text);
@@ -1947,7 +1947,7 @@ typedef uint32_t LnvListScrollAlign;
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @ownership Borrows `model`; caller must keep `model` alive until detached or `list_view` is destroyed.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_list_view_set_model(LnvUi *ui, LnvNode list_view, LnvListModel *model);
 
@@ -1956,7 +1956,7 @@ LNV_API LnvResult lnv_list_view_set_model(LnvUi *ui, LnvNode list_view, LnvListM
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @ownership Copies `*delegate`; `delegate->user` is borrowed until replaced or `list_view` is destroyed.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_list_view_set_delegate(LnvUi *ui, LnvNode list_view, const LnvListViewDelegate *delegate);
 
@@ -1965,7 +1965,7 @@ LNV_API LnvResult lnv_list_view_set_delegate(LnvUi *ui, LnvNode list_view, const
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @ownership Updates `scrollOffset` directly or via UI clock animation when `animate` is true.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_list_view_scroll_to_index(LnvUi *ui, LnvNode list_view, uint32_t index,
                                                 LnvListScrollAlign align, bool animate);
@@ -1976,7 +1976,7 @@ LNV_API LnvResult lnv_list_view_scroll_to_index(LnvUi *ui, LnvNode list_view, ui
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @ownership Copies indices into internal range-compressed storage.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_list_view_set_selection(LnvUi *ui, LnvNode list_view,
                                               const uint32_t *indices, uint32_t count);
@@ -1986,7 +1986,7 @@ LNV_API LnvResult lnv_list_view_set_selection(LnvUi *ui, LnvNode list_view,
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
  * @ownership Mutates internal selection state in place.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_list_view_clear_selection(LnvUi *ui, LnvNode list_view);
 
@@ -1995,7 +1995,7 @@ LNV_API LnvResult lnv_list_view_clear_selection(LnvUi *ui, LnvNode list_view);
  * @return true if selected, false otherwise.
  * @ownership Pure query.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API bool lnv_list_view_is_selected(const LnvUi *ui, LnvNode list_view, uint32_t index);
 
@@ -2004,7 +2004,7 @@ LNV_API bool lnv_list_view_is_selected(const LnvUi *ui, LnvNode list_view, uint3
  * @return Selected row count (0 if invalid or none).
  * @ownership Pure query.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API uint32_t lnv_list_view_selected_count(const LnvUi *ui, LnvNode list_view);
 
@@ -2014,7 +2014,7 @@ LNV_API uint32_t lnv_list_view_selected_count(const LnvUi *ui, LnvNode list_view
  * @return Total number of selected indices (may exceed `max`).
  * @ownership Writes into caller-owned `out_indices`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API uint32_t lnv_list_view_selected_indices(const LnvUi *ui, LnvNode list_view,
                                                 uint32_t *out_indices, uint32_t max);
@@ -2024,7 +2024,7 @@ LNV_API uint32_t lnv_list_view_selected_indices(const LnvUi *ui, LnvNode list_vi
  * @return Focused row index or LNV_LIST_NO_INDEX.
  * @ownership Pure query.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API uint32_t lnv_list_view_focused_index(const LnvUi *ui, LnvNode list_view);
 
@@ -2037,7 +2037,7 @@ LNV_API uint32_t lnv_list_view_focused_index(const LnvUi *ui, LnvNode list_view)
  *         LNV_ERR_PRECONDITION (already open), LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @ownership `menu` remains owned by `ui` and is detached (not destroyed) on close.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_menu_open(LnvUi *ui, LnvNode menu, LnvNode anchor,
                                 LnvPopupPlacement placement, LnvVec2 offset);
@@ -2049,7 +2049,7 @@ LNV_API LnvResult lnv_menu_open(LnvUi *ui, LnvNode menu, LnvNode anchor,
  *         LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @ownership `menu` remains owned by `ui` and is detached (not destroyed) on close.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_menu_open_context(LnvUi *ui, LnvNode menu, LnvNode anchor, LnvVec2 viewport_point);
 
@@ -2058,7 +2058,7 @@ LNV_API LnvResult lnv_menu_open_context(LnvUi *ui, LnvNode menu, LnvNode anchor,
  * @return None.
  * @ownership Detaches open menu nodes; does not destroy them.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_menu_close(LnvUi *ui, LnvNode menu);
 
@@ -2079,7 +2079,7 @@ typedef struct LnvDialogCloseEventArgs {
  *         LNV_ERR_PRECONDITION (already open), LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @ownership `dialog` remains owned by `ui` and is detached (not destroyed) on close.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_dialog_open(LnvUi *ui, LnvNode dialog, LnvNode anchor);
 
@@ -2090,7 +2090,7 @@ LNV_API LnvResult lnv_dialog_open(LnvUi *ui, LnvNode dialog, LnvNode anchor);
  * @return None.
  * @ownership Detaches `dialog`; does not destroy it.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_dialog_close(LnvUi *ui, LnvNode dialog, int32_t result);
 
@@ -2099,7 +2099,7 @@ LNV_API void lnv_dialog_close(LnvUi *ui, LnvNode dialog, int32_t result);
  * @return true if open, false otherwise.
  * @ownership Pure query.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API bool lnv_dialog_is_open(const LnvUi *ui, LnvNode dialog);
 
@@ -2113,7 +2113,7 @@ typedef struct LnvTabCloseEventArgs {
     LnvNode page;
 } LnvTabCloseEventArgs;
 
-/* ==== VideoView Widget (RFC-0019 §6.2; zero dependency on Lunivect::Media) =================== */
+/* ==== VideoView Widget (RFC-0019 §6.2; zero dependency on Lunivect::Media; @stability experimental) ==== */
 
 #define LNV_VIDEO_VIEW_MAX_SUBTITLE_CUES 8u
 #define LNV_VIDEO_VIEW_MAX_SUBTITLE_CUE_BYTES 4096u

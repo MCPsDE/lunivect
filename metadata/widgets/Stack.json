@@ -1,7 +1,7 @@
 {
   "name": "Stack",
   "since": "0.1",
-  "stability": "experimental",
+  "stability": "stable",
   "category": "layout",
   "summary": "Overlay layout container that stacks children on top of each other using their hAlign and vAlign.",
   "base": "Control",

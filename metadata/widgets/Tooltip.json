@@ -1,7 +1,7 @@
 {
   "name": "Tooltip",
   "since": "0.1",
-  "stability": "experimental",
+  "stability": "stable",
   "category": "display",
   "summary": "Transient non-focusable overlay label displaying explanatory text near a hovered target.",
   "base": "Control",

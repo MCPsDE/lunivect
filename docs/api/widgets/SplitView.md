@@ -4,7 +4,7 @@ Multi-pane split container with draggable splitters, Length min/max bounds, coll
 
 - **ID**: `LNV_WIDGET_SPLIT_VIEW` (`26`)
 - **Base**: `Control`
-- **Category**: `layout` · **Content**: `multiple` · **Focusable**: `true` · **Stability**: `experimental` (since `0.2`)
+- **Category**: `layout` · **Content**: `multiple` · **Focusable**: `true` · **Stability**: `stable` (since `0.2`)
 
 ## Properties
 

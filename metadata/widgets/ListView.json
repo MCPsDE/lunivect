@@ -1,7 +1,7 @@
 {
   "name": "ListView",
   "since": "0.2",
-  "stability": "experimental",
+  "stability": "stable",
   "category": "advanced",
   "summary": "Virtualized scrollable list supporting fixed and variable item extents, view-type recycling, and range selection.",
   "base": "Control",

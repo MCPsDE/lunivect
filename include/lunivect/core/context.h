@@ -5,6 +5,7 @@
  * No mutable global state: everything hangs off a context (ADR-0007). Several contexts may
  * coexist in one process. A context belongs to the thread that created it (owner thread);
  * functions marked [any-thread] are the exception.
+ * @stability stable
  */
 #ifndef LUNIVECT_CORE_CONTEXT_H
 #define LUNIVECT_CORE_CONTEXT_H
@@ -127,7 +128,7 @@ LNV_API uint64_t lnv_context_live_objects(const LnvContext *ctx);
  *         (callers report LNV_ERR_LIMIT_EXCEEDED).
  * @ownership Value return.
  * @thread any-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API uint32_t lnv_context_next_id(LnvContext *ctx);
 

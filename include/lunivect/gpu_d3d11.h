@@ -5,6 +5,7 @@
  * Windows only. The D3D11 types are forward-declared as structs, so this header does not pull in
  * <d3d11.h>; pass the host's ID3D11Device* / ID3D11DeviceContext* directly.
  * Ownership rules: docs/architecture/05-context-and-embedding.md §3.
+ * @stability stable (except LnvGpuD3D11TexturePlaneImport and lnv_gpu_texture_import_d3d11_plane: @stability experimental)
  */
 #ifndef LUNIVECT_GPU_D3D11_H
 #define LUNIVECT_GPU_D3D11_H
@@ -35,7 +36,9 @@ typedef struct LnvGpuD3D11Import {
  * @param desc Optional device options (frames_in_flight, upload_ring_size); backend and flags are ignored.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (feature level below 11_0, or the
  *         device lacks the D3D11.1 constant-buffer features Lunivect needs), LNV_ERR_OUT_OF_MEMORY.
- * @ownership The host keeps owning device and context; they must outlive the Lunivect device.
+ * @ownership The host keeps owning device and context; the host MUST NOT destroy them while the
+ *            Lunivect device (or any resource created from it) is still alive — call
+ *            lnv_gpu_device_destroy first.
  * @thread owner thread of `ctx`
  */
 LNV_API LnvResult lnv_gpu_device_import_d3d11(LnvContext *ctx, const LnvGpuD3D11Import *import,
@@ -72,6 +75,10 @@ typedef struct LnvGpuD3D11TextureImport {
 LNV_API LnvResult lnv_gpu_texture_import_d3d11(LnvGpuDevice *device, const LnvGpuD3D11TextureImport *import,
                                                LnvGpuTexture *out_texture);
 
+/**
+ * Descriptor for planar NV12/P010 SRV import from a host D3D11 texture (RFC-0019 §2.2).
+ * @stability experimental
+ */
 typedef struct LnvGpuD3D11TexturePlaneImport {
     uint32_t                size;        /* = sizeof(LnvGpuD3D11TexturePlaneImport) */
     struct ID3D11Texture2D *texture;     /* borrowed 1-slice NV12 or P010 texture with D3D11_BIND_SHADER_RESOURCE */

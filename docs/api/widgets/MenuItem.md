@@ -4,7 +4,7 @@ Interactive menu entry supporting icon, command sync, shortcut text, checkable t
 
 - **ID**: `LNV_WIDGET_MENU_ITEM` (`29`)
 - **Base**: `Control`
-- **Category**: `basic` · **Content**: `none` · **Focusable**: `true` · **Stability**: `experimental` (since `0.2`)
+- **Category**: `basic` · **Content**: `none` · **Focusable**: `true` · **Stability**: `stable` (since `0.2`)
 
 ## Properties
 

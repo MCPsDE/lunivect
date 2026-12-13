@@ -1,7 +1,7 @@
 {
   "name": "Switch",
   "since": "0.1",
-  "stability": "experimental",
+  "stability": "stable",
   "category": "input",
   "summary": "Immediate-effect on/off toggle switch with animated thumb transition.",
   "base": "Control",

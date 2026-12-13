@@ -1,7 +1,7 @@
 {
   "name": "SplitView",
   "since": "0.2",
-  "stability": "experimental",
+  "stability": "stable",
   "category": "layout",
   "summary": "Multi-pane split container with draggable splitters, Length min/max bounds, collapse, and RTL support.",
   "base": "Control",

@@ -1,7 +1,7 @@
 {
   "name": "RadioButton",
   "since": "0.1",
-  "stability": "experimental",
+  "stability": "stable",
   "category": "input",
   "summary": "Mutually exclusive option control grouped by groupName within an enclosing container.",
   "base": "Control",

@@ -4,7 +4,7 @@ Top-level window content host supporting title metadata and custom chrome framin
 
 - **ID**: `LNV_WIDGET_WINDOW` (`24`)
 - **Base**: `Control`
-- **Category**: `container` · **Content**: `single` · **Focusable**: `false` · **Stability**: `experimental` (since `0.1`)
+- **Category**: `container` · **Content**: `single` · **Focusable**: `false` · **Stability**: `stable` (since `0.1`)
 
 ## Properties
 

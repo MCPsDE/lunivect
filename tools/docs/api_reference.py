@@ -20,6 +20,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 INCLUDE = ROOT / "include" / "lunivect"
 BANNER = re.compile(r"^/\*\s*=+\s*(.*?)\s*=+\s*\*/$")
+STABILITY_RE = re.compile(r"@stability\s+(stable|experimental)\b")
 MODULE_ORDER = ["core", "gpu", "render2d", "text", "animation", "audio", "media", "platform", "image", "ui", "layout", "app"]
 
 
@@ -52,7 +53,9 @@ def clean_comment(lines):
 
 def declaration_name(code):
     """The declared function or type name, for the item heading."""
-    flat = " ".join(code.split())
+    no_cmt = re.sub(r"/\*.*?\*/", "", code, flags=re.S)
+    no_cmt = re.sub(r"//[^\n]*", "", no_cmt)
+    flat = " ".join(no_cmt.split())
     m = re.search(r"\b([A-Za-z_]\w*)\s*\(", flat)
     if flat.startswith("typedef"):
         m2 = re.search(r"\}\s*([A-Za-z_]\w*)\s*;$", flat) or re.search(r"\(\s*\*\s*([A-Za-z_]\w*)\s*\)", flat) \
@@ -110,7 +113,7 @@ def parse(path):
             pending = []
             i += 1
             continue
-        if s.startswith(("LNV_API", "typedef", "LNV_INLINE")):
+        if s.startswith(("LNV_API", "LNV_NORETURN LNV_API", "LNV_DEPRECATED(", "typedef", "LNV_INLINE")):
             code, depth = [], 0
             inline = s.startswith("LNV_INLINE")
             while i < n:
@@ -124,9 +127,10 @@ def parse(path):
                         i += 1
                     break
                 code.append(line.rstrip())
-                depth += line.count("{") - line.count("}")
+                no_cmt_line = re.sub(r"/\*.*?\*/|//.*$", "", line).rstrip()
+                depth += no_cmt_line.count("{") - no_cmt_line.count("}")
                 i += 1
-                if depth == 0 and line.rstrip().endswith(";"):
+                if depth == 0 and no_cmt_line.endswith(";"):
                     break
             text = "\n".join(code)
             items.append(("item", declaration_name(text), text, clean_comment(pending) if pending else ""))
@@ -135,6 +139,36 @@ def parse(path):
         pending = []
         i += 1
     return items
+
+
+def resolve_stability(items):
+    """Resolve effective @stability ('stable', 'experimental', or None) for each parsed item.
+
+    Precedence: item doc comment > section banner > file intro comment. A section banner
+    without an explicit @stability resets back to the file-level default so an experimental
+    section cannot leak into subsequent sections.
+    """
+    file_stab = None
+    section_stab = None
+    out = []
+    for it in items:
+        kind = it[0]
+        if kind == "intro":
+            m = STABILITY_RE.search(it[1])
+            if m:
+                file_stab = m.group(1)
+                section_stab = file_stab
+            out.append((it, file_stab))
+        elif kind == "section":
+            m = STABILITY_RE.search(it[1])
+            section_stab = m.group(1) if m else file_stab
+            out.append((it, section_stab))
+        else:
+            comment = it[3]
+            m = STABILITY_RE.search(comment)
+            eff = m.group(1) if m else section_stab
+            out.append((it, eff))
+    return out
 
 
 def render_header(rel, items):

@@ -1,7 +1,7 @@
 {
   "name": "Slider",
   "since": "0.1",
-  "stability": "experimental",
+  "stability": "stable",
   "category": "input",
   "summary": "Continuous or stepped range input control supporting pointer drag and keyboard stepping.",
   "base": "Control",

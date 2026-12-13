@@ -7,6 +7,7 @@
  * (each comment names the Objective-C protocol type). Definitions are compiled only on Apple
  * platforms with the Metal backend enabled; other platforms can still include this header.
  * Ownership rules: docs/architecture/05-context-and-embedding.md §3 and §4.1.
+ * @stability stable
  */
 #ifndef LUNIVECT_GPU_METAL_H
 #define LUNIVECT_GPU_METAL_H

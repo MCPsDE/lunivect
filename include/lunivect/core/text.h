@@ -4,6 +4,7 @@
  *
  * This is the encoding layer only. Grapheme clusters, line breaking, bidi etc. belong to
  * the Text module.
+ * @stability stable
  */
 #ifndef LUNIVECT_CORE_TEXT_H
 #define LUNIVECT_CORE_TEXT_H
@@ -98,7 +99,7 @@ LNV_API uint64_t lnv_hash_bytes(const void *data, size_t len, uint64_t seed);
  * @thread any-thread (pure, stateless)
  * @ownership Borrows `data` for the call.
  * @return Updated CRC32C value.
- * @stability experimental
+ * @stability stable
  */
 LNV_API uint32_t lnv_crc32c_update(uint32_t crc, const void *data, size_t len);
 
@@ -109,7 +110,7 @@ LNV_API uint32_t lnv_crc32c_update(uint32_t crc, const void *data, size_t len);
  * @thread any-thread (pure, stateless)
  * @ownership Borrows `data` for the call.
  * @return CRC32C value.
- * @stability experimental
+ * @stability stable
  */
 LNV_API uint32_t lnv_crc32c(const void *data, size_t len);
 

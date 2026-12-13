@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  *
  * Not for real-time threads: formatting happens on the calling thread (see 08-threading.md).
+ * @stability stable
  */
 #ifndef LUNIVECT_CORE_LOG_H
 #define LUNIVECT_CORE_LOG_H

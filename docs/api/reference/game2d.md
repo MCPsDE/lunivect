@@ -12,6 +12,7 @@ SPDX-License-Identifier: MIT
 
 All rendering is submitted through Render2D (`LnvCanvas`); Game2D creates no standalone GPU
 pipelines or shaders. Optional `LnvG2dSfxPool` is compiled only when `LNV_HAS_AUDIO` is defined.
+@stability experimental
 
 ```c
 #define LNV_HANDLE_TAG_G2D_ATLAS   0x81u
@@ -195,11 +196,15 @@ delta and drops remaining accumulator beyond `max_steps_per_frame`.
 #define LNV_G2D_MAX_EDGES_PER_FRAME     256u
 ```
 
-#### `LnvG2dBindingKind`
+#### `LnvG2dAction`
 
 ```c
 typedef uint32_t LnvG2dAction; /* 0..LNV_G2D_MAX_ACTIONS-1 */
+```
 
+#### `LnvG2dBindingKind`
+
+```c
 typedef uint32_t LnvG2dBindingKind;
 ```
 

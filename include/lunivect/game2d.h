@@ -7,6 +7,7 @@
  *
  * All rendering is submitted through Render2D (`LnvCanvas`); Game2D creates no standalone GPU
  * pipelines or shaders. Optional `LnvG2dSfxPool` is compiled only when `LNV_HAS_AUDIO` is defined.
+ * @stability experimental
  */
 #ifndef LUNIVECT_GAME2D_H
 #define LUNIVECT_GAME2D_H

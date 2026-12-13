@@ -4,7 +4,7 @@ Abstract base class for styled controls, adding box model, brush, and inherited 
 
 - **ID**: `LNV_WIDGET_CONTROL` (`2`)
 - **Base**: `Node`
-- **Category**: `basic` · **Content**: `none` · **Focusable**: `false` · **Stability**: `experimental` (since `0.1`)
+- **Category**: `basic` · **Content**: `none` · **Focusable**: `false` · **Stability**: `stable` (since `0.1`)
 
 ## Properties
 

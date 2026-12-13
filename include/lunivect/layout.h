@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: MIT
  *
  * Depends on Core and UI (04-modules); does NOT depend on Platform or App.
- * All declarations are @stability experimental in Phase 3.
+ * All declarations are @stability stable in Phase 3.
  */
 #ifndef LUNIVECT_LAYOUT_H
 #define LUNIVECT_LAYOUT_H
@@ -68,7 +68,7 @@ typedef struct LnvLayoutDiag {
  * @return Diagnostic count.
  * @ownership Pure read-only query.
  * @thread any-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API uint32_t lnv_layout_diag_count(const LnvLayoutDiagList *list);
 
@@ -78,7 +78,7 @@ LNV_API uint32_t lnv_layout_diag_count(const LnvLayoutDiagList *list);
  * @return LNV_OK, or LNV_ERR_INVALID_ARGUMENT if `list`/`out_diag` is NULL or `index` is out of range.
  * @ownership Borrowed pointers owned by `list`.
  * @thread any-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_layout_diag_get(const LnvLayoutDiagList *list, uint32_t index,
                                       LnvLayoutDiag *out_diag);
@@ -88,7 +88,7 @@ LNV_API LnvResult lnv_layout_diag_get(const LnvLayoutDiagList *list, uint32_t in
  * @return None.
  * @ownership Releases `list`.
  * @thread any-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_layout_diag_list_destroy(LnvLayoutDiagList *list);
 
@@ -121,7 +121,7 @@ LNV_INLINE LnvLayoutLoadDesc lnv_layout_load_desc_default(void)
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PARSE, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Caller owns 1 reference to `*out_doc` (release with `lnv_layout_doc_release`) and `*out_diags`.
  * @thread any-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_layout_load_text(LnvContext *ctx, const char *utf8, size_t len,
                                        const LnvLayoutLoadDesc *desc,
@@ -136,7 +136,7 @@ LNV_API LnvResult lnv_layout_load_text(LnvContext *ctx, const char *utf8, size_t
  *         LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Caller owns 1 reference to `*out_doc` and `*out_diags`.
  * @thread any-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_layout_load_binary(LnvContext *ctx, const void *bytes, size_t len,
                                          const LnvLayoutLoadDesc *desc,
@@ -150,7 +150,7 @@ LNV_API LnvResult lnv_layout_load_binary(LnvContext *ctx, const void *bytes, siz
  *         LNV_ERR_ACCESS_DENIED, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_UNSUPPORTED, LNV_ERR_IO, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Caller owns 1 reference to `*out_doc` and `*out_diags`.
  * @thread any-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_layout_load_uri(LnvContext *ctx, const char *res_uri,
                                       const LnvLayoutLoadDesc *desc,
@@ -162,7 +162,7 @@ LNV_API LnvResult lnv_layout_load_uri(LnvContext *ctx, const char *res_uri,
  * @return None.
  * @ownership Caller acquires an additional reference balanced by `lnv_layout_doc_release`.
  * @thread any-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_layout_doc_retain(LnvLayoutDoc *doc);
 
@@ -171,7 +171,7 @@ LNV_API void lnv_layout_doc_retain(LnvLayoutDoc *doc);
  * @return None.
  * @ownership Releases one reference to `doc`.
  * @thread any-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_layout_doc_release(LnvLayoutDoc *doc);
 
@@ -180,7 +180,7 @@ LNV_API void lnv_layout_doc_release(LnvLayoutDoc *doc);
  * @return LnvLayoutDocKind.
  * @ownership Pure read-only query.
  * @thread any-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvLayoutDocKind lnv_layout_doc_kind(const LnvLayoutDoc *doc);
 
@@ -190,7 +190,7 @@ LNV_API LnvLayoutDocKind lnv_layout_doc_kind(const LnvLayoutDoc *doc);
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Caller owns 1 reference to `*out_theme` (release with `lnv_theme_release`).
  * @thread any-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_layout_doc_create_theme(LnvLayoutDoc *doc, LnvTheme *base_override,
                                               LnvTheme **out_theme);
@@ -256,7 +256,7 @@ typedef struct LnvLayoutPatchStats {
  * @ownership Retains `doc`; borrows `ui`, `desc->model`, `hooks->user`, and `desc->user`.
  *            Caller owns `*out_instance` and must destroy it before `lnv_ui_destroy(ui)`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_layout_instantiate(LnvUi *ui, LnvLayoutDoc *doc,
                                          const LnvLayoutInstantiateDesc *desc,
@@ -268,7 +268,7 @@ LNV_API LnvResult lnv_layout_instantiate(LnvUi *ui, LnvLayoutDoc *doc,
  * @return None.
  * @ownership Releases `inst` and its retained `LnvLayoutDoc` reference(s).
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_layout_instance_destroy(LnvLayoutInstance *inst);
 
@@ -277,7 +277,7 @@ LNV_API void lnv_layout_instance_destroy(LnvLayoutInstance *inst);
  * @return Borrowed `LnvNode` handle.
  * @ownership Borrowed handle owned by `ui`.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvNode lnv_layout_instance_root(const LnvLayoutInstance *inst);
 
@@ -287,7 +287,7 @@ LNV_API LnvNode lnv_layout_instance_root(const LnvLayoutInstance *inst);
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
  * @ownership Borrows `model` until replaced or `inst` is destroyed.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_layout_instance_set_model(LnvLayoutInstance *inst, LnvModel *model);
 
@@ -301,7 +301,7 @@ LNV_API LnvResult lnv_layout_instance_set_model(LnvLayoutInstance *inst, LnvMode
  *         LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
  * @ownership Retains `new_doc` and releases superseded documents upon full convergence.
  * @thread owner-thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_layout_apply_patch(LnvLayoutInstance *inst, LnvLayoutDoc *new_doc,
                                          LnvLayoutPatchStats *out_stats);

@@ -1,7 +1,7 @@
 {
   "name": "Text",
   "since": "0.1",
-  "stability": "experimental",
+  "stability": "stable",
   "category": "display",
   "summary": "Multi-script Unicode text display widget backed by Lunivect Text layout and Render2D glyph rendering.",
   "base": "Control",

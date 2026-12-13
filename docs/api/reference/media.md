@@ -8,8 +8,9 @@ Lunivect Media - audio decoding (Layer 1 dr_libs, Layer 2 xiph, Layer 3 platform
 self-written read-only metadata parsing, and LnvAudioStream feeder bridge.
 
 SPDX-License-Identifier: MIT
-Spec: docs/rfc/0013-media-audio-api.md (Accepted), docs/adr/0015-media-audio-layers-and-metadata.md (Accepted)
-Stability: experimental (Phase 3 audio-only subset; forward-compatible with Phase 4-5 video/subtitles)
+Spec: docs/rfc/0013-media-audio-api.md (Accepted), docs/adr/0015-media-audio-layers-and-metadata.md (Accepted),
+      docs/rfc/0019-media-video-player-and-subtitles.md (Accepted)
+@stability experimental
 
 ### System Objects & Reserved Handle Tags
 
@@ -1862,6 +1863,7 @@ SPDX-License-Identifier: MIT
 
 Pure LNV_INLINE helper: adds zero library targets and zero module dependency edges in modules.json.
 Include only in translation units that link both Lunivect::Media and Lunivect::UI.
+@stability experimental
 
 ```c
 #define LNV_MEDIA_UI_MAX_SUBTITLE_CUES_ 8u

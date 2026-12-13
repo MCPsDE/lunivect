@@ -9,7 +9,7 @@ and differential hot-reload runtime (T3-LAY-03, RFC-0015 §6).
 SPDX-License-Identifier: MIT
 
 Depends on Core and UI (04-modules); does NOT depend on Platform or App.
-All declarations are @stability experimental in Phase 3.
+All declarations are @stability stable in Phase 3.
 
 ### Limits & Constants (RFC-0015 §6.1, 07-memory-and-lifetime.md §6)
 
@@ -28,13 +28,27 @@ All declarations are @stability experimental in Phase 3.
 
 ### Opaque Objects & Enums (RFC-0015 §6.1)
 
-#### `LnvLayoutDocKind`
+#### `LnvLayoutDoc`
 
 ```c
 typedef struct LnvLayoutDoc      LnvLayoutDoc;      /* immutable; ref-counted [any-thread] */
-typedef struct LnvLayoutInstance LnvLayoutInstance; /* bound to one LnvUi [owner-thread] */
-typedef struct LnvLayoutDiagList LnvLayoutDiagList; /* owned diagnostic list [any-thread read] */
+```
 
+#### `LnvLayoutInstance`
+
+```c
+typedef struct LnvLayoutInstance LnvLayoutInstance; /* bound to one LnvUi [owner-thread] */
+```
+
+#### `LnvLayoutDiagList`
+
+```c
+typedef struct LnvLayoutDiagList LnvLayoutDiagList; /* owned diagnostic list [any-thread read] */
+```
+
+#### `LnvLayoutDocKind`
+
+```c
 typedef uint32_t LnvLayoutDocKind;
 ```
 
@@ -87,7 +101,7 @@ Return the number of diagnostics stored in `list` (0 if `list` is NULL).
 @return Diagnostic count.
 @ownership Pure read-only query.
 @thread any-thread
-@stability experimental
+@stability stable
 
 #### `lnv_layout_diag_get`
 
@@ -101,7 +115,7 @@ Copy diagnostic `index` into `*out_diag`. String pointers inside `*out_diag` are
 @return LNV_OK, or LNV_ERR_INVALID_ARGUMENT if `list`/`out_diag` is NULL or `index` is out of range.
 @ownership Borrowed pointers owned by `list`.
 @thread any-thread
-@stability experimental
+@stability stable
 
 #### `lnv_layout_diag_list_destroy`
 
@@ -113,7 +127,7 @@ Destroy a diagnostic list returned by `lnv_layout_load_*` (NULL is a no-op).
 @return None.
 @ownership Releases `list`.
 @thread any-thread
-@stability experimental
+@stability stable
 
 ### Document Loading (RFC-0015 §6.2)
 
@@ -155,7 +169,7 @@ On syntax/semantic error, sets `*out_doc = NULL` and still populates `*out_diags
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PARSE, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
 @ownership Caller owns 1 reference to `*out_doc` (release with `lnv_layout_doc_release`) and `*out_diags`.
 @thread any-thread
-@stability experimental
+@stability stable
 
 #### `lnv_layout_load_binary`
 
@@ -173,7 +187,7 @@ Ignores `desc->fs` because `.lnvlb` statically links all `uses` imports at compi
         LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
 @ownership Caller owns 1 reference to `*out_doc` and `*out_diags`.
 @thread any-thread
-@stability experimental
+@stability stable
 
 #### `lnv_layout_load_uri`
 
@@ -190,7 +204,7 @@ Dispatches to `lnv_layout_load_binary` if the first 4 bytes are `"LNVL"`, else `
         LNV_ERR_ACCESS_DENIED, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_UNSUPPORTED, LNV_ERR_IO, LNV_ERR_OUT_OF_MEMORY.
 @ownership Caller owns 1 reference to `*out_doc` and `*out_diags`.
 @thread any-thread
-@stability experimental
+@stability stable
 
 #### `lnv_layout_doc_retain`
 
@@ -202,7 +216,7 @@ Increment the atomic reference count of `doc` (NULL is a no-op).
 @return None.
 @ownership Caller acquires an additional reference balanced by `lnv_layout_doc_release`.
 @thread any-thread
-@stability experimental
+@stability stable
 
 #### `lnv_layout_doc_release`
 
@@ -214,7 +228,7 @@ Decrement the atomic reference count of `doc` and free it when the count reaches
 @return None.
 @ownership Releases one reference to `doc`.
 @thread any-thread
-@stability experimental
+@stability stable
 
 #### `lnv_layout_doc_kind`
 
@@ -226,7 +240,7 @@ Return the top-level kind (`LNV_LAYOUT_DOC_*`) of `doc` (returns `LNV_LAYOUT_DOC
 @return LnvLayoutDocKind.
 @ownership Pure read-only query.
 @thread any-thread
-@stability experimental
+@stability stable
 
 #### `lnv_layout_doc_create_theme`
 
@@ -240,7 +254,7 @@ If `base_override` is non-NULL it overrides any `base = "..."` declared in the d
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY.
 @ownership Caller owns 1 reference to `*out_theme` (release with `lnv_theme_release`).
 @thread any-thread
-@stability experimental
+@stability stable
 
 ### Instantiation, Binding Evaluation & Hot Reload (RFC-0015 §6.3)
 
@@ -318,7 +332,7 @@ On failure (including OOM), atomically rolls back all created nodes and model su
 @ownership Retains `doc`; borrows `ui`, `desc->model`, `hooks->user`, and `desc->user`.
            Caller owns `*out_instance` and must destroy it before `lnv_ui_destroy(ui)`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_layout_instance_destroy`
 
@@ -331,7 +345,7 @@ UI subtree (NULL is a no-op). Must be called before `lnv_ui_destroy(ui)`.
 @return None.
 @ownership Releases `inst` and its retained `LnvLayoutDoc` reference(s).
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_layout_instance_root`
 
@@ -343,7 +357,7 @@ Return the root `LnvNode` created for `inst` (or `{0}` if `inst` is NULL / wrong
 @return Borrowed `LnvNode` handle.
 @ownership Borrowed handle owned by `ui`.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_layout_instance_set_model`
 
@@ -356,7 +370,7 @@ keep their fallback/default values) and re-evaluate all bindings, `when`, and `R
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
 @ownership Borrows `model` until replaced or `inst` is destroyed.
 @thread owner-thread
-@stability experimental
+@stability stable
 
 #### `lnv_layout_apply_patch`
 
@@ -374,4 +388,4 @@ all still-referenced `LnvLayoutDoc` instances to guarantee zero UAF if caller re
         LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
 @ownership Retains `new_doc` and releases superseded documents upon full convergence.
 @thread owner-thread
-@stability experimental
+@stability stable

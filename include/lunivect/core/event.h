@@ -9,6 +9,7 @@
  * the producer: with Lunivect's platform layer they stay valid until the next
  * lnv_platform_poll_event / lnv_platform_wait_event call on the same platform.
  * Coordinates and sizes are in device-independent pixels (DIP) unless a field says otherwise.
+ * @stability stable
  */
 #ifndef LUNIVECT_CORE_EVENT_H
 #define LUNIVECT_CORE_EVENT_H
@@ -238,7 +239,7 @@ typedef uint32_t LnvSystemCursor;
 /**
  * Custom title-bar hit-test region (RFC-0011 §15.2, shared by UI and Platform; resize borders are
  * handled by Platform without calling the hit-test callback).
- * @stability experimental
+ * @stability stable
  */
 typedef uint32_t LnvWindowHit;
 #define LNV_WINDOW_HIT_CLIENT 0u

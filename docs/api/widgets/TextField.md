@@ -4,7 +4,7 @@ Single-line text input widget with Unicode grapheme editing, selection, clipboar
 
 - **ID**: `LNV_WIDGET_TEXT_FIELD` (`22`)
 - **Base**: `Control`
-- **Category**: `input` · **Content**: `none` · **Focusable**: `true` · **Stability**: `experimental` (since `0.1`)
+- **Category**: `input` · **Content**: `none` · **Focusable**: `true` · **Stability**: `stable` (since `0.1`)
 
 ## Properties
 

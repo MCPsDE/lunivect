@@ -4,7 +4,7 @@ Overlay menu container aligning MenuItem columns with keyboard navigation and ca
 
 - **ID**: `LNV_WIDGET_MENU` (`28`)
 - **Base**: `Control`
-- **Category**: `container` · **Content**: `multiple` · **Focusable**: `true` · **Stability**: `experimental` (since `0.2`)
+- **Category**: `container` · **Content**: `multiple` · **Focusable**: `true` · **Stability**: `stable` (since `0.2`)
 
 ## Properties
 

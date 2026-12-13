@@ -20,20 +20,32 @@ Conventions:
    ignored, and lnv_render2d_end returns that error without drawing.
  - Shapes with width <= 0 or height <= 0 draw nothing and are not errors.
 
-@stability experimental
+@stability stable (except lnv_canvas_draw_yuv: @stability stable)
 
 ### Objects and frames
+
+#### `LnvRender2D`
+
+```c
+typedef struct LnvRender2D LnvRender2D;   /* system object, one per GPU device (or more) */
+```
+
+#### `LnvCanvas`
+
+```c
+typedef struct LnvCanvas LnvCanvas;       /* recording interface between begin and end */
+```
+
+```c
+#define LNV_HANDLE_TAG_RENDER2D_IMAGE 0x31u
+#define LNV_HANDLE_TAG_RENDER2D_SHADER 0x32u
+```
+
+Handle type tags (the low 8 bits of a handle). The Render2D module owns 0x30..0x3F.
 
 #### `LnvRender2DDesc`
 
 ```c
-typedef struct LnvRender2D LnvRender2D;   /* system object, one per GPU device (or more) */
-typedef struct LnvCanvas LnvCanvas;       /* recording interface between begin and end */
-
-/* Handle type tags (the low 8 bits of a handle). The Render2D module owns 0x30..0x3F. */
-#define LNV_HANDLE_TAG_RENDER2D_IMAGE 0x31u
-#define LNV_HANDLE_TAG_RENDER2D_SHADER 0x32u
-
 typedef struct LnvRender2DDesc {
     uint32_t size;                 /* = sizeof(LnvRender2DDesc) */
     uint32_t atlas_page_size;      /* 0 = 1024; power of two in 256..4096 */
@@ -59,7 +71,7 @@ texture arrays and target-format pipelines are created on first use.
         with the needed layers), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST.
 @ownership Caller owns it; destroy with lnv_render2d_destroy before the device.
 @thread owner thread of the device
-@stability experimental
+@stability stable
 
 #### `lnv_render2d_destroy`
 
@@ -71,7 +83,7 @@ Destroy a Render2D and release its GPU and host resources. Accepts NULL.
 Must not be called while a canvas is open (between begin and end).
 @ownership Releases the object owned by the caller.
 @thread owner thread of the device
-@stability experimental
+@stability stable
 
 #### `LnvRender2DTarget`
 
@@ -98,7 +110,7 @@ Render2D can be open at a time; several begin/end pairs per GPU frame are fine.
         is already open), LNV_ERR_STALE_HANDLE, LNV_ERR_DEVICE_LOST.
 @ownership *out_canvas belongs to the Render2D and is valid until lnv_render2d_end.
 @thread owner thread
-@stability experimental
+@stability stable
 
 #### `lnv_render2d_end`
 
@@ -114,7 +126,7 @@ NULL, Render2D acquires a command buffer and submits it; otherwise it records in
         LNV_ERR_LIMIT_EXCEEDED (gradient cache full); LNV_ERR_DEVICE_LOST.
 @ownership Ends the borrowed lifetime of `canvas`.
 @thread owner thread
-@stability experimental
+@stability stable
 
 #### `lnv_canvas_size`
 
@@ -126,7 +138,7 @@ Size of the canvas in DIP (target size / content_scale). Returns {0, 0} for NULL
 @return Canvas dimensions in DIP.
 @ownership Value return.
 @thread owner thread
-@stability experimental
+@stability stable
 
 #### `lnv_canvas_content_scale`
 
@@ -138,7 +150,7 @@ Content scale (physical pixels per DIP) of the canvas. Returns 0 for NULL.
 @return Content scale (> 0 for valid canvases).
 @ownership Value return.
 @thread owner thread
-@stability experimental
+@stability stable
 
 #### `lnv_canvas_error`
 
@@ -150,7 +162,7 @@ First recording error of the canvas, or LNV_OK. Later calls after an error are i
 @return LNV_OK or the first recorded LnvResult error.
 @ownership Value return.
 @thread owner thread
-@stability experimental
+@stability stable
 
 ### State stack
 
@@ -199,7 +211,7 @@ Post-multiply the current 2D affine transform by `transform` (current = current 
 @return void (errors recorded on canvas).
 @ownership Borrows `transform` for the call.
 @thread owner thread
-@stability experimental
+@stability stable
 
 #### `lnv_canvas_push_clip_rect`
 
@@ -212,7 +224,7 @@ the hardware scissor rect; rotated/skewed rects use the 1-level analytical SDF c
 @return void (errors recorded on canvas).
 @ownership Value arguments.
 @thread owner thread
-@stability experimental
+@stability stable
 
 #### `lnv_canvas_push_clip_rounded_rect`
 
@@ -226,7 +238,7 @@ pooled offscreen clip layers (up to LNV_CANVAS_MAX_LAYER_DEPTH).
 @return void (errors recorded on canvas).
 @ownership Value arguments.
 @thread owner thread
-@stability experimental
+@stability stable
 
 #### `lnv_canvas_push_opacity`
 
@@ -239,7 +251,7 @@ lnv_canvas_push_layer for group opacity.
 @return void (errors recorded on canvas).
 @ownership Value arguments.
 @thread owner thread
-@stability experimental
+@stability stable
 
 #### `lnv_canvas_push_blend`
 
@@ -251,7 +263,7 @@ Change the blend mode for subsequent primitives (switching blend mode starts a n
 @return void (errors recorded on canvas).
 @ownership Value arguments.
 @thread owner thread
-@stability experimental
+@stability stable
 
 #### `lnv_canvas_push_snapping`
 
@@ -263,7 +275,7 @@ Enable or disable pixel snapping (enabled by default).
 @return void (errors recorded on canvas).
 @ownership Value arguments.
 @thread owner thread
-@stability experimental
+@stability stable
 
 ```c
 #define LNV_CANVAS_MAX_LAYER_DEPTH 8u
@@ -311,7 +323,7 @@ clips up to LNV_CANVAS_MAX_LAYER_DEPTH.
 @return void (errors recorded on canvas).
 @ownership Borrows `path` and its arrays for the call.
 @thread owner thread
-@stability experimental
+@stability stable
 
 #### `lnv_canvas_push_layer`
 
@@ -327,7 +339,7 @@ Exceeding LNV_CANVAS_MAX_LAYER_DEPTH records LNV_ERR_LIMIT_EXCEEDED.
 @return void (errors recorded on canvas).
 @ownership Borrows `layer` for the call.
 @thread owner thread
-@stability experimental
+@stability stable
 
 #### `lnv_canvas_pop`
 
@@ -340,7 +352,7 @@ LNV_ERR_PRECONDITION.
 @return void (errors recorded on canvas).
 @ownership Value arguments.
 @thread owner thread
-@stability experimental
+@stability stable
 
 ### Primitives, paint, stroke and shadow
 
@@ -405,24 +417,45 @@ LNV_INLINE LnvPaint lnv_paint_solid(LnvColor8 color)
 ;
 ```
 
-#### `LnvStroke`
+#### `LnvStrokeAlign`
 
 ```c
 typedef uint32_t LnvStrokeAlign;     /* closed shapes: rects, rounded rects, ellipses */
+```
+
+```c
 #define LNV_STROKE_CENTER 0u         /* with pixel snapping on, odd physical widths shift 0.5 px inward so both edges align */
 #define LNV_STROKE_INSIDE 1u         /* CSS borders */
 #define LNV_STROKE_OUTSIDE 2u
+```
 
+#### `LnvStrokeCap`
+
+```c
 typedef uint32_t LnvStrokeCap;       /* open shapes: lines, polylines, arcs */
+```
+
+```c
 #define LNV_STROKE_CAP_BUTT 0u
 #define LNV_STROKE_CAP_ROUND 1u
 #define LNV_STROKE_CAP_SQUARE 2u
+```
 
+#### `LnvStrokeJoin`
+
+```c
 typedef uint32_t LnvStrokeJoin;      /* polylines and paths */
+```
+
+```c
 #define LNV_STROKE_JOIN_ROUND 0u
 #define LNV_STROKE_JOIN_MITER 1u
 #define LNV_STROKE_JOIN_BEVEL 2u
+```
 
+#### `LnvStroke`
+
+```c
 typedef struct LnvStroke {
     float width;                     /* DIP, > 0 */
     LnvStrokeAlign align;
@@ -457,7 +490,7 @@ Fill an axis-aligned rectangle (in the current transform) with `paint`.
 @return void (errors recorded on canvas).
 @ownership Borrows `paint` (and any gradient stops) for the call.
 @thread owner thread
-@stability experimental
+@stability stable
 
 #### `lnv_canvas_fill_rounded_rect`
 
@@ -470,7 +503,7 @@ Fill a rounded rectangle with four independent corner radii (CSS overflow scalin
 @return void (errors recorded on canvas).
 @ownership Borrows `paint` for the call.
 @thread owner thread
-@stability experimental
+@stability stable
 
 #### `lnv_canvas_fill_ellipse`
 
@@ -482,7 +515,7 @@ Fill an ellipse inscribed in `bounds`.
 @return void (errors recorded on canvas).
 @ownership Borrows `paint` for the call.
 @thread owner thread
-@stability experimental
+@stability stable
 
 #### `lnv_canvas_stroke_rect`
 
@@ -494,7 +527,7 @@ Stroke a rectangle with `stroke` (supports CENTER, INSIDE, OUTSIDE alignment).
 @return void (errors recorded on canvas).
 @ownership Borrows `stroke` and `paint` for the call.
 @thread owner thread
-@stability experimental
+@stability stable
 
 #### `lnv_canvas_stroke_rounded_rect`
 
@@ -507,7 +540,7 @@ Stroke a rounded rectangle with four independent corner radii.
 @return void (errors recorded on canvas).
 @ownership Borrows `stroke` and `paint` for the call.
 @thread owner thread
-@stability experimental
+@stability stable
 
 #### `lnv_canvas_stroke_ellipse`
 
@@ -520,7 +553,7 @@ Stroke an ellipse inscribed in `bounds`.
 @return void (errors recorded on canvas).
 @ownership Borrows `stroke` and `paint` for the call.
 @thread owner thread
-@stability experimental
+@stability stable
 
 #### `lnv_canvas_stroke_arc`
 
@@ -534,7 +567,7 @@ draws a full circle.
 @return void (errors recorded on canvas).
 @ownership Borrows `stroke` and `paint` for the call.
 @thread owner thread
-@stability experimental
+@stability stable
 
 #### `lnv_canvas_stroke_line`
 
@@ -547,7 +580,7 @@ Stroke a single line segment from `from` to `to`.
 @return void (errors recorded on canvas).
 @ownership Borrows `stroke` and `paint` for the call.
 @thread owner thread
-@stability experimental
+@stability stable
 
 #### `lnv_canvas_stroke_polyline`
 
@@ -560,7 +593,7 @@ Stroke a polyline of up to LNV_CANVAS_MAX_POLYLINE_POINTS vertices.
 @return void (errors recorded on canvas).
 @ownership Borrows `points`, `stroke` and `paint` for the call.
 @thread owner thread
-@stability experimental
+@stability stable
 
 #### `lnv_canvas_draw_box_shadow`
 
@@ -573,7 +606,7 @@ Draw an outer CSS-style box shadow around `rect` (with `radii`); not drawn insid
 @return void (errors recorded on canvas).
 @ownership Borrows `shadow` for the call.
 @thread owner thread
-@stability experimental
+@stability stable
 
 #### `lnv_canvas_fill_path`
 
@@ -588,7 +621,7 @@ hole bridging, ear-clipping triangulation and a 1-physical-pixel AA fringe (RFC-
 @return void (errors recorded on canvas).
 @ownership Borrows `path` and `paint` for the call.
 @thread owner thread
-@stability experimental
+@stability stable
 
 #### `lnv_canvas_stroke_path`
 
@@ -602,7 +635,7 @@ Stroke a 2D vector path with `stroke` (caps, joins, miter_limit) and `paint` (RF
 @return void (errors recorded on canvas).
 @ownership Borrows `path`, `stroke` and `paint` for the call.
 @thread owner thread
-@stability experimental
+@stability stable
 
 ### Custom fragment shaders (T2-R2D-02, RFC-0007 §7)
 
@@ -610,11 +643,15 @@ Stroke a 2D vector path with `stroke` (caps, joins, miter_limit) and `paint` (RF
 #define LNV_CANVAS_MAX_CUSTOM_UNIFORM_SIZE 256u
 ```
 
-#### `LnvRender2DShaderDesc`
+#### `LnvRender2DShader`
 
 ```c
 typedef struct LnvRender2DShader { uint64_t id; } LnvRender2DShader; /* generational handle; 0 = none */
+```
 
+#### `LnvRender2DShaderDesc`
+
+```c
 typedef struct LnvRender2DShaderDesc {
     uint32_t size;                         /* = sizeof(LnvRender2DShaderDesc) */
     const LnvGpuShaderDesc *fragment;      /* one per shader format (DXBC, SPIR-V, MSL); the device's is used */
@@ -638,7 +675,7 @@ the GPU device's shader format.
         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST.
 @ownership Caller owns the handle; destroy with lnv_render2d_shader_destroy before Render2D.
 @thread owner thread
-@stability experimental
+@stability stable
 
 #### `lnv_render2d_shader_destroy`
 
@@ -650,7 +687,7 @@ Destroy a custom fragment shader handle and release its pipelines and GPU shader
 Accepts null or stale handles. Must not be called while a canvas referencing it is open.
 @ownership Releases the shader handle owned by the caller.
 @thread owner thread
-@stability experimental
+@stability stable
 
 #### `lnv_canvas_draw_custom`
 
@@ -667,15 +704,19 @@ target color encoding automatically.
 @return void (errors recorded on canvas).
 @ownership Borrows `uniforms` for the call and `texture0`/`texture1` for the frame.
 @thread owner thread
-@stability experimental
+@stability stable
 
 ### Images, nine-patch and textures
+
+#### `LnvRender2DImage`
+
+```c
+typedef struct LnvRender2DImage { uint64_t id; } LnvRender2DImage;   /* generational handle; 0 = none */
+```
 
 #### `LnvRender2DImageFormat`
 
 ```c
-typedef struct LnvRender2DImage { uint64_t id; } LnvRender2DImage;   /* generational handle; 0 = none */
-
 typedef uint32_t LnvRender2DImageFormat;
 ```
 
@@ -716,7 +757,7 @@ uploaded at the next lnv_render2d_begin, so this may be called outside GPU frame
         layers in use), LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST.
 @ownership Destroy with lnv_render2d_image_destroy (frees atlas space once the GPU is done).
 @thread owner thread
-@stability experimental
+@stability stable
 
 #### `lnv_render2d_image_update`
 
@@ -731,7 +772,7 @@ Replace a pixel region of `image`. Pixels are copied and uploaded at the next ln
         LNV_ERR_DEVICE_LOST.
 @ownership Borrows `pixels` for the call.
 @thread owner thread
-@stability experimental
+@stability stable
 
 #### `lnv_render2d_image_destroy`
 
@@ -743,7 +784,7 @@ Destroy `image`, immediately invalidating the handle and releasing its atlas reg
 once the GPU finishes using it. Accepts null or stale handles.
 @ownership Releases the image handle owned by the caller.
 @thread owner thread
-@stability experimental
+@stability stable
 
 #### `lnv_render2d_image_size`
 
@@ -756,7 +797,7 @@ Query the pixel dimensions given at image creation (RFC-0007 2026-12-09 revision
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE (if destroyed), or LNV_ERR_WRONG_THREAD.
 @ownership Writes to caller-provided `out_width` and `out_height` (zeroed on error).
 @thread owner thread
-@stability experimental
+@stability stable
 
 #### `LnvCanvasSampling`
 
@@ -781,7 +822,7 @@ RGBA8 images (white = unchanged) and provides the color of A8 images.
 @return void (errors recorded on canvas).
 @ownership Borrows `src` for the call.
 @thread owner thread
-@stability experimental
+@stability stable
 
 #### `lnv_canvas_draw_nine_patch`
 
@@ -795,7 +836,7 @@ edges stretch along one axis, and the center stretches along both.
 @return void (errors recorded on canvas).
 @ownership Value arguments.
 @thread owner thread
-@stability experimental
+@stability stable
 
 #### `lnv_canvas_draw_texture`
 
@@ -809,7 +850,7 @@ as encoded like the target (sRGB-encoded for UNORM targets).
 @return void (errors recorded on canvas).
 @ownership Borrows `src` and `texture` for the frame.
 @thread owner thread
-@stability experimental
+@stability stable
 
 #### `lnv_canvas_draw_yuv`
 
@@ -857,7 +898,7 @@ Copy statistics from the last completed lnv_render2d_end into `out_stats`. Zeroe
 @return void.
 @ownership Writes to caller-provided `out_stats`.
 @thread owner thread
-@stability experimental
+@stability stable
 
 ## `lunivect/render2d_text.h`
 
@@ -867,7 +908,7 @@ SPDX-License-Identifier: MIT
 Compiled and installed only when both Lunivect::Render2D and Lunivect::Text are enabled.
 Text itself does not depend on Render2D or GPU.
 
-@stability experimental
+@stability stable
 
 #### `lnv_canvas_draw_text_layout`
 
@@ -881,7 +922,7 @@ canvas's Render2D (otherwise records LNV_ERR_INVALID_ARGUMENT and draws nothing)
 @return void (errors recorded on canvas).
 @ownership Borrows `layout` for the call.
 @thread owner thread
-@stability experimental
+@stability stable
 
 #### `lnv_canvas_draw_glyph_run`
 
@@ -897,4 +938,4 @@ LnvContext as the canvas's Render2D, and `run->face` must belong to a collection
 @return void (errors recorded on canvas).
 @ownership Borrows `engine` and `run` (and its glyph/position arrays) for the call.
 @thread owner thread
-@stability experimental
+@stability stable

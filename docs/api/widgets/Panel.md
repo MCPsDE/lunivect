@@ -4,7 +4,7 @@ Styled single-child surface container with background, border, corner radius, an
 
 - **ID**: `LNV_WIDGET_PANEL` (`12`)
 - **Base**: `Control`
-- **Category**: `container` · **Content**: `single` · **Focusable**: `false` · **Stability**: `experimental` (since `0.1`)
+- **Category**: `container` · **Content**: `single` · **Focusable**: `false` · **Stability**: `stable` (since `0.1`)
 
 ## Properties
 

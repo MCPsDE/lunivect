@@ -5,6 +5,7 @@
  * All heap memory in Lunivect goes through an LnvAllocator so that hosts can inject their
  * own allocator (docs/architecture/05-context-and-embedding.md). Sizes and alignments are
  * passed back on free/realloc, which enables sized deallocation and cheap tracking.
+ * @stability stable
  */
 #ifndef LUNIVECT_CORE_ALLOC_H
 #define LUNIVECT_CORE_ALLOC_H

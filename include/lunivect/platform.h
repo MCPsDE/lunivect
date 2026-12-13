@@ -11,6 +11,8 @@
  * the main thread for video), except lnv_platform_wake.
  * Ownership: the caller owns the platform and its windows; destroy windows before the platform,
  * the platform before its context.
+ *
+ * @stability stable (except High-Precision Raw Input Channel section below: @stability stable)
  */
 #ifndef LUNIVECT_PLATFORM_H
 #define LUNIVECT_PLATFORM_H
@@ -145,9 +147,9 @@ typedef uint32_t LnvPlatformWindowFlags;
 #define LNV_PLATFORM_WINDOW_HIDDEN 0x2u       /* create hidden; show with lnv_platform_window_show */
 #define LNV_PLATFORM_WINDOW_BORDERLESS 0x4u
 #define LNV_PLATFORM_WINDOW_FULLSCREEN 0x8u     /* borderless fullscreen on its display */
-/** No system title bar; hit test decides caption and buttons (RFC-0011 §15.2). @stability experimental */
+/** No system title bar; hit test decides caption and buttons (RFC-0011 §15.2). @stability stable */
 #define LNV_PLATFORM_WINDOW_CUSTOM_CHROME 0x10u
-/** Disable automatic OS accessibility bridge attachment for this window (RFC-0017 §4.1). @stability experimental */
+/** Disable automatic OS accessibility bridge attachment for this window (RFC-0017 §4.1). @stability stable */
 #define LNV_PLATFORM_WINDOW_NO_A11Y 0x20u
 
 typedef struct LnvPlatformWindowDesc {
@@ -190,7 +192,7 @@ LNV_API LnvResult lnv_platform_window_hide(LnvPlatformWindow *window);
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, LNV_ERR_IO.
  * @ownership Borrows `window`.
  * @thread platform thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_platform_window_minimize(LnvPlatformWindow *window);
 /**
@@ -198,7 +200,7 @@ LNV_API LnvResult lnv_platform_window_minimize(LnvPlatformWindow *window);
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, LNV_ERR_IO.
  * @ownership Borrows `window`.
  * @thread platform thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_platform_window_maximize(LnvPlatformWindow *window);
 /**
@@ -206,7 +208,7 @@ LNV_API LnvResult lnv_platform_window_maximize(LnvPlatformWindow *window);
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, LNV_ERR_IO.
  * @ownership Borrows `window`.
  * @thread platform thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_platform_window_restore(LnvPlatformWindow *window);
 /**
@@ -214,7 +216,7 @@ LNV_API LnvResult lnv_platform_window_restore(LnvPlatformWindow *window);
  * @return true if `window` is maximized, false otherwise.
  * @ownership Borrows `window`.
  * @thread platform thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API bool lnv_platform_window_is_maximized(const LnvPlatformWindow *window);
 LNV_API LnvResult lnv_platform_window_set_fullscreen(LnvPlatformWindow *window, bool fullscreen);
@@ -235,7 +237,7 @@ LNV_API LnvResult lnv_platform_window_set_cursor(LnvPlatformWindow *window, LnvS
  * Custom title-bar hit-test callback for LNV_PLATFORM_WINDOW_CUSTOM_CHROME windows (RFC-0011 §15.2).
  * Called on the platform thread from inside the OS hit test: must be fast and must not pump events.
  * Resize borders are handled by Platform without invoking this callback.
- * @stability experimental
+ * @stability stable
  */
 typedef LnvWindowHit (*LnvPlatformHitTestFn)(void *user, uint32_t window_id, float x_dip, float y_dip);
 /**
@@ -245,7 +247,7 @@ typedef LnvWindowHit (*LnvPlatformHitTestFn)(void *user, uint32_t window_id, flo
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED.
  * @ownership Borrows `window` and `user` until cleared or `window` is destroyed.
  * @thread platform thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_platform_window_set_hit_test(LnvPlatformWindow *window, LnvPlatformHitTestFn fn, void *user);
 
@@ -255,7 +257,7 @@ LNV_API LnvResult lnv_platform_window_set_hit_test(LnvPlatformWindow *window, Ln
  * Return the platform LRESULT (e.g. return value of UiaReturnRawElementProvider), or 0 to fall
  * through to the default window procedure (RFC-0017 §4.1).
  * @thread platform thread
- * @stability experimental
+ * @stability stable
  */
 typedef intptr_t (*LnvPlatformA11yGetObjectFn)(void *user, uint32_t window_id,
                                              uintptr_t wparam, intptr_t lparam);
@@ -268,7 +270,7 @@ typedef intptr_t (*LnvPlatformA11yGetObjectFn)(void *user, uint32_t window_id,
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, or LNV_ERR_UNSUPPORTED.
  * @ownership Borrows `window` and `user` until cleared or `lnv_platform_window_destroy`.
  * @thread platform thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_platform_window_set_a11y_get_object(LnvPlatformWindow *window,
                                                           LnvPlatformA11yGetObjectFn fn, void *user);
@@ -337,11 +339,11 @@ LNV_API LnvSystemTheme lnv_platform_system_theme(LnvPlatform *platform);
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, LNV_ERR_IO.
  * @ownership Borrows `platform` and `url`.
  * @thread platform thread
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_platform_open_url(LnvPlatform *platform, const char *url);
 
-/* ==== High-Precision Raw Input Channel (T4-PLAT-04, RFC-0018) ================================= */
+/* ==== High-Precision Raw Input Channel (T4-PLAT-04, RFC-0018, @stability experimental) ======== */
 
 typedef uint32_t LnvRawInputDeviceMask;
 #define LNV_RAW_INPUT_KEYBOARD 0x1u /* Physical keyboard key make/break edges */

@@ -4,6 +4,7 @@
  *
  * Depends on Lunivect::Core (and optionally Lunivect::Image for CBDT/sbix bitmap color glyphs).
  * Every byte offset is a UTF-8 byte offset.
+ * @stability stable
  */
 #ifndef LUNIVECT_TEXT_H
 #define LUNIVECT_TEXT_H
@@ -33,7 +34,7 @@ typedef struct LnvTextEngineDesc {
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Caller owns the engine; destroy after every layout and collection made from it.
  * @thread owner thread of `ctx`
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_text_engine_create(LnvContext *ctx, const LnvTextEngineDesc *desc, LnvTextEngine **out_engine);
 
@@ -42,7 +43,7 @@ LNV_API LnvResult lnv_text_engine_create(LnvContext *ctx, const LnvTextEngineDes
  * @return void.
  * @ownership Releases the engine owned by the caller.
  * @thread owner thread of the engine
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_text_engine_destroy(LnvTextEngine *engine);
 
@@ -52,7 +53,7 @@ LNV_API void lnv_text_engine_destroy(LnvTextEngine *engine);
  * @return Borrowed pointer to the system font collection, or NULL for NULL engine.
  * @ownership Borrowed from `engine`; call lnv_font_collection_retain to take a reference.
  * @thread any
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvFontCollection *lnv_text_engine_system_fonts(LnvTextEngine *engine);
 
@@ -61,7 +62,7 @@ LNV_API LnvFontCollection *lnv_text_engine_system_fonts(LnvTextEngine *engine);
  * @return Borrowed context pointer, or NULL for NULL engine.
  * @ownership Borrowed from `engine`.
  * @thread any
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvContext *lnv_text_engine_context(const LnvTextEngine *engine);
 
@@ -90,7 +91,7 @@ typedef struct LnvFontCollectionDesc {
  *         LNV_ERR_OUT_OF_MEMORY.
  * @ownership Starts with one reference; release with lnv_font_collection_release.
  * @thread owner thread of the engine
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_font_collection_create(LnvTextEngine *engine, const LnvFontCollectionDesc *desc,
                                              LnvFontCollection **out_collection);
@@ -100,7 +101,7 @@ LNV_API LnvResult lnv_font_collection_create(LnvTextEngine *engine, const LnvFon
  * @return void.
  * @ownership Caller acquires an additional reference to release later.
  * @thread any
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_font_collection_retain(LnvFontCollection *collection);
 
@@ -110,7 +111,7 @@ LNV_API void lnv_font_collection_retain(LnvFontCollection *collection);
  * @return void.
  * @ownership Releases one caller reference.
  * @thread any
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_font_collection_release(LnvFontCollection *collection);
 
@@ -182,7 +183,7 @@ typedef struct LnvFontMetrics {      /* scaled to `size` */
  * @return void (zeroes `out_metrics` for NULL face or non-positive size).
  * @ownership Writes to caller-provided `out_metrics`.
  * @thread any
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_font_face_metrics(const LnvFontFace *face, float size, LnvFontMetrics *out_metrics);
 
@@ -193,7 +194,7 @@ LNV_API void lnv_font_face_metrics(const LnvFontFace *face, float size, LnvFontM
  * @return Non-zero face id, or 0 for NULL.
  * @ownership Value return.
  * @thread any
- * @stability experimental
+ * @stability stable
  */
 LNV_API uint32_t lnv_font_face_id(const LnvFontFace *face);
 
@@ -202,7 +203,7 @@ LNV_API uint32_t lnv_font_face_id(const LnvFontFace *face);
  * @return Borrowed NUL-terminated family name ("" for NULL or unnamed faces).
  * @ownership Borrowed from `face` (valid while its owning collection lives).
  * @thread any
- * @stability experimental
+ * @stability stable
  */
 LNV_API const char *lnv_font_face_family(const LnvFontFace *face);
 
@@ -311,7 +312,7 @@ typedef struct LnvTextDecorationRect {
  * @ownership Caller owns `*out_layout`; destroy with lnv_text_layout_destroy (any thread), before
  *            destroying `engine`.
  * @thread any (concurrent calls on one engine are allowed)
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc *desc,
                                          LnvTextLayout **out_layout);
@@ -321,7 +322,7 @@ LNV_API LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLay
  * @return void.
  * @ownership Releases `layout` owned by the caller.
  * @thread any
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_text_layout_destroy(LnvTextLayout *layout);
 
@@ -330,7 +331,7 @@ LNV_API void lnv_text_layout_destroy(LnvTextLayout *layout);
  * @return Borrowed engine pointer, or NULL for NULL layout.
  * @ownership Borrowed from `layout`.
  * @thread any
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvTextEngine *lnv_text_layout_engine(const LnvTextLayout *layout);
 
@@ -340,7 +341,7 @@ LNV_API LnvTextEngine *lnv_text_layout_engine(const LnvTextLayout *layout);
  * @return void (zeroes `out_metrics` for NULL layout).
  * @ownership Writes to caller-provided `out_metrics`.
  * @thread any
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_text_layout_metrics(const LnvTextLayout *layout, LnvTextMetrics *out_metrics);
 
@@ -349,7 +350,7 @@ LNV_API void lnv_text_layout_metrics(const LnvTextLayout *layout, LnvTextMetrics
  * @return true if `index` is in range and `out_line` was written; false otherwise.
  * @ownership Writes to caller-provided `out_line`.
  * @thread any
- * @stability experimental
+ * @stability stable
  */
 LNV_API bool lnv_text_layout_line(const LnvTextLayout *layout, uint32_t index, LnvTextLine *out_line);
 
@@ -358,7 +359,7 @@ LNV_API bool lnv_text_layout_line(const LnvTextLayout *layout, uint32_t index, L
  * @return Number of glyph runs, or 0 for NULL.
  * @ownership Value return.
  * @thread any
- * @stability experimental
+ * @stability stable
  */
 LNV_API uint32_t lnv_text_layout_run_count(const LnvTextLayout *layout);
 
@@ -368,7 +369,7 @@ LNV_API uint32_t lnv_text_layout_run_count(const LnvTextLayout *layout);
  * @return true if `index` is in range and `out_run` was written; false otherwise.
  * @ownership Writes to caller-provided `out_run`; internal arrays remain owned by `layout`.
  * @thread any
- * @stability experimental
+ * @stability stable
  */
 LNV_API bool lnv_text_layout_run(const LnvTextLayout *layout, uint32_t index, LnvGlyphRun *out_run);
 
@@ -377,7 +378,7 @@ LNV_API bool lnv_text_layout_run(const LnvTextLayout *layout, uint32_t index, Ln
  * @return Number of decoration rectangles, or 0 for NULL.
  * @ownership Value return.
  * @thread any
- * @stability experimental
+ * @stability stable
  */
 LNV_API uint32_t lnv_text_layout_decoration_count(const LnvTextLayout *layout);
 
@@ -386,7 +387,7 @@ LNV_API uint32_t lnv_text_layout_decoration_count(const LnvTextLayout *layout);
  * @return true if `index` is in range and `out_rect` was written; false otherwise.
  * @ownership Writes to caller-provided `out_rect`.
  * @thread any
- * @stability experimental
+ * @stability stable
  */
 LNV_API bool lnv_text_layout_decoration(const LnvTextLayout *layout, uint32_t index,
                                         LnvTextDecorationRect *out_rect);
@@ -425,7 +426,7 @@ typedef uint32_t LnvTextMovement;
  * @return true if `point` lies inside a line's bounding box; false if clamped to the nearest edge.
  * @ownership Writes to caller-provided `out_position`.
  * @thread any
- * @stability experimental
+ * @stability stable
  */
 LNV_API bool lnv_text_layout_hit_test(const LnvTextLayout *layout, LnvVec2 point, LnvTextPosition *out_position);
 
@@ -437,7 +438,7 @@ LNV_API bool lnv_text_layout_hit_test(const LnvTextLayout *layout, LnvVec2 point
  * @return void (zeroes `out_caret` for NULL layout).
  * @ownership Writes to caller-provided `out_caret`.
  * @thread any
- * @stability experimental
+ * @stability stable
  */
 LNV_API void lnv_text_layout_caret(const LnvTextLayout *layout, LnvTextPosition position, LnvTextCaret *out_caret);
 
@@ -448,7 +449,7 @@ LNV_API void lnv_text_layout_caret(const LnvTextLayout *layout, LnvTextPosition 
  * @return Total number of selection rectangles covering `[start, end)`.
  * @ownership Writes to caller-provided `rects` buffer.
  * @thread any
- * @stability experimental
+ * @stability stable
  */
 LNV_API uint32_t lnv_text_layout_selection_rects(const LnvTextLayout *layout, size_t start, size_t end,
                                                  LnvRect *rects, uint32_t capacity);
@@ -459,7 +460,7 @@ LNV_API uint32_t lnv_text_layout_selection_rects(const LnvTextLayout *layout, si
  * @return New UTF-8 byte position and affinity.
  * @ownership Value return.
  * @thread any
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvTextPosition lnv_text_layout_move(const LnvTextLayout *layout, LnvTextPosition from,
                                              LnvTextMovement movement);
@@ -518,7 +519,7 @@ typedef struct LnvGlyphBitmap {
  * @return true if the face can produce color glyphs, false otherwise (or for NULL).
  * @ownership Value return.
  * @thread any
- * @stability experimental
+ * @stability stable
  */
 LNV_API bool lnv_font_face_has_color(const LnvFontFace *face);
 
@@ -534,7 +535,7 @@ LNV_API bool lnv_font_face_has_color(const LnvFontFace *face);
  *         LNV_ERR_OUT_OF_MEMORY.
  * @ownership Writes metadata to `out_bitmap`; pixel storage is owned by `engine`.
  * @thread owner thread of `engine`
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_text_rasterize_glyph(LnvTextEngine *engine, const LnvFontFace *face, uint32_t glyph,
                                            const LnvGlyphRasterDesc *desc, LnvGlyphBitmap *out_bitmap);
@@ -548,7 +549,7 @@ LNV_API LnvResult lnv_text_rasterize_glyph(LnvTextEngine *engine, const LnvFontF
  *         LNV_ERR_NOT_FOUND (bitmap-only glyph), LNV_ERR_INVALID_DATA, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Writes path views to `out_path`; verb and point storage is owned by `engine`.
  * @thread owner thread of `engine`
- * @stability experimental
+ * @stability stable
  */
 LNV_API LnvResult lnv_text_glyph_outline(LnvTextEngine *engine, const LnvFontFace *face, uint32_t glyph, float size,
                                          uint32_t synthesis, LnvPathData *out_path);
@@ -561,7 +562,7 @@ LNV_API LnvResult lnv_text_glyph_outline(LnvTextEngine *engine, const LnvFontFac
  * @return Byte offset in [0, len].
  * @ownership Borrows `text` for the call.
  * @thread any
- * @stability experimental
+ * @stability stable
  */
 LNV_API size_t lnv_text_next_grapheme(const char *text, size_t len, size_t offset);
 
@@ -570,7 +571,7 @@ LNV_API size_t lnv_text_next_grapheme(const char *text, size_t len, size_t offse
  * @return Byte offset in [0, len].
  * @ownership Borrows `text` for the call.
  * @thread any
- * @stability experimental
+ * @stability stable
  */
 LNV_API size_t lnv_text_prev_grapheme(const char *text, size_t len, size_t offset);
 
@@ -579,7 +580,7 @@ LNV_API size_t lnv_text_prev_grapheme(const char *text, size_t len, size_t offse
  * @return Byte offset in [0, len].
  * @ownership Borrows `text` and `lang` for the call.
  * @thread any
- * @stability experimental
+ * @stability stable
  */
 LNV_API size_t lnv_text_next_word(const char *text, size_t len, size_t offset, const char *lang);
 
@@ -588,7 +589,7 @@ LNV_API size_t lnv_text_next_word(const char *text, size_t len, size_t offset, c
  * @return Byte offset in [0, len].
  * @ownership Borrows `text` and `lang` for the call.
  * @thread any
- * @stability experimental
+ * @stability stable
  */
 LNV_API size_t lnv_text_prev_word(const char *text, size_t len, size_t offset, const char *lang);
 

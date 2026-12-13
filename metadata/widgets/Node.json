@@ -1,7 +1,7 @@
 {
   "name": "Node",
   "since": "0.1",
-  "stability": "experimental",
+  "stability": "stable",
   "category": "layout",
   "summary": "Abstract base class of every UI node, providing layout, visibility, transform, input, and chrome properties.",
   "base": null,

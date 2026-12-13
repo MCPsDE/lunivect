@@ -4,7 +4,7 @@ Coordinate layout container positioning children by attached left, top, right, a
 
 - **ID**: `LNV_WIDGET_ABSOLUTE` (`3`)
 - **Base**: `Control`
-- **Category**: `layout` · **Content**: `multiple` · **Focusable**: `false` · **Stability**: `experimental` (since `0.1`)
+- **Category**: `layout` · **Content**: `multiple` · **Focusable**: `false` · **Stability**: `stable` (since `0.1`)
 
 ## Properties
 

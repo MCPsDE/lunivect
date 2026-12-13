@@ -1,7 +1,7 @@
 {
   "name": "MenuItem",
   "since": "0.2",
-  "stability": "experimental",
+  "stability": "stable",
   "category": "basic",
   "summary": "Interactive menu entry supporting icon, command sync, shortcut text, checkable toggle, and cascading submenu.",
   "base": "Control",

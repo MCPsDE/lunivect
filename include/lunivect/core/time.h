@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MIT
  *
  * See docs/multimedia/01-time-and-clocks.md. H = host monotonic clock in nanoseconds.
+ * @stability stable
  */
 #ifndef LUNIVECT_CORE_TIME_H
 #define LUNIVECT_CORE_TIME_H
