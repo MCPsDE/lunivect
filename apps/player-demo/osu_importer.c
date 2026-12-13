@@ -7,6 +7,7 @@
 #endif
 #include "osu_importer.h"
 
+#include "lunivect/core/fs.h"
 #include "lunivect/core/text.h"
 
 #include <ctype.h>
@@ -127,64 +128,11 @@ static float osu_clamp_f_(double v, float lo, float hi)
     return (float)v;
 }
 
-static bool osu_segment_is_safe_(const char *seg, size_t seg_len)
-{
-    size_t stem_len = 0u;
-    char lower[8];
-    size_t i;
-
-    if (seg_len == 0u) return false;
-    if ((seg_len == 1u && seg[0] == '.') ||
-        (seg_len == 2u && seg[0] == '.' && seg[1] == '.')) {
-        return false;
-    }
-    /* Windows silently strips trailing dots and spaces, aliasing filenames and device names. */
-    if (seg[seg_len - 1u] == '.' || seg[seg_len - 1u] == ' ') return false;
-
-    /* Extract stem before the first '.', then trim trailing spaces before checking Windows device names. */
-    while (stem_len < seg_len && seg[stem_len] != '.') {
-        stem_len++;
-    }
-    while (stem_len > 0u && seg[stem_len - 1u] == ' ') {
-        stem_len--;
-    }
-    if (stem_len >= 3u && stem_len <= 7u) {
-        for (i = 0u; i < stem_len; ++i) {
-            unsigned char c = (unsigned char)seg[i];
-            lower[i] = (char)((c >= 'A' && c <= 'Z') ? (c - 'A' + 'a') : c);
-        }
-        lower[stem_len] = '\0';
-        if (stem_len == 3u) {
-            if (memcmp(lower, "con", 3u) == 0 || memcmp(lower, "prn", 3u) == 0 ||
-                memcmp(lower, "aux", 3u) == 0 || memcmp(lower, "nul", 3u) == 0) {
-                return false;
-            }
-        } else if (stem_len == 4u) {
-            /* COM0-9 / LPT0-9 (aligned with src/core/fs.c:41-43). */
-            if ((memcmp(lower, "com", 3u) == 0 || memcmp(lower, "lpt", 3u) == 0) &&
-                lower[3] >= '0' && lower[3] <= '9') {
-                return false;
-            }
-        } else if (stem_len == 5u) {
-            /* COM¹ COM² COM³ LPT¹ LPT² LPT³ (UTF-8 C2 B9 / C2 B2 / C2 B3, aligned with src/core/fs.c:45-49). */
-            if ((memcmp(lower, "com", 3u) == 0 || memcmp(lower, "lpt", 3u) == 0) &&
-                (unsigned char)seg[3] == 0xC2u &&
-                ((unsigned char)seg[4] == 0xB9u || (unsigned char)seg[4] == 0xB2u || (unsigned char)seg[4] == 0xB3u)) {
-                return false;
-            }
-        } else if (stem_len == 6u) {
-            if (memcmp(lower, "conin$", 6u) == 0) return false;
-        } else if (stem_len == 7u) {
-            if (memcmp(lower, "conout$", 7u) == 0) return false;
-        }
-    }
-    return true;
-}
-
 bool lnv_osu_sanitize_rel_path(const char *raw, char *out, size_t out_cap)
 {
-    size_t len, i, out_len = 0u;
-    size_t seg_start = 0u;
+    char slashed[LNV_PATH_MAX_BYTES + 1u];
+    size_t len, i, seg_start = 0u, norm_len = 0u;
+    LnvResult r;
 
     if (out != NULL && out_cap > 0u) out[0] = '\0';
     if (raw == NULL || out == NULL || out_cap < 2u) return false;
@@ -201,40 +149,32 @@ bool lnv_osu_sanitize_rel_path(const char *raw, char *out, size_t out_cap)
         raw++;
         len -= 2u;
     }
-    if (len == 0u || len >= out_cap) return false;
+    if (len == 0u || len >= out_cap || len > LNV_PATH_MAX_BYTES) return false;
 
-    /* Reject absolute POSIX/UNC paths and Windows drive letters ("C:..."). */
-    if (raw[0] == '/' || raw[0] == '\\') return false;
-    if (len >= 2u && isalpha((unsigned char)raw[0]) && raw[1] == ':') return false;
-    if (!lnv_utf8_validate(raw, len, NULL)) return false;
-
-    for (i = 0u; i < len; ++i) {
-        unsigned char ch = (unsigned char)raw[i];
-        char norm;
-        if (ch < 0x20u || ch == 0x7Fu || ch == ':' || ch == '*' || ch == '?' || ch == '"' ||
-            ch == '<' || ch == '>' || ch == '|') {
-            out[0] = '\0';
-            return false;
-        }
-        norm = (ch == '\\') ? '/' : (char)ch;
-        if (norm == '/') {
-            size_t seg_len = out_len - seg_start;
-            if (!osu_segment_is_safe_(out + seg_start, seg_len)) {
-                out[0] = '\0';
+    /* Reject absolute POSIX/UNC paths, empty segments, "." and ".." strictly (osu! beatmap
+     * fields use '\\' as separator on Windows, so normalize '\\' -> '/' before delegating UTF-8,
+     * control-char, illegal-char, trailing dot/space, and Windows device-name checks to Core). */
+    for (i = 0u; i <= len; ++i) {
+        char ch = (i < len) ? ((raw[i] == '\\') ? '/' : raw[i]) : '/';
+        if (i < len) slashed[i] = ch;
+        if (ch == '/') {
+            size_t seg_len = i - seg_start;
+            if (seg_len == 0u ||
+                (seg_len == 1u && slashed[seg_start] == '.') ||
+                (seg_len == 2u && slashed[seg_start] == '.' && slashed[seg_start + 1u] == '.')) {
                 return false;
             }
-            out[out_len++] = '/';
-            seg_start = out_len;
-        } else {
-            out[out_len++] = norm;
+            seg_start = i + 1u;
         }
     }
-    /* Validate final path segment. */
-    if (!osu_segment_is_safe_(out + seg_start, out_len - seg_start)) {
+    slashed[len] = '\0';
+
+    /* Single source of truth: reuse Lunivect::Core's lnv_path_normalize for all segment safety rules. */
+    r = lnv_path_normalize(slashed, len, out, out_cap, &norm_len);
+    if (r != LNV_OK || norm_len != len || memcmp(out, slashed, len) != 0) {
         out[0] = '\0';
         return false;
     }
-    out[out_len] = '\0';
     return true;
 }
 
