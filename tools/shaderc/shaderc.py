@@ -536,14 +536,31 @@ def compile_entry(spec_path, spec, source, stage, entry, tools, work, include_di
             "dxbc": stripped, "spirv": vulkan, "msl": msl, "msl_entry": msl_entry, "io": io}
 
 
+SHADER_PRUNE_PROLOGUE = [
+    "/* Prune unused backend shader bytecodes when built against configured GPU backends. */",
+    "#if defined(LNV_GPU_HAS_D3D11) || defined(LNV_GPU_HAS_VULKAN) || defined(LNV_GPU_HAS_METAL)",
+    "#  define LNV_SHADER_PRUNE_ 1",
+    "#else",
+    "#  define LNV_SHADER_PRUNE_ 0",
+    "#endif",
+    "",
+]
+
+
 def emit_entry(name, c):
     stage, entry, decls = c["stage"], c["entry"], c["decls"]
     base = f"lnv_shader_{name}_{c_ident(entry)}"
     parts = [f"/* {stage} shader '{entry}' */",
+             "#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D11)",
              f"static const unsigned char {base}_dxbc[{len(c['dxbc'])}] = {{", bytes_literal(c["dxbc"]), "};",
+             "#endif",
+             "#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_VULKAN)",
              f"static const uint32_t {base}_spirv[{len(c['spirv'])}] = {{", words_literal(c["spirv"]), "};",
+             "#endif",
+             "#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_METAL)",
              f"static const unsigned char {base}_msl[{len(c['msl']) + 1}] = {{ /* MSL source + NUL */",
-             bytes_literal(c["msl"] + b"\0"), "};"]
+             bytes_literal(c["msl"] + b"\0"), "};",
+             "#endif"]
     if decls:
         parts.append(f"static const LnvGpuBindingDecl {base}_bindings[{len(decls)}] = {{")
         for group, binding, kind, min_size, slot, rname in decls:
@@ -563,19 +580,25 @@ def emit_entry(name, c):
         f"    out->binding_count = {len(decls)}u;",
         f'    out->debug_name = "{name}.{entry}";',
         "    switch (format) {",
+        "#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D11)",
         "    case LNV_GPU_SHADER_DXBC:",
         f"        out->code = {base}_dxbc;",
         f"        out->code_size = sizeof({base}_dxbc);",
         "        return true;",
+        "#endif",
+        "#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_VULKAN)",
         "    case LNV_GPU_SHADER_SPIRV:",
         f"        out->code = {base}_spirv;",
         f"        out->code_size = sizeof({base}_spirv);",
         "        return true;",
+        "#endif",
+        "#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_METAL)",
         "    case LNV_GPU_SHADER_MSL:",
         f"        out->code = {base}_msl;",
         f"        out->code_size = sizeof({base}_msl) - 1u;",
         *msl_entry_line,
         "        return true;",
+        "#endif",
         "    default:",
         "        break;",
         "    }",
@@ -634,22 +657,25 @@ def generate_render2d_custom(spec_path, spec, source, name, out_dir, tools):
         "",
         '#include "lunivect/render2d.h"',
         "",
+        *SHADER_PRUNE_PROLOGUE,
     ]
     parts += emit_entry(name, compiled)
     parts += [
-        f"/** Fill `out_frags[3]` and `out_desc` for lnv_render2d_shader_create (uniform_size = {uniform_size}). */",
+        f"/** Fill `out_frags` (up to 3 enabled formats) and `out_desc` for lnv_render2d_shader_create (uniform_size = {uniform_size}). */",
         f"LNV_INLINE void lnv_r2d_custom_shader_{name}(LnvGpuShaderDesc out_frags[3], LnvRender2DShaderDesc *out_desc)",
         "{",
-        f"    (void){base}(LNV_GPU_SHADER_DXBC, &out_frags[0]);",
-        f"    (void){base}(LNV_GPU_SHADER_SPIRV, &out_frags[1]);",
-        f"    (void){base}(LNV_GPU_SHADER_MSL, &out_frags[2]);",
+        "    uint32_t n = 0u;",
+        f"    if ({base}(LNV_GPU_SHADER_DXBC, &out_frags[n])) n++;",
+        f"    if ({base}(LNV_GPU_SHADER_SPIRV, &out_frags[n])) n++;",
+        f"    if ({base}(LNV_GPU_SHADER_MSL, &out_frags[n])) n++;",
         "    out_desc->size = (uint32_t)sizeof(LnvRender2DShaderDesc);",
         "    out_desc->fragment = out_frags;",
-        "    out_desc->fragment_count = 3u;",
+        "    out_desc->fragment_count = n;",
         f"    out_desc->uniform_size = {uniform_size}u;",
         f'    out_desc->debug_name = "{name}";',
         "}",
         "",
+        "#undef LNV_SHADER_PRUNE_",
         f"#endif /* {guard} */",
     ]
     out_dir = pathlib.Path(out_dir)
@@ -689,9 +715,11 @@ def generate(spec_path, out_dir, tools):
         "",
         '#include "lunivect/gpu.h"',
         "",
+        *SHADER_PRUNE_PROLOGUE,
     ]
     for c in compiled:
         parts += emit_entry(name, c)
+    parts.append("#undef LNV_SHADER_PRUNE_")
     parts.append(f"#endif /* {guard} */")
     out_dir = pathlib.Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
