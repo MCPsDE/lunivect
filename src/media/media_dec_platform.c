@@ -55,6 +55,7 @@ typedef HRESULT (WINAPI *PFN_MFStartup_)(ULONG, DWORD);
 typedef HRESULT (WINAPI *PFN_MFShutdown_)(void);
 typedef HRESULT (WINAPI *PFN_MFCreateMediaType_)(IMFMediaType **);
 typedef HRESULT (WINAPI *PFN_MFCreateAsyncResult_)(IUnknown *, IMFAsyncCallback *, IUnknown *, IMFAsyncResult **);
+typedef HRESULT (WINAPI *PFN_MFInvokeCallback_)(IMFAsyncResult *);
 typedef HRESULT (WINAPI *PFN_MFTEnumEx_)(GUID, UINT32, const MFT_REGISTER_TYPE_INFO *,
                                          const MFT_REGISTER_TYPE_INFO *, IMFActivate ***, UINT32 *);
 typedef HRESULT (WINAPI *PFN_MFCreateSourceReaderFromByteStream_)(IMFByteStream *, IMFAttributes *, IMFSourceReader **);
@@ -95,6 +96,7 @@ typedef struct WinMfRuntime_ {
     PFN_MFShutdown_                        p_MFShutdown;
     PFN_MFCreateMediaType_                 p_MFCreateMediaType;
     PFN_MFCreateAsyncResult_               p_MFCreateAsyncResult;
+    PFN_MFInvokeCallback_                  p_MFInvokeCallback;
     PFN_MFTEnumEx_                         p_MFTEnumEx;
     PFN_MFCreateSourceReaderFromByteStream_ p_MFCreateSourceReaderFromByteStream;
     bool                                   mf_started;
@@ -105,8 +107,8 @@ static bool win_mf_open_(WinMfRuntime_ *rt)
     HRESULT hr;
     memset(rt, 0, sizeof(*rt));
 
-    rt->h_mfplat = LoadLibraryW(L"mfplat.dll");
-    rt->h_mfreadwrite = LoadLibraryW(L"mfreadwrite.dll");
+    rt->h_mfplat = LoadLibraryExW(L"mfplat.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    rt->h_mfreadwrite = LoadLibraryExW(L"mfreadwrite.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (rt->h_mfplat == NULL || rt->h_mfreadwrite == NULL) {
         goto fail;
     }
@@ -114,11 +116,13 @@ static bool win_mf_open_(WinMfRuntime_ *rt)
     rt->p_MFShutdown = (PFN_MFShutdown_)(void *)GetProcAddress(rt->h_mfplat, "MFShutdown");
     rt->p_MFCreateMediaType = (PFN_MFCreateMediaType_)(void *)GetProcAddress(rt->h_mfplat, "MFCreateMediaType");
     rt->p_MFCreateAsyncResult = (PFN_MFCreateAsyncResult_)(void *)GetProcAddress(rt->h_mfplat, "MFCreateAsyncResult");
+    rt->p_MFInvokeCallback = (PFN_MFInvokeCallback_)(void *)GetProcAddress(rt->h_mfplat, "MFInvokeCallback");
     rt->p_MFTEnumEx = (PFN_MFTEnumEx_)(void *)GetProcAddress(rt->h_mfplat, "MFTEnumEx");
     rt->p_MFCreateSourceReaderFromByteStream =
         (PFN_MFCreateSourceReaderFromByteStream_)(void *)GetProcAddress(rt->h_mfreadwrite, "MFCreateSourceReaderFromByteStream");
     if (rt->p_MFStartup == NULL || rt->p_MFShutdown == NULL || rt->p_MFCreateMediaType == NULL
-        || rt->p_MFCreateAsyncResult == NULL || rt->p_MFCreateSourceReaderFromByteStream == NULL) {
+        || rt->p_MFCreateAsyncResult == NULL || rt->p_MFInvokeCallback == NULL
+        || rt->p_MFCreateSourceReaderFromByteStream == NULL) {
         goto fail;
     }
 
@@ -168,16 +172,27 @@ static bool win_mf_has_decoder_(WinMfRuntime_ *rt, const GUID *subtype)
 
 /* Minimal COM IMFByteStream + IMFAttributes wrapper around LnvMediaReader_ (zero global state). */
 typedef struct LnvMfByteStream_ {
-    IMFByteStreamVtbl *lpVtbl;
-    IMFAttributesVtbl *attrVtbl; /* secondary interface for content-type hint */
-    LONG               refcount;
-    const LnvAllocator *alloc;
-    LnvMediaReader_    *reader;
-    WinMfRuntime_      *rt;
-    const wchar_t      *mime_w;
-    CRITICAL_SECTION    cs;
-    QWORD               pos;
+    IMFByteStreamVtbl        *lpVtbl;
+    IMFAttributesVtbl        *attrVtbl; /* secondary interface for content-type hint */
+    LONG                      refcount;
+    const LnvAllocator       *alloc;
+    LnvMediaReader_          *reader;
+    PFN_MFCreateAsyncResult_  p_MFCreateAsyncResult;
+    PFN_MFInvokeCallback_     p_MFInvokeCallback;
+    const wchar_t            *mime_w;
+    CRITICAL_SECTION          cs;
+    QWORD                     pos;
+    bool                      closed;
 } LnvMfByteStream_;
+
+static void mfbs_detach_(LnvMfByteStream_ *s)
+{
+    if (s == NULL) return;
+    EnterCriticalSection(&s->cs);
+    s->closed = true;
+    s->reader = NULL;
+    LeaveCriticalSection(&s->cs);
+}
 
 static HRESULT STDMETHODCALLTYPE mfbs_qi_(IMFByteStream *This, REFIID riid, void **ppv)
 {
@@ -218,8 +233,16 @@ static ULONG STDMETHODCALLTYPE mfbs_release_(IMFByteStream *This)
 static HRESULT STDMETHODCALLTYPE mfbs_get_caps_(IMFByteStream *This, DWORD *pdwCaps)
 {
     LnvMfByteStream_ *s = (LnvMfByteStream_ *)This;
+    bool seekable;
     if (pdwCaps == NULL) return E_POINTER;
-    *pdwCaps = MFBYTESTREAM_IS_READABLE | (s->reader->is_seekable ? MFBYTESTREAM_IS_SEEKABLE : 0u);
+    EnterCriticalSection(&s->cs);
+    if (s->closed || s->reader == NULL) {
+        LeaveCriticalSection(&s->cs);
+        return MF_E_SHUTDOWN;
+    }
+    seekable = s->reader->is_seekable;
+    LeaveCriticalSection(&s->cs);
+    *pdwCaps = MFBYTESTREAM_IS_READABLE | (seekable ? MFBYTESTREAM_IS_SEEKABLE : 0u);
     return S_OK;
 }
 
@@ -228,7 +251,13 @@ static HRESULT STDMETHODCALLTYPE mfbs_get_len_(IMFByteStream *This, QWORD *pqwLe
     LnvMfByteStream_ *s = (LnvMfByteStream_ *)This;
     int64_t sz;
     if (pqwLen == NULL) return E_POINTER;
+    EnterCriticalSection(&s->cs);
+    if (s->closed || s->reader == NULL) {
+        LeaveCriticalSection(&s->cs);
+        return MF_E_SHUTDOWN;
+    }
     sz = lnv_mr_size_(s->reader);
+    LeaveCriticalSection(&s->cs);
     if (sz < 0) return E_FAIL;
     *pqwLen = (QWORD)sz;
     return S_OK;
@@ -245,6 +274,10 @@ static HRESULT STDMETHODCALLTYPE mfbs_get_pos_(IMFByteStream *This, QWORD *pqwPo
     LnvMfByteStream_ *s = (LnvMfByteStream_ *)This;
     if (pqwPos == NULL) return E_POINTER;
     EnterCriticalSection(&s->cs);
+    if (s->closed) {
+        LeaveCriticalSection(&s->cs);
+        return MF_E_SHUTDOWN;
+    }
     *pqwPos = s->pos;
     LeaveCriticalSection(&s->cs);
     return S_OK;
@@ -255,6 +288,10 @@ static HRESULT STDMETHODCALLTYPE mfbs_set_pos_(IMFByteStream *This, QWORD qwPos)
     LnvMfByteStream_ *s = (LnvMfByteStream_ *)This;
     int64_t r;
     EnterCriticalSection(&s->cs);
+    if (s->closed || s->reader == NULL) {
+        LeaveCriticalSection(&s->cs);
+        return MF_E_SHUTDOWN;
+    }
     r = lnv_mr_seek_(s->reader, (int64_t)qwPos, LNV_MEDIA_SEEK_SET);
     if (r >= 0) s->pos = (QWORD)r;
     LeaveCriticalSection(&s->cs);
@@ -264,9 +301,14 @@ static HRESULT STDMETHODCALLTYPE mfbs_set_pos_(IMFByteStream *This, QWORD qwPos)
 static HRESULT STDMETHODCALLTYPE mfbs_is_eos_(IMFByteStream *This, BOOL *pfEnd)
 {
     LnvMfByteStream_ *s = (LnvMfByteStream_ *)This;
-    int64_t sz = lnv_mr_size_(s->reader);
+    int64_t sz;
     if (pfEnd == NULL) return E_POINTER;
     EnterCriticalSection(&s->cs);
+    if (s->closed || s->reader == NULL) {
+        LeaveCriticalSection(&s->cs);
+        return MF_E_SHUTDOWN;
+    }
+    sz = lnv_mr_size_(s->reader);
     *pfEnd = (sz >= 0 && (int64_t)s->pos >= sz) ? TRUE : FALSE;
     LeaveCriticalSection(&s->cs);
     return S_OK;
@@ -278,6 +320,11 @@ static HRESULT STDMETHODCALLTYPE mfbs_read_(IMFByteStream *This, BYTE *pb, ULONG
     int64_t got;
     if (pcbRead == NULL) return E_POINTER;
     EnterCriticalSection(&s->cs);
+    if (s->closed || s->reader == NULL) {
+        *pcbRead = 0u;
+        LeaveCriticalSection(&s->cs);
+        return MF_E_SHUTDOWN;
+    }
     got = lnv_mr_read_(s->reader, pb, (size_t)cb);
     if (got >= 0) {
         s->pos += (QWORD)got;
@@ -332,13 +379,16 @@ static HRESULT STDMETHODCALLTYPE mfbs_begin_read_(IMFByteStream *This, BYTE *pb,
     st->refcount = 1;
     st->bytes_read = got;
     st->alloc = s->alloc;
-    hr = s->rt->p_MFCreateAsyncResult((IUnknown *)st, pCb, pUnkState, &ar);
+    hr = s->p_MFCreateAsyncResult((IUnknown *)st, pCb, pUnkState, &ar);
     mfrs_release_((IUnknown *)st);
     if (FAILED(hr)) return hr;
     IMFAsyncResult_SetStatus(ar, S_OK);
-    if (pCb != NULL) IMFAsyncCallback_Invoke(pCb, ar);
+    /* KI-066: dispatch callback asynchronously via MFInvokeCallback; invoking pCb synchronously
+     * inside BeginRead re-enters MF source resolvers (e.g. mfmkvsrcsnk.dll) before they finish
+     * storing pending-read state and causes an access violation on malformed ADTS inputs. */
+    if (pCb != NULL) hr = s->p_MFInvokeCallback(ar);
     IMFAsyncResult_Release(ar);
-    return S_OK;
+    return hr;
 }
 
 static HRESULT STDMETHODCALLTYPE mfbs_end_read_(IMFByteStream *This, IMFAsyncResult *pRes, ULONG *pcbRead)
@@ -370,6 +420,10 @@ static HRESULT STDMETHODCALLTYPE mfbs_seek_(IMFByteStream *This, MFBYTESTREAM_SE
     int64_t r;
     (void)flags;
     EnterCriticalSection(&s->cs);
+    if (s->closed || s->reader == NULL) {
+        LeaveCriticalSection(&s->cs);
+        return MF_E_SHUTDOWN;
+    }
     r = lnv_mr_seek_(s->reader, (int64_t)off, o);
     if (r >= 0) {
         s->pos = (QWORD)r;
@@ -379,7 +433,7 @@ static HRESULT STDMETHODCALLTYPE mfbs_seek_(IMFByteStream *This, MFBYTESTREAM_SE
     return r >= 0 ? S_OK : E_FAIL;
 }
 static HRESULT STDMETHODCALLTYPE mfbs_flush_(IMFByteStream *This) { (void)This; return S_OK; }
-static HRESULT STDMETHODCALLTYPE mfbs_close_(IMFByteStream *This) { (void)This; return S_OK; }
+static HRESULT STDMETHODCALLTYPE mfbs_close_(IMFByteStream *This) { mfbs_detach_((LnvMfByteStream_ *)This); return S_OK; }
 
 static IMFByteStreamVtbl g_mfbs_vtbl_ = {
     mfbs_qi_, mfbs_addref_, mfbs_release_,
@@ -612,7 +666,10 @@ static void win_mf_destroy_(LnvMediaAudioDecoder *dec)
     if (imp == NULL) return;
     (void)win_com_enter_(&com);
     if (imp->reader != NULL) IMFSourceReader_Release(imp->reader);
-    if (imp->bs != NULL) IMFByteStream_Release((IMFByteStream *)imp->bs);
+    if (imp->bs != NULL) {
+        mfbs_detach_(imp->bs);
+        IMFByteStream_Release((IMFByteStream *)imp->bs);
+    }
     if (imp->buf != NULL) lnv_free(dec->alloc, imp->buf, imp->buf_cap, 16u);
     win_mf_close_(&imp->rt);
     win_com_leave_(&com);
@@ -919,7 +976,8 @@ LnvResult lnv_media_platform_create_(LnvMediaAudioDecoder *dec)
     imp->bs->refcount = 1;
     imp->bs->alloc = dec->alloc;
     imp->bs->reader = &dec->source->reader;
-    imp->bs->rt = &imp->rt;
+    imp->bs->p_MFCreateAsyncResult = imp->rt.p_MFCreateAsyncResult;
+    imp->bs->p_MFInvokeCallback = imp->rt.p_MFInvokeCallback;
     imp->bs->mime_w = dec->source->is_adts_aac ? L"audio/aac" : L"audio/mp4";
     InitializeCriticalSection(&imp->bs->cs);
 
@@ -957,7 +1015,10 @@ LnvResult lnv_media_platform_create_(LnvMediaAudioDecoder *dec)
 win_fail:
     if (imp != NULL) {
         if (imp->reader != NULL) IMFSourceReader_Release(imp->reader);
-        if (imp->bs != NULL) IMFByteStream_Release((IMFByteStream *)imp->bs);
+        if (imp->bs != NULL) {
+            mfbs_detach_(imp->bs);
+            IMFByteStream_Release((IMFByteStream *)imp->bs);
+        }
         win_mf_close_(&imp->rt);
         lnv_free(dec->alloc, imp, sizeof(*imp), LNV_ALIGNOF(WinMfDecImpl_));
     }

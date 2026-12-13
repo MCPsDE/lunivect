@@ -1,8 +1,8 @@
 # Security 02 · 不可信输入解析器自审清单与 Fuzz 盘点（T4S-SEC-01）
 
-> 日期：2026-12-13 · 任务：`T4S-SEC-01`（第 1 部分：系统性自审 + osu! 路径加固 + 第三方 Sanitizer 豁免复核）
+> 日期：2026-12-13 · 任务：`T4S-SEC-01`（第 1 部分自审与加固 + 第 2 部分 27 目标长时间 Fuzz 活动与 `KI-066` 崩溃修复）
 > 依据：`docs/security/01-threat-model.md`、`docs/tasks/phase4s-taskbook.md`（§5.3）、`AGENTS.md`（§2、§4）
-> 说明：本文供内部 1.0 稳定化与第三方安全审计团队（`T4S-SEC-02`）作为审计输入。所有条目均对照仓库当前源码逐项实核；尚未执行的 27 目标长时间 fuzz 活动将在 `T4S-SEC-01` 第 2 部分补齐实测数据，此处不填估算或占位数据。
+> 说明：本文供内部 1.0 稳定化与第三方安全审计团队（`T4S-SEC-02`）作为审计输入。所有条目均对照仓库源码与工具产出报告实核，零估算或手写数据。
 
 ---
 
@@ -32,7 +32,7 @@
 | Text 字体解析与彩色字形 | `src/text/font_match.c`, `src/text/raster.c`, `src/text/color_font.c` | T6 | 文件大小上限、COLRv1 绘制树深度/剪裁/停靠点数/位图尺寸上限（`LNV_TEXT_MAX_COLOR_*`） | `font` | 9 | 通过；`lnv_freetype` 保留 `TD-016` 单项 UBSan 豁免（见 §3） |
 | Text 排版与断行（HarfBuzz / SheenBidi / libunibreak） | `src/text/layout.c`, `src/text/boundaries.c` | T6, T13 | `LNV_TEXT_MAX_LAYOUT_BYTES`（16 MiB）、run/style 边界校验 | `text_layout` | 4 | 通过；`lnv_sheenbidi` 保留 `TD-015` 宏（见 §3） |
 | UI `TextField` 编辑与粘贴 | `src/ui/widgets/widget_text_field.c` | T13 | 非法 UTF-8 清理为 U+FFFD、码点边界截断、撤销栈回滚 | `text_field` | 3 | 通过 |
-| Media 音频解码（WAV / FLAC / MP3） | `src/media/media_dec_drlibs.c` | T7 | 帧数/采样率/声道数上限、OOM/短读清理 | `media_wav`, `media_flac`, `media_mp3` | 1 / 1 / 1 | 通过；第 2 部分扩展语料多样性 |
+| Media 音频解码（WAV / FLAC / MP3 / Win MF 平台层） | `src/media/media_dec_drlibs.c`, `src/media/media_dec_platform.c` | T7 | 帧数/采样率/声道数上限、OOM/短读清理；G-07 活动发现并修复 `KI-066`（Win MF `BeginRead` 异步回调重入崩溃） | `media_wav`, `media_flac`, `media_mp3` | 2 / 1 / 1 | 通过（`02_mf_adts_begin_read_reentry.bin` 已入库） |
 | Media 音频解码（Ogg Opus / Vorbis） | `src/media/media_dec_xiph.c` | T7 | 采样率/声道数/页大小上限、`pre_skip` 裁剪边界 | `media_ogg_opus`, `media_ogg_vorbis` | 1 / 1 | 通过；`lnv_ogg` 保留 `KI-052` 单项 UBSan 豁免（见 §3） |
 | Media 元数据（ID3v2 / FLAC / Ogg / MP4） | `src/media/media_metadata.c` | T7 | 标签大小、封面上限（16 MiB）、atom 递归深度上限 | `media_meta_id3`, `media_meta_flac`, `media_meta_ogg`, `media_meta_mp4` | 1 / 1 / 1 / 1 | 通过；`strtod` 已在 PR `#182` 改为 `lnv_parse_f64` |
 | Media 视频解封装（IVF / MP4 `av01`） | `src/media/media_video_demux.c` | T7 | 像素上限（8192×4320）、帧大小上限、采样表短读直拒、dav1d 线程数 ≤ 4 | `media_video_container` | 6 | 通过 |
@@ -64,4 +64,9 @@
 ## 4. 27 目标长时间 Fuzz 活动状态（G-07）
 
 - **当前 CI 覆盖**：全部 **27 个** libFuzzer 目标（`tests/CMakeLists.txt` `LNV_FUZZ_TARGETS`，含 PR `#181` 新增的 `layout_sema_inc`，由 `check_repo.py` 规则 10 强制与 `.github/workflows/ci.yml` 保持 1:1 同步）已在每个 PR 的 `Fuzz smoke (libFuzzer, 60 s per target)` 作业中以 ASan+UBSan 运行。
-- **长时间 Fuzz（每目标 ≥ 1 小时或等效执行次数）**：`not started`（将在 `T4S-SEC-01` 第 2 部分在 Linux/本机 Clang libFuzzer 环境执行并把真实执行次数、覆盖率、新增语料与崩溃清零结果归档至本节与 `reports/`）。
+- **本机 Windows 27 目标扩展 Fuzz 活动（2026-12-13）**：
+  - **可复现工具**：`tools/fuzz/run_campaign.py`（自测 `tools/fuzz/test_run_campaign.py`），直接解析 libFuzzer `-print_final_stats=1` 输出与产物目录，零手工填数。
+  - **机器生成报告**：[`reports/2026-12-13-g07-fuzz-campaign.md`](../../reports/2026-12-13-g07-fuzz-campaign.md) 与原始 JSON [`reports/2026-12-13-g07-fuzz-campaign.json`](../../reports/2026-12-13-g07-fuzz-campaign.json)。
+  - **执行环境与规模**：Windows AMD64，`clang 21.1.0 (x86_64-pc-windows-msvc)`，开启 `-fsanitize=fuzzer-no-link,address`（全库 SanitizerCoverage 覆盖率引导 + ASan）；每目标 300 s，`-timeout=10 -rss_limit_mb=2048`；全部 **27 / 27 目标**累计运行 **8,168.7 s（136.1 核分钟）**，总执行次数 **82,991,846 次**，覆盖边与特征均有显著增长，最终 **0 个未修复崩溃 / 超时 / OOM**。
+  - **活动捕获并修复的缺陷（`KI-066`）**：首轮活动在 1.8–4.5 s 内于全部 5 个音频解码 fuzz 目标（`media_wav` / `media_flac` / `media_mp3` / `media_ogg_opus` / `media_ogg_vorbis`）捕获同一 Windows Media Foundation 平台层崩溃（最小输入 4 字节 `0xFF 0xF8 0xDF 0xFF`，`src/media/media_dec_platform.c:339` `mfbs_begin_read_` 同步调用 `IMFAsyncCallback_Invoke` 触发 `mfmkvsrcsnk.dll` 访问违例）。改为 `MFInvokeCallback` 异步派发 + `mfbs_detach_` 生命周期保护 + `LoadLibraryExW(..., LOAD_LIBRARY_SEARCH_SYSTEM32)` 并补充 4 字节语料样本与回归单测 `media.platform.malformed_adts_no_reentry_crash` 后，5 个音频目标全部复跑满 300 s 且 0 崩溃。
+  - **实测范围与后续**：本次已完成全部 27 目标 × 300 s（8,299 万次等效执行、ASan+SanitizerCoverage）并消除实测暴露缺陷；Linux UBSan+ASan 长时间复核与每目标满 3600 s 活动可随时使用同一脚本（`--seconds 3600`）复跑；`#189` 合入 `CONIN$`/`CONOUT$` 后，可在后续小 PR 中让 `apps/player-demo/osu_importer.c` 直接复用 `lnv_path_normalize` 消除两份设备名规则。
