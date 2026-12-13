@@ -37,6 +37,8 @@ jobs:
           python3 tools/bench/test_bench.py
       - name: Self-test metagen (schema, semantic rules, append-only IDs, determinism, mutation smoke)
         run: python3 tools/metagen/test_metagen.py
+      - name: Self-test the release readiness & changelog tools
+        run: python3 tools/release/test_release.py
       - name: Verify third_party/ against MANIFEST.json (unmodified upstream sources)
         run: python3 tools/deps/deps.py verify
       - run: python3 tools/checks/check_repo.py
