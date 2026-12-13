@@ -434,7 +434,7 @@ LnvlFieldView lnvl_red_as_field(LnvlRedNode r)
 
 LnvlRange lnvl_node_range(LnvlNodeView n)
 {
-    return lnvl_node_is_null(n) ? (LnvlRange){ 0u, 0u } : lnvl_red_range(lnvl_red_at_(n.cst, n.index));
+    return lnvl_node_is_null(n) ? lnvl_range_make_(0u, 0u) : lnvl_red_range(lnvl_red_at_(n.cst, n.index));
 }
 
 LnvlStr lnvl_node_type_name(LnvlNodeView n)
@@ -534,7 +534,7 @@ bool lnvl_field_is_null(LnvlFieldView f)
 
 LnvlRange lnvl_field_range(LnvlFieldView f)
 {
-    return lnvl_field_is_null(f) ? (LnvlRange){ 0u, 0u } : lnvl_red_range(lnvl_red_at_(f.cst, f.index));
+    return lnvl_field_is_null(f) ? lnvl_range_make_(0u, 0u) : lnvl_red_range(lnvl_red_at_(f.cst, f.index));
 }
 
 LnvlStr lnvl_field_key(LnvlFieldView f, bool *out_is_bracketed)
@@ -627,7 +627,7 @@ LnvlValueKind lnvl_value_kind(LnvlValueView v)
 
 LnvlRange lnvl_value_range(LnvlValueView v)
 {
-    if (v.cst == NULL || v.index >= v.cst->red_count) return (LnvlRange){ 0u, 0u };
+    if (v.cst == NULL || v.index >= v.cst->red_count) return lnvl_range_make_(0u, 0u);
     return lnvl_red_range(lnvl_red_at_(v.cst, v.index));
 }
 

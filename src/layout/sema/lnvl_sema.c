@@ -83,7 +83,7 @@ void sema_diag_fix_(SemaCtx_ *S, const char *code, LnvlSemaSeverity sev, LnvlRan
 void sema_diag_(SemaCtx_ *S, const char *code, LnvlSemaSeverity sev, LnvlRange span,
                 const char *msg, const char *hint)
 {
-    sema_diag_fix_(S, code, sev, span, msg, hint, (LnvlRange){ 0u, 0u }, NULL);
+    sema_diag_fix_(S, code, sev, span, msg, hint, lnvl_range_make_(0u, 0u), NULL);
 }
 
 /* ==== SemaDoc Pool Allocation & String Interning ============================================= */
@@ -678,7 +678,7 @@ static bool sema_push_node_(SemaCtx_ *S, const LnvlSemaNode *n, uint32_t *out_id
 {
     LnvlSemaDoc *doc = S->doc;
     if (doc->node_count >= LNVL_SEMA_MAX_NODES) {
-        sema_diag_(S, "LNVL2004", LNVL_SEMA_DIAG_ERROR, (LnvlRange){ n->src_off, n->src_len },
+        sema_diag_(S, "LNVL2004", LNVL_SEMA_DIAG_ERROR, lnvl_range_make_(n->src_off, n->src_len),
                    "document exceeds maximum of 200,000 nodes", NULL);
         return false;
     }
@@ -880,7 +880,7 @@ static bool sema_import_uses_file_(SemaCtx_ *S, const char *uri, size_t ulen, Ln
     for (i = 0u; i < lnvl_cst_diag_count(cst); i++) {
         const LnvlDiag *d = lnvl_cst_diag(cst, i);
         if (d->severity == LNVL_DIAG_ERROR) {
-            sema_diag_(S, d->code, LNVL_SEMA_DIAG_ERROR, (LnvlRange){ d->offset, d->length }, d->message, d->hint);
+            sema_diag_(S, d->code, LNVL_SEMA_DIAG_ERROR, lnvl_range_make_(d->offset, d->length), d->message, d->hint);
         }
     }
 
@@ -1928,7 +1928,7 @@ bool sema_analyze_ui_node_(SemaCtx_ *S, LnvlNodeView node, uint32_t parent_idx,
                     snprintf(hint, sizeof(hint), "did you mean '[\"%s\"]'?", sug);
                     snprintf(repl, sizeof(repl), "[\"%s\"]", sug);
                     sema_diag_fix_(S, "LNVL3002", LNVL_SEMA_DIAG_ERROR, frange, msg, hint,
-                                   (LnvlRange){ frange.offset, (uint32_t)raw_key.len + 2u }, repl);
+                                   lnvl_range_make_(frange.offset, (uint32_t)raw_key.len + 2u), repl);
                 } else {
                     sema_diag_(S, "LNVL3002", LNVL_SEMA_DIAG_ERROR, frange, msg, NULL);
                 }
@@ -2035,7 +2035,7 @@ bool sema_analyze_ui_node_(SemaCtx_ *S, LnvlNodeView node, uint32_t parent_idx,
                 if (sug != NULL) {
                     snprintf(hint, sizeof(hint), "did you mean '%s'?", sug);
                     sema_diag_fix_(S, "LNVL3002", LNVL_SEMA_DIAG_ERROR, frange, msg, hint,
-                                   (LnvlRange){ frange.offset, raw_key.len }, sug);
+                                   lnvl_range_make_(frange.offset, raw_key.len), sug);
                 } else {
                     sema_diag_(S, "LNVL3002", LNVL_SEMA_DIAG_ERROR, frange, msg, NULL);
                 }
@@ -2498,7 +2498,7 @@ LnvResult lnvl_sema_analyze(const LnvAllocator *alloc, const LnvlCst *cst,
             && strcmp(d->code, "LNVL6001") == 0) {
             continue;
         }
-        sema_diag_(&S, d->code, sev, (LnvlRange){ d->offset, d->length }, d->message, d->hint);
+        sema_diag_(&S, d->code, sev, lnvl_range_make_(d->offset, d->length), d->message, d->hint);
     }
 
     if (lnvl_cst_has_errors(cst)) {
@@ -2508,7 +2508,7 @@ LnvResult lnvl_sema_analyze(const LnvAllocator *alloc, const LnvlCst *cst,
 
     root = lnvl_cst_root_node(cst);
     if (lnvl_node_is_null(root)) {
-        sema_diag_(&S, "LNVL2001", LNVL_SEMA_DIAG_ERROR, (LnvlRange){ 0u, 0u }, "missing root node", NULL);
+        sema_diag_(&S, "LNVL2001", LNVL_SEMA_DIAG_ERROR, lnvl_range_make_(0u, 0u), "missing root node", NULL);
         res = LNV_ERR_PARSE;
         goto finish;
     }
@@ -2752,7 +2752,7 @@ LnvResult lnvl_sema_analyze_incremental(const LnvAllocator *alloc, const LnvlCst
         if (sev == LNVL_SEMA_DIAG_INFO && disable_lint && strcmp(d->code, "LNVL6001") == 0) {
             continue;
         }
-        sema_diag_(&S, d->code, sev, (LnvlRange){ d->offset, d->length }, d->message, d->hint);
+        sema_diag_(&S, d->code, sev, lnvl_range_make_(d->offset, d->length), d->message, d->hint);
     }
 
     /* Validate root `model` field identically to lnvl_sema_analyze. */

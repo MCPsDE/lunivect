@@ -41,6 +41,14 @@ typedef struct LnvlRange {
     uint32_t length;
 } LnvlRange;
 
+LNV_INLINE LnvlRange lnvl_range_make_(uint32_t offset, uint32_t length)
+{
+    LnvlRange r;
+    r.offset = offset;
+    r.length = length;
+    return r;
+}
+
 /* ==== Diagnostics (LNVL1xxx / LNVL2xxx / LNVL6001; RFC-0015 §7.2) ============================ */
 
 typedef uint32_t LnvlDiagSeverity;
