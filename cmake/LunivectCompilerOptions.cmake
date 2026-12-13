@@ -3,6 +3,9 @@
 
 # lnv_configure_reproducible_build(): deterministic path mapping and archive/linker timestamps
 # across all targets, including vendored third_party/ (T4S-SDK-01, ADR-0018 §4.3).
+# Source path mapping (/pathmap, -ffile-prefix-map, /experimental:deterministic) and /BREPRO
+# are gated to non-Debug configurations so local Debug builds preserve full source paths for
+# debuggers (VS/gdb/lldb) and __FILE__ diagnostics.
 function(lnv_configure_reproducible_build)
     if(NOT LNV_REPRODUCIBLE_BUILD)
         return()
@@ -15,21 +18,21 @@ function(lnv_configure_reproducible_build)
             file(TO_NATIVE_PATH "${PROJECT_BINARY_DIR}" _lnv_bin_native)
             file(TO_NATIVE_PATH "${PROJECT_SOURCE_DIR}" _lnv_src_native)
             add_compile_options(
-                $<$<COMPILE_LANGUAGE:C,CXX>:/experimental:deterministic>
-                "$<$<COMPILE_LANGUAGE:C,CXX>:/pathmap:${_lnv_bin_native}=build>"
-                "$<$<COMPILE_LANGUAGE:C,CXX>:/pathmap:${_lnv_src_native}=.>")
+                "$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<NOT:$<CONFIG:Debug>>>:/experimental:deterministic>"
+                "$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<NOT:$<CONFIG:Debug>>>:/pathmap:${_lnv_bin_native}=build>"
+                "$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<NOT:$<CONFIG:Debug>>>:/pathmap:${_lnv_src_native}=.>")
         endif()
         # Gate /BREPRO to non-Debug builds to preserve Debug /INCREMENTAL linking.
         add_link_options($<$<NOT:$<CONFIG:Debug>>:/BREPRO>)
         set(CMAKE_STATIC_LINKER_FLAGS "${CMAKE_STATIC_LINKER_FLAGS} /Brepro" PARENT_SCOPE)
     elseif(MSVC)
-        # clang-cl on Windows: pass prefix-map through /clang: plus /Brepro.
+        # clang-cl on Windows: pass non-Debug prefix-map through /clang: plus /Brepro.
         # Note: llvm-lib is already deterministic by default and rejects /Brepro as a filename;
         # only pass /Brepro to MSVC lib.exe.
         add_compile_options(
             $<$<COMPILE_LANGUAGE:C,CXX>:/Brepro>
-            "$<$<COMPILE_LANGUAGE:C,CXX>:/clang:-ffile-prefix-map=${PROJECT_BINARY_DIR}=build>"
-            "$<$<COMPILE_LANGUAGE:C,CXX>:/clang:-ffile-prefix-map=${PROJECT_SOURCE_DIR}=.>")
+            "$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<NOT:$<CONFIG:Debug>>>:/clang:-ffile-prefix-map=${PROJECT_BINARY_DIR}=build>"
+            "$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<NOT:$<CONFIG:Debug>>>:/clang:-ffile-prefix-map=${PROJECT_SOURCE_DIR}=.>")
         add_link_options($<$<NOT:$<CONFIG:Debug>>:/BREPRO>)
         if(NOT CMAKE_AR MATCHES "llvm-lib")
             set(CMAKE_STATIC_LINKER_FLAGS "${CMAKE_STATIC_LINKER_FLAGS} /Brepro" PARENT_SCOPE)
@@ -37,8 +40,8 @@ function(lnv_configure_reproducible_build)
     else()
         if(APPLE)
             add_compile_options(
-                "$<$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:-ffile-prefix-map=${PROJECT_BINARY_DIR}=build>"
-                "$<$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:-ffile-prefix-map=${PROJECT_SOURCE_DIR}=.>")
+                "$<$<AND:$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>,$<NOT:$<CONFIG:Debug>>>:-ffile-prefix-map=${PROJECT_BINARY_DIR}=build>"
+                "$<$<AND:$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>,$<NOT:$<CONFIG:Debug>>>:-ffile-prefix-map=${PROJECT_SOURCE_DIR}=.>")
             # ZERO_AR_DATE=1 instructs Apple ar/ranlib to write zero member timestamps.
             set(CMAKE_C_ARCHIVE_CREATE "${CMAKE_COMMAND} -E env ZERO_AR_DATE=1 <CMAKE_AR> qc <TARGET> <LINK_FLAGS> <OBJECTS>" PARENT_SCOPE)
             set(CMAKE_C_ARCHIVE_APPEND "${CMAKE_COMMAND} -E env ZERO_AR_DATE=1 <CMAKE_AR> q <TARGET> <LINK_FLAGS> <OBJECTS>" PARENT_SCOPE)
@@ -48,8 +51,8 @@ function(lnv_configure_reproducible_build)
             set(CMAKE_CXX_ARCHIVE_FINISH "${CMAKE_COMMAND} -E env ZERO_AR_DATE=1 <CMAKE_RANLIB> <TARGET>" PARENT_SCOPE)
         else()
             add_compile_options(
-                "$<$<COMPILE_LANGUAGE:C,CXX>:-ffile-prefix-map=${PROJECT_BINARY_DIR}=build>"
-                "$<$<COMPILE_LANGUAGE:C,CXX>:-ffile-prefix-map=${PROJECT_SOURCE_DIR}=.>")
+                "$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<NOT:$<CONFIG:Debug>>>:-ffile-prefix-map=${PROJECT_BINARY_DIR}=build>"
+                "$<$<AND:$<COMPILE_LANGUAGE:C,CXX>,$<NOT:$<CONFIG:Debug>>>:-ffile-prefix-map=${PROJECT_SOURCE_DIR}=.>")
             if(UNIX AND NOT ANDROID)
                 # Deterministic GNU/LLVM ar member timestamps, uid/gid, and permissions.
                 set(CMAKE_C_ARCHIVE_CREATE "<CMAKE_AR> qcD <TARGET> <LINK_FLAGS> <OBJECTS>" PARENT_SCOPE)
