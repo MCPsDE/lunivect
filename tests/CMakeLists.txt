@@ -534,7 +534,9 @@ if(TARGET Lunivect::Media)
     # only; never statically links FFmpeg) against isolated mock shared libraries per ABI pair.
     if(NOT ANDROID)
         function(lnv_add_mock_ffmpeg_lib target out_dir role file_major reported_major)
-            add_library(${target} SHARED media/mock_ffmpeg_stub.c)
+            # Use MODULE (not SHARED) so mock libraries use CMAKE_MODULE_LINKER_FLAGS and never
+            # inherit CI's CMAKE_SHARED_LINKER_FLAGS (/MAP:lunivect.map / -Wl,-Map=lunivect.map).
+            add_library(${target} MODULE media/mock_ffmpeg_stub.c)
             if(role STREQUAL "avutil")
                 target_compile_definitions(${target} PRIVATE MOCK_IS_AVUTIL=1 MOCK_AVUTIL_MAJOR=${reported_major})
             else()
