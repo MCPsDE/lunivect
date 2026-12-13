@@ -821,6 +821,91 @@ static void test_media_video_mp4_declared_count_not_preallocated(void)
     lnv_tracking_allocator_destroy(&tracker);
 }
 
+/* Proof for audit item #4: IVF probe failures (0-frame header & truncated frame) leak 0 bytes
+ * because lnv_media_source_finish_open_ always frees demux state via lnv_media_video_demux_free_. */
+static void test_media_video_ivf_probe_fail_no_leak(void)
+{
+    static const uint8_t k_ivf_empty[32] = {
+        'D','K','I','F', 0x00,0x00, 0x20,0x00, 'A','V','0','1',
+        0x10,0x00, 0x10,0x00, 0x1E,0x00,0x00,0x00, 0x01,0x00,0x00,0x00,
+        0x00,0x00,0x00,0x00, 0x00,0x00,0x00,0x00
+    };
+    static const uint8_t k_ivf_trunc[48] = {
+        'D','K','I','F', 0x00,0x00, 0x20,0x00, 'A','V','0','1',
+        0x10,0x00, 0x10,0x00, 0x1E,0x00,0x00,0x00, 0x01,0x00,0x00,0x00,
+        0x01,0x00,0x00,0x00, 0x00,0x00,0x00,0x00,
+        0xFF,0x00,0x00,0x00, 0,0,0,0,0,0,0,0, 1,2,3,4
+    };
+    LnvTrackingAllocator tracker;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvMediaSource *src = NULL;
+    LnvAllocStats st;
+
+    lnv_tracking_allocator_init(&tracker, lnv_default_allocator());
+    cd.allocator = &tracker.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_media_source_open_memory(ctx, k_ivf_empty, sizeof(k_ivf_empty), NULL, &src),
+                     LNV_ERR_INVALID_DATA);
+    LNV_CHECK(src == NULL);
+    LNV_CHECK_EQ_INT(lnv_media_source_open_memory(ctx, k_ivf_trunc, sizeof(k_ivf_trunc), NULL, &src),
+                     LNV_ERR_INVALID_DATA);
+    LNV_CHECK(src == NULL);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tracker, &st);
+    LNV_CHECK_EQ_INT(st.live_bytes, (uint64_t)0);
+    lnv_tracking_allocator_destroy(&tracker);
+}
+
+/* Regression: ISO/IEC 14496-12 allows minf (stbl/stsd) to precede hdlr inside mdia. */
+static void test_media_video_mp4_minf_before_hdlr(void)
+{
+    uint8_t mp4[512];
+    uint8_t *p = mp4;
+    uint8_t *moov, *trak, *mdia, *minf, *stbl;
+    LnvContext *ctx = NULL;
+    LnvMediaSource *src = NULL;
+    LnvMediaSourceInfo info;
+    LnvMediaVideoTrackInfo vinfo;
+
+    memset(mp4, 0, sizeof(mp4));
+    wr_u32be_(p, 20u); memcpy(p + 4, "ftypisom", 8); memcpy(p + 16, "isom", 4); p += 20u;
+    moov = p; memcpy(p + 4, "moov", 4); p += 8u;
+    trak = p; memcpy(p + 4, "trak", 4); p += 8u;
+    mdia = p; memcpy(p + 4, "mdia", 4); p += 8u;
+    /* Place minf/stbl BEFORE hdlr. */
+    minf = p; memcpy(p + 4, "minf", 4); p += 8u;
+    stbl = p; memcpy(p + 4, "stbl", 4); p += 8u;
+    wr_u32be_(p, 16u + 86u); memcpy(p + 4, "stsd", 4); wr_u32be_(p + 12, 1u); p += 16u;
+    wr_u32be_(p, 86u); memcpy(p + 4, "av01", 4);
+    p[8 + 24] = 0u; p[8 + 25] = 32u; p[8 + 26] = 0u; p[8 + 27] = 16u;
+    p += 86u;
+    wr_u32be_(p, 20u); memcpy(p + 4, "stsz", 4); wr_u32be_(p + 12, 4u); wr_u32be_(p + 16, 1u); p += 20u;
+    wr_u32be_(p, 28u); memcpy(p + 4, "stsc", 4); wr_u32be_(p + 12, 1u);
+    wr_u32be_(p + 16, 1u); wr_u32be_(p + 20, 1u); wr_u32be_(p + 24, 1u); p += 28u;
+    wr_u32be_(p, 20u); memcpy(p + 4, "stco", 4); wr_u32be_(p + 12, 1u); wr_u32be_(p + 16, 0u); p += 20u;
+    wr_u32be_(stbl, (uint32_t)(p - stbl));
+    wr_u32be_(minf, (uint32_t)(p - minf));
+    /* hdlr AFTER minf */
+    wr_u32be_(p, 32u); memcpy(p + 4, "hdlr", 4); memcpy(p + 16, "vide", 4); p += 32u;
+    wr_u32be_(mdia, (uint32_t)(p - mdia));
+    wr_u32be_(trak, (uint32_t)(p - trak));
+    wr_u32be_(moov, (uint32_t)(p - moov));
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_CHECK_OK(lnv_media_source_open_memory(ctx, mp4, (size_t)(p - mp4), NULL, &src));
+    if (src != NULL) {
+        LNV_CHECK_OK(lnv_media_source_info(src, &info));
+        LNV_CHECK_EQ_U64(info.video_track_count, 1u);
+        LNV_CHECK_OK(lnv_media_source_video_track_info(src, 0u, &vinfo));
+        LNV_CHECK_EQ_INT(vinfo.codec, LNV_MEDIA_CODEC_AV1);
+        LNV_CHECK_EQ_U64(vinfo.width, 32u);
+        LNV_CHECK_EQ_U64(vinfo.height, 16u);
+        lnv_media_source_destroy(src);
+    }
+    lnv_context_destroy(ctx);
+}
+
 /* ---- 4. Windows MF + D3D11 non-MT fallback & Debug-Layer + ASan 1000-frame concurrent test -- */
 
 #if defined(_WIN32) && defined(LNV_HAS_RENDER2D)
@@ -1589,6 +1674,8 @@ LNV_TEST_SUITE(media_video) = {
     {"media.video.untrusted_limits", test_media_video_untrusted_limits},
     {"media.video.mp4_short_read_alloc_size", test_media_video_mp4_short_read_alloc_size},
     {"media.video.mp4_declared_count_not_preallocated", test_media_video_mp4_declared_count_not_preallocated},
+    {"media.video.ivf_probe_fail_no_leak", test_media_video_ivf_probe_fail_no_leak},
+    {"media.video.mp4_minf_before_hdlr", test_media_video_mp4_minf_before_hdlr},
     {"media.video.ivf_max_pts_no_overflow", test_media_video_ivf_max_pts_no_overflow},
     {"media.video.dav1d_frame_size_limit", test_media_video_dav1d_frame_size_limit},
     {"media.video.ffmpeg_probe_and_fallback", test_media_video_ffmpeg_probe_and_fallback},
