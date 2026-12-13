@@ -121,6 +121,7 @@ jobs:
             --max-seconds "${MAX_S:-18000}" \
             --chunk-seconds "${CHUNK_S:-1800}" \
             --minimize-out minimized-corpus \
+            --logs-out out/logs \
             --max-corpus-bytes "${MAX_CORPUS_B:-2097152}" \
             --timeout 10 \
             --rss-mb 2048 \
@@ -128,7 +129,7 @@ jobs:
             --compiler "$COMPILER_VER" \
             --sanitizers "fuzzer-no-link,address,undefined" \
             --targets "${{ matrix.target }}"
-      - name: Upload per-target report, minimized corpus, and any crashes
+      - name: Upload per-target report, minimized corpus, logs, and any crashes
         if: always()
         uses: actions/upload-artifact@v7
         with:
@@ -136,6 +137,7 @@ jobs:
           path: |
             out/report-${{ matrix.target }}.json
             out/report-${{ matrix.target }}.md
+            out/logs/${{ matrix.target }}
             minimized-corpus/${{ matrix.target }}
             work/${{ matrix.target }}/artifacts
           retention-days: 14

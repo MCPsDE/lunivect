@@ -60,12 +60,22 @@ RE_COV_FT = re.compile(r"\bcov:\s*(\d+)\s+ft:\s*(\d+)")
 RE_EXECS = re.compile(r"stat::number_of_executed_units:\s*(\d+)")
 RE_EXEC_S = re.compile(r"stat::average_exec_per_sec:\s*(\d+)")
 RE_RSS = re.compile(r"stat::peak_rss_mb:\s*(\d+)")
+RE_STATUS_RSS = re.compile(r"\brss:\s*(\d+)\s*Mb\b")
 RE_DONE = re.compile(r"Done\s+(\d+)\s+runs\s+in\s+(\d+)\s+second")
+RE_SANITIZER_START = re.compile(
+    r"(?:==\d+==(?:ERROR|WARNING|ABORTING|HINT):|"
+    r"AddressSanitizer|LeakSanitizer|UndefinedBehaviorSanitizer|"
+    r"runtime error:|ALARM:\s+working on the last Unit|"
+    r"ERROR:\s+libFuzzer:|SUMMARY:|Assertion\s+.*failed|"
+    r"Input validation check\s+.*failed|Segmentation fault)"
+)
 
 DEFAULT_MIN_SECONDS = 3600
 DEFAULT_SATURATION_TAIL_FRAC = 0.25
 DEFAULT_SATURATION_MAX_PCT = 1.0
 DEFAULT_MAX_CORPUS_BYTES = 2 * 1024 * 1024
+DEFAULT_LOG_TAIL_LINES = 300
+DEFAULT_MAX_RSS_TIMELINE_POINTS = 240
 
 
 def parse_fuzz_log(text):
@@ -106,6 +116,19 @@ def parse_fuzz_log(text):
     if m:
         peak_rss_mb = int(m.group(1))
 
+    rss_start_mb = None
+    rss_end_mb = None
+    status_peak_rss = 0
+    for m in RE_STATUS_RSS.finditer(text):
+        v = int(m.group(1))
+        if rss_start_mb is None:
+            rss_start_mb = v
+        rss_end_mb = v
+        if v > status_peak_rss:
+            status_peak_rss = v
+    if peak_rss_mb is None or status_peak_rss > peak_rss_mb:
+        peak_rss_mb = status_peak_rss
+
     return {
         "init_cov": init_cov if init_cov is not None else 0,
         "init_ft": init_ft if init_ft is not None else 0,
@@ -114,7 +137,52 @@ def parse_fuzz_log(text):
         "execs": execs if execs is not None else 0,
         "exec_per_sec": exec_per_sec if exec_per_sec is not None else 0,
         "peak_rss_mb": peak_rss_mb if peak_rss_mb is not None else 0,
+        "rss_start_mb": rss_start_mb if rss_start_mb is not None else 0,
+        "rss_end_mb": rss_end_mb if rss_end_mb is not None else 0,
     }
+
+
+def extract_chunk_log_excerpt(text, tail_lines=DEFAULT_LOG_TAIL_LINES, head_lines=10, err_context=20):
+    """Preserve startup header, any full sanitizer/crash report, and at least the last `tail_lines` lines."""
+    lines = text.splitlines()
+    n = len(lines)
+    if n <= head_lines + tail_lines:
+        return text if text.endswith("\n") or not text else text + "\n"
+
+    first_err = None
+    for idx, line in enumerate(lines):
+        if RE_SANITIZER_START.search(line):
+            first_err = idx
+            break
+
+    tail_start = max(0, n - tail_lines)
+    if first_err is not None:
+        keep_from = min(max(0, first_err - err_context), tail_start)
+    else:
+        keep_from = tail_start
+
+    if keep_from <= head_lines:
+        return "\n".join(lines) + "\n"
+
+    omitted = keep_from - head_lines
+    out = lines[:head_lines]
+    out.append(f"# [run_campaign: omitted {omitted} middle lines; kept full sanitizer report + last {tail_lines} lines]")
+    out.extend(lines[keep_from:])
+    return "\n".join(out) + "\n"
+
+
+def downsample_rss_timeline(points, max_points=DEFAULT_MAX_RSS_TIMELINE_POINTS):
+    """Compact an RSS timeline [(t_sec, rss_mb), ...] while keeping start, end, global peak, and stride points."""
+    if len(points) <= max_points:
+        return [[round(float(t), 2), int(mb)] for t, mb in points]
+    must_keep = {0, len(points) - 1}
+    peak_idx = max(range(len(points)), key=lambda i: points[i][1])
+    must_keep.add(peak_idx)
+    budget = max(2, max_points - len(must_keep))
+    step = (len(points) - 1) / float(budget)
+    for k in range(budget):
+        must_keep.add(int(round(k * step)))
+    return [[round(float(points[i][0]), 2), int(points[i][1])] for i in sorted(must_keep)]
 
 
 def evaluate_saturation(
@@ -211,10 +279,11 @@ def minimize_corpus(exe, seed_src, work_corpus, out_dir, env, max_bytes):
     return info
 
 
-def run_chunk_streaming(cmd, env, t_offset, timeline, log_fh):
-    """Run one libFuzzer chunk, streaming stderr+stdout to record `(t_sec, cov)` timestamps."""
+def run_chunk_streaming(cmd, env, t_offset, timeline, rss_timeline, log_fh):
+    """Run one libFuzzer chunk, streaming stderr+stdout to record `(t_sec, cov)` and `(t_sec, rss_mb)` timelines."""
     t0 = time.monotonic()
     chunks = []
+    max_rss_seen = max((mb for _, mb in rss_timeline), default=0)
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
@@ -230,11 +299,26 @@ def run_chunk_streaming(cmd, env, t_offset, timeline, log_fh):
         chunks.append(line)
         log_fh.write(line)
         m = RE_COV_FT.search(line)
+        m_rss = RE_STATUS_RSS.search(line)
+        t_now = None
         if m:
             t_now = round(t_offset + (time.monotonic() - t0), 2)
             cov = int(m.group(1))
             if not timeline or timeline[-1][1] != cov or (t_now - timeline[-1][0]) >= 15.0:
                 timeline.append((t_now, cov))
+        if m_rss:
+            if t_now is None:
+                t_now = round(t_offset + (time.monotonic() - t0), 2)
+            rss_val = int(m_rss.group(1))
+            if (
+                not rss_timeline
+                or rss_val > max_rss_seen
+                or abs(rss_val - rss_timeline[-1][1]) >= 8
+                or (t_now - rss_timeline[-1][0]) >= 30.0
+            ):
+                rss_timeline.append((t_now, rss_val))
+            if rss_val > max_rss_seen:
+                max_rss_seen = rss_val
     rc = proc.wait()
     elapsed = time.monotonic() - t0
     return rc, elapsed, "".join(chunks)
@@ -255,6 +339,8 @@ def run_one(
     max_corpus_bytes=DEFAULT_MAX_CORPUS_BYTES,
     tail_frac=DEFAULT_SATURATION_TAIL_FRAC,
     max_tail_pct=DEFAULT_SATURATION_MAX_PCT,
+    logs_root=None,
+    log_tail_lines=DEFAULT_LOG_TAIL_LINES,
 ):
     exe_name = f"lnv_fuzz_{target}.exe" if os.name == "nt" else f"lnv_fuzz_{target}"
     exe = bin_dir / exe_name
@@ -294,6 +380,10 @@ def run_one(
 
     art_prefix = str(art_dir) + os.sep
     timeline = []
+    rss_timeline = []
+    saved_logs = []
+    log_export_dir = (pathlib.Path(logs_root) / target) if logs_root is not None else (tdir / "logs")
+    log_export_dir.mkdir(parents=True, exist_ok=True)
     total_elapsed = 0.0
     total_execs = 0
     init_cov = None
@@ -301,6 +391,8 @@ def run_one(
     final_cov = 0
     final_ft = 0
     peak_rss_mb = 0
+    rss_start_mb = None
+    rss_end_mb = 0
     last_rc = 0
     chunks_run = 0
 
@@ -323,15 +415,24 @@ def run_one(
                 f"-artifact_prefix={art_prefix}",
                 str(corpus_dir),
             ]
-            rc, dt, chunk_log = run_chunk_streaming(cmd, env, total_elapsed, timeline, log_fh)
+            rc, dt, chunk_log = run_chunk_streaming(cmd, env, total_elapsed, timeline, rss_timeline, log_fh)
             chunks_run += 1
             total_elapsed += dt
             last_rc = rc
+
+            chunk_log_name = f"{target}-chunk-{chunks_run:02d}.log"
+            excerpt = extract_chunk_log_excerpt(chunk_log, tail_lines=log_tail_lines)
+            (log_export_dir / chunk_log_name).write_bytes(excerpt.encode("utf-8", errors="replace"))
+            saved_logs.append(chunk_log_name)
 
             stats = parse_fuzz_log(chunk_log)
             if init_cov is None:
                 init_cov = stats["init_cov"]
                 init_ft = stats["init_ft"]
+            if rss_start_mb is None and stats["rss_start_mb"] > 0:
+                rss_start_mb = stats["rss_start_mb"]
+            if stats["rss_end_mb"] > 0:
+                rss_end_mb = stats["rss_end_mb"]
             final_cov = max(final_cov, stats["final_cov"])
             final_ft = max(final_ft, stats["final_ft"])
             total_execs += stats["execs"]
@@ -364,6 +465,10 @@ def run_one(
     if minimize_root is not None and last_rc == 0 and not artifacts:
         min_info = minimize_corpus(exe, seed_src, corpus_dir, pathlib.Path(minimize_root) / target, env, max_corpus_bytes)
 
+    if rss_timeline and rss_timeline[-1][1] != rss_end_mb and rss_end_mb > 0:
+        rss_timeline.append((round(total_elapsed, 2), rss_end_mb))
+    rss_compact = downsample_rss_timeline(rss_timeline)
+
     res = {
         "target": target,
         "exit_code": last_rc,
@@ -385,6 +490,10 @@ def run_one(
         "execs": total_execs,
         "exec_per_sec": exec_per_sec,
         "peak_rss_mb": peak_rss_mb,
+        "rss_start_mb": rss_start_mb if rss_start_mb is not None else 0,
+        "rss_end_mb": rss_end_mb,
+        "rss_timeline": rss_compact,
+        "log_files": saved_logs,
         "artifacts": artifacts,
     }
     res.update(min_info)
@@ -490,12 +599,34 @@ def render_markdown(report):
             min_str = f"{r['minimized_files']} ({r['minimized_bytes'] / 1024.0:.1f} KiB)"
         else:
             min_str = "n/a"
+        if "rss_start_mb" in r and r["rss_start_mb"] > 0:
+            rss_str = f"{r['rss_start_mb']} -> {r['peak_rss_mb']}"
+        else:
+            rss_str = str(r.get("peak_rss_mb", 0))
         lines.append(
             f"| `{r['target']}` | {r['exit_code']} | {r['elapsed_sec']:.1f} | {r['execs']:,} | {r['exec_per_sec']:,} "
             f"| {r['seed_initial']} | {r['corpus_final']} (+{r['corpus_added']}) "
             f"| {r['init_cov']} -> {r['final_cov']} (+{r['cov_delta']}) "
-            f"| {tail_str} | {sat_str} | {min_str} | {r['peak_rss_mb']} | {art} |"
+            f"| {tail_str} | {sat_str} | {min_str} | {rss_str} | {art} |"
         )
+    rss_rows = [r for r in rows if r.get("rss_timeline")]
+    if rss_rows:
+        lines.extend([
+            "",
+            "## RSS Timeline Summary",
+            "",
+            "| Target | Samples | Start (MB) | Peak (MB @ t) | End (MB) | Saved Logs |",
+            "|---|---:|---:|---|---:|---|",
+        ])
+        for r in rss_rows:
+            tl = r["rss_timeline"]
+            pk_t, pk_mb = max(tl, key=lambda pt: pt[1])
+            logs_s = ", ".join(r.get("log_files", [])) if r.get("log_files") else "none"
+            lines.append(
+                f"| `{r['target']}` | {len(tl)} | {r.get('rss_start_mb', tl[0][1])} "
+                f"| {max(pk_mb, r.get('peak_rss_mb', 0))} (@ {pk_t:.1f}s) "
+                f"| {r.get('rss_end_mb', tl[-1][1])} | {logs_s} |"
+            )
     lines.append("")
     return "\n".join(lines)
 
@@ -515,6 +646,9 @@ def main(argv=None):
     ap.add_argument("--saturation-tail-frac", type=float, default=DEFAULT_SATURATION_TAIL_FRAC)
     ap.add_argument("--saturation-max-pct", type=float, default=DEFAULT_SATURATION_MAX_PCT)
     ap.add_argument("--minimize-out", default=None, help="Output directory for -merge=1 minimized corpora")
+    ap.add_argument("--logs-out", default=None, help="Output directory for preserved per-chunk libFuzzer logs")
+    ap.add_argument("--log-tail-lines", type=int, default=DEFAULT_LOG_TAIL_LINES,
+                    help="Minimum trailing lines preserved per chunk log (default 300)")
     ap.add_argument("--max-corpus-bytes", type=int, default=DEFAULT_MAX_CORPUS_BYTES)
     ap.add_argument("--timeout", type=int, default=10)
     ap.add_argument("--rss-mb", type=int, default=2048)
@@ -552,6 +686,7 @@ def main(argv=None):
                     args.timeout, args.rss_mb, args.extra_path,
                     args.minimize_out, args.max_corpus_bytes,
                     args.saturation_tail_frac, args.saturation_max_pct,
+                    args.logs_out, args.log_tail_lines,
                 ): t
                 for t in targets
             }
