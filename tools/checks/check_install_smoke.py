@@ -116,7 +116,8 @@ def run_negative_config_checks(prefix, cfg_path, work_dir, cache):
             capture_output=True, text=True,
         )
         combined = res.stdout + res.stderr
-        if res.returncode == 0 or "3.4.22" not in combined or "Lunivect::Lunivect" not in combined:
+        norm = " ".join(combined.split())
+        if res.returncode == 0 or "3.4.22" not in norm or "Lunivect::Lunivect" not in norm:
             raise RuntimeError(
                 f"expected SDL3 version mismatch to FATAL_ERROR mentioning 3.4.22 and Lunivect::Lunivect; "
                 f"rc={res.returncode}\n{combined}"
@@ -144,8 +145,11 @@ def run_negative_config_checks(prefix, cfg_path, work_dir, cache):
             capture_output=True, text=True,
         )
         combined = res.stdout + res.stderr
-        expected_msg = "static Lunivect::Text needs fontconfig development files; install them or link Lunivect::Lunivect"
-        if res.returncode == 0 or expected_msg not in combined:
+        norm = " ".join(combined.split())
+        expected_msg = " ".join(
+            "static Lunivect::Text needs fontconfig development files; install them or link Lunivect::Lunivect".split()
+        )
+        if res.returncode == 0 or expected_msg not in norm:
             raise RuntimeError(
                 f"expected missing Fontconfig for static App to fail with '{expected_msg}'; "
                 f"rc={res.returncode}\n{combined}"
