@@ -4,6 +4,7 @@
  */
 #include "lunivect/core/time.h"
 #include "lunivect/core/atomic.h"
+#include "lunivect/core/thread.h"
 #include "os.h"
 
 #include <math.h>
@@ -40,6 +41,44 @@ int64_t lnv_time_now_ns(void)
 
 /* 0 = untested, 1 = high-resolution waitable timer available (Win10 1803+), 2 = Sleep() fallback. */
 static LnvAtomicU32 lnv_time_hires_timer_state_;
+/* Per-thread cached high-resolution timer handle, closed automatically on thread exit via FLS. */
+static LnvOnce lnv_time_fls_once_ = LNV_ONCE_INIT;
+static DWORD lnv_time_fls_index_ = FLS_OUT_OF_INDEXES;
+
+static VOID WINAPI lnv_time_fls_cleanup_(PVOID data)
+{
+    if (data != NULL) (void)CloseHandle((HANDLE)data);
+}
+
+static void lnv_time_fls_init_(void *user)
+{
+    LNV_UNUSED(user);
+    lnv_time_fls_index_ = FlsAlloc(lnv_time_fls_cleanup_);
+}
+
+static HANDLE lnv_time_get_thread_timer_(bool *out_cached)
+{
+    HANDLE timer = NULL;
+    *out_cached = false;
+    lnv_once(&lnv_time_fls_once_, lnv_time_fls_init_, NULL);
+    if (lnv_time_fls_index_ != FLS_OUT_OF_INDEXES) {
+        timer = (HANDLE)FlsGetValue(lnv_time_fls_index_);
+        if (timer != NULL) {
+            *out_cached = true;
+            return timer;
+        }
+    }
+    /* Avoid timeBeginPeriod (mutates system-wide timer tick / power); use per-thread high-res timers. */
+    timer = CreateWaitableTimerExW(
+        NULL, NULL,
+        CREATE_WAITABLE_TIMER_MANUAL_RESET | CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+        TIMER_MODIFY_STATE | SYNCHRONIZE);
+    if (timer == NULL) return NULL;
+    if (lnv_time_fls_index_ != FLS_OUT_OF_INDEXES && FlsSetValue(lnv_time_fls_index_, (PVOID)timer)) {
+        *out_cached = true;
+    }
+    return timer;
+}
 
 void lnv_sleep_ns(int64_t ns)
 {
@@ -47,11 +86,8 @@ void lnv_sleep_ns(int64_t ns)
     if (ns <= 0) { Sleep(0); return; }
     state = lnv_atomic_load_u32(&lnv_time_hires_timer_state_, LNV_ORDER_RELAXED);
     if (state != 2u) {
-        /* Avoid timeBeginPeriod (mutates system-wide timer tick / power); use per-wait high-res timers. */
-        HANDLE timer = CreateWaitableTimerExW(
-            NULL, NULL,
-            CREATE_WAITABLE_TIMER_MANUAL_RESET | CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-            TIMER_MODIFY_STATE | SYNCHRONIZE);
+        bool cached = false;
+        HANDLE timer = lnv_time_get_thread_timer_(&cached);
         if (timer != NULL) {
             LARGE_INTEGER due;
             int64_t ticks_100ns = (ns > (INT64_MAX - 99)) ? (INT64_MAX / 100) : ((ns + 99) / 100);
@@ -62,10 +98,10 @@ void lnv_sleep_ns(int64_t ns)
             }
             if (SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) {
                 (void)WaitForSingleObject(timer, INFINITE);
-                (void)CloseHandle(timer);
+                if (!cached) (void)CloseHandle(timer);
                 return;
             }
-            (void)CloseHandle(timer);
+            if (!cached) (void)CloseHandle(timer);
         } else if (state == 0u && GetLastError() == ERROR_INVALID_PARAMETER) {
             lnv_atomic_store_u32(&lnv_time_hires_timer_state_, 2u, LNV_ORDER_RELAXED);
         }

@@ -10,6 +10,11 @@
 
 #if !defined(LNV_PLATFORM_WINDOWS)
 #  include <sys/mman.h>
+#  if defined(LNV_PLATFORM_LINUX) || defined(LNV_PLATFORM_ANDROID)
+#    include <sys/syscall.h>
+#  elif defined(LNV_PLATFORM_APPLE)
+#    include <sys/param.h>
+#  endif
 #endif
 
 /* ==== Path normalization ================================================================= */
@@ -31,12 +36,12 @@ static bool lnv_fs_ieq_(const char *a, size_t len, const char *lit)
 /* Windows reserves these device names regardless of extension ("con.txt" opens CON). */
 static bool lnv_fs_is_device_name_(const char *seg, size_t len)
 {
-    static const char *const names3[] = {"con", "prn", "aux", "nul"};
+    static const char *const names[] = {"con", "prn", "aux", "nul", "conin$", "conout$"};
     size_t base = 0, i;
     while (base < len && seg[base] != '.') ++base;
     while (base > 0 && seg[base - 1u] == ' ') --base;   /* "nul .txt" */
-    for (i = 0; i < LNV_ARRAY_COUNT(names3); ++i) {
-        if (lnv_fs_ieq_(seg, base, names3[i])) return true;
+    for (i = 0; i < LNV_ARRAY_COUNT(names); ++i) {
+        if (lnv_fs_ieq_(seg, base, names[i])) return true;
     }
     if (base == 4u && (lnv_fs_ieq_(seg, 3u, "com") || lnv_fs_ieq_(seg, 3u, "lpt"))) {
         if (seg[3] >= '0' && seg[3] <= '9') return true;
@@ -282,6 +287,8 @@ static LnvResult lnv_fs_check_exact_name_(HANDLE h, const char *rel, size_t rel_
         if (n >= cap) n = 0;
     }
     if (n == 0) {
+        /* Fail closed (KI-012): volumes/drivers that do not support GetFinalPathNameByHandleW
+         * (e.g. some network or virtual drives) cannot be verified for exact casing or links. */
         r = LNV_ERR_IO;
     } else if ((size_t)n <= wlen || final_path[(size_t)n - wlen - 1u] != L'\\' ||
                memcmp(final_path + ((size_t)n - wlen), rel_w, wlen * sizeof(WCHAR)) != 0) {
@@ -403,6 +410,142 @@ static LnvResult lnv_fs_native_seek_(void *user, LnvFile *file, uint64_t offset)
     return LNV_OK;
 }
 
+/*
+ * KI-008: POSIX directory-rooted open must refuse any symlink inside the root (whether pointing
+ * outside or inside the root, multi-hop, or cyclic) with LNV_ERR_NOT_FOUND, matching the Windows
+ * LnvDirFileSystem contract. The root path itself may traverse symlinks (e.g. /tmp -> /private/tmp
+ * on macOS), so only components below `root` are opened without following symlinks.
+ */
+static LnvResult lnv_fs_dir_open_walk_(int root_fd, const char *rel, int *out_fd)
+{
+    int cur_fd = root_fd;
+    const char *p = rel;
+    *out_fd = -1;
+    for (;;) {
+        const char *slash = strchr(p, '/');
+        char seg[LNV_PATH_MAX_BYTES + 1u];
+        size_t seg_len;
+        int next_fd;
+        bool is_last = (slash == NULL);
+        seg_len = is_last ? strlen(p) : (size_t)(slash - p);
+        if (seg_len == 0u || seg_len >= sizeof(seg)) {
+            if (cur_fd != root_fd) (void)close(cur_fd);
+            return LNV_ERR_INVALID_ARGUMENT;
+        }
+        memcpy(seg, p, seg_len);
+        seg[seg_len] = '\0';
+        if (!is_last) {
+            do {
+                next_fd = openat(cur_fd, seg, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            } while (next_fd < 0 && errno == EINTR);
+            if (cur_fd != root_fd) (void)close(cur_fd);
+            if (next_fd < 0) {
+                return errno == ELOOP ? LNV_ERR_NOT_FOUND : lnv_fs_errno_(errno);
+            }
+            cur_fd = next_fd;
+            p = slash + 1;
+        } else {
+            do {
+                next_fd = openat(cur_fd, seg, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+            } while (next_fd < 0 && errno == EINTR);
+            if (cur_fd != root_fd) (void)close(cur_fd);
+            if (next_fd < 0) {
+                return errno == ELOOP ? LNV_ERR_NOT_FOUND : lnv_fs_errno_(errno);
+            }
+            *out_fd = next_fd;
+            return LNV_OK;
+        }
+    }
+}
+
+#if defined(LNV_PLATFORM_APPLE)
+/* Defense-in-depth on macOS: verify the opened file's canonical kernel path stays beneath root. */
+static bool lnv_fs_apple_path_within_(int root_fd, int file_fd)
+{
+    char root_real[MAXPATHLEN];
+    char file_real[MAXPATHLEN];
+    size_t rlen;
+    if (fcntl(root_fd, F_GETPATH, root_real) != 0) return false;
+    if (fcntl(file_fd, F_GETPATH, file_real) != 0) return false;
+    rlen = strlen(root_real);
+    while (rlen > 1u && root_real[rlen - 1u] == '/') --rlen;
+    if (rlen == 0u) return false;
+    if (rlen == 1u && root_real[0] == '/') {
+        return file_real[0] == '/' && file_real[1] != '\0';
+    }
+    if (strncmp(file_real, root_real, rlen) != 0) return false;
+    return file_real[rlen] == '/' && file_real[rlen + 1u] != '\0';
+}
+#endif
+
+#if (defined(LNV_PLATFORM_LINUX) || defined(LNV_PLATFORM_ANDROID)) && defined(SYS_openat2)
+/* Mirror Linux UAPI struct open_how (kernel 5.6+) without depending on <linux/openat2.h>. */
+typedef struct LnvOpenHow_ {
+    uint64_t flags;
+    uint64_t mode;
+    uint64_t resolve;
+} LnvOpenHow_;
+LNV_STATIC_ASSERT(sizeof(LnvOpenHow_) == 24u, "Linux openat2 open_how ABI size");
+#endif
+
+static LnvResult lnv_fs_dir_open_posix_(const char *root, const char *rel, LnvFile **out_file)
+{
+    int root_fd, fd = -1;
+    struct stat st;
+    LnvResult r = LNV_OK;
+    *out_file = NULL;
+    do {
+        root_fd = open(root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    } while (root_fd < 0 && errno == EINTR);
+    if (root_fd < 0) return lnv_fs_errno_(errno);
+
+#if (defined(LNV_PLATFORM_LINUX) || defined(LNV_PLATFORM_ANDROID)) && defined(SYS_openat2)
+    {
+        LnvOpenHow_ how;
+        memset(&how, 0, sizeof(how));
+        how.flags = (uint64_t)(O_RDONLY | O_CLOEXEC);
+        how.resolve = 0x04ull | 0x08ull;   /* RESOLVE_NO_SYMLINKS | RESOLVE_BENEATH */
+        do {
+            fd = (int)syscall(SYS_openat2, root_fd, rel, &how, (size_t)sizeof(how));
+        } while (fd < 0 && errno == EINTR);
+        if (fd < 0) {
+            int e = errno;
+            if (e == ENOSYS || e == EPERM) {
+                /* Older kernel or seccomp filter blocking openat2: fall back to O_NOFOLLOW walk. */
+                r = lnv_fs_dir_open_walk_(root_fd, rel, &fd);
+            } else if (e == ELOOP) {
+                r = LNV_ERR_NOT_FOUND;
+            } else if (e == EXDEV) {
+                r = LNV_ERR_ACCESS_DENIED;
+            } else {
+                r = lnv_fs_errno_(e);
+            }
+        }
+    }
+#else
+    r = lnv_fs_dir_open_walk_(root_fd, rel, &fd);
+#endif
+
+    if (r == LNV_OK) {
+        if (fstat(fd, &st) != 0 || S_ISDIR(st.st_mode)) {
+            (void)close(fd);
+            fd = -1;
+            r = LNV_ERR_NOT_FOUND;
+        }
+#if defined(LNV_PLATFORM_APPLE)
+        else if (!lnv_fs_apple_path_within_(root_fd, fd)) {
+            (void)close(fd);
+            fd = -1;
+            r = LNV_ERR_NOT_FOUND;
+        }
+#endif
+    }
+    (void)close(root_fd);
+    if (r != LNV_OK) return r;
+    *out_file = (LnvFile *)(uintptr_t)(fd + 1);
+    return LNV_OK;
+}
+
 #endif
 
 static const LnvFileSystem lnv_fs_native_ = {
@@ -421,24 +564,28 @@ static LnvResult lnv_fs_dir_open_(void *user, const char *path, LnvFile **out_fi
 {
     const LnvDirFileSystem *fs = (const LnvDirFileSystem *)user;
     char rel[LNV_PATH_MAX_BYTES + 1u];
-    char full[2u * LNV_PATH_MAX_BYTES + 2u];
     size_t rel_len = 0;
     LnvResult r;
     *out_file = NULL;
     r = lnv_path_normalize(path, strlen(path), rel, sizeof(rel), &rel_len);
     if (r != LNV_OK) return r;
-    memcpy(full, fs->root_, fs->root_len_);
-    full[fs->root_len_] = '/';
-    memcpy(full + fs->root_len_ + 1u, rel, rel_len + 1u);
-    r = lnv_fs_native_open_(NULL, full, out_file);
 #if defined(LNV_PLATFORM_WINDOWS)
-    if (r == LNV_OK) {
-        r = lnv_fs_check_exact_name_((HANDLE)(void *)*out_file, rel, rel_len);
-        if (r != LNV_OK) {
-            lnv_fs_native_close_(NULL, *out_file);
-            *out_file = NULL;
+    {
+        char full[2u * LNV_PATH_MAX_BYTES + 2u];
+        memcpy(full, fs->root_, fs->root_len_);
+        full[fs->root_len_] = '/';
+        memcpy(full + fs->root_len_ + 1u, rel, rel_len + 1u);
+        r = lnv_fs_native_open_(NULL, full, out_file);
+        if (r == LNV_OK) {
+            r = lnv_fs_check_exact_name_((HANDLE)(void *)*out_file, rel, rel_len);
+            if (r != LNV_OK) {
+                lnv_fs_native_close_(NULL, *out_file);
+                *out_file = NULL;
+            }
         }
     }
+#else
+    r = lnv_fs_dir_open_posix_(fs->root_, rel, out_file);
 #endif
     return r;
 }

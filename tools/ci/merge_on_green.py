@@ -129,6 +129,7 @@ def notify_workflow_permission_error(repo, pr, sha):
     base = pr["base"]
     short_sha = sha[:12]
     try:
+        # api_items() passes --paginate so every page of comments (beyond the first 100) is inspected.
         existing = api_items(f"repos/{repo}/issues/{number}/comments?per_page=100", ".[] | {body}")
         if any(WORKFLOW_PERM_MARKER in (c.get("body") or "") and short_sha in (c.get("body") or "")
                for c in existing):

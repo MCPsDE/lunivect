@@ -291,6 +291,29 @@ class Main(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(fake.posted_comments(), [])
 
+    def test_workflow_permission_error_deduplicates_across_paginated_comments(self):
+        err = ("gh pr merge failed: refusing to allow a GitHub App to create or update workflow "
+               ".github/workflows/ci.yml without workflows permission")
+        # 104 unrelated comments on page 1 + matching marker on comment #105 (page 2).
+        existing = [{"body": f"review comment #{i}"} for i in range(104)]
+        existing.append({"body": f"{mog.WORKFLOW_PERM_MARKER}\nnoted for `{SHA[:12]}`"})
+        fake = FakeGh([pr()], GREEN_RUNS, GREEN_CHECKS, merge_error=err, comments=existing)
+        code, _ = self.run_main(fake, "--sha", SHA)
+        self.assertEqual(code, 1)
+        self.assertIn(("api", "--paginate", f"repos/{REPO}/issues/7/comments?per_page=100",
+                       "--jq", ".[] | {body} | tojson"), fake.calls)
+        self.assertEqual(fake.posted_comments(), [])
+
+    def test_workflow_permission_error_posts_when_marker_only_for_older_sha(self):
+        err = ("gh pr merge failed: refusing to allow a GitHub App to create or update workflow "
+               ".github/workflows/ci.yml without workflows permission")
+        existing = [{"body": f"comment #{i}"} for i in range(104)]
+        existing.append({"body": f"{mog.WORKFLOW_PERM_MARKER}\nnoted for `bbbbbbbbbbbb`"})
+        fake = FakeGh([pr()], GREEN_RUNS, GREEN_CHECKS, merge_error=err, comments=existing)
+        code, _ = self.run_main(fake, "--sha", SHA)
+        self.assertEqual(code, 1)
+        self.assertEqual(len(fake.posted_comments()), 1)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)
