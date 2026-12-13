@@ -56,6 +56,21 @@ typedef struct SemaCtx_ {
     bool                  *comp_visiting;
     uint32_t               comp_visit_cap;
 
+    /* Optional incremental diagnostics cache state (non-NULL only inside lnvl_sema_analyze_incremental). */
+    struct SemaIncTable_  *inc_old;
+    struct SemaIncTable_  *inc_new;
+    LnvlSemaDiagList      *inc_lint_diags;
+    SemaScope_            *inc_root_scope;
+    uint32_t              *inc_rec_ids;
+    uint32_t               inc_rec_id_cnt;
+    uint32_t               inc_rec_id_cap;
+    uint32_t               inc_total_nodes;
+    bool                   inc_in_scroll_view;
+    bool                   inc_parent_w_auto;
+    bool                   inc_parent_h_auto;
+    bool                   inc_child_saw_text;
+    bool                   inc_had_dup_id;
+
     bool                   oom;
 } SemaCtx_;
 

@@ -25,8 +25,10 @@ typedef struct LnvlArenaChunk_ {
 typedef struct LnvlGreenStore_ {
     const LnvAllocator *alloc;
     LnvAtomicU32        refcount;
+    uint32_t            store_id;          /* process-unique monotonic non-zero store identifier */
+    size_t              total_chunk_bytes; /* sum of allocated arena chunk capacities */
     LnvlArenaChunk_    *chunks;
-    char               *source_copy; /* immutable copy of this version's source bytes (+ NUL) */
+    char               *source_copy;       /* immutable copy of this version's source bytes (+ NUL) */
     size_t              source_len;
 } LnvlGreenStore_;
 

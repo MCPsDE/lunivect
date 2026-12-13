@@ -1,0 +1,278 @@
+{
+ "schema_version": 1,
+ "generator": {
+  "tool": "tools/bench/bench.py",
+  "arguments": [
+   "--build-dir",
+   "build/win-msvc-release",
+   "--out",
+   "reports",
+   "--suites",
+   "lspinc"
+  ],
+  "quick": false
+ },
+ "created_utc": "2026-12-13T02:52:24Z",
+ "environment": {
+  "hardware": {
+   "cpu": {
+    "value": "Intel(R) Core(TM) i7-14650HX",
+    "source": "Win32_Processor"
+   },
+   "cpu_cores": {
+    "value": "16 cores / 24 threads",
+    "source": "Win32_Processor"
+   },
+   "memory": {
+    "value": "64 GiB, 5600 MT/s",
+    "source": "Win32_PhysicalMemory"
+   },
+   "gpus": {
+    "value": [
+     "virtual display adapter #1",
+     "virtual display adapter #2",
+     "virtual display adapter #3",
+     "virtual display adapter #4",
+     "NVIDIA GeForce RTX 4070 Laptop GPU (driver 32.0.16.2124)"
+    ],
+    "source": "Win32_VideoController (virtual display adapters anonymized)"
+   },
+   "virtual_display_adapters": {
+    "value": [
+     "virtual display adapter #1",
+     "virtual display adapter #2",
+     "virtual display adapter #3",
+     "virtual display adapter #4"
+    ],
+    "source": "Win32_VideoController (virtual display adapters anonymized)"
+   },
+   "storage": {
+    "value": [
+     "CT1000P3PSSD8 (SSD)",
+     "Samsung SSD 990 PRO 2TB (SSD)"
+    ],
+    "source": "MSFT_PhysicalDisk"
+   },
+   "device": {
+    "value": "THUNDEROBOT R16",
+    "source": "Win32_ComputerSystem"
+   },
+   "core_types": {
+    "not_measured": "P/E core split needs GetLogicalProcessorInformationEx (EfficiencyClass); not read yet"
+   }
+  },
+  "display": {
+   "modes": {
+    "value": [
+     "NVIDIA GeForce RTX 4070 Laptop GPU: 2560x1600 @ 165 Hz"
+    ],
+    "source": "Win32_VideoController"
+   },
+   "scale": {
+    "value": "100%",
+    "source": "GetDpiForSystem"
+   },
+   "render_gpu_vs_output_gpu": {
+    "not_measured": "needs DXGI adapter/output enumeration inside the app; not reported yet"
+   },
+   "mux_direct_mode": {
+    "not_measured": "not exposed by a public API; enter by hand"
+   },
+   "vrr": {
+    "not_measured": "not queried yet (DXGI_FEATURE_PRESENT_ALLOW_TEARING is a capability, not the setting)"
+   },
+   "hdr": {
+    "not_measured": "not queried yet (IDXGIOutput6::GetDesc1 color space)"
+   }
+  },
+  "software": {
+   "os": {
+    "value": "Microsoft Windows 11 家庭版 中文版 10.0.26300",
+    "source": "Win32_OperatingSystem"
+   },
+   "power_plan": {
+    "value": "a9932169-f1fb-4dff-9034-fe1c4ca1886e  (高性能)",
+    "source": "powercfg /getactivescheme"
+   },
+   "on_ac_power": {
+    "value": true,
+    "source": "Win32_Battery.BatteryStatus (2 = AC)"
+   },
+   "gpu_driver": {
+    "value": [
+     "virtual display adapter #1",
+     "virtual display adapter #2",
+     "virtual display adapter #3",
+     "virtual display adapter #4",
+     "NVIDIA GeForce RTX 4070 Laptop GPU (driver 32.0.16.2124)"
+    ],
+    "source": "Win32_VideoController (virtual display adapters anonymized)"
+   },
+   "top_processes": {
+    "value": [
+     "System Idle Process 1931.0%",
+     "(other) 41.9%",
+     "(other) 30.1%",
+     "dwm.exe 27.9%",
+     "(other) 27.1%",
+     "System 21.1%",
+     "NVDisplay.Container.exe 17.8%",
+     "msedgewebview2.exe 17.4%",
+     "(other) 16.1%",
+     "(other) 14.9%",
+     "(other) 8.3%",
+     "msedgewebview2.exe 8.3%",
+     "(other) 6.5%",
+     "explorer.exe 6.2%",
+     "(other) 5.2%",
+     "svchost.exe 5.0%",
+     "(other) 4.5%",
+     "(other) 3.9%",
+     "msedgewebview2.exe 3.8%",
+     "(other) 3.2%"
+    ],
+    "source": "psutil, 1 s CPU sample; names of programs other than operating-system and GPU-driver processes are reported as '(other)'"
+   }
+  },
+  "build": {
+   "commit": {
+    "value": "f9bf0a712f82cd6b22c96f9bc96c801e884c73c9",
+    "source": "git rev-parse HEAD"
+   },
+   "compiler": {
+    "value": "MSVC 19.44.35222.0",
+    "source": "CMakeFiles/*/CMakeCCompiler.cmake"
+   },
+   "build_type": {
+    "value": "Release",
+    "source": "CMakeCache.txt"
+   },
+   "c_flags": {
+    "value": "/DWIN32 /D_WINDOWS /O2 /Ob2 /DNDEBUG",
+    "source": "CMakeCache.txt (plus lnv_apply_defaults in cmake/LunivectCompilerOptions.cmake)"
+   },
+   "modules": {
+    "value": [
+     "animation",
+     "app",
+     "audio",
+     "core",
+     "game2d",
+     "gpu",
+     "image",
+     "layout",
+     "media",
+     "platform",
+     "render2d",
+     "text",
+     "ui"
+    ],
+    "source": "CMakeCache.txt LNV_ENABLE_*"
+   },
+   "gpu_backends": {
+    "value": [
+     "d3d11",
+     "vulkan"
+    ],
+    "source": "CMakeCache.txt LNV_GPU_*"
+   },
+   "lto": {
+    "value": false,
+    "source": "CMakeCache.txt CMAKE_INTERPROCEDURAL_OPTIMIZATION"
+   }
+  },
+  "run": {
+   "backend": {
+    "value": "D3D11",
+    "source": "default offscreen backend of Phase 4 suites (B-LSP-INC is CPU-only)"
+   },
+   "rasterizer": {
+    "value": "hardware",
+    "source": "--software flag"
+   },
+   "present_mode": {
+    "not_measured": "offscreen render target / headless LSP (no swapchain)"
+   },
+   "frames_in_flight": {
+    "value": 2,
+    "source": "LnvGpuDeviceDesc default"
+   },
+   "window": {
+    "value": "offscreen 1280x720 (B-G2D-RHYTHM) / 128x64 (B-MEDIA-VIDEO) / headless (B-LSP-INC)",
+    "source": "Phase 4 suite defaults"
+   }
+  }
+ },
+ "suites": [
+  {
+   "id": "B-LSP-INC",
+   "subject": {
+    "program": "bench-lsp-inc",
+    "path": "bench-lsp-inc.exe",
+    "arguments": [
+     "--lines",
+     "10000",
+     "--warmup",
+     "10",
+     "--edits",
+     "200"
+    ]
+   },
+   "method": "lnvl-ls incremental single-character textDocument/didChange edits in a 10000-line .lnvl document (Release acceptance criterion: P95 <= 20.0 ms; PASS (P95=4.107 ms <= 20.0 ms); P99=4.247 ms <= 20.0 ms target), measuring full parse + semantic analysis + publishDiagnostics emission; 10 warm-up + 200 measured edits",
+   "metrics": [
+    {
+     "name": "incremental_diag_ms",
+     "unit": "ms",
+     "stats": {
+      "n": 200,
+      "min": 3.348,
+      "p50": 3.7352,
+      "p95": 4.10717,
+      "p99": 4.247197,
+      "max": 4.3844,
+      "mean": 3.753104,
+      "stdev": 0.178399,
+      "p50_ci95": [
+       3.708348,
+       3.746401
+      ]
+     },
+     "raw": "2026-12-13-phase4-nvidia-geforce-rtx-4070-laptop-gpu-f9bf0a712f82/bench-lsp-inc.csv",
+     "source": "bench-lsp-inc --csv: didChange -> publishDiagnostics (10000 lines, P95 target <= 20.0 ms)",
+     "note": "criterion: P95 <= 20.0 ms -> PASS (P95=4.107 ms <= 20.0 ms); P99=4.247 ms <= 20.0 ms target"
+    },
+    {
+     "name": "target_p95_20ms_pass",
+     "unit": "bool",
+     "value": 1,
+     "source": "explicit verdict: 1 = PASS (incremental_diag_ms P95 <= 20.0 ms), 0 = FAIL",
+     "note": "criterion: P95 <= 20.0 ms -> PASS (P95=4.107 ms <= 20.0 ms); P99=4.247 ms <= 20.0 ms target"
+    },
+    {
+     "name": "initial_open_diag_ms",
+     "unit": "ms",
+     "value": 19.7657,
+     "source": "bench-lsp-inc --csv: initial full textDocument/didOpen (10000 lines)"
+    },
+    {
+     "name": "min_reused_green_nodes",
+     "unit": "count",
+     "value": 1256,
+     "source": "minimum LnvlIncrementalStats::cst_reused_green_nodes across all measured edits (must stay > 0)"
+    },
+    {
+     "name": "last_edit_reused_green_nodes",
+     "unit": "count",
+     "value": 1256,
+     "source": "LnvlIncrementalStats::cst_reused_green_nodes on last incremental edit"
+    },
+    {
+     "name": "last_edit_reused_tokens",
+     "unit": "count",
+     "value": 157439,
+     "source": "LnvlIncrementalStats::lex_reused_prefix_tokens + lex_reused_suffix_tokens on last incremental edit"
+    }
+   ]
+  }
+ ]
+}

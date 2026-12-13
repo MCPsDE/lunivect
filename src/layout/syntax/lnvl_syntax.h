@@ -122,6 +122,10 @@ typedef struct LnvlToken {
 #define LNVL_TOK_FLAG_LONG_STRING 0x2u
 #define LNVL_TOK_FLAG_HEX_NUMBER  0x4u
 
+/* Internal green-node summary flags stored in high byte of LnvlGreenNode::token_flags. */
+#define LNVL_GREEN_FLAG_HAS_ERROR     0x0100u
+#define LNVL_GREEN_FLAG_FOREIGN_CHILD 0x0200u
+
 /* ==== Green / Red CST Types ================================================================== */
 
 typedef uint16_t LnvlCstKind;
@@ -140,14 +144,17 @@ typedef uint16_t LnvlCstKind;
  * and directly shareable across incremental parse versions via refcounted arena ownership. */
 typedef struct LnvlGreenNode {
     LnvlCstKind                    kind;
-    LnvlTokenKind                  token_kind;     /* valid when kind == LNVL_CST_TOKEN */
-    LnvlIntrinsicKind              intrinsic_kind; /* valid for intrinsic tokens/nodes */
-    uint16_t                       token_flags;
-    uint32_t                       text_len;       /* exact byte length spanned by this subtree */
-    uint64_t                       hash;           /* FNV-1a 64-bit structural + byte hash */
-    uint32_t                       child_count;    /* 0 for token leaves */
-    const struct LnvlGreenNode   **children;       /* child_count pointers (owned by green store) */
-    const char                    *token_text;     /* leaf byte slice (owned by green store; len == text_len) */
+    LnvlTokenKind                  token_kind;          /* valid when kind == LNVL_CST_TOKEN */
+    LnvlIntrinsicKind              intrinsic_kind;      /* valid for intrinsic tokens/nodes */
+    uint16_t                       token_flags;         /* low byte: LNVL_TOK_FLAG_*; high byte: LNVL_GREEN_FLAG_* */
+    uint32_t                       text_len;            /* exact byte length spanned by this subtree */
+    uint64_t                       hash;                /* FNV-1a 64-bit structural + byte hash */
+    uint32_t                       child_count;         /* 0 for token leaves */
+    uint32_t                       total_green_count;   /* total green nodes in subtree (including self) */
+    uint32_t                       subtree_reuse_nodes; /* count of NODE/VALUE_TABLE in subtree */
+    uint32_t                       owner_store_id;      /* unique ID of owning LnvlGreenStore_ */
+    const struct LnvlGreenNode   **children;            /* child_count pointers (owned by green store) */
+    const char                    *token_text;          /* leaf byte slice (owned by green store; len == text_len) */
 } LnvlGreenNode;
 
 /* Parsed CST document (owns root green tree + refcounted green arenas + diagnostics + line table). */
