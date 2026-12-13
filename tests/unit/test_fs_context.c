@@ -342,6 +342,75 @@ static void test_dir_symlink_escape(void)
 #endif
 }
 
+/* KI-008 contract lock: on POSIX, even symlinks whose target stays strictly inside `root`
+ * (file link, sibling link, or directory link to an intra-root subdir) must be rejected with
+ * LNV_ERR_NOT_FOUND, matching the documented platform difference in include/lunivect/core/fs.h. */
+static void test_dir_symlink_intra_root_rejected(void)
+{
+#if defined(LNV_PLATFORM_WINDOWS)
+    printf("  fs.dir_symlink_intra_root_rejected: POSIX-only contract test skipped on Windows (see fs.h KI-008)\n");
+#else
+    char base[128], root[192], sub[224];
+    char target_file[224], sub_file[256];
+    char lnk_same_dir[256], lnk_to_sub_file[256], lnk_from_sub_up[256], lnk_sub_dir[256];
+    LnvDirFileSystem dfs;
+    void *data = NULL;
+    size_t size = 0;
+    unsigned long pid = (unsigned long)getpid();
+
+    (void)snprintf(base, sizeof(base), "lnv_test_ki008_intra_%lu", pid);
+    (void)snprintf(root, sizeof(root), "%s/root", base);
+    (void)snprintf(sub, sizeof(sub), "%s/sub", root);
+    (void)snprintf(target_file, sizeof(target_file), "%s/real.txt", root);
+    (void)snprintf(sub_file, sizeof(sub_file), "%s/nested.txt", sub);
+    (void)snprintf(lnk_same_dir, sizeof(lnk_same_dir), "%s/same_dir_link.txt", root);
+    (void)snprintf(lnk_to_sub_file, sizeof(lnk_to_sub_file), "%s/to_sub_file.txt", root);
+    (void)snprintf(lnk_from_sub_up, sizeof(lnk_from_sub_up), "%s/up_within_root.txt", sub);
+    (void)snprintf(lnk_sub_dir, sizeof(lnk_sub_dir), "%s/sub_link", root);
+
+    LNV_REQUIRE(mkdir(base, 0700) == 0);
+    LNV_REQUIRE(mkdir(root, 0700) == 0);
+    LNV_REQUIRE(mkdir(sub, 0700) == 0);
+    {
+        char tmp_out[256];
+        LNV_REQUIRE(write_temp_file(target_file, "REAL", tmp_out, sizeof(tmp_out)) != NULL);
+        LNV_REQUIRE(write_temp_file(sub_file, "NESTED", tmp_out, sizeof(tmp_out)) != NULL);
+    }
+    LNV_REQUIRE(symlink("real.txt", lnk_same_dir) == 0);
+    LNV_REQUIRE(symlink("sub/nested.txt", lnk_to_sub_file) == 0);
+    LNV_REQUIRE(symlink("../real.txt", lnk_from_sub_up) == 0);
+    LNV_REQUIRE(symlink("sub", lnk_sub_dir) == 0);
+
+    LNV_CHECK_OK(lnv_dir_file_system_init(&dfs, root));
+
+    /* Real targets are readable directly. */
+    LNV_CHECK_OK(lnv_fs_read_all(&dfs.iface, "real.txt", NULL, 1024, &data, &size));
+    LNV_CHECK(size == 4u && memcmp(data, "REAL", 4u) == 0);
+    lnv_free(lnv_default_allocator(), data, size + 1u, 1u);
+    data = NULL;
+    LNV_CHECK_OK(lnv_fs_read_all(&dfs.iface, "sub/nested.txt", NULL, 1024, &data, &size));
+    LNV_CHECK(size == 6u && memcmp(data, "NESTED", 6u) == 0);
+    lnv_free(lnv_default_allocator(), data, size + 1u, 1u);
+    data = NULL;
+
+    /* Every intra-root symlink form must be rejected on POSIX. */
+    LNV_CHECK_EQ_INT(lnv_fs_read_all(&dfs.iface, "same_dir_link.txt", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_fs_read_all(&dfs.iface, "to_sub_file.txt", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_fs_read_all(&dfs.iface, "sub/up_within_root.txt", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_fs_read_all(&dfs.iface, "sub_link/nested.txt", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
+
+    (void)unlink(lnk_sub_dir);
+    (void)unlink(lnk_from_sub_up);
+    (void)unlink(lnk_to_sub_file);
+    (void)unlink(lnk_same_dir);
+    (void)unlink(sub_file);
+    (void)unlink(target_file);
+    (void)rmdir(sub);
+    (void)rmdir(root);
+    (void)rmdir(base);
+#endif
+}
+
 LNV_TEST_SUITE(fs) = {
     {"fs.path_normalize", test_path_normalize},
     {"fs.read_all", test_read_all},
@@ -350,6 +419,7 @@ LNV_TEST_SUITE(fs) = {
     {"fs.dir_exact_names", test_dir_exact_names},
     {"fs.seek", test_fs_seek},
     {"fs.dir_symlink_escape", test_dir_symlink_escape},
+    {"fs.dir_symlink_intra_root_rejected", test_dir_symlink_intra_root_rejected},
 };
 LNV_TEST_SUITE_COUNT(fs);
 
