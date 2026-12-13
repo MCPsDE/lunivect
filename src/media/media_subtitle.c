@@ -1106,7 +1106,7 @@ LnvResult lnv_media_subtitle_open_fs(LnvContext *ctx, const LnvFileSystem *fs, c
     }
 
     use_fs = (fs != NULL) ? fs : lnv_context_file_system(ctx);
-    if (use_fs == NULL || use_fs->size < sizeof(LnvFileSystem)
+    if (use_fs == NULL || use_fs->size < LNV_FILE_SYSTEM_SIZE_1_0
         || use_fs->open_read == NULL || use_fs->read == NULL || use_fs->close == NULL) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "lnv_media_subtitle_open_fs: invalid file system");
     }

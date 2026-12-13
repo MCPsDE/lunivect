@@ -703,12 +703,12 @@ static void test_rfc0021_services_versioning(void)
         LNV_CHECK(p == NULL);
     }
 
-    /* 2. size == sizeof(T) - 1 in ASan heap-redzone buffer rejected with zero OOB reads */
+    /* 2. size == LNV_PLATFORM_HOST_SERVICES_SIZE_1_0 - 1 in ASan heap-redzone buffer rejected with zero OOB reads */
     {
-        void *small_hs = malloc(sizeof(LnvPlatformHostServices) - 1u);
-        uint32_t bad_sz = (uint32_t)(sizeof(LnvPlatformHostServices) - 1u);
+        void *small_hs = malloc(LNV_PLATFORM_HOST_SERVICES_SIZE_1_0 - 1u);
+        uint32_t bad_sz = (uint32_t)(LNV_PLATFORM_HOST_SERVICES_SIZE_1_0 - 1u);
         LNV_REQUIRE(small_hs != NULL);
-        memset(small_hs, 0xA5, sizeof(LnvPlatformHostServices) - 1u);
+        memset(small_hs, 0xA5, LNV_PLATFORM_HOST_SERVICES_SIZE_1_0 - 1u);
         memcpy(small_hs, &bad_sz, sizeof(bad_sz));
         pd = lnv_platform_desc_default();
         pd.backend = LNV_PLATFORM_BACKEND_HOST;
@@ -718,11 +718,12 @@ static void test_rfc0021_services_versioning(void)
         free(small_hs);
     }
 
-    /* 3. Exact heap-allocated LnvPlatformHostServices with optional callbacks NULL works cleanly */
+    /* 3. Exact LNV_PLATFORM_HOST_SERVICES_SIZE_1_0 heap buffer bordering ASan redzone works cleanly */
     {
-        LnvPlatformHostServices *h = (LnvPlatformHostServices *)malloc(sizeof(LnvPlatformHostServices));
+        LnvPlatformHostServices *h = (LnvPlatformHostServices *)malloc(LNV_PLATFORM_HOST_SERVICES_SIZE_1_0);
         LNV_REQUIRE(h != NULL);
         *h = lnv_platform_host_services_init();
+        h->size = LNV_PLATFORM_HOST_SERVICES_SIZE_1_0;
         pd = lnv_platform_desc_default();
         pd.backend = LNV_PLATFORM_BACKEND_HOST;
         pd.host = h;
@@ -733,11 +734,19 @@ static void test_rfc0021_services_versioning(void)
         free(h);
     }
 
-    /* 4. Forward larger size accepted and trailing unknown fields ignored */
+    /* 4. Forward larger size & grown 1.1+ layout check */
     {
-        struct { LnvPlatformHostServices base; uint64_t future_cb; } big_hs;
+        typedef struct GrownHostServices_ { LnvPlatformHostServices base; uint64_t future_cb; } GrownHostServices_;
+        GrownHostServices_ big_hs;
+        LNV_STATIC_ASSERT(LNV_SIZE_THROUGH(GrownHostServices_, base.set_text_input) == LNV_PLATFORM_HOST_SERVICES_SIZE_1_0,
+                          "frozen 1.0 host services size");
+        LNV_STATIC_ASSERT(LNV_PLATFORM_HOST_SERVICES_SIZE_1_0 < sizeof(GrownHostServices_),
+                          "grown host services larger than 1.0");
         big_hs.base = lnv_platform_host_services_init();
+        big_hs.base.size = LNV_PLATFORM_HOST_SERVICES_SIZE_1_0;
+        LNV_CHECK(!LNV_DESC_HAS(&big_hs.base, GrownHostServices_, future_cb));
         big_hs.base.size = (uint32_t)sizeof(big_hs);
+        LNV_CHECK(LNV_DESC_HAS(&big_hs.base, GrownHostServices_, future_cb));
         big_hs.future_cb = 0xDEADBEEFCAFEBABEull;
         pd = lnv_platform_desc_default();
         pd.backend = LNV_PLATFORM_BACKEND_HOST;

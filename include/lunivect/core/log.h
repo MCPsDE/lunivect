@@ -46,6 +46,11 @@ typedef struct LnvLogSink {
     LnvLogLevel min_level;   /* records below this level are discarded before formatting */
 } LnvLogSink;
 
+/** Frozen 1.0 minimum byte size of LnvLogSink (RFC-0021 §3.3). Never update when appending 1.1+ fields. */
+#if !defined(LNV_LOG_SINK_SIZE_1_0)
+#  define LNV_LOG_SINK_SIZE_1_0 ((uint32_t)LNV_SIZE_THROUGH(LnvLogSink, min_level))
+#endif
+
 LNV_INLINE LnvLogSink lnv_log_sink_init(void)
 {
     LnvLogSink s;

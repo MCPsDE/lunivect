@@ -405,8 +405,11 @@ static LnvResult lnv_fs_native_seek_(void *user, LnvFile *file, uint64_t offset)
 
 #endif
 
-#define LNV_FILE_SYSTEM_MIN_SIZE_1_0 ((uint32_t)sizeof(LnvFileSystem))
-LNV_STATIC_ASSERT(LNV_FILE_SYSTEM_MIN_SIZE_1_0 == sizeof(LnvFileSystem), "RFC-0021 OQ-2: MIN_SIZE_1_0 baseline");
+LNV_STATIC_ASSERT(LNV_FILE_SYSTEM_SIZE_1_0 <= sizeof(LnvFileSystem),
+                  "RFC-0021: frozen 1.0 baseline must never exceed current sizeof");
+/* Pre-1.0 baseline check only: remove when appending 1.1+ fields; NEVER modify LNV_FILE_SYSTEM_SIZE_1_0. */
+LNV_STATIC_ASSERT(LNV_FILE_SYSTEM_SIZE_1_0 == sizeof(LnvFileSystem),
+                  "RFC-0021 1.0 baseline: remove when appending 1.1+ fields; do not modify LNV_FILE_SYSTEM_SIZE_1_0");
 
 static const LnvFileSystem lnv_fs_native_ = {
     (uint32_t)sizeof(LnvFileSystem),
@@ -481,9 +484,9 @@ LnvResult lnv_fs_read_all(const LnvFileSystem *fs, const char *path, const LnvAl
     unsigned char *data;
     LnvResult r;
     LNV_VERIFY_ARG(fs != NULL && path != NULL && out_data != NULL && out_size != NULL);
-    LNV_VERIFY_ARG(fs->size >= LNV_FILE_SYSTEM_MIN_SIZE_1_0
+    LNV_VERIFY_ARG(fs->size >= LNV_FILE_SYSTEM_SIZE_1_0
                    && fs->open_read != NULL && fs->read != NULL && fs->file_size != NULL && fs->close != NULL);
-    LNV_VERIFY_ARG(allocator == NULL || (allocator->size >= sizeof(LnvAllocator)
+    LNV_VERIFY_ARG(allocator == NULL || (allocator->size >= LNV_ALLOCATOR_SIZE_1_0
                                          && allocator->alloc != NULL && allocator->free != NULL));
     *out_data = NULL;
     *out_size = 0;
@@ -521,9 +524,9 @@ LnvResult lnv_fs_view_open(const LnvFileSystem *fs, const char *path, uint32_t f
     LNV_VERIFY_ARG(out_view != NULL);
     memset(out_view, 0, sizeof(*out_view));
     LNV_VERIFY_ARG(fs != NULL && path != NULL);
-    LNV_VERIFY_ARG(fs->size >= LNV_FILE_SYSTEM_MIN_SIZE_1_0
+    LNV_VERIFY_ARG(fs->size >= LNV_FILE_SYSTEM_SIZE_1_0
                    && fs->open_read != NULL && fs->read != NULL && fs->file_size != NULL && fs->close != NULL);
-    LNV_VERIFY_ARG(allocator == NULL || (allocator->size >= sizeof(LnvAllocator)
+    LNV_VERIFY_ARG(allocator == NULL || (allocator->size >= LNV_ALLOCATOR_SIZE_1_0
                                          && allocator->alloc != NULL && allocator->free != NULL));
     LNV_VERIFY_ARG((flags & ~LNV_FS_VIEW_MAP) == 0);
     if (allocator == NULL) allocator = lnv_default_allocator();

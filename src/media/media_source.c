@@ -723,7 +723,7 @@ LnvResult lnv_media_source_open_fs(LnvContext *ctx, LnvFileSystem *fs, const cha
         LnvFile *f = NULL;
         uint64_t fsize = 0u;
         LnvResult res;
-        if (fs->size < sizeof(LnvFileSystem) || fs->open_read == NULL || fs->read == NULL || fs->close == NULL) {
+        if (fs->size < LNV_FILE_SYSTEM_SIZE_1_0 || fs->open_read == NULL || fs->read == NULL || fs->close == NULL) {
             lnv_free(alloc, src, sizeof(*src), LNV_ALIGNOF(LnvMediaSource));
             return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT,
                                     "lnv_media_source_open_fs: invalid LnvFileSystem (size=%u)", (unsigned)fs->size);

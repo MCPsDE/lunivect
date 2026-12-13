@@ -63,8 +63,11 @@ static void *lnv_alloc_default_realloc_(void *user, void *ptr, size_t old_size, 
 #endif
 }
 
-#define LNV_ALLOCATOR_MIN_SIZE_1_0 ((uint32_t)sizeof(LnvAllocator))
-LNV_STATIC_ASSERT(LNV_ALLOCATOR_MIN_SIZE_1_0 == sizeof(LnvAllocator), "RFC-0021 OQ-2: MIN_SIZE_1_0 baseline");
+LNV_STATIC_ASSERT(LNV_ALLOCATOR_SIZE_1_0 <= sizeof(LnvAllocator),
+                  "RFC-0021: frozen 1.0 baseline must never exceed current sizeof");
+/* Pre-1.0 baseline check only: remove when appending 1.1+ fields; NEVER modify LNV_ALLOCATOR_SIZE_1_0. */
+LNV_STATIC_ASSERT(LNV_ALLOCATOR_SIZE_1_0 == sizeof(LnvAllocator),
+                  "RFC-0021 1.0 baseline: remove when appending 1.1+ fields; do not modify LNV_ALLOCATOR_SIZE_1_0");
 
 static const LnvAllocator lnv_alloc_default_ = {
     (uint32_t)sizeof(LnvAllocator),
@@ -205,7 +208,7 @@ LnvResult lnv_tracking_allocator_init(LnvTrackingAllocator *t, const LnvAllocato
     LnvMutex *lock;
     LnvResult r;
     LNV_VERIFY_ARG(t != NULL);
-    LNV_VERIFY_ARG(parent == NULL || (parent->size >= LNV_ALLOCATOR_MIN_SIZE_1_0
+    LNV_VERIFY_ARG(parent == NULL || (parent->size >= LNV_ALLOCATOR_SIZE_1_0
                                       && parent->alloc != NULL && parent->realloc != NULL && parent->free != NULL));
     memset(t, 0, sizeof(*t));
     t->parent = parent != NULL ? parent : lnv_default_allocator();

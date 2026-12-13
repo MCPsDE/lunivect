@@ -24,6 +24,7 @@ add_executable(lnv_unit_tests
     unit/test_math_thread_time.c
     unit/test_fs_context.c
     unit/test_rfc0021_deprecated.c
+    unit/test_rfc0021_compat.c
     unit/test_pak.c
     unit/test_jobs.c)
 target_link_libraries(lnv_unit_tests PRIVATE Lunivect::Core)

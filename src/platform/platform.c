@@ -191,9 +191,11 @@ void lnv_platform_wait_wake_(LnvPlatform *p, int64_t timeout_ns)
 
 /* ==== Creation ================================================================================= */
 
-#define LNV_PLATFORM_HOST_SERVICES_MIN_SIZE_1_0 ((uint32_t)sizeof(LnvPlatformHostServices))
-LNV_STATIC_ASSERT(LNV_PLATFORM_HOST_SERVICES_MIN_SIZE_1_0 == sizeof(LnvPlatformHostServices),
-                  "RFC-0021 OQ-2: MIN_SIZE_1_0 baseline");
+LNV_STATIC_ASSERT(LNV_PLATFORM_HOST_SERVICES_SIZE_1_0 <= sizeof(LnvPlatformHostServices),
+                  "RFC-0021: frozen 1.0 baseline must never exceed current sizeof");
+/* Pre-1.0 baseline check only: remove when appending 1.1+ fields; NEVER modify LNV_PLATFORM_HOST_SERVICES_SIZE_1_0. */
+LNV_STATIC_ASSERT(LNV_PLATFORM_HOST_SERVICES_SIZE_1_0 == sizeof(LnvPlatformHostServices),
+                  "RFC-0021 1.0 baseline: remove when appending 1.1+ fields; do not modify LNV_PLATFORM_HOST_SERVICES_SIZE_1_0");
 
 LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *desc, LnvPlatform **out_platform)
 {
@@ -232,7 +234,7 @@ LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *desc, LnvP
     if (d.host != NULL && d.backend != LNV_PLATFORM_BACKEND_HOST) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: host services are for the host backend", fn);
     }
-    if (d.host != NULL && d.host->size < LNV_PLATFORM_HOST_SERVICES_MIN_SIZE_1_0) {
+    if (d.host != NULL && d.host->size < LNV_PLATFORM_HOST_SERVICES_SIZE_1_0) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "%s: host->size %u is too small", fn,
                                 (unsigned)d.host->size);
     }

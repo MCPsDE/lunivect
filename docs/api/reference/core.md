@@ -94,7 +94,7 @@ LNV_INLINE void lnv_free(const LnvAllocator *a, void *ptr, size_t size, size_t a
 ```
 
 Release a block allocated from `a`. Accepts NULL `ptr`.
-Contract (RFC-0021 §3.3 / OQ-4): if `a` has an invalid `size` (`< sizeof(LnvAllocator)`),
+Contract (RFC-0021 §3.3 / OQ-4): if `a` has an invalid `size` (`< LNV_ALLOCATOR_SIZE_1_0`),
 Debug builds assert via LNV_ASSERT, while Release builds safely skip the call without
 out-of-bounds reads — which silently leaks `ptr`. Callers must initialize `a->size = sizeof(LnvAllocator)`.
 

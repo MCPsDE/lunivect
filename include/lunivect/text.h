@@ -498,6 +498,11 @@ typedef struct LnvGlyphRasterDesc {
     uint32_t palette;                /* CPAL palette index; out of range means 0 */
 } LnvGlyphRasterDesc;
 
+/** Frozen 1.0 minimum byte size of LnvGlyphRasterDesc (RFC-0021 §3.3). Never update when appending 1.1+ fields. */
+#if !defined(LNV_GLYPH_RASTER_DESC_SIZE_1_0)
+#  define LNV_GLYPH_RASTER_DESC_SIZE_1_0 ((uint32_t)LNV_SIZE_THROUGH(LnvGlyphRasterDesc, palette))
+#endif
+
 LNV_INLINE LnvGlyphRasterDesc lnv_glyph_raster_desc_default(void)
 {
     LnvGlyphRasterDesc d;

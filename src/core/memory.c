@@ -199,7 +199,7 @@ LnvResult lnv_pool_init(LnvPool *pool, const LnvAllocator *allocator, size_t ite
     LNV_VERIFY_ARG(pool != NULL);
     LNV_VERIFY_ARG(item_size > 0);
     LNV_VERIFY_ARG(lnv_is_pow2_size(item_align));
-    LNV_VERIFY_ARG(allocator == NULL || (allocator->size >= sizeof(LnvAllocator)
+    LNV_VERIFY_ARG(allocator == NULL || (allocator->size >= LNV_ALLOCATOR_SIZE_1_0
                                          && allocator->alloc != NULL && allocator->free != NULL));
     memset(pool, 0, sizeof(*pool));
     if (item_align < LNV_ALIGNOF(void *)) item_align = LNV_ALIGNOF(void *);
@@ -316,7 +316,7 @@ LnvResult lnv_handle_table_init(LnvHandleTable *table, const LnvAllocator *alloc
     LNV_VERIFY_ARG(table != NULL);
     LNV_VERIFY_ARG(type_tag >= 1u && type_tag <= 255u);
     LNV_VERIFY_ARG(lnv_is_pow2_size(payload_align));
-    LNV_VERIFY_ARG(allocator == NULL || (allocator->size >= sizeof(LnvAllocator)
+    LNV_VERIFY_ARG(allocator == NULL || (allocator->size >= LNV_ALLOCATOR_SIZE_1_0
                                          && allocator->alloc != NULL && allocator->free != NULL));
     memset(table, 0, sizeof(*table));
     if (payload_align < LNV_ALIGNOF(LnvHtSlot_)) payload_align = LNV_ALIGNOF(LnvHtSlot_);

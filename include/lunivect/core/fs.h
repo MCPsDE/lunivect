@@ -50,6 +50,11 @@ typedef struct LnvFileSystem {
     LnvResult (*seek)(void *user, LnvFile *file, uint64_t offset);
 } LnvFileSystem;
 
+/** Frozen 1.0 minimum byte size of LnvFileSystem (RFC-0021 §3.3). Never update when appending 1.1+ fields. */
+#if !defined(LNV_FILE_SYSTEM_SIZE_1_0)
+#  define LNV_FILE_SYSTEM_SIZE_1_0 ((uint32_t)LNV_SIZE_THROUGH(LnvFileSystem, seek))
+#endif
+
 LNV_INLINE LnvFileSystem lnv_file_system_init(void)
 {
     LnvFileSystem fs;

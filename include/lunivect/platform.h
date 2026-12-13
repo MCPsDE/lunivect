@@ -48,6 +48,11 @@ typedef struct LnvPlatformHostServices {
     LnvResult (*set_text_input)(void *user, uint32_t window_id, bool enabled, LnvRect caret);
 } LnvPlatformHostServices;
 
+/** Frozen 1.0 minimum byte size of LnvPlatformHostServices (RFC-0021 §3.3). Never update when appending 1.1+ fields. */
+#if !defined(LNV_PLATFORM_HOST_SERVICES_SIZE_1_0)
+#  define LNV_PLATFORM_HOST_SERVICES_SIZE_1_0 ((uint32_t)LNV_SIZE_THROUGH(LnvPlatformHostServices, set_text_input))
+#endif
+
 LNV_INLINE LnvPlatformHostServices lnv_platform_host_services_init(void)
 {
     LnvPlatformHostServices hs;

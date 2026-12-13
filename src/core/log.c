@@ -49,8 +49,12 @@ static void lnv_log_stderr_write_(void *user, const LnvLogRecord *rec)
     if (lnv_log_mutex_ok_) lnv_mutex_unlock(&lnv_log_mutex_);
 }
 
-#define LNV_LOG_SINK_MIN_SIZE_1_0 ((uint32_t)sizeof(LnvLogSink))
-LNV_STATIC_ASSERT(LNV_LOG_SINK_MIN_SIZE_1_0 == sizeof(LnvLogSink), "RFC-0021 OQ-2: MIN_SIZE_1_0 baseline");
+LNV_STATIC_ASSERT(LNV_LOG_SINK_SIZE_1_0 <= sizeof(LnvLogSink),
+                  "RFC-0021: frozen 1.0 baseline must never exceed current sizeof");
+/* Pre-1.0 baseline check only: LnvLogSink has trailing alignment padding after min_level on 64-bit
+ * (28 vs 32 bytes). Remove when appending 1.1+ fields; NEVER modify LNV_LOG_SINK_SIZE_1_0. */
+LNV_STATIC_ASSERT(sizeof(LnvLogSink) - LNV_LOG_SINK_SIZE_1_0 < LNV_ALIGNOF(LnvLogSink),
+                  "RFC-0021 1.0 baseline: remove when appending 1.1+ fields; do not modify LNV_LOG_SINK_SIZE_1_0");
 
 static const LnvLogSink lnv_log_default_sink_ = {
     (uint32_t)sizeof(LnvLogSink),
@@ -74,8 +78,8 @@ void lnv_log_writev(const LnvLogSink *sink, LnvLogLevel level, const char *modul
     LnvLogRecord rec;
     int n;
     if (sink == NULL) return;
-    LNV_ASSERT(sink->size >= LNV_LOG_SINK_MIN_SIZE_1_0);
-    if (LNV_UNLIKELY(sink->size < LNV_LOG_SINK_MIN_SIZE_1_0)) return;
+    LNV_ASSERT(sink->size >= LNV_LOG_SINK_SIZE_1_0);
+    if (LNV_UNLIKELY(sink->size < LNV_LOG_SINK_SIZE_1_0)) return;
     if (sink->write == NULL || level < sink->min_level || level >= LNV_LOG_OFF) return;
     n = fmt != NULL ? vsnprintf(buffer, sizeof(buffer), fmt, args) : -1;
     if (n < 0) {
@@ -108,7 +112,7 @@ void lnv_log_write(const LnvLogSink *sink, LnvLogLevel level, const char *module
 LnvResult lnv_log_ring_init(LnvLogRing *ring, const LnvAllocator *allocator, size_t capacity, const char *module)
 {
     LNV_VERIFY_ARG(ring != NULL && capacity != 0);
-    LNV_VERIFY_ARG(allocator == NULL || (allocator->size >= sizeof(LnvAllocator)
+    LNV_VERIFY_ARG(allocator == NULL || (allocator->size >= LNV_ALLOCATOR_SIZE_1_0
                                          && allocator->alloc != NULL && allocator->free != NULL));
     memset(ring, 0, sizeof(*ring));
     ring->module = module != NULL ? module : "app";
@@ -195,8 +199,8 @@ size_t lnv_log_ring_flush(LnvLogRing *ring, const LnvLogSink *sink, const char *
     size_t n;
     LNV_VERIFY_ARG_RET(ring != NULL, 0);
     if (sink == NULL) return lnv_log_ring_drain(ring, NULL, NULL, NULL);
-    LNV_ASSERT(sink->size >= LNV_LOG_SINK_MIN_SIZE_1_0);
-    if (LNV_UNLIKELY(sink->size < LNV_LOG_SINK_MIN_SIZE_1_0) || sink->write == NULL) {
+    LNV_ASSERT(sink->size >= LNV_LOG_SINK_SIZE_1_0);
+    if (LNV_UNLIKELY(sink->size < LNV_LOG_SINK_SIZE_1_0) || sink->write == NULL) {
         return lnv_log_ring_drain(ring, NULL, NULL, NULL);
     }
     f.ring = ring;

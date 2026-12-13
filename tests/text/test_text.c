@@ -3478,34 +3478,43 @@ static void test_rfc0021_glyph_raster_desc_versioning(void)
         LNV_CHECK_EQ_INT(lnv_text_rasterize_glyph(eng, face, 34u, &rd, &bm), LNV_ERR_INVALID_ARGUMENT);
     }
 
-    /* 2. size == sizeof(T) - 1 in ASan heap-redzone buffer rejected with zero OOB reads */
+    /* 2. size == LNV_GLYPH_RASTER_DESC_SIZE_1_0 - 1 in ASan heap-redzone buffer rejected with zero OOB reads */
     {
-        void *small_rd = malloc(sizeof(LnvGlyphRasterDesc) - 1u);
-        uint32_t bad_sz = (uint32_t)(sizeof(LnvGlyphRasterDesc) - 1u);
+        void *small_rd = malloc(LNV_GLYPH_RASTER_DESC_SIZE_1_0 - 1u);
+        uint32_t bad_sz = (uint32_t)(LNV_GLYPH_RASTER_DESC_SIZE_1_0 - 1u);
         LNV_REQUIRE(small_rd != NULL);
-        memset(small_rd, 0xA5, sizeof(LnvGlyphRasterDesc) - 1u);
+        memset(small_rd, 0xA5, LNV_GLYPH_RASTER_DESC_SIZE_1_0 - 1u);
         memcpy(small_rd, &bad_sz, sizeof(bad_sz));
         LNV_CHECK_EQ_INT(lnv_text_rasterize_glyph(eng, face, 34u, (const LnvGlyphRasterDesc *)small_rd, &bm),
                          LNV_ERR_INVALID_ARGUMENT);
         free(small_rd);
     }
 
-    /* 3. Exact heap-allocated LnvGlyphRasterDesc bordering ASan redzone works */
+    /* 3. Exact LNV_GLYPH_RASTER_DESC_SIZE_1_0 heap buffer bordering ASan redzone works */
     {
-        LnvGlyphRasterDesc *rd = (LnvGlyphRasterDesc *)malloc(sizeof(LnvGlyphRasterDesc));
+        LnvGlyphRasterDesc *rd = (LnvGlyphRasterDesc *)malloc(LNV_GLYPH_RASTER_DESC_SIZE_1_0);
         LNV_REQUIRE(rd != NULL);
         *rd = lnv_glyph_raster_desc_default();
+        rd->size = LNV_GLYPH_RASTER_DESC_SIZE_1_0;
         rd->size_px = 24.0f;
         LNV_CHECK_EQ_INT(lnv_text_rasterize_glyph(eng, face, 34u, rd, &bm), LNV_OK);
         LNV_CHECK(bm.width > 0u && bm.height > 0u);
         free(rd);
     }
 
-    /* 4. Forward larger size accepted and trailing fields ignored */
+    /* 4. Forward larger size & grown 1.1+ layout check */
     {
-        struct { LnvGlyphRasterDesc base; uint64_t future_axis; } big_rd;
+        typedef struct GrownGlyphRasterDesc_ { LnvGlyphRasterDesc base; uint64_t future_axis; } GrownGlyphRasterDesc_;
+        GrownGlyphRasterDesc_ big_rd;
+        LNV_STATIC_ASSERT(LNV_SIZE_THROUGH(GrownGlyphRasterDesc_, base.palette) == LNV_GLYPH_RASTER_DESC_SIZE_1_0,
+                          "frozen 1.0 glyph raster desc size");
+        LNV_STATIC_ASSERT(LNV_GLYPH_RASTER_DESC_SIZE_1_0 < sizeof(GrownGlyphRasterDesc_),
+                          "grown glyph raster desc larger than 1.0");
         big_rd.base = lnv_glyph_raster_desc_default();
+        big_rd.base.size = LNV_GLYPH_RASTER_DESC_SIZE_1_0;
+        LNV_CHECK(!LNV_DESC_HAS(&big_rd.base, GrownGlyphRasterDesc_, future_axis));
         big_rd.base.size = (uint32_t)sizeof(big_rd);
+        LNV_CHECK(LNV_DESC_HAS(&big_rd.base, GrownGlyphRasterDesc_, future_axis));
         big_rd.base.size_px = 24.0f;
         big_rd.future_axis = 0x123456789ABCDEF0ull;
         LNV_CHECK_EQ_INT(lnv_text_rasterize_glyph(eng, face, 34u, &big_rd.base, &bm), LNV_OK);

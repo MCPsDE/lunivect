@@ -29,6 +29,11 @@ typedef struct LnvAllocator {
     void *user;
 } LnvAllocator;
 
+/** Frozen 1.0 minimum byte size of LnvAllocator (RFC-0021 §3.3). Never update when appending 1.1+ fields. */
+#if !defined(LNV_ALLOCATOR_SIZE_1_0)
+#  define LNV_ALLOCATOR_SIZE_1_0 ((uint32_t)LNV_SIZE_THROUGH(LnvAllocator, user))
+#endif
+
 LNV_INLINE LnvAllocator lnv_allocator_init(void)
 {
     LnvAllocator a;
@@ -46,16 +51,16 @@ LNV_API const LnvAllocator *lnv_default_allocator(void);
 LNV_INLINE void *lnv_alloc(const LnvAllocator *a, size_t size, size_t align)
 {
     if (size == 0 || !lnv_is_pow2_size(align)) return NULL;
-    LNV_ASSERT(a != NULL && a->size >= sizeof(LnvAllocator) && a->alloc != NULL);
-    if (LNV_UNLIKELY(a == NULL || a->size < sizeof(LnvAllocator) || a->alloc == NULL)) return NULL;
+    LNV_ASSERT(a != NULL && a->size >= LNV_ALLOCATOR_SIZE_1_0 && a->alloc != NULL);
+    if (LNV_UNLIKELY(a == NULL || a->size < LNV_ALLOCATOR_SIZE_1_0 || a->alloc == NULL)) return NULL;
     return a->alloc(a->user, size, align);
 }
 
 LNV_INLINE void *lnv_realloc(const LnvAllocator *a, void *ptr, size_t old_size, size_t new_size, size_t align)
 {
     if (new_size == 0 || !lnv_is_pow2_size(align)) return NULL;
-    LNV_ASSERT(a != NULL && a->size >= sizeof(LnvAllocator));
-    if (LNV_UNLIKELY(a == NULL || a->size < sizeof(LnvAllocator))) return NULL;
+    LNV_ASSERT(a != NULL && a->size >= LNV_ALLOCATOR_SIZE_1_0);
+    if (LNV_UNLIKELY(a == NULL || a->size < LNV_ALLOCATOR_SIZE_1_0)) return NULL;
     if (ptr == NULL) {
         LNV_ASSERT(a->alloc != NULL);
         if (LNV_UNLIKELY(a->alloc == NULL)) return NULL;
@@ -68,15 +73,15 @@ LNV_INLINE void *lnv_realloc(const LnvAllocator *a, void *ptr, size_t old_size, 
 
 /**
  * Release a block allocated from `a`. Accepts NULL `ptr`.
- * Contract (RFC-0021 §3.3 / OQ-4): if `a` has an invalid `size` (`< sizeof(LnvAllocator)`),
+ * Contract (RFC-0021 §3.3 / OQ-4): if `a` has an invalid `size` (`< LNV_ALLOCATOR_SIZE_1_0`),
  * Debug builds assert via LNV_ASSERT, while Release builds safely skip the call without
  * out-of-bounds reads — which silently leaks `ptr`. Callers must initialize `a->size = sizeof(LnvAllocator)`.
  */
 LNV_INLINE void lnv_free(const LnvAllocator *a, void *ptr, size_t size, size_t align)
 {
     if (ptr == NULL) return;
-    LNV_ASSERT(a != NULL && a->size >= sizeof(LnvAllocator) && a->free != NULL);
-    if (LNV_UNLIKELY(a == NULL || a->size < sizeof(LnvAllocator) || a->free == NULL)) return;
+    LNV_ASSERT(a != NULL && a->size >= LNV_ALLOCATOR_SIZE_1_0 && a->free != NULL);
+    if (LNV_UNLIKELY(a == NULL || a->size < LNV_ALLOCATOR_SIZE_1_0 || a->free == NULL)) return;
     a->free(a->user, ptr, size, align);
 }
 

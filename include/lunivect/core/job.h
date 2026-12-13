@@ -81,6 +81,11 @@ typedef struct LnvJobExecutor {
     void *self;
 } LnvJobExecutor;
 
+/** Frozen 1.0 minimum byte size of LnvJobExecutor (RFC-0021 §3.3). Never update when appending 1.1+ fields. */
+#if !defined(LNV_JOB_EXECUTOR_SIZE_1_0)
+#  define LNV_JOB_EXECUTOR_SIZE_1_0 ((uint32_t)LNV_SIZE_THROUGH(LnvJobExecutor, self))
+#endif
+
 LNV_INLINE LnvJobExecutor lnv_job_executor_init(void)
 {
     LnvJobExecutor ex;

@@ -144,14 +144,23 @@ typedef struct LnvGlyphRasterDesc {
 
 ### 3.3 `size` 校验、最小尺寸与越界防护规则
 
-1. **最小合法尺寸常量（`MIN_SIZE_1_0`）**：每个 1.0 稳定接口表与 `LnvGlyphRasterDesc` 的最小合法尺寸定为 **`1.0.0` 时完整的 `sizeof(T)`**（以具名常量记录于内部实现，并用 `_Static_assert(MIN_SIZE_1_0 == sizeof(T))` 锁定 1.0 基线，进入 `1.1+` 后保持 `MIN_SIZE_1_0 <= sizeof(T)`）。
+1. **冻结的 1.0 最小合法尺寸常量（`LNV_*_SIZE_1_0`）**：
+   - 在 `include/lunivect/core/base.h` 中定义 `LNV_SIZE_THROUGH(type, last_field)`（即 `offsetof(type, last_field) + sizeof(((const type *)0)->last_field)`），并由每个公共头文件为 6 个结构体各定义冻结的 1.0 基线常量（按最后一个 1.0 字段的末尾计算，1.1+ 在末尾追加字段时绝不改变）：
+     - `LNV_ALLOCATOR_SIZE_1_0` = `((uint32_t)LNV_SIZE_THROUGH(LnvAllocator, user))`（`core/alloc.h`）
+     - `LNV_FILE_SYSTEM_SIZE_1_0` = `((uint32_t)LNV_SIZE_THROUGH(LnvFileSystem, seek))`（`core/fs.h`）
+     - `LNV_JOB_EXECUTOR_SIZE_1_0` = `((uint32_t)LNV_SIZE_THROUGH(LnvJobExecutor, self))`（`core/job.h`）
+     - `LNV_LOG_SINK_SIZE_1_0` = `((uint32_t)LNV_SIZE_THROUGH(LnvLogSink, min_level))`（`core/log.h`；注：64 位平台上 `min_level` 后有 4 字节尾对齐填充，因此 `LNV_LOG_SINK_SIZE_1_0 == 28` 而 `sizeof(LnvLogSink) == 32`，1.1+ 若扩展 `LnvLogSink` 须确保新字段不落入 1.0 尾部填充字节内）
+     - `LNV_PLATFORM_HOST_SERVICES_SIZE_1_0` = `((uint32_t)LNV_SIZE_THROUGH(LnvPlatformHostServices, set_text_input))`（`platform.h`）
+     - `LNV_GLYPH_RASTER_DESC_SIZE_1_0` = `((uint32_t)LNV_SIZE_THROUGH(LnvGlyphRasterDesc, palette))`（`text.h`）
+   - 全部校验（包括公共头文件中的内联函数与 `src/` 中的所有入口/热路径）**一律与上述冻结常量比较，严禁与 `sizeof(T)` 比较**（由 `tools/checks/check_repo.py` 规则 11 强制守卫；构造/初始化时填写 `.size = (uint32_t)sizeof(T)` 保持不变）。
+   - 内部实现保留永久静态断言 `LNV_*_SIZE_1_0 <= sizeof(T)`；1.0 发布前另附一条仅限 1.0 基线的静态断言（无尾填充类型断言 `== sizeof(T)`，`LnvLogSink` 断言 `sizeof(T) - LNV_LOG_SINK_SIZE_1_0 < LNV_ALIGNOF(T)`），注释写明“仅 1.0 基线，1.1+ 追加字段时删除此断言，绝不修改 `LNV_*_SIZE_1_0` 常量”。
 2. **`LnvResult` 入口严格拒绝非法 `size`**：
-   - `lnv_context_create`：若 `desc->allocator != NULL`、`desc->fs != NULL`、`desc->log != NULL`、`desc->jobs != NULL`，逐一核对 `tbl->size >= MIN_SIZE_1_0` 及对应必填回调非空；失败时返回 `LNV_ERR_INVALID_ARGUMENT`（分配器非法时不调用其 `alloc`）。
-   - `lnv_platform_create`（`host` 后端）：若 `desc->host != NULL`，核对 `desc->host->size >= MIN_SIZE_1_0`，拷贝时按 `LNV_DESC_HAS` 逐字段读取到零初始化内部副本，绝不越界读取旧宿主结构。
-   - `lnv_text_rasterize_glyph`：核对 `desc != NULL && desc->size >= LNV_GLYPH_RASTER_DESC_MIN_SIZE_1_0`，否则返回 `LNV_ERR_INVALID_ARGUMENT`。
-   - 独立函数入口：`lnv_tracking_allocator_init`、`lnv_fs_read_all`、`lnv_fs_view_open`、`lnv_dir_fs_create`、`lnv_pak_open_fs`、`lnv_job_submit`、`lnv_job_parallel_for`、`lnv_log_ring_init` 等在调用自定义表前校验 `tbl->size >= MIN_SIZE_1_0`，非法返回 `LNV_ERR_INVALID_ARGUMENT`。
+   - `lnv_context_create`：若 `desc->allocator != NULL`、`desc->fs != NULL`、`desc->log != NULL`、`desc->jobs != NULL`，逐一核对 `tbl->size >= LNV_*_SIZE_1_0` 及对应必填回调非空；失败时返回 `LNV_ERR_INVALID_ARGUMENT`（分配器非法时不调用其 `alloc`）。
+   - `lnv_platform_create`（`host` 后端）：若 `desc->host != NULL`，核对 `desc->host->size >= LNV_PLATFORM_HOST_SERVICES_SIZE_1_0`，拷贝时按 `LNV_DESC_HAS` 逐字段读取到零初始化内部副本，绝不越界读取旧宿主结构。
+   - `lnv_text_rasterize_glyph`：核对 `desc != NULL && desc->size >= LNV_GLYPH_RASTER_DESC_SIZE_1_0`，否则返回 `LNV_ERR_INVALID_ARGUMENT`。
+   - 独立函数入口：`lnv_tracking_allocator_init`、`lnv_fs_read_all`、`lnv_fs_view_open`、`lnv_pak_open_fs`、`lnv_pak_builder_write_memory`、`lnv_job_submit`、`lnv_job_parallel_for`、`lnv_job_pool_create`、`lnv_log_ring_init`、`lnv_spsc_ring_init`、`lnv_mpmc_queue_init`、`lnv_pool_init`、`lnv_handle_table_init`、`lnv_thread_create` 等在调用自定义表前校验 `tbl->size >= LNV_*_SIZE_1_0`，非法返回 `LNV_ERR_INVALID_ARGUMENT`。
 3. **非 `LnvResult` 热路径的零越界防护**：
-   - `lnv_alloc` / `lnv_realloc` / `lnv_free`、`lnv_log_writev` / `lnv_log_write`、`lnv_job_group_wait` 遇到 `tbl->size < MIN_SIZE_1_0` 时：Debug 下触发 `LNV_ASSERT` 立即暴露漏填 `.size` 的编码错误；Release 下安全退化、绝不越界读取（`lnv_alloc`/`lnv_realloc` 返回 `NULL`，`lnv_free`/`lnv_log_write*`/`lnv_job_group_wait` 跳过调用）。
+   - `lnv_alloc` / `lnv_realloc` / `lnv_free`、`lnv_log_writev` / `lnv_log_write`、`lnv_job_group_wait` 遇到 `tbl->size < LNV_*_SIZE_1_0` 时：Debug 下触发 `LNV_ASSERT` 立即暴露漏填 `.size` 的编码错误；Release 下安全退化、绝不越界读取（`lnv_alloc`/`lnv_realloc` 返回 `NULL`，`lnv_free`/`lnv_log_write*`/`lnv_job_group_wait` 跳过调用）。
    - **重要契约（写入 `include/lunivect/core/alloc.h` 注释）**：Release 构建下若向 `lnv_free` 传入非法 `size` 的 `LnvAllocator`，`lnv_free` 为防止越界读会安全跳过释放并造成**静默内存泄漏**；调用方须确保自定义 `LnvAllocator` 正确填写 `.size = sizeof(LnvAllocator)`。
    - 任何 `1.1+` 新追加的可选回调必须通过 `LNV_DESC_HAS(tbl, Type, field) && tbl->field != NULL` 守护。
 4. **前向兼容（`tbl->size > sizeof(Type)`）**：

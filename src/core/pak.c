@@ -725,7 +725,7 @@ LnvResult lnv_pak_open_fs(LnvContext *ctx, const LnvFileSystem *fs, const char *
     if (r != LNV_OK) return r;
 
     use_fs = fs != NULL ? fs : lnv_native_file_system();
-    if (use_fs->size < sizeof(LnvFileSystem)
+    if (use_fs->size < LNV_FILE_SYSTEM_SIZE_1_0
         || use_fs->open_read == NULL || use_fs->read == NULL || use_fs->file_size == NULL || use_fs->close == NULL) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
@@ -1363,7 +1363,7 @@ LnvResult lnv_pak_builder_write_memory(LnvPakBuilder *builder, const LnvAllocato
     if (out_size != NULL) *out_size = 0u;
     if (builder == NULL || out_data == NULL || out_size == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (allocator != NULL
-        && (allocator->size < sizeof(LnvAllocator) || allocator->alloc == NULL || allocator->free == NULL)) {
+        && (allocator->size < LNV_ALLOCATOR_SIZE_1_0 || allocator->alloc == NULL || allocator->free == NULL)) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
 
