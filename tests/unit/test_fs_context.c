@@ -11,7 +11,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#if !defined(LNV_PLATFORM_WINDOWS)
+#if defined(LNV_PLATFORM_WINDOWS)
+#  include <direct.h>
+#else
 #  include <sys/stat.h>
 #  include <unistd.h>
 #endif
@@ -173,10 +175,11 @@ static void test_file_view(void)
     (void)remove(empty_path);
 }
 
-/* res:// names must behave the same on case-insensitive (NTFS) and case-sensitive file systems. */
+/* res:// names must behave the same on case-insensitive (NTFS, APFS) and case-sensitive file systems. */
 static void test_dir_exact_names(void)
 {
     char path[256];
+    char sub_path[256];
     LnvDirFileSystem dfs;
     void *data = NULL;
     size_t size = 0;
@@ -186,13 +189,29 @@ static void test_dir_exact_names(void)
     LNV_CHECK_OK(lnv_fs_read_all(&dfs.iface, "lnv_Case_Test.txt", NULL, 1024, &data, &size));
     lnv_free(lnv_default_allocator(), data, size + 1, 1);
     r = lnv_fs_read_all(&dfs.iface, "lnv_case_test.txt", NULL, 1024, &data, &size);
-#if defined(LNV_PLATFORM_APPLE)
-    LNV_CHECK(r == LNV_OK || r == LNV_ERR_NOT_FOUND);   /* not enforced on Apple yet (feature matrix) */
-    if (r == LNV_OK) lnv_free(lnv_default_allocator(), data, size + 1, 1);
-#else
     LNV_CHECK_EQ_INT(r, LNV_ERR_NOT_FOUND);
     LNV_CHECK_EQ_INT(lnv_fs_read_all(&dfs.iface, "LNV_CASE_TEST.TXT", NULL, 1024, &data, &size), LNV_ERR_NOT_FOUND);
+
+    /* Nested directory and file casing must both match strictly (verifies directory component on NTFS/APFS). */
+#if defined(LNV_PLATFORM_WINDOWS)
+    (void)_mkdir("lnv_CaseSub");
+#else
+    (void)mkdir("lnv_CaseSub", 0755);
 #endif
+    LNV_REQUIRE(write_temp_file("lnv_CaseSub/Nested_Case.txt", "nested", sub_path, sizeof(sub_path)) != NULL);
+    LNV_CHECK_OK(lnv_fs_read_all(&dfs.iface, "lnv_CaseSub/Nested_Case.txt", NULL, 1024, &data, &size));
+    lnv_free(lnv_default_allocator(), data, size + 1, 1);
+    LNV_CHECK_EQ_INT(lnv_fs_read_all(&dfs.iface, "lnv_casesub/Nested_Case.txt", NULL, 1024, &data, &size),
+                     LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_fs_read_all(&dfs.iface, "lnv_CaseSub/nested_case.txt", NULL, 1024, &data, &size),
+                     LNV_ERR_NOT_FOUND);
+    (void)remove(sub_path);
+#if defined(LNV_PLATFORM_WINDOWS)
+    (void)_rmdir("lnv_CaseSub");
+#else
+    (void)rmdir("lnv_CaseSub");
+#endif
+
     /* the native file system is not a resource file system: it follows the OS rules */
     r = lnv_fs_read_all(lnv_native_file_system(), "lnv_case_test.txt", NULL, 1024, &data, &size);
     if (r == LNV_OK) lnv_free(lnv_default_allocator(), data, size + 1, 1);
