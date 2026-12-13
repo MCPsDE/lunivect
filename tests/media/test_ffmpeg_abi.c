@@ -1,12 +1,10 @@
 /*
- * Tests: Media optional runtime-dlopen FFmpeg ABI verification for 59/57, 61/59,
- * and mismatched-major rejection (T4S-TEST-01, ADR-0008 §5).
- *
- * Compiled directly alongside src/media/media_video_ffmpeg.c with LNV_MEDIA_HAS_FFMPEG=1
- * (linking only Lunivect::Core + libdl on Linux; never links any FFmpeg library) and placed
- * in an isolated directory containing mock avcodec/avutil shared libraries for the target ABI.
- *
+ * Tests: Media optional runtime-dlopen FFmpeg ABI verification (T4S-TEST-01, ADR-0008 §5).
  * SPDX-License-Identifier: MIT
+ *
+ * Covers 59/57, 61/59, and mismatched-major rejection. Compiled directly alongside
+ * src/media/media_video_ffmpeg.c with LNV_MEDIA_HAS_FFMPEG=1 (linking only Lunivect::Core
+ * + libdl on Linux; never links any FFmpeg library) against isolated per-ABI mock libraries.
  */
 #include "media_internal.h"
 #include "lunivect/core/overflow.h"

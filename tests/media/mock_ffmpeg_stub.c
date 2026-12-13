@@ -1,12 +1,11 @@
 /*
- * Minimal ABI-faithful mock libavutil / libavcodec shared libraries for testing
- * Lunivect Media's runtime-dlopen FFmpeg loader across 59/57, 61/59, and mismatch
- * major ABI pairs without distributing or statically linking FFmpeg (T4S-TEST-01, ADR-0008).
+ * Minimal ABI-faithful mock libavutil / libavcodec shared libraries (T4S-TEST-01, ADR-0008).
+ * SPDX-License-Identifier: MIT
  *
+ * Tests Lunivect Media's runtime-dlopen FFmpeg loader across 59/57, 61/59, and mismatch
+ * major ABI pairs without distributing or statically linking FFmpeg.
  * Compile with -DMOCK_IS_AVUTIL=1 -DMOCK_AVUTIL_MAJOR=<57|58|59>
  *           or -DMOCK_IS_AVCODEC=1 -DMOCK_AVCODEC_MAJOR=<59|60|61|99>.
- *
- * SPDX-License-Identifier: MIT
  */
 #include <stddef.h>
 #include <stdint.h>
