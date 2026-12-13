@@ -572,10 +572,59 @@ static void test_d3d11_embed_removed(void)
     host11on12_destroy(&h);
 }
 
+/* KI-065 crash diagnostics: records the active phase and prints faulting module+RVA stack on crash. */
+static volatile int g_ki065_cycle_ = -1;
+static const char *volatile g_ki065_step_ = "none";
+
+static void ki065_print_addr_(const char *prefix, const void *addr)
+{
+    HMODULE mod = NULL;
+    char path[MAX_PATH];
+    const char *base_name = "<unknown>";
+    uintptr_t rva = 0;
+    if (addr != NULL &&
+        GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           (LPCSTR)addr, &mod) &&
+        mod != NULL) {
+        DWORD n = GetModuleFileNameA(mod, path, (DWORD)sizeof(path));
+        if (n > 0 && n < sizeof(path)) {
+            const char *slash = strrchr(path, '\\');
+            base_name = (slash != NULL) ? (slash + 1) : path;
+        }
+        rva = (uintptr_t)addr - (uintptr_t)mod;
+    }
+    fprintf(stderr, "%s %s+0x%llx (%p)\n", prefix, base_name, (unsigned long long)rva, addr);
+}
+
+static LONG WINAPI ki065_crash_filter_(EXCEPTION_POINTERS *ep)
+{
+    void *frames[24];
+    USHORT nframes, i;
+    fprintf(stderr, "\n[KI-065 CRASH] cycle=%d step=%s code=0x%08lX\n",
+            (int)g_ki065_cycle_, g_ki065_step_ ? g_ki065_step_ : "?",
+            (unsigned long)ep->ExceptionRecord->ExceptionCode);
+    if (ep->ExceptionRecord->ExceptionCode == EXCEPTION_ACCESS_VIOLATION &&
+        ep->ExceptionRecord->NumberParameters >= 2) {
+        fprintf(stderr, "[KI-065 CRASH] AV op=%llu addr=0x%llx\n",
+                (unsigned long long)ep->ExceptionRecord->ExceptionInformation[0],
+                (unsigned long long)ep->ExceptionRecord->ExceptionInformation[1]);
+    }
+    ki065_print_addr_("[KI-065 CRASH] rip:", ep->ExceptionRecord->ExceptionAddress);
+    nframes = CaptureStackBackTrace(0, 24, frames, NULL);
+    for (i = 0; i < nframes; ++i) {
+        char pfx[32];
+        (void)snprintf(pfx, sizeof(pfx), "[KI-065 CRASH] #%02u:", (unsigned)i);
+        ki065_print_addr_(pfx, frames[i]);
+    }
+    fflush(stderr);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
 /* KI-065: exercise repeated D3D11On12 device removals across draw, empty-frame end_frame, and wait_idle
  * paths so removed-device guards before Execute/Signal/SetEventOnCompletion and teardown order stay covered. */
 static void test_d3d11_embed_removed_cycles(void)
 {
+    LPTOP_LEVEL_EXCEPTION_FILTER prev_filter = SetUnhandledExceptionFilter(ki065_crash_filter_);
     int cycle;
     for (cycle = 0; cycle < 10; ++cycle) {
         RenderFx f;
@@ -585,6 +634,8 @@ static void test_d3d11_embed_removed_cycles(void)
         ID3D12Device5 *d5 = NULL;
         ULONG refs_alone;
         LnvResult r;
+        g_ki065_cycle_ = cycle;
+        g_ki065_step_ = "host_create1";
         LNV_REQUIRE(host11on12_create(&h));
         refs_alone = com_refs((IUnknown *)h.d11);
         LNV_REQUIRE(render_fx_context(&f));
@@ -592,14 +643,19 @@ static void test_d3d11_embed_removed_cycles(void)
         imp.size = (uint32_t)sizeof(imp);
         imp.device = h.d11;
         imp.immediate_context = h.ctx;
+        g_ki065_step_ = "import";
         LNV_REQUIRE(lnv_gpu_device_import_d3d11(f.ctx, &imp, NULL, &f.dev) == LNV_OK);
+        g_ki065_step_ = "setup";
         LNV_REQUIRE(render_fx_setup(&f));
+        g_ki065_step_ = "draw1";
         LNV_CHECK_OK(draw_quad_frame(&f, 1, 0, 0));
 
+        g_ki065_step_ = "remove_device";
         LNV_REQUIRE(SUCCEEDED(ID3D12Device_QueryInterface(h.d12, &IID_ID3D12Device5, (void **)&d5)));
         ID3D12Device5_RemoveDevice(d5);
         ID3D12Device5_Release(d5);
 
+        g_ki065_step_ = "detect_loss";
         if ((cycle % 3) == 0) {
             /* Submit + execute path on an already-removed imported device. */
             r = draw_quad_frame(&f, 0, 0, 1);
@@ -615,20 +671,30 @@ static void test_d3d11_embed_removed_cycles(void)
         }
         LNV_CHECK_EQ_INT(r, LNV_ERR_DEVICE_LOST);
         LNV_CHECK(lnv_gpu_device_is_lost(f.dev));
+        g_ki065_step_ = "device_lost";
         LNV_CHECK_OK(lnv_gpu_device_lost(f.dev));
         LNV_CHECK_EQ_U64(com_refs((IUnknown *)h.d11), refs_alone);
+        g_ki065_step_ = "host_destroy1";
         host11on12_destroy(&h);
 
+        g_ki065_step_ = "host_create2";
         LNV_REQUIRE(host11on12_create(&h));
         imp.device = h.d11;
         imp.immediate_context = h.ctx;
+        g_ki065_step_ = "restore";
         LNV_CHECK_OK(lnv_gpu_device_restore_d3d11(f.dev, &imp));
+        g_ki065_step_ = "draw2";
         LNV_CHECK_OK(draw_quad_frame(&f, 0, 1, 0));
+        g_ki065_step_ = "read_rt";
         LNV_REQUIRE(render_read_rt(&f, px));
         CHECK_PX(px, 32, 32, 0, 255, 0, 255);
+        g_ki065_step_ = "fx_destroy";
         render_fx_destroy(&f, __LINE__);
+        g_ki065_step_ = "host_destroy2";
         host11on12_destroy(&h);
     }
+    g_ki065_step_ = "done";
+    (void)SetUnhandledExceptionFilter(prev_filter);
 }
 
 static ID3D11Texture2D *host_texture(ID3D11Device *dev, UINT size, UINT bind, D3D11_USAGE usage, UINT cpu, const void *texels)
