@@ -148,7 +148,7 @@ static int is_dir_(const char *path)
 #endif
 }
 
-static int replay_dir_(const char *dir, size_t *replayed)
+static int replay_dir_(const char *dir, int allow_empty, size_t *replayed)
 {
     char **names = NULL;
     size_t count = 0u;
@@ -168,7 +168,11 @@ static int replay_dir_(const char *dir, size_t *replayed)
     if (h == INVALID_HANDLE_VALUE) {
         DWORD err = GetLastError();
         if (err == ERROR_FILE_NOT_FOUND) {
-            return 0;
+            if (allow_empty) {
+                return 0;
+            }
+            fprintf(stderr, "empty corpus directory: %s\n", dir);
+            return 2;
         }
         fprintf(stderr, "cannot scan directory %s (err=%lu)\n", dir, (unsigned long)err);
         return 2;
@@ -216,6 +220,15 @@ static int replay_dir_(const char *dir, size_t *replayed)
     closedir(dp);
 #endif
 
+    if (count == 0u) {
+        free_names_(names, count);
+        if (allow_empty) {
+            return 0;
+        }
+        fprintf(stderr, "empty corpus directory: %s\n", dir);
+        return 2;
+    }
+
     if (count > 1u) {
         qsort(names, count, sizeof(char *), cmp_str_ptr_);
     }
@@ -241,6 +254,7 @@ static int replay_dir_(const char *dir, size_t *replayed)
 int main(int argc, char **argv)
 {
     int i;
+    int allow_empty = 0;
     size_t replayed = 0u;
 #if defined(_WIN32) && defined(_MSC_VER)
     /* Prevent MSVC Debug CRT from popping a blocking modal dialog on abort(). */
@@ -248,8 +262,12 @@ int main(int argc, char **argv)
 #endif
     for (i = 1; i < argc; ++i) {
         int rc;
+        if (strcmp(argv[i], "--allow-empty") == 0) {
+            allow_empty = 1;
+            continue;
+        }
         if (is_dir_(argv[i])) {
-            rc = replay_dir_(argv[i], &replayed);
+            rc = replay_dir_(argv[i], allow_empty, &replayed);
         } else {
             rc = replay_file_(argv[i]);
             if (rc == 0) {

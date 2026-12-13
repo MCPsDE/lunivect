@@ -285,6 +285,12 @@ def run_one(
     else:
         env.setdefault("ASAN_OPTIONS", "detect_leaks=1:abort_on_error=1:symbolize=1")
         env.setdefault("UBSAN_OPTIONS", "print_stacktrace=1:halt_on_error=1")
+        supp = (repo_root / "tests" / "fuzz" / "lsan.supp").resolve()
+        if supp.is_file():
+            cur_lsan = env.get("LSAN_OPTIONS", "").strip()
+            if "suppressions=" not in cur_lsan:
+                supp_opt = f"suppressions={supp}"
+                env["LSAN_OPTIONS"] = f"{cur_lsan}:{supp_opt}" if cur_lsan else supp_opt
 
     art_prefix = str(art_dir) + os.sep
     timeline = []
