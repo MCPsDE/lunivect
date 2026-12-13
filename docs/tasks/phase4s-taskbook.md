@@ -62,7 +62,7 @@ Phase 1 任务书 §0、Phase 2 任务书 §1、Phase 3 任务书 §1 与 Phase 
 | G-04 | **许可证与第三方声明** | 全部 `third_party/` 依赖完成许可证审计并核对 `third_party/MANIFEST.json` 哈希（含 `KI-002` 遗留项）；`THIRD_PARTY_NOTICES.txt` 完整收录各依赖许可及 Unicode License v3 原文（`KI-031`）；根 `LICENSE`（MIT，`ADR-0009`）复核完毕、新增根 `TRADEMARK.md` 发布、`ADR-0008` 专利边界复核完毕；名称/商标在 CNIPA/USPTO/EUIPO/WIPO 完成正式检索（`KI-001`、`assets/branding/BRAND.md` §9） | `T4S-LIC-01`、`T4S-BRAND-01` |
 | G-05 | **CI 全平台与 Tier 1** | Windows x64（MSVC Debug/Release/ASan、clang-cl）、Linux x64（gcc Release、clang Debug 含 X11/Wayland、ASan+UBSan、TSan）、macOS arm64（Metal、Core Text、APFS 大小写严格、`shared.exports`）均为 Tier 1 且 CI 全绿；Android arm64 交叉编译与 `shared.exports` 保持全绿；`LNV_ENABLE_MEDIA=OFF` / `LNV_ENABLE_GAME2D=OFF` 零链接检查（含三平台 `--expect-present` 反证）全绿；SDK 与合并发行版（含 `core`/`render2d`/`ui`/`full` 配置档）可复现构建在 CI 通过 | `T4S-MAC-01`、`T4S-MAC-02`、`T4S-PLAT-01`、`T4S-TEST-01`、`T4S-SDK-01` |
 | G-06 | **性能回归门槛** | 关键基准建立 1.0 回归基线与告警/门禁阈值（含 `B-LSP-INC` 1 万行增量单字符编辑 P95 ≤ 20 ms、热启动框架增量 ≤ 50 ms `KI-030`、`B-R2D-UI`、`B-LIST-1M`、`B-LAYOUT-PARSE` ≤ 20 ms、`B-AUDIO-DSP`、`B-G2D-RHYTHM`、`B-MEDIA-VIDEO`、`B-SIZE`、`B-MEM`、`B-IDLE`）；本机 Release 匿名化复测报告入库 `reports/`；R2 参考设备与无虚拟显示适配器参考机实测完成或由负责人确认例外（`KI-003`、`KI-029`、`KI-030`） | `T4S-PERF-01`、`T4S-VAL-01` |
-| G-07 | **安全与 Fuzz 门槛** | `tests/CMakeLists.txt` 中全部 26 个 libFuzzer 目标完成长时间运行与语料归档，零未修复崩溃/ASan/UBSan（已登记上游豁免除外）；`KI-008` POSIX 路径逃逸与 osu! 设备名变体清洗补齐并配回归测试；第三方安全审计完成，**高危（High/Critical）问题清零**，中低危问题全部修复或登记跟踪 | `T4S-SEC-01`、`T4S-SEC-02` |
+| G-07 | **安全与 Fuzz 门槛** | `tests/CMakeLists.txt` 中全部 **27 个** libFuzzer 目标完成正式长时间运行与最小化语料归档，零未修复崩溃/ASan/UBSan（已登记上游豁免除外），且满足架构师定义的四项完成标准：① **Linux + Clang libFuzzer 同时开启 ASan 与 UBSan**（`-fsanitize=fuzzer-no-link,address,undefined`、`-fno-sanitize-recover=all`，Windows ASan 仅作补充不可替代）；② **时长与覆盖饱和**：每目标至少运行 **1 小时**，且**最后 25% 时间内新增覆盖边数 ≤ 总覆盖边数的 1%**，不满足则延长至满足（单目标上限 8 小时）；③ **语料归档**：经 `-merge=1` 最小化并按每目标大小上限（默认 2 MiB）裁剪后提交至 `tests/fuzz/corpus/<target>/`；④ **工具化报告**：由 `tools/fuzz/run_campaign.py` 生成报告并给出饱和判定，全部发现崩溃登记 `KI-*` 并补回归样本与单测。`KI-008` POSIX 路径逃逸与 osu! 设备名清洗补齐并配回归测试；第三方安全审计完成，**高危（High/Critical）问题清零**，中低危问题全部修复或登记跟踪 | `T4S-SEC-01`、`T4S-SEC-02` |
 
 ---
 
@@ -187,26 +187,31 @@ Phase 1 任务书 §0、Phase 2 任务书 §1、Phase 3 任务书 §1 与 Phase 
 
 ### 5.3 安全加固、Fuzz 与第三方安全审计
 
-#### T4S-SEC-01 不可信输入解析器加固与 26 目标长时间 Fuzz 门禁
-- **范围**：`apps/player-demo/osu_importer.c`、`tests/apps/test_player_demo.c`、`tests/fuzz/`、`third_party/CMakeLists.txt`、`docs/security/02-parser-self-audit.md`（新增）、`KNOWN_ISSUES.md`、`TECH_DEBT.md`
+#### T4S-SEC-01 不可信输入解析器加固与 27 目标长时间 Fuzz 门禁
+- **范围**：`apps/player-demo/osu_importer.c`、`tests/apps/test_player_demo.c`、`tests/fuzz/`、`tools/fuzz/`、`.github/workflows/fuzz-extended.yml`、`third_party/CMakeLists.txt`、`docs/security/02-parser-self-audit.md`（新增）、`reports/`、`KNOWN_ISSUES.md`、`TECH_DEBT.md`
 - **交付**：
-  - **osu! 路径清洗补充加固（对齐 `src/core/fs.c`）**：在 `apps/player-demo/osu_importer.c` 中，在已有 `CON`/`NUL`/`AUX`/`PRN`/`COM1`–`9`/`LPT1`–`9` 与尾随 `.`/空格过滤基础上，补充拒绝 `CONIN$`、`CONOUT$`、`COM0`、`LPT0` 与 Unicode 上标数字设备名变体（`COM¹`–`³`/`LPT¹`–`³`，与 `src/core/fs.c:32-51` 一致），补单测与 `tests/fuzz/corpus/osu_parser/` 语料；
-  - **系统性解析器自审**：对照硬上限、整数溢出、越界访问、路径穿越与 locale 约定，逐一复查仓库内全部不可信输入解析器（Image Wuffs、Text/FreeType/HarfBuzz/SheenBidi、Layout 词法/语法/绑定/`.lnvlb`、`lnvl-ls` JSON-RPC、Media 音频/视频容器/元数据/字幕、`.lnvpak`、Rhythm `.lnvchart`/`.lnvcalib`、osu! 解析器、路径规范化与 `LnvDirFileSystem`），形成 `docs/security/02-parser-self-audit.md` 供第三方审计输入；
-  - **26 目标长时间 Fuzz 活动**：对 `tests/CMakeLists.txt`（`LNV_FUZZ_TARGETS`）中全部 **26 个** libFuzzer 目标执行长时间 fuzz（每目标不少于 1 小时或等效执行次数，实际时长/执行次数/覆盖率如实记录在报告中），修复全部发现的崩溃/泄漏/超时/非幂等问题并将最小化样本入库：
-    - Core（3）：`utf8`、`path`、`lnvpak`；
-    - Image（2）：`image_png`、`image_jpeg`；
-    - Render2D（1）：`r2d_path`；
-    - Text（2）：`font`、`text_layout`；
-    - UI（1）：`text_field`；
-    - Media（11）：`media_wav`、`media_flac`、`media_mp3`、`media_ogg_opus`、`media_ogg_vorbis`、`media_meta_id3`、`media_meta_flac`、`media_meta_ogg`、`media_meta_mp4`、`media_video_container`、`media_subtitle`；
-    - Layout / LSP（4）：`layout_syntax`、`layout_bind`、`layout_binary`、`lnvl_lsp`；
-    - Apps（2）：`rhythm_chart`、`osu_parser`；
+  - **osu! 路径清洗补充加固（对齐并复用 `src/core/fs.c`）**：拒绝 `CON`/`NUL`/`AUX`/`PRN`/`CONIN$`/`CONOUT$`/`COM0`–`9`/`LPT0`–`9`/`COM¹`–`³`/`LPT¹`–`³`、尾随 `.`/空格与 `0x7F`（复用 `lnv_path_normalize` 单一事实来源），补单测与 `tests/fuzz/corpus/osu_parser/` 语料；
+  - **系统性解析器自审**：对照硬上限、整数溢出、越界访问、路径穿越与 locale 约定，逐一复查仓库内全部不可信输入解析器（Image Wuffs、Text/FreeType/HarfBuzz/SheenBidi、Layout 词法/语法/语义增量/绑定/`.lnvlb`、`lnvl-ls` JSON-RPC、Media 音频/视频容器/元数据/字幕、`.lnvpak`、Rhythm `.lnvchart`/`.lnvcalib`、osu! 解析器、路径规范化与 `LnvDirFileSystem`），形成 `docs/security/02-parser-self-audit.md` 供第三方审计输入；
+  - **27 目标长时间 Fuzz 活动（G-07 正式完成标准，PR #191 架构师审定）**：对 `tests/CMakeLists.txt`（`LNV_FUZZ_TARGETS`）中全部 **27 个** libFuzzer 目标执行长时间 fuzz，须同时满足四项硬标准：
+    1. **平台与检测器**：在 **Linux** 上使用 Clang libFuzzer 同时开启 **ASan + UBSan**（`-fsanitize=fuzzer-no-link,address,undefined` 与 `-fno-sanitize-recover=all`）；Windows ASan 活动仅作补充，不能替代 Linux ASan+UBSan；
+    2. **时长与覆盖饱和**：每个目标至少运行 **1 小时（3600 s）**，且在**最后 25% 时间内新增覆盖边数不超过总覆盖边数的 1%**；未饱和的目标继续延长直至满足，单目标最多 **8 小时**；
+    3. **最小化语料归档**：使用 `-merge=1` 最小化并按每目标大小上限（默认 **2 MiB**，超出时保留覆盖贡献最高样本且保留既有回归种子）裁剪后提交至 `tests/fuzz/corpus/<target>/`，使常规 CI 的 60 s 冒烟测试从更强基线开始；
+    4. **工具化报告与缺陷闭环**：由 `tools/fuzz/run_campaign.py` 直接生成 JSON/Markdown 报告入库 `reports/`（标注平台、检测器、提交号、每目标时长、执行次数、覆盖时间线与饱和判定，严禁手写数字），发现的全部崩溃须登记 `KI-*` 并附最小化复现样本与回归单元测试；
+    - 全部 27 个目标清单：
+      - Core（3）：`utf8`、`path`、`lnvpak`；
+      - Image（2）：`image_png`、`image_jpeg`；
+      - Render2D（1）：`r2d_path`；
+      - Text（2）：`font`、`text_layout`；
+      - UI（1）：`text_field`；
+      - Media（11）：`media_wav`、`media_flac`、`media_mp3`、`media_ogg_opus`、`media_ogg_vorbis`、`media_meta_id3`、`media_meta_flac`、`media_meta_ogg`、`media_meta_mp4`、`media_video_container`、`media_subtitle`；
+      - Layout / LSP（5）：`layout_syntax`、`layout_bind`、`layout_sema_inc`、`layout_binary`、`lnvl_lsp`；
+      - Apps（2）：`rhythm_chart`、`osu_parser`；
   - **第三方 Sanitizer 豁免复核**：检查 `KI-052`（`libogg`）、`TD-015`（`SheenBidi`）、`TD-016`（`FreeType`）上游版本是否已有修复，确认保留或移除例外。
 - **验收标准与测试要求**：
-  - 自动化（CI）：新增 osu! 补充设备名拒载单测与语料；全部 26 个 libFuzzer 目标在 CI 60 s 冒烟与 ASan+UBSan 构建中 100% 通过；
-  - 脚本/本机复现：在 `docs/security/02-parser-self-audit.md` 或 `reports/` 中归档 26 目标长时间 fuzz 汇总表（每目标时长、执行次数、语料数、0 未修复崩溃）。
-- **完成的判定方式**：自审清单与加固修复全部合并、26 目标长时间 fuzz 零未修复缺陷并归档报告、CI 全绿，即判定为 `done (CI)`。
-- **依赖**：T4S-PLAT-01 · **尺寸**：L · **状态**：`not started`
+  - 自动化（CI）：新增 osu! 设备名拒载单测与语料；全部 27 个 libFuzzer 目标在 CI 60 s 冒烟与 ASan+UBSan 构建中 100% 通过；`tools/fuzz/test_run_campaign.py` 自测全绿；
+  - 长时间活动复现：通过手动触发工作流 `.github/workflows/fuzz-extended.yml`（或 Linux 本机 `tools/fuzz/run_campaign.py`）跑完 27 个目标的 Linux Clang ASan+UBSan 活动，在 `reports/` 归档工具生成的汇总与饱和判定报告、在 `tests/fuzz/corpus/` 归档 `-merge=1` 最小化语料（≤ 2 MiB/目标），且 0 未修复崩溃。
+- **完成的判定方式**：自审清单与加固修复全部合并、全部 27 目标满足 G-07 四项完成标准（Linux ASan+UBSan、≥ 1 h 且覆盖饱和、`-merge=1` 语料归档、工具报告 0 未修复缺陷）、CI 全绿，即判定为 `done (CI)`。
+- **依赖**：T4S-PLAT-01 · **尺寸**：L · **状态**：`in progress`
 
 #### T4S-SEC-02 第三方安全审计与高危问题清零
 - **范围**：全仓库安全相关模块、`docs/security/03-third-party-audit.md`（新增脱敏闭环记录）、`DECISIONS.md`、`KNOWN_ISSUES.md`

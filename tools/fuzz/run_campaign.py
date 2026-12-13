@@ -1,16 +1,14 @@
 #!/usr/bin/env python3
 """Run an extended multi-target libFuzzer campaign and emit machine-generated JSON + Markdown reports.
 
-Zero hand-written numbers: every metric (duration, executions, exec/s, initial/final coverage and
-features, peak RSS, corpus growth, crash/timeout artifacts) is parsed directly from libFuzzer's
-own `-print_final_stats=1` output and filesystem artifacts. Supports merging incremental target
-runs (e.g. after fixing a crash and re-running affected targets) into a single canonical report.
-
-Usage:
-  python tools/fuzz/run_campaign.py --repo . --bin-dir build/fuzz/tests --work-dir work \\
-      --out-json reports/fuzz.json --out-md reports/fuzz.md --seconds 300 --jobs 8
-  python tools/fuzz/run_campaign.py --merge-json base.json rerun.json \\
-      --out-json reports/merged.json --out-md reports/merged.md
+Implements the G-07 completion criteria (`docs/tasks/phase4s-taskbook.md` §2 & §5.3):
+  1. Streams libFuzzer output with wall-clock timestamps to record a real coverage timeline.
+  2. Supports adaptive extension (`--min-seconds` .. `--max-seconds` in `--chunk-seconds` steps)
+     until coverage saturates: new edges in the final 25% of elapsed time <= 1.0% of total edges.
+  3. Supports `-merge=1` corpus minimization (`--minimize-out`) capped per target
+     (`--max-corpus-bytes`, default 2 MiB) while always preserving checked-in regression seeds.
+  4. Emits machine-generated JSON + Markdown reports with explicit G-07 gate verdict (zero
+     hand-written metrics) and supports merging per-target matrix runs (`--merge-json`).
 
 SPDX-License-Identifier: MIT
 """
@@ -64,6 +62,11 @@ RE_EXEC_S = re.compile(r"stat::average_exec_per_sec:\s*(\d+)")
 RE_RSS = re.compile(r"stat::peak_rss_mb:\s*(\d+)")
 RE_DONE = re.compile(r"Done\s+(\d+)\s+runs\s+in\s+(\d+)\s+second")
 
+DEFAULT_MIN_SECONDS = 3600
+DEFAULT_SATURATION_TAIL_FRAC = 0.25
+DEFAULT_SATURATION_MAX_PCT = 1.0
+DEFAULT_MAX_CORPUS_BYTES = 2 * 1024 * 1024
+
 
 def parse_fuzz_log(text):
     """Extract coverage, feature, execution, throughput, and peak RSS metrics from a libFuzzer log."""
@@ -114,7 +117,145 @@ def parse_fuzz_log(text):
     }
 
 
-def run_one(target, bin_dir, repo_root, work_root, seconds, timeout_s, rss_mb, extra_path):
+def evaluate_saturation(
+    timeline,
+    elapsed_sec,
+    init_cov,
+    final_cov,
+    min_seconds=DEFAULT_MIN_SECONDS,
+    tail_frac=DEFAULT_SATURATION_TAIL_FRAC,
+    max_tail_pct=DEFAULT_SATURATION_MAX_PCT,
+):
+    """Evaluate G-07 coverage saturation from a timestamped [(t_sec, cov), ...] curve.
+
+    A target is saturated iff elapsed_sec >= min_seconds and new edges discovered in the final
+    `tail_frac` (default 25%) of elapsed time are <= `max_tail_pct` (default 1.0%) of `final_cov`.
+    """
+    cutoff = float(elapsed_sec) * (1.0 - float(tail_frac))
+    cov_at_cutoff = int(init_cov)
+    for t_sec, cov in timeline:
+        if float(t_sec) <= cutoff:
+            cov_at_cutoff = int(cov)
+        else:
+            break
+    tail_gain = max(0, int(final_cov) - cov_at_cutoff)
+    tail_pct = (100.0 * tail_gain / float(final_cov)) if final_cov > 0 else 0.0
+    saturated = (
+        float(elapsed_sec) >= float(min_seconds)
+        and final_cov > 0
+        and tail_pct <= float(max_tail_pct)
+    )
+    return {
+        "cov_at_75pct": cov_at_cutoff,
+        "tail_cov_gain": tail_gain,
+        "tail_cov_gain_pct": round(tail_pct, 3),
+        "saturated": saturated,
+    }
+
+
+def cap_corpus_dir(merged_dir, preserve_names, max_bytes):
+    """Enforce a per-target byte budget on `merged_dir` while preserving all existing seed files.
+
+    Newly added minimized files are retained in smallest-first order (libFuzzer `-merge=1` prefers
+    compact inputs for equivalent coverage) until `max_bytes` is reached; excess files are removed.
+    """
+    merged_dir = pathlib.Path(merged_dir)
+    preserve = set(preserve_names)
+    kept = []
+    candidates = []
+    for p in sorted(merged_dir.iterdir()):
+        if not p.is_file():
+            continue
+        sz = p.stat().st_size
+        if p.name in preserve:
+            kept.append((p, sz))
+        else:
+            candidates.append((p, sz))
+
+    total_bytes = sum(sz for _, sz in kept)
+    candidates.sort(key=lambda item: (item[1], item[0].name))
+    dropped = 0
+    for p, sz in candidates:
+        if max_bytes <= 0 or total_bytes + sz <= max_bytes:
+            kept.append((p, sz))
+            total_bytes += sz
+        else:
+            p.unlink()
+            dropped += 1
+
+    return {
+        "minimized_files": len(kept),
+        "minimized_bytes": total_bytes,
+        "minimized_dropped_over_cap": dropped,
+    }
+
+
+def minimize_corpus(exe, seed_src, work_corpus, out_dir, env, max_bytes):
+    """Run libFuzzer `-merge=1` to minimize `work_corpus` onto `seed_src` and cap total size."""
+    out_dir = pathlib.Path(out_dir)
+    if out_dir.exists():
+        shutil.rmtree(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    preserve = []
+    if seed_src.is_dir():
+        for p in sorted(seed_src.iterdir()):
+            if p.is_file():
+                shutil.copy2(p, out_dir / p.name)
+                preserve.append(p.name)
+
+    cmd = [str(exe), "-merge=1", str(out_dir), str(work_corpus)]
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
+    info = cap_corpus_dir(out_dir, preserve, max_bytes)
+    info["merge_exit_code"] = proc.returncode
+    return info
+
+
+def run_chunk_streaming(cmd, env, t_offset, timeline, log_fh):
+    """Run one libFuzzer chunk, streaming stderr+stdout to record `(t_sec, cov)` timestamps."""
+    t0 = time.monotonic()
+    chunks = []
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        env=env,
+        bufsize=1,
+    )
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        chunks.append(line)
+        log_fh.write(line)
+        m = RE_COV_FT.search(line)
+        if m:
+            t_now = round(t_offset + (time.monotonic() - t0), 2)
+            cov = int(m.group(1))
+            if not timeline or timeline[-1][1] != cov or (t_now - timeline[-1][0]) >= 15.0:
+                timeline.append((t_now, cov))
+    rc = proc.wait()
+    elapsed = time.monotonic() - t0
+    return rc, elapsed, "".join(chunks)
+
+
+def run_one(
+    target,
+    bin_dir,
+    repo_root,
+    work_root,
+    min_seconds,
+    max_seconds,
+    chunk_seconds,
+    timeout_s,
+    rss_mb,
+    extra_path,
+    minimize_root=None,
+    max_corpus_bytes=DEFAULT_MAX_CORPUS_BYTES,
+    tail_frac=DEFAULT_SATURATION_TAIL_FRAC,
+    max_tail_pct=DEFAULT_SATURATION_MAX_PCT,
+):
     exe_name = f"lnv_fuzz_{target}.exe" if os.name == "nt" else f"lnv_fuzz_{target}"
     exe = bin_dir / exe_name
     if not exe.is_file():
@@ -141,50 +282,107 @@ def run_one(target, bin_dir, repo_root, work_root, seconds, timeout_s, rss_mb, e
         env["PATH"] = extra_path + os.pathsep + env.get("PATH", "")
     if os.name == "nt":
         env.setdefault("ASAN_OPTIONS", "detect_leaks=0:abort_on_error=1:symbolize=1")
+    else:
+        env.setdefault("ASAN_OPTIONS", "detect_leaks=1:abort_on_error=1:symbolize=1")
+        env.setdefault("UBSAN_OPTIONS", "print_stacktrace=1:halt_on_error=1")
 
     art_prefix = str(art_dir) + os.sep
-    cmd = [
-        str(exe),
-        f"-max_total_time={seconds}",
-        f"-timeout={timeout_s}",
-        f"-rss_limit_mb={rss_mb}",
-        "-print_final_stats=1",
-        f"-artifact_prefix={art_prefix}",
-        str(corpus_dir),
-    ]
+    timeline = []
+    total_elapsed = 0.0
+    total_execs = 0
+    init_cov = None
+    init_ft = None
+    final_cov = 0
+    final_ft = 0
+    peak_rss_mb = 0
+    last_rc = 0
+    chunks_run = 0
 
-    t0 = time.monotonic()
-    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
-    elapsed = round(time.monotonic() - t0, 2)
+    with (tdir / "fuzz.log").open("w", encoding="utf-8", errors="replace") as log_fh:
+        while True:
+            remaining = max(0.0, float(max_seconds) - total_elapsed)
+            if chunks_run == 0:
+                budget = int(max(1, min(min_seconds, max_seconds)))
+            else:
+                budget = int(min(chunk_seconds, remaining))
+                if budget < 1:
+                    break
 
-    combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
-    (tdir / "fuzz.log").write_text(combined, encoding="utf-8", errors="replace")
+            cmd = [
+                str(exe),
+                f"-max_total_time={budget}",
+                f"-timeout={timeout_s}",
+                f"-rss_limit_mb={rss_mb}",
+                "-print_final_stats=1",
+                f"-artifact_prefix={art_prefix}",
+                str(corpus_dir),
+            ]
+            rc, dt, chunk_log = run_chunk_streaming(cmd, env, total_elapsed, timeline, log_fh)
+            chunks_run += 1
+            total_elapsed += dt
+            last_rc = rc
 
-    stats = parse_fuzz_log(combined)
-    if stats["exec_per_sec"] == 0 and elapsed > 0 and stats["execs"] > 0:
-        stats["exec_per_sec"] = int(round(stats["execs"] / elapsed))
+            stats = parse_fuzz_log(chunk_log)
+            if init_cov is None:
+                init_cov = stats["init_cov"]
+                init_ft = stats["init_ft"]
+            final_cov = max(final_cov, stats["final_cov"])
+            final_ft = max(final_ft, stats["final_ft"])
+            total_execs += stats["execs"]
+            peak_rss_mb = max(peak_rss_mb, stats["peak_rss_mb"])
 
+            artifacts = sorted(p.name for p in art_dir.iterdir() if p.is_file())
+            if rc != 0 or artifacts:
+                break
+
+            sat = evaluate_saturation(
+                timeline, total_elapsed, init_cov, final_cov,
+                min_seconds=min_seconds, tail_frac=tail_frac, max_tail_pct=max_tail_pct,
+            )
+            if sat["saturated"] or total_elapsed >= float(max_seconds):
+                break
+
+    if init_cov is None:
+        init_cov = 0
+        init_ft = 0
+
+    sat = evaluate_saturation(
+        timeline, total_elapsed, init_cov, final_cov,
+        min_seconds=min_seconds, tail_frac=tail_frac, max_tail_pct=max_tail_pct,
+    )
     final_files = sorted(p.name for p in corpus_dir.iterdir() if p.is_file())
     artifacts = sorted(p.name for p in art_dir.iterdir() if p.is_file())
+    exec_per_sec = int(round(total_execs / total_elapsed)) if total_elapsed > 0 else 0
 
-    return {
+    min_info = {}
+    if minimize_root is not None and last_rc == 0 and not artifacts:
+        min_info = minimize_corpus(exe, seed_src, corpus_dir, pathlib.Path(minimize_root) / target, env, max_corpus_bytes)
+
+    res = {
         "target": target,
-        "exit_code": proc.returncode,
-        "elapsed_sec": elapsed,
+        "exit_code": last_rc,
+        "elapsed_sec": round(total_elapsed, 2),
+        "chunks": chunks_run,
         "seed_initial": len(seed_files),
         "corpus_final": len(final_files),
         "corpus_added": max(0, len(final_files) - len(seed_files)),
-        "init_cov": stats["init_cov"],
-        "final_cov": stats["final_cov"],
-        "cov_delta": stats["final_cov"] - stats["init_cov"],
-        "init_ft": stats["init_ft"],
-        "final_ft": stats["final_ft"],
-        "ft_delta": stats["final_ft"] - stats["init_ft"],
-        "execs": stats["execs"],
-        "exec_per_sec": stats["exec_per_sec"],
-        "peak_rss_mb": stats["peak_rss_mb"],
+        "init_cov": init_cov,
+        "final_cov": final_cov,
+        "cov_delta": final_cov - init_cov,
+        "init_ft": init_ft,
+        "final_ft": final_ft,
+        "ft_delta": final_ft - init_ft,
+        "cov_at_75pct": sat["cov_at_75pct"],
+        "tail_cov_gain": sat["tail_cov_gain"],
+        "tail_cov_gain_pct": sat["tail_cov_gain_pct"],
+        "saturated": sat["saturated"],
+        "execs": total_execs,
+        "exec_per_sec": exec_per_sec,
+        "peak_rss_mb": peak_rss_mb,
         "artifacts": artifacts,
     }
+    res.update(min_info)
+    return res
 
 
 def merge_reports(reports):
@@ -217,13 +415,42 @@ def merge_reports(reports):
     return {"meta": merged_meta, "results": ordered}
 
 
+def g07_verdict(report):
+    """Compute strict G-07 release-gate verdict directly from recorded metadata and per-target results."""
+    meta = report["meta"]
+    rows = report["results"]
+    reasons = []
+    os_name = str(meta.get("os", "")).lower()
+    san = str(meta.get("sanitizers", "")).lower()
+    if "linux" not in os_name:
+        reasons.append(f"non-Linux host ({meta.get('os', 'unknown')})")
+    if "address" not in san or "undefined" not in san:
+        reasons.append(f"sanitizers missing ASan+UBSan ({meta.get('sanitizers', '')})")
+    if len(rows) < len(TARGETS):
+        reasons.append(f"only {len(rows)}/{len(TARGETS)} targets run")
+    crashed = [r["target"] for r in rows if r.get("exit_code", 0) != 0 or r.get("artifacts")]
+    if crashed:
+        reasons.append(f"{len(crashed)} target(s) crashed/timed out: {', '.join(crashed)}")
+    short = [r["target"] for r in rows if float(r.get("elapsed_sec", 0.0)) < float(DEFAULT_MIN_SECONDS)]
+    if short:
+        reasons.append(f"{len(short)} target(s) below 3600 s minimum")
+    unsat = [r["target"] for r in rows if not r.get("saturated", False)]
+    if unsat:
+        reasons.append(f"{len(unsat)} target(s) not saturated")
+    return ("PASS" if not reasons else "INCOMPLETE"), reasons
+
+
 def render_markdown(report):
     meta = report["meta"]
     rows = report["results"]
     total_execs = sum(r.get("execs", 0) for r in rows)
     total_cpu_sec = round(sum(r.get("elapsed_sec", 0.0) for r in rows), 1)
     crashed = [r["target"] for r in rows if r.get("exit_code", 0) != 0 or r.get("artifacts")]
+    sat_count = sum(1 for r in rows if r.get("saturated", False))
+    verdict, reasons = g07_verdict(report)
     commit_str = ", ".join(meta["commits"]) if "commits" in meta else meta["commit"]
+    min_s = meta.get("min_seconds", meta.get("seconds_per_target", 0))
+    max_s = meta.get("max_seconds", min_s)
 
     lines = [
         "# Lunivect G-07 Extended Fuzzing Report",
@@ -234,23 +461,34 @@ def render_markdown(report):
         f"- **Git commit(s)**: `{commit_str}`",
         f"- **Host**: `{meta['os']} {meta['arch']}` (`{meta['compiler']}`)",
         f"- **Sanitizers**: `{meta['sanitizers']}`",
-        f"- **Per-target budget**: `{meta['seconds_per_target']} s` (`-timeout={meta['timeout_s']} -rss_limit_mb={meta['rss_limit_mb']}`, concurrency `{meta['jobs']}`)",
+        f"- **Per-target budget**: `min={min_s} s, max={max_s} s` (`-timeout={meta['timeout_s']} -rss_limit_mb={meta['rss_limit_mb']}`, concurrency `{meta['jobs']}`)",
         f"- **Targets run**: `{len(rows)} / {len(TARGETS)}`",
+        f"- **Saturated targets (last 25% cov gain <= 1.0% and >= {min_s} s)**: `{sat_count} / {len(rows)}`",
         f"- **Cumulative target time**: `{total_cpu_sec} s` ({total_cpu_sec / 60.0:.1f} min); wall clock `{meta['wall_sec']} s`",
         f"- **Total executions**: `{total_execs:,}`",
         f"- **Unfixed crashes / timeouts / OOMs**: `{len(crashed)}`" + (f" ({', '.join(crashed)})" if crashed else " (0)"),
+        f"- **G-07 Gate Verdict**: **{verdict}**" + (f" ({'; '.join(reasons)})" if reasons else " (all 4 criteria met)"),
         "",
-        "| Target | Exit | Time (s) | Execs | Exec/s | Seeds | Final Corpus | Cov (init -> final, delta) | Features (init -> final, delta) | Peak RSS (MB) | Artifacts |",
-        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|",
+        "| Target | Exit | Time (s) | Execs | Exec/s | Seeds | Final Corpus | Cov (init -> final, delta) | Last 25% Gain | Saturated | Minimized | Peak RSS (MB) | Artifacts |",
+        "|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|---:|---|",
     ]
     for r in rows:
         art = ", ".join(r.get("artifacts", [])) if r.get("artifacts") else "none"
+        tail_str = (
+            f"+{r['tail_cov_gain']} ({r['tail_cov_gain_pct']:.2f}%)"
+            if "tail_cov_gain_pct" in r
+            else "n/a"
+        )
+        sat_str = "YES" if r.get("saturated", False) else "NO"
+        if "minimized_files" in r:
+            min_str = f"{r['minimized_files']} ({r['minimized_bytes'] / 1024.0:.1f} KiB)"
+        else:
+            min_str = "n/a"
         lines.append(
             f"| `{r['target']}` | {r['exit_code']} | {r['elapsed_sec']:.1f} | {r['execs']:,} | {r['exec_per_sec']:,} "
             f"| {r['seed_initial']} | {r['corpus_final']} (+{r['corpus_added']}) "
             f"| {r['init_cov']} -> {r['final_cov']} (+{r['cov_delta']}) "
-            f"| {r['init_ft']} -> {r['final_ft']} (+{r['ft_delta']}) "
-            f"| {r['peak_rss_mb']} | {art} |"
+            f"| {tail_str} | {sat_str} | {min_str} | {r['peak_rss_mb']} | {art} |"
         )
     lines.append("")
     return "\n".join(lines)
@@ -264,13 +502,20 @@ def main(argv=None):
     ap.add_argument("--work-dir", help="Scratch directory for copied corpora, logs, and artifacts")
     ap.add_argument("--out-json", required=True)
     ap.add_argument("--out-md", required=True)
-    ap.add_argument("--seconds", type=int, default=300)
+    ap.add_argument("--seconds", type=int, default=None, help="Fixed per-target duration (sets min=max=seconds)")
+    ap.add_argument("--min-seconds", type=int, default=DEFAULT_MIN_SECONDS, help="Minimum per-target duration (default 3600)")
+    ap.add_argument("--max-seconds", type=int, default=None, help="Maximum per-target duration when extending for saturation")
+    ap.add_argument("--chunk-seconds", type=int, default=1800, help="Extension chunk size in seconds (default 1800)")
+    ap.add_argument("--saturation-tail-frac", type=float, default=DEFAULT_SATURATION_TAIL_FRAC)
+    ap.add_argument("--saturation-max-pct", type=float, default=DEFAULT_SATURATION_MAX_PCT)
+    ap.add_argument("--minimize-out", default=None, help="Output directory for -merge=1 minimized corpora")
+    ap.add_argument("--max-corpus-bytes", type=int, default=DEFAULT_MAX_CORPUS_BYTES)
     ap.add_argument("--timeout", type=int, default=10)
     ap.add_argument("--rss-mb", type=int, default=2048)
     ap.add_argument("--jobs", type=int, default=6)
     ap.add_argument("--extra-path", default="")
     ap.add_argument("--compiler", default="clang")
-    ap.add_argument("--sanitizers", default="fuzzer-no-link,address")
+    ap.add_argument("--sanitizers", default="fuzzer-no-link,address,undefined")
     ap.add_argument("--targets", nargs="*", default=None)
     args = ap.parse_args(argv)
 
@@ -280,6 +525,10 @@ def main(argv=None):
     else:
         if not args.repo or not args.bin_dir or not args.work_dir:
             ap.error("--repo, --bin-dir, and --work-dir are required unless --merge-json is used")
+        min_s = args.seconds if args.seconds is not None else args.min_seconds
+        max_s = args.seconds if args.seconds is not None else (args.max_seconds if args.max_seconds is not None else min_s)
+        if max_s < min_s:
+            max_s = min_s
         repo = pathlib.Path(args.repo).resolve()
         bin_dir = pathlib.Path(args.bin_dir).resolve()
         work_dir = pathlib.Path(args.work_dir).resolve()
@@ -293,7 +542,10 @@ def main(argv=None):
             fut_to_t = {
                 ex.submit(
                     run_one, t, bin_dir, repo, work_dir,
-                    args.seconds, args.timeout, args.rss_mb, args.extra_path
+                    min_s, max_s, args.chunk_seconds,
+                    args.timeout, args.rss_mb, args.extra_path,
+                    args.minimize_out, args.max_corpus_bytes,
+                    args.saturation_tail_frac, args.saturation_max_pct,
                 ): t
                 for t in targets
             }
@@ -301,11 +553,12 @@ def main(argv=None):
                 res = fut.result()
                 results_map[res["target"]] = res
                 status = "OK" if (res.get("exit_code") == 0 and not res.get("artifacts")) else f"FAIL({res.get('exit_code')})"
+                sat_tag = "SAT" if res.get("saturated") else "EXT"
                 print(
-                    f"[{len(results_map):2d}/{len(targets)}] {res['target']:22s} {status:8s} "
-                    f"{res.get('elapsed_sec', 0):5.1f}s execs={res.get('execs', 0):10,d} "
-                    f"cov={res.get('init_cov', 0)}->{res.get('final_cov', 0)} (+{res.get('cov_delta', 0)}) "
-                    f"corpus={res.get('seed_initial', 0)}->{res.get('corpus_final', 0)}",
+                    f"[{len(results_map):2d}/{len(targets)}] {res['target']:22s} {status:8s} {sat_tag} "
+                    f"{res.get('elapsed_sec', 0):6.1f}s execs={res.get('execs', 0):10,d} "
+                    f"cov={res.get('init_cov', 0)}->{res.get('final_cov', 0)} "
+                    f"tail25=+{res.get('tail_cov_gain', 0)} ({res.get('tail_cov_gain_pct', 0.0):.2f}%)",
                     flush=True,
                 )
 
@@ -319,7 +572,9 @@ def main(argv=None):
                 "arch": platform.machine(),
                 "compiler": args.compiler,
                 "sanitizers": args.sanitizers,
-                "seconds_per_target": args.seconds,
+                "min_seconds": min_s,
+                "max_seconds": max_s,
+                "seconds_per_target": min_s,
                 "timeout_s": args.timeout,
                 "rss_limit_mb": args.rss_mb,
                 "jobs": args.jobs,
