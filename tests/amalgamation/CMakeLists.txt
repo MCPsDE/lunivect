@@ -277,7 +277,7 @@ if(LNV_ENABLE_APP AND LNV_ENABLE_AUDIO AND NOT ANDROID)
     elseif(APPLE)
         target_link_libraries(lnv_amal_full PUBLIC
             "-framework Metal" "-framework QuartzCore" "-framework Foundation"
-            "-framework CoreFoundation" "-framework CoreAudio" "-framework AudioToolbox")
+            "-framework CoreFoundation" "-framework CoreText" "-framework CoreAudio" "-framework AudioToolbox")
     else()
         find_package(Threads REQUIRED)
         target_link_libraries(lnv_amal_full PUBLIC Threads::Threads m ${CMAKE_DL_LIBS})

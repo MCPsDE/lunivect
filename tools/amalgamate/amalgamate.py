@@ -150,8 +150,10 @@ def cmake_sources(module, modules):
     elif module == "platform":
         items.append(("src/platform/raw_input_win32.c", "defined(_WIN32)"))
     elif module == "text":
+        items.append(("src/text/platform_macos.c", "defined(__APPLE__)"))
         items.append(("src/text/platform_linux.c", "defined(__linux__) && !defined(__ANDROID__)"))
-        items.append(("src/text/platform_stub.c", "!defined(_WIN32) && !(defined(__linux__) && !defined(__ANDROID__))"))
+        items.append(("src/text/platform_stub.c",
+                      "!defined(_WIN32) && !defined(__APPLE__) && !(defined(__linux__) && !defined(__ANDROID__))"))
     elif module == "app":
         items.append(("src/app/a11y_stub.c", "!defined(_WIN32)"))
 
@@ -382,6 +384,7 @@ def generate(profile, out_root, commit):
                   "    third_party, third_party/freetype/include, third_party/harfbuzz/src, third_party/sheenbidi/Headers,\n"
                   "    third_party/libunibreak/src.\n"
                   "    Windows: also compile backends/lunivect_text_win.cpp (C++17) and link dwrite.\n"
+                  "    macOS: link -framework CoreText -framework CoreFoundation.\n"
                   "    Linux: define LNV_TEXT_HAS_FONTCONFIG=1 and link fontconfig (if available).\n"
                   "    GCC users must compile lunivect.c with -ffp-contract=off for deterministic COLRv1 float evaluation.\n")
     if "app" in modules:

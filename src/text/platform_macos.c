@@ -1,0 +1,637 @@
+/*
+ * Lunivect Text - macOS platform backend: Core Text system font discovery, language-aware
+ * multi-script fallback (KI-048), and CFStringTokenizer SA-script word-level line breaking
+ * (KI-034, ADR-0005, RFC-0008). Pure C17/C++17 using CoreText & CoreFoundation C APIs.
+ * SPDX-License-Identifier: MIT
+ */
+#if defined(__APPLE__)
+
+#include "text_internal.h"
+
+#include <CoreFoundation/CoreFoundation.h>
+#include <CoreText/CoreText.h>
+
+#include <ctype.h>
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct CtCachedFile_ {
+    uint64_t path_hash;
+    LnvTextBlob_ *blob;
+} CtCachedFile_;
+
+struct LnvTextPlat_ {
+    const LnvAllocator *alloc;
+    LnvMutex lock;
+    CtCachedFile_ *files;
+    uint32_t file_count;
+    uint32_t file_cap;
+};
+
+enum { CT_PATH_MAX_ = 4096 };
+
+static int ct_ascii_icmp_(const char *a, const char *b)
+{
+    if (a == NULL) a = "";
+    if (b == NULL) b = "";
+    while (*a && *b) {
+        int ca = tolower((unsigned char)*a++);
+        int cb = tolower((unsigned char)*b++);
+        if (ca != cb) return ca - cb;
+    }
+    return tolower((unsigned char)*a) - tolower((unsigned char)*b);
+}
+
+static CGFloat ct_css_weight_to_trait_(uint16_t w)
+{
+    if (w == 0u) return (CGFloat)0.0;
+    if (w <= 150u) return (CGFloat)-0.8;
+    if (w <= 250u) return (CGFloat)-0.6;
+    if (w <= 350u) return (CGFloat)-0.4;
+    if (w <= 450u) return (CGFloat)0.0;
+    if (w <= 550u) return (CGFloat)0.23;
+    if (w <= 650u) return (CGFloat)0.3;
+    if (w <= 750u) return (CGFloat)0.4;
+    if (w <= 850u) return (CGFloat)0.56;
+    return (CGFloat)0.62;
+}
+
+static CGFloat ct_css_stretch_to_trait_(float pct)
+{
+    float v;
+    if (pct <= 0.0f) return (CGFloat)0.0;
+    v = (pct - 100.0f) / 100.0f;
+    if (v < -0.5f) v = -0.5f;
+    if (v > 0.5f) v = 0.5f;
+    return (CGFloat)v;
+}
+
+static CTFontSymbolicTraits ct_desired_sym_traits_(uint16_t weight, LnvFontStyle style)
+{
+    CTFontSymbolicTraits sym = 0u;
+    if (weight >= 650u) sym |= kCTFontTraitBold;
+    if (style == LNV_FONT_STYLE_ITALIC || style == LNV_FONT_STYLE_OBLIQUE) sym |= kCTFontTraitItalic;
+    return sym;
+}
+
+static CFStringRef ct_create_cf_string_(const char *utf8)
+{
+    if (utf8 == NULL || utf8[0] == '\0') return NULL;
+    return CFStringCreateWithCString(kCFAllocatorDefault, utf8, kCFStringEncodingUTF8);
+}
+
+/* Resolve the exact TTC/OTC face index inside `blob` by matching the font's PostScript name
+ * against OpenType name ID 6 (HB_OT_NAME_ID_POSTSCRIPT_NAME). Falls back to 0 for single-face
+ * files or if no PostScript name matches. */
+static uint32_t ct_resolve_face_index_(LnvTextBlob_ *blob, CTFontRef font)
+{
+    unsigned int face_count;
+    CFStringRef ps_cf;
+    char ps_want[256];
+    unsigned int idx;
+
+    if (blob == NULL || blob->hb_blob == NULL || font == NULL) return 0u;
+    face_count = hb_face_count(blob->hb_blob);
+    if (face_count <= 1u) return 0u;
+
+    ps_cf = CTFontCopyPostScriptName(font);
+    if (ps_cf == NULL) return 0u;
+    ps_want[0] = '\0';
+    if (!CFStringGetCString(ps_cf, ps_want, (CFIndex)sizeof(ps_want), kCFStringEncodingUTF8)) {
+        CFRelease(ps_cf);
+        return 0u;
+    }
+    CFRelease(ps_cf);
+    if (ps_want[0] == '\0') return 0u;
+
+    for (idx = 0u; idx < face_count; ++idx) {
+        hb_face_t *hf = hb_face_create(blob->hb_blob, idx);
+        if (hf != NULL) {
+            char ps_have[256];
+            unsigned int len = (unsigned int)sizeof(ps_have);
+            unsigned int got = hb_ot_name_get_utf8(hf, HB_OT_NAME_ID_POSTSCRIPT_NAME, HB_LANGUAGE_INVALID, &len,
+                                                   ps_have);
+            hb_face_destroy(hf);
+            if (got > 0u && strcmp(ps_have, ps_want) == 0) {
+                return (uint32_t)idx;
+            }
+        }
+    }
+    return 0u;
+}
+
+/* Extract the backing font file blob, exact TTC face index, and family name from a CTFontRef. */
+static bool ct_load_font_(LnvTextPlat_ *plat, const LnvAllocator *alloc, CTFontRef font,
+                          LnvTextBlob_ **out_blob, uint32_t *out_face_index, char *out_family, size_t family_cap)
+{
+    CFURLRef url = NULL;
+    char path_buf[CT_PATH_MAX_];
+    uint64_t h;
+    LnvTextBlob_ *blob = NULL;
+    uint32_t i;
+
+    *out_blob = NULL;
+    *out_face_index = 0u;
+    if (out_family != NULL && family_cap > 0u) out_family[0] = '\0';
+    if (plat == NULL || font == NULL) return false;
+
+    url = (CFURLRef)CTFontCopyAttribute(font, kCTFontURLAttribute);
+    if (url == NULL) return false;
+    path_buf[0] = '\0';
+    if (!CFURLGetFileSystemRepresentation(url, true, (UInt8 *)path_buf, (CFIndex)sizeof(path_buf)) ||
+        path_buf[0] == '\0') {
+        CFRelease(url);
+        return false;
+    }
+    CFRelease(url);
+
+    if (out_family != NULL && family_cap > 0u) {
+        CFStringRef fam_cf = CTFontCopyFamilyName(font);
+        if (fam_cf != NULL) {
+            (void)CFStringGetCString(fam_cf, out_family, (CFIndex)family_cap, kCFStringEncodingUTF8);
+            CFRelease(fam_cf);
+        }
+    }
+
+    h = lnv_hash_bytes(path_buf, strlen(path_buf), 0x435446494C453031ull);
+
+    lnv_mutex_lock(&plat->lock);
+    for (i = 0u; i < plat->file_count; ++i) {
+        if (plat->files[i].path_hash == h) {
+            blob = plat->files[i].blob;
+            lnv_text_blob_retain_(blob);
+            break;
+        }
+    }
+    lnv_mutex_unlock(&plat->lock);
+
+    if (blob == NULL) {
+        if (lnv_text_blob_from_file_(alloc, path_buf, &blob) != LNV_OK) {
+            return false;
+        }
+        lnv_mutex_lock(&plat->lock);
+        {
+            bool exists = false;
+            for (i = 0u; i < plat->file_count; ++i) {
+                if (plat->files[i].path_hash == h) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists) {
+                if (plat->file_count == plat->file_cap) {
+                    uint32_t nc = plat->file_cap == 0u ? 32u : plat->file_cap * 2u;
+                    size_t ob = (size_t)plat->file_cap * sizeof(CtCachedFile_);
+                    size_t nb = (size_t)nc * sizeof(CtCachedFile_);
+                    CtCachedFile_ *na = (CtCachedFile_ *)lnv_alloc(alloc, nb, LNV_TEXT_ALIGNOF(CtCachedFile_));
+                    if (na != NULL) {
+                        if (plat->files != NULL) {
+                            memcpy(na, plat->files, ob);
+                            lnv_free(alloc, plat->files, ob, LNV_TEXT_ALIGNOF(CtCachedFile_));
+                        }
+                        plat->files = na;
+                        plat->file_cap = nc;
+                    }
+                }
+                if (plat->file_count < plat->file_cap) {
+                    lnv_text_blob_retain_(blob);
+                    plat->files[plat->file_count].path_hash = h;
+                    plat->files[plat->file_count].blob = blob;
+                    plat->file_count++;
+                }
+            }
+        }
+        lnv_mutex_unlock(&plat->lock);
+    }
+
+    *out_face_index = ct_resolve_face_index_(blob, font);
+    *out_blob = blob;
+    return true;
+}
+
+static CTFontRef ct_create_named_font_(const char *family, uint16_t weight, LnvFontStyle style, float stretch,
+                                       bool exact_family)
+{
+    CFStringRef fam_cf = ct_create_cf_string_(family);
+    CGFloat w_val = ct_css_weight_to_trait_(weight);
+    CGFloat s_val = ct_css_stretch_to_trait_(stretch);
+    CGFloat sl_val = (style == LNV_FONT_STYLE_ITALIC || style == LNV_FONT_STYLE_OBLIQUE) ? (CGFloat)1.0 : (CGFloat)0.0;
+    CFNumberRef num_w = NULL, num_s = NULL, num_sl = NULL;
+    CFDictionaryRef traits = NULL;
+    CFDictionaryRef attrs = NULL;
+    CTFontDescriptorRef desc = NULL;
+    CTFontDescriptorRef matched = NULL;
+    CTFontRef font = NULL;
+
+    if (fam_cf == NULL) return NULL;
+
+    num_w = CFNumberCreate(kCFAllocatorDefault, kCFNumberCGFloatType, &w_val);
+    num_s = CFNumberCreate(kCFAllocatorDefault, kCFNumberCGFloatType, &s_val);
+    num_sl = CFNumberCreate(kCFAllocatorDefault, kCFNumberCGFloatType, &sl_val);
+    if (num_w != NULL && num_s != NULL && num_sl != NULL) {
+        const void *t_keys[3] = {kCTFontWeightTrait, kCTFontWidthTrait, kCTFontSlantTrait};
+        const void *t_vals[3] = {num_w, num_s, num_sl};
+        traits = CFDictionaryCreate(kCFAllocatorDefault, t_keys, t_vals, 3,
+                                    &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    }
+    if (traits != NULL) {
+        const void *a_keys[2] = {kCTFontFamilyNameAttribute, kCTFontTraitsAttribute};
+        const void *a_vals[2] = {fam_cf, traits};
+        attrs = CFDictionaryCreate(kCFAllocatorDefault, a_keys, a_vals, 2,
+                                   &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    }
+    if (attrs != NULL) {
+        desc = CTFontDescriptorCreateWithAttributes(attrs);
+    }
+    if (desc != NULL) {
+        if (exact_family) {
+            const void *m_keys[1] = {kCTFontFamilyNameAttribute};
+            CFSetRef mand = CFSetCreate(kCFAllocatorDefault, m_keys, 1, &kCFTypeSetCallBacks);
+            if (mand != NULL) {
+                matched = CTFontDescriptorCreateMatchingFontDescriptor(desc, mand);
+                CFRelease(mand);
+            }
+        } else {
+            matched = CTFontDescriptorCreateMatchingFontDescriptor(desc, NULL);
+        }
+        if (matched != NULL) {
+            font = CTFontCreateWithFontDescriptor(matched, (CGFloat)16.0, NULL);
+            /* Apply symbolic bold/italic if the descriptor trait weighting alone picked Regular. */
+            if (font != NULL) {
+                CTFontSymbolicTraits sym = ct_desired_sym_traits_(weight, style);
+                if (sym != 0u) {
+                    CTFontRef styled = CTFontCreateCopyWithSymbolicTraits(font, (CGFloat)16.0, NULL, sym, sym);
+                    if (styled != NULL) {
+                        CFRelease(font);
+                        font = styled;
+                    }
+                }
+            }
+            CFRelease(matched);
+        }
+        CFRelease(desc);
+    }
+    if (attrs != NULL) CFRelease(attrs);
+    if (traits != NULL) CFRelease(traits);
+    if (num_w != NULL) CFRelease(num_w);
+    if (num_s != NULL) CFRelease(num_s);
+    if (num_sl != NULL) CFRelease(num_sl);
+    CFRelease(fam_cf);
+    return font;
+}
+
+static CTFontRef ct_create_system_ui_font_(uint16_t weight, LnvFontStyle style, const char *lang)
+{
+    CFStringRef lang_cf = ct_create_cf_string_(lang);
+    CTFontRef ui = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, (CGFloat)16.0, lang_cf);
+    if (lang_cf != NULL) CFRelease(lang_cf);
+    if (ui != NULL) {
+        CTFontSymbolicTraits sym = ct_desired_sym_traits_(weight, style);
+        if (sym != 0u) {
+            CTFontRef styled = CTFontCreateCopyWithSymbolicTraits(ui, (CGFloat)16.0, NULL, sym, sym);
+            if (styled != NULL) {
+                CFRelease(ui);
+                ui = styled;
+            }
+        }
+    }
+    return ui;
+}
+
+static bool ct_try_family_list_(LnvTextPlat_ *plat, const LnvAllocator *alloc, const char *const *names,
+                                size_t count, uint16_t weight, LnvFontStyle style, float stretch,
+                                LnvTextBlob_ **out_blob, uint32_t *out_face_index, char *out_family,
+                                size_t family_cap)
+{
+    size_t i;
+    for (i = 0u; i < count; ++i) {
+        CTFontRef f = ct_create_named_font_(names[i], weight, style, stretch, true);
+        if (f != NULL) {
+            bool ok = ct_load_font_(plat, alloc, f, out_blob, out_face_index, out_family, family_cap);
+            CFRelease(f);
+            if (ok) return true;
+        }
+    }
+    return false;
+}
+
+static size_t ct_encode_utf16_(const uint32_t *codepoints, uint32_t cp_count, bool strip_vs,
+                               UniChar *out_u16, size_t u16_cap, uint32_t *out_u16_to_cp)
+{
+    uint32_t i;
+    size_t n = 0u;
+    for (i = 0u; i < cp_count; ++i) {
+        uint32_t cp = codepoints[i];
+        if (strip_vs && (cp == 0xFE0Eu || cp == 0xFE0Fu)) continue;
+        if (cp <= 0xFFFFu) {
+            if (n + 1u > u16_cap) break;
+            if (out_u16_to_cp != NULL) out_u16_to_cp[n] = i;
+            out_u16[n++] = (UniChar)cp;
+        } else if (cp <= 0x10FFFFu) {
+            uint32_t u = cp - 0x10000u;
+            if (n + 2u > u16_cap) break;
+            if (out_u16_to_cp != NULL) {
+                out_u16_to_cp[n] = i;
+                out_u16_to_cp[n + 1u] = i;
+            }
+            out_u16[n++] = (UniChar)(0xD800u + (u >> 10));
+            out_u16[n++] = (UniChar)(0xDC00u + (u & 0x3FFu));
+        } else {
+            if (n + 1u > u16_cap) break;
+            if (out_u16_to_cp != NULL) out_u16_to_cp[n] = i;
+            out_u16[n++] = (UniChar)0xFFFDu;
+        }
+    }
+    return n;
+}
+
+static bool ct_font_covers_u16_(CTFontRef font, const UniChar *u16, size_t u16_len)
+{
+    CGGlyph glyphs[64];
+    size_t check_n = u16_len < 64u ? u16_len : 64u;
+    if (font == NULL || check_n == 0u) return false;
+    return CTFontGetGlyphsForCharacters(font, u16, glyphs, (CFIndex)check_n);
+}
+
+LnvResult lnv_text_plat_create_(const LnvAllocator *alloc, char *out_default_lang, size_t lang_cap,
+                                LnvTextPlat_ **out_plat)
+{
+    LnvTextPlat_ *p;
+    LnvResult mr;
+
+    *out_plat = NULL;
+    if (out_default_lang != NULL && lang_cap > 0u) {
+        CFArrayRef langs = CFLocaleCopyPreferredLanguages();
+        out_default_lang[0] = '\0';
+        if (langs != NULL) {
+            if (CFArrayGetCount(langs) > 0) {
+                CFStringRef first = (CFStringRef)CFArrayGetValueAtIndex(langs, 0);
+                if (first != NULL && CFStringGetCString(first, out_default_lang, (CFIndex)lang_cap,
+                                                        kCFStringEncodingUTF8)) {
+                    size_t k;
+                    for (k = 0u; out_default_lang[k] != '\0'; ++k) {
+                        if (out_default_lang[k] == '_') out_default_lang[k] = '-';
+                    }
+                }
+            }
+            CFRelease(langs);
+        }
+        if (out_default_lang[0] == '\0') {
+            (void)snprintf(out_default_lang, lang_cap, "en");
+        }
+    }
+
+    p = (LnvTextPlat_ *)lnv_text_alloc_zero_(alloc, sizeof(LnvTextPlat_), LNV_TEXT_ALIGNOF(LnvTextPlat_));
+    if (p == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    p->alloc = alloc;
+    mr = lnv_mutex_init(&p->lock);
+    if (mr != LNV_OK) {
+        lnv_free(alloc, p, sizeof(LnvTextPlat_), LNV_TEXT_ALIGNOF(LnvTextPlat_));
+        return mr;
+    }
+    *out_plat = p;
+    return LNV_OK;
+}
+
+void lnv_text_plat_destroy_(LnvTextPlat_ *plat, const LnvAllocator *alloc)
+{
+    uint32_t i;
+    if (plat == NULL) return;
+    for (i = 0u; i < plat->file_count; ++i) {
+        lnv_text_blob_release_(plat->files[i].blob);
+    }
+    if (plat->files != NULL) {
+        lnv_free(alloc, plat->files, (size_t)plat->file_cap * sizeof(CtCachedFile_), LNV_TEXT_ALIGNOF(CtCachedFile_));
+    }
+    lnv_mutex_destroy(&plat->lock);
+    lnv_free(alloc, plat, sizeof(LnvTextPlat_), LNV_TEXT_ALIGNOF(LnvTextPlat_));
+}
+
+bool lnv_text_plat_match_family_(LnvTextPlat_ *plat, const LnvAllocator *alloc, const char *family, uint16_t weight,
+                                 LnvFontStyle style, float stretch, const char *lang, LnvTextBlob_ **out_blob,
+                                 uint32_t *out_face_index, char *out_family, size_t family_cap)
+{
+    static const char *const k_sans[] = {"Helvetica Neue", "Arial", "Helvetica"};
+    static const char *const k_serif[] = {"Times New Roman", "Georgia", "Times"};
+    static const char *const k_mono[] = {"Menlo", "SF Mono", "Courier New", "Monaco"};
+    static const char *const k_emoji[] = {"Apple Color Emoji"};
+
+    if (plat == NULL || family == NULL || family[0] == '\0') return false;
+
+    if (ct_ascii_icmp_(family, "system-ui") == 0) {
+        CTFontRef ui = ct_create_system_ui_font_(weight, style, lang);
+        if (ui != NULL) {
+            bool ok = ct_load_font_(plat, alloc, ui, out_blob, out_face_index, out_family, family_cap);
+            CFRelease(ui);
+            if (ok) return true;
+        }
+        return ct_try_family_list_(plat, alloc, k_sans, sizeof(k_sans) / sizeof(k_sans[0]),
+                                   weight, style, stretch, out_blob, out_face_index, out_family, family_cap);
+    }
+    if (ct_ascii_icmp_(family, "sans-serif") == 0) {
+        if (ct_try_family_list_(plat, alloc, k_sans, sizeof(k_sans) / sizeof(k_sans[0]),
+                                weight, style, stretch, out_blob, out_face_index, out_family, family_cap)) {
+            return true;
+        }
+        {
+            CTFontRef ui = ct_create_system_ui_font_(weight, style, lang);
+            if (ui != NULL) {
+                bool ok = ct_load_font_(plat, alloc, ui, out_blob, out_face_index, out_family, family_cap);
+                CFRelease(ui);
+                if (ok) return true;
+            }
+        }
+        return false;
+    }
+    if (ct_ascii_icmp_(family, "serif") == 0) {
+        return ct_try_family_list_(plat, alloc, k_serif, sizeof(k_serif) / sizeof(k_serif[0]),
+                                   weight, style, stretch, out_blob, out_face_index, out_family, family_cap);
+    }
+    if (ct_ascii_icmp_(family, "monospace") == 0) {
+        return ct_try_family_list_(plat, alloc, k_mono, sizeof(k_mono) / sizeof(k_mono[0]),
+                                   weight, style, stretch, out_blob, out_face_index, out_family, family_cap);
+    }
+    if (ct_ascii_icmp_(family, "emoji") == 0) {
+        return ct_try_family_list_(plat, alloc, k_emoji, sizeof(k_emoji) / sizeof(k_emoji[0]),
+                                   weight, style, stretch, out_blob, out_face_index, out_family, family_cap);
+    }
+
+    {
+        CTFontRef f = ct_create_named_font_(family, weight, style, stretch, true);
+        if (f != NULL) {
+            bool ok = ct_load_font_(plat, alloc, f, out_blob, out_face_index, out_family, family_cap);
+            CFRelease(f);
+            return ok;
+        }
+    }
+    return false;
+}
+
+bool lnv_text_plat_fallback_cluster_(LnvTextPlat_ *plat, const LnvAllocator *alloc, const uint32_t *codepoints,
+                                     uint32_t cp_count, const char *base_family, uint16_t weight, LnvFontStyle style,
+                                     float stretch, const char *lang, bool prefer_monochrome, LnvTextBlob_ **out_blob,
+                                     uint32_t *out_face_index, char *out_family, size_t family_cap)
+{
+    UniChar u16[64];
+    size_t u16_len;
+    CFStringRef cf_str = NULL;
+    CFStringRef cf_lang = NULL;
+    CTFontRef base_ct = NULL;
+    CTFontRef fb_ct = NULL;
+    bool ok = false;
+
+    if (plat == NULL || codepoints == NULL || cp_count == 0u) return false;
+
+    u16_len = ct_encode_utf16_(codepoints, cp_count, prefer_monochrome, u16, 64u, NULL);
+    if (u16_len == 0u) return false;
+
+    cf_str = CFStringCreateWithCharacters(kCFAllocatorDefault, u16, (CFIndex)u16_len);
+    if (cf_str == NULL) return false;
+    cf_lang = ct_create_cf_string_(lang != NULL && lang[0] != '\0' ? lang : "en");
+
+    if (base_family != NULL && base_family[0] != '\0') {
+        if (ct_ascii_icmp_(base_family, "system-ui") == 0) {
+            base_ct = ct_create_system_ui_font_(weight, style, lang);
+        } else if (ct_ascii_icmp_(base_family, "sans-serif") == 0) {
+            base_ct = ct_create_named_font_("Helvetica Neue", weight, style, stretch, true);
+        } else if (ct_ascii_icmp_(base_family, "serif") == 0) {
+            base_ct = ct_create_named_font_("Times New Roman", weight, style, stretch, true);
+        } else if (ct_ascii_icmp_(base_family, "monospace") == 0) {
+            base_ct = ct_create_named_font_("Menlo", weight, style, stretch, true);
+        } else if (ct_ascii_icmp_(base_family, "emoji") == 0) {
+            base_ct = ct_create_named_font_("Apple Color Emoji", weight, style, stretch, true);
+        } else {
+            base_ct = ct_create_named_font_(base_family, weight, style, stretch, true);
+        }
+    }
+    if (base_ct == NULL) {
+        base_ct = ct_create_system_ui_font_(weight, style, lang);
+    }
+    if (base_ct == NULL) {
+        base_ct = ct_create_named_font_("Helvetica Neue", weight, style, stretch, false);
+    }
+
+    if (base_ct != NULL) {
+#if defined(__MAC_10_15) && defined(__MAC_OS_X_VERSION_MIN_REQUIRED) && (__MAC_OS_X_VERSION_MIN_REQUIRED >= 101500)
+        fb_ct = CTFontCreateForStringWithLanguage(base_ct, cf_str, CFRangeMake(0, (CFIndex)u16_len), cf_lang);
+#else
+        fb_ct = CTFontCreateForString(base_ct, cf_str, CFRangeMake(0, (CFIndex)u16_len));
+#endif
+        /* If U+FE0E monochrome presentation is requested and CoreText returned a color emoji font,
+         * walk the language cascade list to prefer a non-color font covering the same codepoints. */
+        if (prefer_monochrome && fb_ct != NULL &&
+            (CTFontGetSymbolicTraits(fb_ct) & kCTFontTraitColorGlyphs) != 0u) {
+            CFArrayRef lang_arr = NULL;
+            CFArrayRef cascade = NULL;
+            if (cf_lang != NULL) {
+                const void *lv[1] = {cf_lang};
+                lang_arr = CFArrayCreate(kCFAllocatorDefault, lv, 1, &kCFTypeArrayCallBacks);
+            }
+            cascade = CTFontCopyDefaultCascadeListForLanguages(base_ct, lang_arr);
+            if (cascade != NULL) {
+                CFIndex c_cnt = CFArrayGetCount(cascade);
+                CFIndex ci;
+                for (ci = 0; ci < c_cnt; ++ci) {
+                    CTFontDescriptorRef cdesc = (CTFontDescriptorRef)CFArrayGetValueAtIndex(cascade, ci);
+                    CTFontRef cand = CTFontCreateWithFontDescriptor(cdesc, (CGFloat)16.0, NULL);
+                    if (cand != NULL) {
+                        if ((CTFontGetSymbolicTraits(cand) & kCTFontTraitColorGlyphs) == 0u &&
+                            ct_font_covers_u16_(cand, u16, u16_len)) {
+                            CFRelease(fb_ct);
+                            fb_ct = cand;
+                            break;
+                        }
+                        CFRelease(cand);
+                    }
+                }
+                CFRelease(cascade);
+            }
+            if (lang_arr != NULL) CFRelease(lang_arr);
+        }
+
+        if (fb_ct != NULL) {
+            ok = ct_load_font_(plat, alloc, fb_ct, out_blob, out_face_index, out_family, family_cap);
+            CFRelease(fb_ct);
+        }
+        CFRelease(base_ct);
+    }
+
+    if (cf_lang != NULL) CFRelease(cf_lang);
+    CFRelease(cf_str);
+    return ok;
+}
+
+bool lnv_text_plat_sa_line_breaks_(LnvTextPlat_ *plat, const uint32_t *codepoints, uint32_t cp_count,
+                                   const char *lang, uint8_t *out_breaks)
+{
+    UniChar u16_stack[256];
+    uint32_t map_stack[256];
+    UniChar *u16 = u16_stack;
+    uint32_t *u16_to_cp = map_stack;
+    size_t u16_cap = 256u;
+    bool heap_used = false;
+    size_t u16_len;
+    CFStringRef cf_str = NULL;
+    CFStringRef cf_lang = NULL;
+    CFLocaleRef locale = NULL;
+    CFStringTokenizerRef tok = NULL;
+    bool ok = false;
+
+    if (plat == NULL || codepoints == NULL || cp_count == 0u || out_breaks == NULL) return false;
+    memset(out_breaks, 0, cp_count);
+
+    if ((size_t)cp_count > 128u) {
+        if ((size_t)cp_count > SIZE_MAX / 2u / sizeof(uint32_t)) return false;
+        u16_cap = (size_t)cp_count * 2u;
+        u16 = (UniChar *)lnv_alloc(plat->alloc, u16_cap * sizeof(UniChar), LNV_TEXT_ALIGNOF(UniChar));
+        u16_to_cp = (uint32_t *)lnv_alloc(plat->alloc, u16_cap * sizeof(uint32_t), LNV_TEXT_ALIGNOF(uint32_t));
+        if (u16 == NULL || u16_to_cp == NULL) {
+            if (u16 != NULL) lnv_free(plat->alloc, u16, u16_cap * sizeof(UniChar), LNV_TEXT_ALIGNOF(UniChar));
+            if (u16_to_cp != NULL) {
+                lnv_free(plat->alloc, u16_to_cp, u16_cap * sizeof(uint32_t), LNV_TEXT_ALIGNOF(uint32_t));
+            }
+            return false;
+        }
+        heap_used = true;
+    }
+
+    u16_len = ct_encode_utf16_(codepoints, cp_count, false, u16, u16_cap, u16_to_cp);
+    if (u16_len > 0u) {
+        cf_str = CFStringCreateWithCharactersNoCopy(kCFAllocatorDefault, u16, (CFIndex)u16_len, kCFAllocatorNull);
+        cf_lang = ct_create_cf_string_(lang != NULL && lang[0] != '\0' ? lang : "th");
+        if (cf_lang != NULL) {
+            locale = CFLocaleCreate(kCFAllocatorDefault, cf_lang);
+        }
+        if (cf_str != NULL) {
+            tok = CFStringTokenizerCreate(kCFAllocatorDefault, cf_str, CFRangeMake(0, (CFIndex)u16_len),
+                                          kCFStringTokenizerUnitLineBreak, locale);
+            if (tok != NULL) {
+                while (CFStringTokenizerAdvanceToNextToken(tok) != kCFStringTokenizerTokenNone) {
+                    CFRange r = CFStringTokenizerGetCurrentTokenRange(tok);
+                    CFIndex end_pos = r.location + r.length;
+                    if (end_pos > 0 && end_pos <= (CFIndex)u16_len) {
+                        uint32_t cp_idx = u16_to_cp[(size_t)(end_pos - 1)];
+                        if (cp_idx < cp_count) {
+                            out_breaks[cp_idx] = 1u;
+                        }
+                    }
+                }
+                ok = true;
+                CFRelease(tok);
+            }
+        }
+        if (locale != NULL) CFRelease(locale);
+        if (cf_lang != NULL) CFRelease(cf_lang);
+        if (cf_str != NULL) CFRelease(cf_str);
+    }
+
+    if (heap_used) {
+        lnv_free(plat->alloc, u16, u16_cap * sizeof(UniChar), LNV_TEXT_ALIGNOF(UniChar));
+        lnv_free(plat->alloc, u16_to_cp, u16_cap * sizeof(uint32_t), LNV_TEXT_ALIGNOF(uint32_t));
+    }
+    return ok;
+}
+
+#endif /* __APPLE__ */

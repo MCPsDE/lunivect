@@ -553,10 +553,67 @@ static void test_concurrent_matching_and_refcount(void)
     free(b1);
 }
 
-/* ---- 4. System fonts, Han unification & Windows DirectWrite SA-script line breaking ---------- */
+/* ---- 4. System fonts, Han unification & OS SA-script line breaking --------------------------- */
+
+#if defined(_WIN32) || defined(__APPLE__)
+typedef struct SysFontWorkerArgs {
+    LnvTextEngine *eng;
+    LnvAtomicU32 *failures;
+} SysFontWorkerArgs;
+
+static void sys_font_worker_fn(void *arg)
+{
+    SysFontWorkerArgs *a = (SysFontWorkerArgs *)arg;
+    static const char *const k_samples[] = {
+        "Hello Lunivect 1.0",
+        "\xE4\xBD\xA0\xE5\xA5\xBD\xE4\xB8\x96\xE7\x95\x8C", /* 你好世界 */
+        "\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E\xE3\x83\x86\xE3\x82\xB9\xE3\x83\x88", /* 日本語テスト */
+        "\xEC\x95\x88\xEB\x85\x95\xED\x95\x98\xEC\x84\xB8\xEC\x9A\x94", /* 안녕하세요 */
+        "\xD9\x85\xD8\xB1\xD8\xAD\xD8\xA8\xD8\xA7", /* مرحبا */
+        "\xE0\xB8\xA0\xE0\xB8\xB2\xE0\xB8\xA9\xE0\xB8\xB2\xE0\xB9\x84\xE0\xB8\x97\xE0\xB8\xA2", /* ภาษาไทย */
+    };
+    static const char *const k_langs[] = {"en", "zh-Hans", "ja", "ko", "ar", "th"};
+    int iter;
+    size_t si;
+
+    for (iter = 0; iter < 6; ++iter) {
+        for (si = 0u; si < sizeof(k_samples) / sizeof(k_samples[0]); ++si) {
+            LnvTextLayout *ly = NULL;
+            LnvTextStyle st;
+            LnvTextLayoutDesc ld;
+            LnvTextMetrics tm;
+            memset(&st, 0, sizeof(st));
+            st.font.family = "system-ui";
+            st.size = 16.0f;
+            st.lang = k_langs[si];
+            st.color = lnv_color8(255u, 255u, 255u, 255u);
+            memset(&ld, 0, sizeof(ld));
+            ld.size = (uint32_t)sizeof(ld);
+            ld.fonts = NULL;
+            ld.text = k_samples[si];
+            ld.text_len = strlen(k_samples[si]);
+            ld.styles = &st;
+            ld.style_count = 1u;
+            ld.max_width = 120.0f;
+            ld.wrap = LNV_TEXT_WRAP_WORD;
+            if (lnv_text_layout_create(a->eng, &ld, &ly) != LNV_OK) {
+                lnv_atomic_fetch_add_u32(a->failures, 1u, LNV_ORDER_RELAXED);
+                continue;
+            }
+            lnv_text_layout_metrics(ly, &tm);
+            if (tm.missing_glyphs != 0u || tm.line_count == 0u) {
+                lnv_atomic_fetch_add_u32(a->failures, 1u, LNV_ORDER_RELAXED);
+            }
+            lnv_text_layout_destroy(ly);
+        }
+    }
+}
+#endif
 
 static void test_system_fonts(void)
 {
+    LnvTrackingAllocator tracker;
+    LnvAllocStats ast;
     LnvContextDesc cd = lnv_context_desc_default();
     LnvContext *ctx = NULL;
     LnvTextEngine *eng = NULL;
@@ -565,6 +622,8 @@ static void test_system_fonts(void)
     LnvTextMatchResult_ m;
     LnvFontMetrics fm;
 
+    lnv_tracking_allocator_init(&tracker, lnv_default_allocator());
+    cd.allocator = &tracker.iface;
     LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
     LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng) == LNV_OK);
     sys = lnv_text_engine_system_fonts(eng);
@@ -575,8 +634,8 @@ static void test_system_fonts(void)
     q.weight = 400u;
     m = lnv_text_match_font_(sys, &q, "en", 16.0f);
 
-#if defined(_WIN32)
-    /* Windows always has DirectWrite system fonts (Segoe UI, CJK fallbacks, Thai SA breaker). */
+#if defined(_WIN32) || defined(__APPLE__)
+    /* Windows (DirectWrite) and macOS (Core Text) ship full system fonts, CJK fallbacks, and SA breakers. */
     LNV_REQUIRE(m.face != NULL);
     lnv_font_face_metrics(m.face, 16.0f, &fm);
     LNV_CHECK(fm.ascent > 0.0f);
@@ -598,15 +657,58 @@ static void test_system_fonts(void)
         zh = lnv_text_resolve_cluster_font_(sys, &q, "zh-Hans", 16.0f, &han, 1u);
         ja = lnv_text_resolve_cluster_font_(sys, &q, "ja", 16.0f, &han, 1u);
         LNV_REQUIRE(zh.face != NULL && ja.face != NULL);
-        printf("  text.system_fonts (Win): zh-Hans='%s' (id=%u), ja='%s' (id=%u)\n",
+        printf("  text.system_fonts: zh-Hans='%s' (id=%u), ja='%s' (id=%u)\n",
                lnv_font_face_family(zh.face), (unsigned)lnv_font_face_id(zh.face),
                lnv_font_face_family(ja.face), (unsigned)lnv_font_face_id(ja.face));
         LNV_CHECK(lnv_font_face_id(zh.face) != lnv_font_face_id(ja.face));
     }
 
-    /* Windows DirectWrite SA-script Thai word breaking (ADR-0005 decision 7) */
+    /* Multi-script zero-.notdef coverage (Latin, zh-Hans, ja, ko, ar, th, Emoji) */
     {
-        /* "ภาษาไทยไม่มีช่องว่าง" (Thai: "Thai language has no spaces", 21 codepoints) */
+        static const struct {
+            const char *label;
+            const char *lang;
+            const char *utf8;
+        } k_scripts[] = {
+            {"latin", "en", "Lunivect 1.0"},
+            {"zh-Hans", "zh-Hans", "\xE4\xBD\xA0\xE5\xA5\xBD\xE4\xB8\x96\xE7\x95\x8C"},
+            {"ja", "ja", "\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E\xE3\x81\xAE\xE6\x96\x87\xE5\xAD\x97"},
+            {"ko", "ko", "\xEC\x95\x88\xEB\x85\x95\xED\x95\x98\xEC\x84\xB8\xEC\x9A\x94"},
+            {"ar", "ar", "\xD9\x85\xD8\xB1\xD8\xAD\xD8\xA8\xD8\xA7 \xD8\xA8\xD8\xA7\xD9\x84\xD8\xB9\xD8\xA7\xD9\x84\xD9\x85"},
+            {"th", "th", "\xE0\xB8\xA0\xE0\xB8\xB2\xE0\xB8\xA9\xE0\xB8\xB2\xE0\xB9\x84\xE0\xB8\x97\xE0\xB8\xA2"},
+            {"emoji", "en", "\xF0\x9F\x98\x80"},
+        };
+        size_t si;
+        for (si = 0u; si < sizeof(k_scripts) / sizeof(k_scripts[0]); ++si) {
+            LnvTextLayout *ly = NULL;
+            LnvTextStyle st;
+            LnvTextLayoutDesc ld;
+            LnvTextMetrics tm;
+            memset(&st, 0, sizeof(st));
+            st.font.family = "system-ui";
+            st.size = 18.0f;
+            st.lang = k_scripts[si].lang;
+            st.color = lnv_color8(255u, 255u, 255u, 255u);
+            memset(&ld, 0, sizeof(ld));
+            ld.size = (uint32_t)sizeof(ld);
+            ld.fonts = NULL;
+            ld.text = k_scripts[si].utf8;
+            ld.text_len = strlen(k_scripts[si].utf8);
+            ld.styles = &st;
+            ld.style_count = 1u;
+            LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+            lnv_text_layout_metrics(ly, &tm);
+            if (tm.missing_glyphs != 0u) {
+                lnv_test_failf(__FILE__, __LINE__, "script '%s' had %u missing glyphs",
+                               k_scripts[si].label, (unsigned)tm.missing_glyphs);
+            }
+            lnv_text_layout_destroy(ly);
+        }
+    }
+
+    /* OS SA-script Thai word breaking (DirectWrite on Windows, CFStringTokenizer on macOS; ADR-0005 #7) */
+    {
+        /* "ภาษาไทยไม่มีช่องว่าง" (Thai: "Thai language has no spaces", 20 codepoints) */
         static const uint32_t thai[] = {
             0x0E20, 0x0E32, 0x0E29, 0x0E32, 0x0E44, 0x0E17, 0x0E22,
             0x0E44, 0x0E21, 0x0E48, 0x0E21, 0x0E35, 0x0E0A, 0x0E48,
@@ -619,8 +721,27 @@ static void test_system_fonts(void)
         for (k = 0u; k + 1u < (uint32_t)(sizeof(thai) / sizeof(thai[0])); ++k) {
             if (brks[k] != 0u) internal_breaks++;
         }
-        printf("  text.system_fonts (Win Thai SA): %u internal word breaks\n", (unsigned)internal_breaks);
+        printf("  text.system_fonts (Thai SA): %u internal word breaks\n", (unsigned)internal_breaks);
         LNV_CHECK(internal_breaks >= 2u);
+    }
+
+    /* Concurrent multi-thread system-font fallback & SA breaking (verifies plat->lock thread safety) */
+    {
+        enum { NTHREADS = 4 };
+        LnvThread *threads[NTHREADS];
+        SysFontWorkerArgs args;
+        LnvAtomicU32 failures;
+        int ti;
+        lnv_atomic_store_u32(&failures, 0u, LNV_ORDER_RELAXED);
+        args.eng = eng;
+        args.failures = &failures;
+        for (ti = 0; ti < NTHREADS; ++ti) {
+            LNV_REQUIRE(lnv_thread_create(NULL, sys_font_worker_fn, &args, "sys_font_worker", &threads[ti]) == LNV_OK);
+        }
+        for (ti = 0; ti < NTHREADS; ++ti) {
+            lnv_thread_join(threads[ti]);
+        }
+        LNV_CHECK_EQ_INT(lnv_atomic_load_u32(&failures, LNV_ORDER_RELAXED), 0u);
     }
 #elif defined(__linux__) && !defined(__ANDROID__)
     if (m.face != NULL) {
@@ -633,13 +754,17 @@ static void test_system_fonts(void)
                lnv_font_face_family(r.face), (unsigned)lnv_font_face_id(r.face));
     }
 #else
-    /* macOS & Android system font discovery belong to their platform text tasks (RFC-0008 §2). */
+    /* Android system font discovery belongs to the Android platform text task (RFC-0008 §2). */
     (void)fm;
     (void)m;
 #endif
 
     lnv_text_engine_destroy(eng);
     lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tracker, &ast);
+    LNV_CHECK_EQ_U64(ast.live_bytes, 0u);
+    LNV_CHECK_EQ_U64(ast.live_count, 0u);
+    lnv_tracking_allocator_destroy(&tracker);
 }
 
 /* ---- 5. Plain-text UAX #29 grapheme & word boundaries ---------------------------------------- */
@@ -1448,9 +1573,9 @@ static void test_layout_bidi_and_linebreak_modes(void)
         lnv_text_layout_destroy(ly);
     }
 
-#if defined(_WIN32)
-    /* Windows system fonts: Han unification in layout glyph runs (zh-Hans vs ja -> distinct face_id)
-     * + Thai SA-script DirectWrite line breaking (word boundary, not mid-word grapheme split). */
+#if defined(_WIN32) || defined(__APPLE__)
+    /* Windows/macOS system fonts: Han unification in layout glyph runs (zh-Hans vs ja -> distinct face_id)
+     * + OS SA-script line breaking (word boundary, not mid-word grapheme split). */
     {
         const char *han = "\xE9\xAA\xA8\xE7\x9B\xB4\xE6\xB5\xB7"; /* 骨直海 */
         LnvTextLayout *ly_zh = NULL, *ly_ja = NULL;
@@ -1859,8 +1984,8 @@ static void test_caret_hit_test_selection_move(void)
         lnv_text_layout_destroy(ly);
     }
 
-#if defined(_WIN32)
-    /* 3. Real system font ligature caret test (Arabic "لا" U+0644 U+0627 forms a 1-glyph ligature in Segoe UI) */
+#if defined(_WIN32) || defined(__APPLE__)
+    /* 3. Real system font ligature caret test (Arabic "لا" U+0644 U+0627 forms a 1-glyph ligature) */
     {
         const char *lam_alef = "\xD9\x84\xD8\xA7"; /* لا (4 bytes = 2 grapheme clusters) */
         LnvTextStyle s_sys;
@@ -2467,7 +2592,7 @@ static void test_layout_style_boundary_context(void)
     LNV_CHECK_EQ_INT(g_short[1], 2u);
     lnv_text_layout_destroy(ly_short);
 
-#if defined(_WIN32)
+#if defined(_WIN32) || defined(__APPLE__)
     /* Also verify on a real system Arabic font ("محمد" split mid-word with a color change). */
     {
         const char *ar = "\xD9\x85\xD8\xAD\xD9\x85\xD8\xAF"; /* محمد (8 bytes) */
@@ -3340,10 +3465,14 @@ static void test_emoji_presentation_uts51(void)
     LNV_CHECK(!lnv_font_face_has_color(run.face));
     lnv_text_layout_destroy(ly);
 
-#if defined(_WIN32)
-    /* Windows system fonts: grinning face selects Segoe UI Emoji (has_color=true), while heart+VS15 selects non-color. */
+#if defined(_WIN32) || (defined(__APPLE__) && defined(LNV_HAS_IMAGE))
+    /* System fonts: grinning face selects color emoji font (has_color=true), while heart+VS15 selects non-color. */
     {
+#if defined(_WIN32)
         st.font.family = "Segoe UI";
+#else
+        st.font.family = "system-ui";
+#endif
         ld.fonts = NULL;
         ld.text = "\xF0\x9F\x98\x80"; /* 😀 */
         ld.text_len = strlen(ld.text);
