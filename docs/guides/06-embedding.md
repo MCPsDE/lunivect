@@ -32,6 +32,15 @@ host.get_clipboard_text = my_host_get_clipboard;
 host.set_clipboard_text = my_host_set_clipboard;
 host.set_text_input = my_host_set_text_input;
 host.user = my_window_ctx;
+
+LnvPlatformDesc pd = lnv_platform_desc_default();
+pd.backend = LNV_PLATFORM_BACKEND_HOST;
+pd.host = &host;
+LnvPlatform *platform = NULL;
+if (lnv_platform_create(ctx, &pd, &platform) == LNV_OK) {
+    /* 宿主循环结束后销毁 platform */
+    lnv_platform_destroy(platform);
+}
 ```
 
 然后在宿主事件循环中把鼠标、键盘与 IME 事件翻译为 `LnvEvent` 并调用 `lnv_ui_push_event(ui, &ev)`。
