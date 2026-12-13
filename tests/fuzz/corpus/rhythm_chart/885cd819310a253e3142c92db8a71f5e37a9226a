@@ -1,0 +1,15 @@
+LNVCALIB 1
+wasapi:usb-dc-01|disp:2ed|23000000|000|18000000|30|30
+coresasb-d:usb-dc-01|disp:240hz-oled|23000000|000|18000001|30|30
+coresasb-d02|disp:240hz-oled|23100000|000|18000000|30|30
+coresasb-dac-01|hz-oled|11500000|-7000000|18000000|30|30
+c0hYYasb-dac-01|led|23000000|000|18000000|30|30
+coresasb-d:usb-dc-01|disp:240hz-oled|23000000|000|180300000|30|30
+coresasb-d02|disp:240hz-oled|23000000|0|1000000|30|30
+coresasb-dac-01|hz-oled|11500000|-700000|180000|30|30
+coresasb-d:usb-dc-01|disp:240hz-oled|23000000|000|18000001|30|30
+coresasb-d02|disp:240hz-oled|23000000|000|18000000|30|30
+coresasb-dac-01|hz-oled|11500000|-7000000|18000000|30|30
+c0hYYasb-dac-01|led|23000000|000|18000000|30|30
+coresasb-d:usb-dc-01|disp:240hz-oled|23000000|000|18000000|30|30
+coresboresasb-d02|diVCLIA|3`

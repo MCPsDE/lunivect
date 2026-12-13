@@ -1,0 +1,1 @@
+1{"jsonrpc":"2.0","id":90993,"method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:&//a.lnvl","version":1,"text":"--! lhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhnvl 2\n{ Text; turi = \"\uD83D\uDE00\"; fontSiz = 14; }"}}}

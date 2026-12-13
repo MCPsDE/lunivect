@@ -1,0 +1,18 @@
+osu file format v14
+
+1503%1‘‘‘‘‘‘4
+
+[TimingPoints]
+0,ioLeadIn,01
+-504,1,00
+-50,4,1,0,audio0,00
+-50,4,1,0,audio.o,00
+-50,4,1,0,audio.=ogg
+AudioLeadIn,01
+-50,4100,10,10,00
+-50,4,1,0,audio0,00
+-50,4,1,0,audio.ogg
+AudioLeadIn,01
+-50,4,1,0,1.!png"
+0,0,"COM00.png"
+0,000:

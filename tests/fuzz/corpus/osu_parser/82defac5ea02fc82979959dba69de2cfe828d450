@@ -1,0 +1,9 @@
+osu file format v14
+
+[Genera
+[Events]
+0,7000
+Sprite,
+ M,,0,0,0,1
+ M,0,,1,0
+  M1,,,16150,4,,1,0:0

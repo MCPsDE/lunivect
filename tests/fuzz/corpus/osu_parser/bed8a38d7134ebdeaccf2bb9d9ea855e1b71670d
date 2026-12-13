@@ -1,0 +1,10 @@
+osu file format v14
+[General]
+AudioFilename: CONI.ogg
+[Metadata]
+Title: Re$.ogg
+[Metadata]
+Title: Reserv ic÷e Probe
+[Events]
+1,0,"CONOUT$.png"
+0,0,"g"

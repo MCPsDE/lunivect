@@ -1,0 +1,1 @@
+fmt('{}', d, 'se',upper(trim(le)), time(n))

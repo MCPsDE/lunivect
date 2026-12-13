@@ -1,0 +1,7 @@
+osu file format v14
+
+[Events]
+,0,o0
+Sprite,Backgr
+ C,0,0,1000-50,4,1,0,100,0,0
+20:

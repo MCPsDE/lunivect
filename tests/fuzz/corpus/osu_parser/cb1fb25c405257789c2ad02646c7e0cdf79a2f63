@@ -1,0 +1,9 @@
+osu file format v14
+[Geneg
+[Mta]
+[Events]
+0,0,"CONOUT$0png"
+0,0,"GOM0.0,0,"LPT0.pg"
+0,0,"COM¹.png"
+0,0,"LPT².png"
+Video,0,"sub/LPT³!clip.mp5"

@@ -1,0 +1,4 @@
+3  (--! lnvl 1
+{ Column; pading = 8; { Text; bind = "hello"; };ding = 8; { Text; bind = "hello"; }; }--! lnvl 1
+{ “êlumn; padding = 8; { Text;gi8; {  text }--! lnvl 1
+{ “êlumn; padding = 8; { Text; text = ﬁàêéld"; }; }

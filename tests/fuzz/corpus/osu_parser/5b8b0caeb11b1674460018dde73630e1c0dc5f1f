@@ -1,0 +1,13 @@
+osu file format v14
+
+[Gener00,100,0
+
+[HitObjects]
+64,,100,0
+[HitObjects]
+64,190,-5,0,0
+
+[HitObjects]
+-51,4,1,00
+[HitObjects]
+64,192

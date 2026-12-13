@@ -1,0 +1,14 @@
+osu file format v14
+[Gta]e
+[Events]
+0,0,"CONOUT$.ngp"
+0,0,"COM0.png"
+0,0,"LPT0.png"
+0,0,"COM¹2png"
+0,0,"LPT².png"
+Video,0,"sub]
+0,0,"CONOUT$.png"
+0,0,"COM0.png"
+0,0,"LPT0.png"
+0,0,"COM¹2png"
+0,0,"LPT²4"

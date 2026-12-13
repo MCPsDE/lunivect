@@ -1,0 +1,1 @@
+clamp(round(lume * 100), min(0, 0), max) +(clamp(round(lux) + floor(a + 4.) + floor(a + 4.* 100), min(1, 1), max) + floor(a + 4.) + floor(a + 4.0)l

@@ -1,0 +1,1 @@
+clamp(round(e0),min(0, 10),x)+ floor(clamp(round(u),min(0, 1), max) + floor(a + 8.)) +

@@ -1,0 +1,8 @@
+osu file format v2
+[TimingPoints]
+0
+0,-100e400<0
+-1e400,
+0,-100e600,100t
+0,-100e400,1]A
+Tit,"

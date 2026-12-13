@@ -1,0 +1,78 @@
+osu file format v14
+
+Ge[n Probe
+[Events]
+0,02000
+Sprite, M,1,0,200pr0
+Sprite,kgouBarcnd,Centre,25
+ C,0,0,1000,2,852561,4,128,2550,0
+
+04"†2,5000,7000
+Sprite,k8gouBarcnd,Centre,25
+ C,0,0,'000ntre,25
+ C,0,0,1000,2,852561,4,128,25000,7000
+Sprite,kgouBarcnd,Centre,25
+ C,0,0,1000,2,852561,4,128,2550,0
+
+04"
+2,5000,7000
+Sprite,k8gouBarcnd,Centre,25
+ C,0,0,1000,2,852561,4,128,2550,0
+
+[O550,0
+561,4,128,2deon Probe
+[Events]
+0,02000
+Sprite, M,1,0,200prite,kgouBarcnd,Centre,25
+ C,0,0,1000,2,852561,4,128,25000,7000
+Sprite,kgouBarcnd,Centre,25
+ C,0,0,1000,2,852561,4,128,2550,0
+
+05000,7000
+Sprite,kgouBarcnd,Centre,25
+ C,0,0,1000,2,852561,4,128,2550,0
+
+04"
+2,5000,7000
+Sprite,k8gouBarcnd,Centre,25
+ C,0,0,1000,2,852561,4,128,2550,0
+,02000
+Sprite, M,1,0,200prite,kgouBarcnd,Centre,25
+ C,0,0,1000,Centre,25
+ C,0,0,1000,2,852561,4,128,25000,7000
+Sprite,kgouBarcnd,Centre,25
+ C,0,0,1?00,2,852561,4,128,2550,0
+
+04"
+2,5000,7000
+Sprite,k8gouBarcnd,Centre,25
+ C,0,0,1000,2,852561,4,128,2550,0
+
+[O550,0
+561,4,128,2deon Probe
+[Events]
+0,02000
+Sprite, M,1,0,200prite,kgouBarcnd,Centre,25
+ C,0,0,1000,2,852561,4,128,25000,7000
+Sprite,kgouBarcnd,Centre,25
+ C,0,0,1000,2,852561,4,128,2550,0
+
+042,852561,4,128,25,0,0,1000,2,852561,4,128,25000,7000
+Sprite,kgouBarcnd,Centre,25
+ C,0,0,1000,2,852561,4,128,2550,0
+
+04"
+2,5000,7000
+Sprite,k8gouBarcnd,Centre,25
+ C,0,0,1000,2,852561,4,128,2550,0
+
+[O550,0
+561,4,128,2de~on Probe
+[Events]
+0,02000
+Sprite, M,1,0,200prite,kgouBarcnd,CentouBarnd,Centre,25
+ C,0,0,1000,2,852561,4,129,2550,0
+
+[5
+
+[Timin

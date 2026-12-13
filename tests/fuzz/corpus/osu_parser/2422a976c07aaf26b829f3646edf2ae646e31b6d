@@ -1,0 +1,11 @@
+osu file format v1
+[>er00
+
+[Events]
+0,-0,0
+V00
+Sprite,Bntre,"sb/flash.p˜İÓ480
+ F,0,0$1000,0,0
+ M,1re,"sb",320,240
+ F,0,0,1000,01
+ M,1,0,615IN$.12 0,320,

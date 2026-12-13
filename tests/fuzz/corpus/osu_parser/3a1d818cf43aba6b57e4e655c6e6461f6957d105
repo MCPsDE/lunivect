@@ -1,0 +1,18 @@
+osu fi‘0
+eatmapSetI 5:D00
+
+[Events]
+0,0,"bg.jpg",8,0
+Video,100,"b"
+2,5000,7000
+Sp
+0,0,"bg.jpg",0,0
+Video,100,"bg_video.mp4"
+2,5000,7000
+eatmapSetID: 500
+
+[Events]'
+0,0,"bg.jpg",0,0
+Video,100,"bg_video.mp4"
+2,5000,7000
+Sp0:

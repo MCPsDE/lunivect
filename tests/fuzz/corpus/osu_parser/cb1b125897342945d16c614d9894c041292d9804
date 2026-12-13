@@ -1,0 +1,23 @@
+osu file format v14
+
+[General]
+AudioFide: 3
+
+[Metadata]
+Titlu
+BeatmapID: 1000
+BeatmapSetID: 500
+BeapmapBeatmapal
+BeatmapID: 1000
+BeatmapSetID: 500
+
+[Evt Synth
+Creator: Tester
+Ve1000
+BeatmapSetID: 500
+
+al
+BeatmapID: 1000
+Beatmapal
+BeatmapID: 1000
+BeatmapSetID: 500e:

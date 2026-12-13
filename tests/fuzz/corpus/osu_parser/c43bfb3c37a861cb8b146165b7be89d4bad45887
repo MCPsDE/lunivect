@@ -1,0 +1,10 @@
+osu file format v14
+!rpSetID: Š
+
+[Events]
+0,0,"bg0
+Sprite,240
+ F,0 ,1010,0,1
+ M,1,0,2000,100,1e c0,240
+ F,0, 2000,100,1e c0,240
+ F,0,0,10

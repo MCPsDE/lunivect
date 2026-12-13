@@ -1,0 +1,1 @@
+1{"jsonrpc":"2.0","id":9007199254993,"method":"textDocument/didOpen","params":{"textDocument":{"uri":"file:///a.lnvl","vermion":2,"text":"--! lnVl tSiz = 14; }"}}}

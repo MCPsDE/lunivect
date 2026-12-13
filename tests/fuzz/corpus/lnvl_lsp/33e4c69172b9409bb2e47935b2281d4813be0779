@@ -1,0 +1,2 @@
+3 ! --! lnvl 1
+{ Column; padLTing = 8; { Text; bind= "hello"; }; }--! g = 8; { Text; bind = "hello"; Æ}; }-; text = "world"; }; }
