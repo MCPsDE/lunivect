@@ -116,7 +116,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 
                 /* Exercise COLOR rasterization (COLRv1/COLRv0/CBDT/sbix) at 3 sizes (RFC-0008 §7). */
                 for (si = 0u; si < 3u; ++si) {
-                    memset(&rd, 0, sizeof(rd));
+                    rd = lnv_glyph_raster_desc_default();
                     rd.size_px = k_color_sizes[si];
                     rd.synthesis = (si == 2u) ? LNV_FONT_SYNTHETIC_ITALIC : 0u;
                     rd.mode = LNV_GLYPH_RASTER_COLOR;

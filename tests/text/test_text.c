@@ -3425,6 +3425,53 @@ static void test_color_bombs_and_limits(void)
     free(ttf);
 }
 
+/* Regression for KI-068 (G-07 Round 1 font timeout-cff50317... & slow-unit-76078513...):
+ * exponential COLRv1 DAG must hit the internal pixel workload budget max(2^24, 256 * canvas_area)
+ * with LNV_ERR_LIMIT_EXCEEDED before exhausting all 65536 paint visits, and recorded work must
+ * never exceed the budget (no wall-clock timing assertion). */
+static void test_color_colrv1_pixel_budget(void)
+{
+    static const float k_sizes[3] = {16.0f, 32.0f, 64.0f};
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvFontCollection *col = NULL;
+    const LnvFontFace *face;
+    LnvGlyphRasterDesc rd;
+    LnvGlyphBitmap bm;
+    size_t sz = 0u;
+    uint32_t i;
+    uint8_t *ttf = lnv_build_synth_colrv1_bombs_ttf("BudgetBombs", &sz);
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng) == LNV_OK);
+    face = load_single_face_from_ttf(eng, ttf, sz, &col);
+    LNV_REQUIRE(face != NULL);
+
+    for (i = 0u; i < 3u; ++i) {
+        rd = lnv_glyph_raster_desc_default();
+        rd.size_px = k_sizes[i];
+        rd.mode = LNV_GLYPH_RASTER_COLOR;
+        LNV_CHECK_EQ_INT(lnv_text_rasterize_glyph(eng, face, 5u, &rd, &bm), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_U64(eng->last_color_pixel_budget, LNV_TEXT_COLOR_PIXEL_BUDGET_MIN);
+        LNV_CHECK(eng->last_color_pixel_work > 0u);
+        LNV_CHECK(eng->last_color_pixel_work <= eng->last_color_pixel_budget);
+        LNV_CHECK(eng->last_color_paints_visited < LNV_TEXT_MAX_COLOR_PAINTS);
+    }
+
+    /* Valid glyph (GID 7) still rasterizes cleanly well within budget. */
+    rd = lnv_glyph_raster_desc_default();
+    rd.size_px = 64.0f;
+    rd.mode = LNV_GLYPH_RASTER_COLOR;
+    LNV_REQUIRE(lnv_text_rasterize_glyph(eng, face, 7u, &rd, &bm) == LNV_OK);
+    LNV_CHECK(eng->last_color_pixel_work > 0u);
+    LNV_CHECK(eng->last_color_pixel_work <= eng->last_color_pixel_budget);
+
+    lnv_font_collection_release(col);
+    lnv_text_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    free(ttf);
+}
+
 static void test_emoji_presentation_uts51(void)
 {
     LnvContext *ctx = NULL;
@@ -3714,6 +3761,7 @@ LNV_TEST_SUITE(text_core) = {
     {"text.color_colrv1_var_and_colrv0", test_color_colrv1_var_and_colrv0},
     {"text.color_cbdt_and_sbix", test_color_cbdt_and_sbix},
     {"text.color_bombs_and_limits", test_color_bombs_and_limits},
+    {"text.color_colrv1_pixel_budget", test_color_colrv1_pixel_budget},
     {"text.emoji_presentation_uts51", test_emoji_presentation_uts51},
     {"text.rfc0021_glyph_raster_desc_versioning", test_rfc0021_glyph_raster_desc_versioning},
 #if defined(_WIN32)
