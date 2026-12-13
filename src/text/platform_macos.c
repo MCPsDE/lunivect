@@ -83,8 +83,8 @@ static CFStringRef ct_create_cf_string_(const char *utf8)
 }
 
 /* Resolve the exact TTC/OTC face index inside `blob` by matching the font's PostScript name
- * against OpenType name ID 6 (HB_OT_NAME_ID_POSTSCRIPT_NAME). Falls back to 0 for single-face
- * files or if no PostScript name matches. */
+ * against OpenType `name` table ID 6 (via lnv_text_sfnt_extract_name_id_). Falls back to 0 for
+ * single-face files or if no PostScript name matches. */
 static uint32_t ct_resolve_face_index_(LnvTextBlob_ *blob, CTFontRef font)
 {
     unsigned int face_count;
@@ -109,12 +109,14 @@ static uint32_t ct_resolve_face_index_(LnvTextBlob_ *blob, CTFontRef font)
     for (idx = 0u; idx < face_count; ++idx) {
         hb_face_t *hf = hb_face_create(blob->hb_blob, idx);
         if (hf != NULL) {
+            hb_blob_t *b_name = hb_face_reference_table(hf, HB_TAG('n', 'a', 'm', 'e'));
+            unsigned int tbl_len = 0u;
+            const uint8_t *tbl = (const uint8_t *)hb_blob_get_data(b_name, &tbl_len);
             char ps_have[256];
-            unsigned int len = (unsigned int)sizeof(ps_have);
-            unsigned int got = hb_ot_name_get_utf8(hf, HB_OT_NAME_ID_POSTSCRIPT_NAME, HB_LANGUAGE_INVALID, &len,
-                                                   ps_have);
+            bool ok = lnv_text_sfnt_extract_name_id_(tbl, (uint32_t)tbl_len, 6u, ps_have, sizeof(ps_have));
+            hb_blob_destroy(b_name);
             hb_face_destroy(hf);
-            if (got > 0u && strcmp(ps_have, ps_want) == 0) {
+            if (ok && strcmp(ps_have, ps_want) == 0) {
                 return (uint32_t)idx;
             }
         }
