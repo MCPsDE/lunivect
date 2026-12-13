@@ -17,6 +17,7 @@ set(LNV_LAYOUT_SYNTAX_SOURCES
 add_library(lunivect_layout_syntax STATIC ${LNV_LAYOUT_SYNTAX_SOURCES})
 add_library(Lunivect::LayoutSyntax ALIAS lunivect_layout_syntax)
 set_target_properties(lunivect_layout_syntax PROPERTIES
+    EXPORT_NAME LayoutSyntax
     OUTPUT_NAME lunivect_layout_syntax)
 target_include_directories(lunivect_layout_syntax PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/syntax>
@@ -27,6 +28,10 @@ if(NOT WIN32)
     target_link_libraries(lunivect_layout_syntax PRIVATE m)
 endif()
 lnv_apply_defaults(lunivect_layout_syntax)
+install(TARGETS lunivect_layout_syntax EXPORT LunivectTargets
+    ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 
 if(LNV_ENABLE_LAYOUT AND TARGET Lunivect::UI)
     set(LNV_LAYOUT_RUNTIME_SOURCES
@@ -54,7 +59,7 @@ if(LNV_ENABLE_LAYOUT AND TARGET Lunivect::UI)
     lnv_layout_setup(lunivect_layout)
     lnv_apply_defaults(lunivect_layout)
 
-    install(TARGETS lunivect_layout lunivect_layout_syntax EXPORT LunivectTargets
+    install(TARGETS lunivect_layout EXPORT LunivectTargets
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
