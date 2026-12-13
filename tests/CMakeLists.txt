@@ -1126,6 +1126,35 @@ if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET Lunivect::Audio A
     endif()
 endif()
 
+# ---- Compile-only check (C17 + C++17) of every ```c snippet in docs/guides/*.md (T4S-DOC-01) --
+if(TARGET Lunivect::App AND TARGET Lunivect::Layout AND TARGET Lunivect::Audio AND NOT ANDROID
+   AND EXISTS "${PROJECT_SOURCE_DIR}/docs/guides")
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        set(_lnv_guides_dir "${CMAKE_CURRENT_BINARY_DIR}/guide_examples")
+        file(GLOB _lnv_guide_mds "${PROJECT_SOURCE_DIR}/docs/guides/*.md")
+        execute_process(
+            COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/docs/extract_guide_examples.py"
+                    --guides-dir "${PROJECT_SOURCE_DIR}/docs/guides" --out "${_lnv_guides_dir}"
+            RESULT_VARIABLE _lnv_guides_rc)
+        if(NOT _lnv_guides_rc EQUAL 0)
+            message(FATAL_ERROR "Failed to extract C snippets from docs/guides/")
+        endif()
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+            "${PROJECT_SOURCE_DIR}/tools/docs/extract_guide_examples.py" ${_lnv_guide_mds})
+
+        add_library(lnv_guide_examples_c OBJECT "${_lnv_guides_dir}/guide_examples.c")
+        add_library(lnv_guide_examples_cpp OBJECT "${_lnv_guides_dir}/guide_examples.cpp")
+        foreach(_gt lnv_guide_examples_c lnv_guide_examples_cpp)
+            target_link_libraries(${_gt} PRIVATE Lunivect::App Lunivect::Layout Lunivect::Audio)
+            if(WIN32)
+                target_compile_definitions(${_gt} PRIVATE _CRT_SECURE_NO_WARNINGS)
+            endif()
+            lnv_apply_defaults(${_gt})
+        endforeach()
+    endif()
+endif()
+
 # ---- AI Evaluation Suite headless verifier & self-test (T3-AI-02) ---------------------------
 if(TARGET Lunivect::Layout AND TARGET layoutc AND NOT ANDROID AND EXISTS "${PROJECT_SOURCE_DIR}/tools/ai-eval/eval_harness.c")
     find_package(Python3 COMPONENTS Interpreter)
