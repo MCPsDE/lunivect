@@ -77,16 +77,24 @@ static int cmp_note_(const void *a, const void *b)
     return 0;
 }
 
-static bool rhythm_sb_append_(char **buf, size_t *len, size_t *cap, const char *s, size_t slen)
+static bool rhythm_sb_append_(char **buf, size_t *len, size_t *cap, size_t max_bytes,
+                              const char *s, size_t slen)
 {
-    if (*len + slen + 1u > *cap) {
-        size_t ncap = (*cap == 0u) ? 4096u : (*cap * 2u);
+    size_t need;
+    if (slen > max_bytes || *len > max_bytes - slen) return false;
+    need = *len + slen + 1u;
+    if (need > *cap) {
+        size_t ncap = (*cap == 0u) ? 4096u : *cap;
         char *nb;
-        while (ncap < *len + slen + 1u) {
-            if (ncap > RHYTHM_MAX_CHART_BYTES) ncap = *len + slen + 1u;
-            else ncap *= 2u;
+        while (ncap < need) {
+            if (ncap > (max_bytes + 1u) / 2u) {
+                ncap = max_bytes + 1u;
+                break;
+            }
+            ncap *= 2u;
         }
-        if (ncap > RHYTHM_MAX_CHART_BYTES + 1u) return false;
+        if (ncap > max_bytes + 1u) ncap = max_bytes + 1u;
+        if (ncap < need) return false;
         nb = (char *)realloc(*buf, ncap);
         if (nb == NULL) return false;
         *buf = nb;
@@ -98,9 +106,32 @@ static bool rhythm_sb_append_(char **buf, size_t *len, size_t *cap, const char *
     return true;
 }
 
-static bool rhythm_sb_append_cstr_(char **buf, size_t *len, size_t *cap, const char *s)
+static bool rhythm_sb_append_cstr_(char **buf, size_t *len, size_t *cap, size_t max_bytes, const char *s)
 {
-    return rhythm_sb_append_(buf, len, cap, s, strlen(s));
+    return rhythm_sb_append_(buf, len, cap, max_bytes, s, strlen(s));
+}
+
+static bool rhythm_valid_calib_id_(const char *s)
+{
+    const unsigned char *p;
+    if (s == NULL || s[0] == '\0' || s[0] == '#') return false;
+    for (p = (const unsigned char *)s; *p != 0u; ++p) {
+        if (*p < 0x20u || *p == 0x7Fu || *p == (unsigned char)'|') return false;
+    }
+    return true;
+}
+
+static bool rhythm_valid_meta_line_(const char *s)
+{
+    const unsigned char *p;
+    if (s == NULL) return false;
+    for (p = (const unsigned char *)s; *p != 0u; ++p) {
+        if (*p == (unsigned char)'\r' || *p == (unsigned char)'\n' ||
+            (*p < 0x20u && *p != (unsigned char)'\t') || *p == 0x7Fu) {
+            return false;
+        }
+    }
+    return true;
 }
 
 /* ==== 1. Pure decoupled timing & judgment math (04-game2d-and-rhythm.md §2–§3) ================ */
@@ -354,22 +385,29 @@ LnvResult rhythm_chart_copy(RhythmChart *dst, const RhythmChart *src)
     return LNV_OK;
 }
 
+static const RhythmBpmPoint *rhythm_find_bpm_for_beat_(const RhythmChart *chart, double beat)
+{
+    uint32_t lo = 0u;
+    uint32_t hi = chart->bpm_count;
+    while (lo + 1u < hi) {
+        uint32_t mid = lo + (hi - lo) / 2u;
+        if (chart->bpm_points[mid].beat <= beat + 1e-9) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    return &chart->bpm_points[lo];
+}
+
 int64_t rhythm_chart_beat_to_ns(const RhythmChart *chart, double beat)
 {
-    uint32_t i;
     const RhythmBpmPoint *seg;
     double dt_s;
     int64_t out;
     if (chart == NULL || chart->bpm_count == 0u || !isfinite(beat) || beat <= 0.0) return 0;
     if (beat > RHYTHM_MAX_BEAT) beat = RHYTHM_MAX_BEAT;
-    seg = &chart->bpm_points[0];
-    for (i = 1u; i < chart->bpm_count; ++i) {
-        if (chart->bpm_points[i].beat <= beat + 1e-9) {
-            seg = &chart->bpm_points[i];
-        } else {
-            break;
-        }
-    }
+    seg = rhythm_find_bpm_for_beat_(chart, beat);
     dt_s = (beat - seg->beat) * (60.0 / seg->bpm);
     out = rhythm_add_sat_ns_(seg->time_ns, dt_s);
     if (out > RHYTHM_MAX_DURATION_NS) out = RHYTHM_MAX_DURATION_NS;
@@ -378,15 +416,19 @@ int64_t rhythm_chart_beat_to_ns(const RhythmChart *chart, double beat)
 
 double rhythm_chart_bpm_at_ns(const RhythmChart *chart, int64_t time_ns)
 {
-    uint32_t i;
-    double bpm = 120.0;
-    if (chart == NULL || chart->bpm_count == 0u) return bpm;
-    bpm = chart->bpm_points[0].bpm;
-    for (i = 1u; i < chart->bpm_count; ++i) {
-        if (chart->bpm_points[i].time_ns <= time_ns) bpm = chart->bpm_points[i].bpm;
-        else break;
+    uint32_t lo, hi;
+    if (chart == NULL || chart->bpm_count == 0u) return 120.0;
+    lo = 0u;
+    hi = chart->bpm_count;
+    while (lo + 1u < hi) {
+        uint32_t mid = lo + (hi - lo) / 2u;
+        if (chart->bpm_points[mid].time_ns <= time_ns) {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
     }
-    return bpm;
+    return chart->bpm_points[lo].bpm;
 }
 
 LnvResult rhythm_chart_compile_times(RhythmChart *chart)
@@ -423,39 +465,39 @@ LnvResult rhythm_chart_compile_times(RhythmChart *chart)
     if (chart->note_count > 1u) {
         qsort(chart->notes, chart->note_count, sizeof(RhythmNote), cmp_note_);
     }
-    for (i = 0u; i < chart->note_count; ++i) {
-        RhythmNote *n = &chart->notes[i];
-        const RhythmBpmPoint *seg;
-        double dt_s;
-        int64_t t_ns, end_ns;
-        uint32_t j;
-        if (!isfinite(n->beat) || n->beat < 0.0 || n->beat > RHYTHM_MAX_BEAT ||
-            !isfinite(n->end_beat) || n->end_beat < 0.0 || n->end_beat > RHYTHM_MAX_BEAT) {
-            return LNV_ERR_INVALID_DATA;
-        }
-        seg = &chart->bpm_points[0];
-        for (j = 1u; j < chart->bpm_count && chart->bpm_points[j].beat <= n->beat + 1e-9; ++j) {
-            seg = &chart->bpm_points[j];
-        }
-        dt_s = (n->beat - seg->beat) * (60.0 / seg->bpm);
-        t_ns = rhythm_add_sat_ns_(seg->time_ns, dt_s);
-        if (t_ns > RHYTHM_MAX_DURATION_NS) return LNV_ERR_INVALID_DATA;
-        n->time_ns = t_ns;
-        if (n->kind == (uint8_t)RHYTHM_NOTE_HOLD && n->end_beat > n->beat + 1e-6) {
-            seg = &chart->bpm_points[0];
-            for (j = 1u; j < chart->bpm_count && chart->bpm_points[j].beat <= n->end_beat + 1e-9; ++j) {
-                seg = &chart->bpm_points[j];
+    {
+        uint32_t bpm_idx = 0u;
+        for (i = 0u; i < chart->note_count; ++i) {
+            RhythmNote *n = &chart->notes[i];
+            const RhythmBpmPoint *seg;
+            double dt_s;
+            int64_t t_ns, end_ns;
+            if (!isfinite(n->beat) || n->beat < 0.0 || n->beat > RHYTHM_MAX_BEAT ||
+                !isfinite(n->end_beat) || n->end_beat < 0.0 || n->end_beat > RHYTHM_MAX_BEAT) {
+                return LNV_ERR_INVALID_DATA;
             }
-            dt_s = (n->end_beat - seg->beat) * (60.0 / seg->bpm);
-            end_ns = rhythm_add_sat_ns_(seg->time_ns, dt_s);
-            if (end_ns > RHYTHM_MAX_DURATION_NS) return LNV_ERR_INVALID_DATA;
-            n->end_time_ns = end_ns;
-        } else {
-            n->kind = (uint8_t)RHYTHM_NOTE_TAP;
-            n->end_beat = n->beat;
-            n->end_time_ns = n->time_ns;
+            while (bpm_idx + 1u < chart->bpm_count &&
+                   chart->bpm_points[bpm_idx + 1u].beat <= n->beat + 1e-9) {
+                bpm_idx++;
+            }
+            seg = &chart->bpm_points[bpm_idx];
+            dt_s = (n->beat - seg->beat) * (60.0 / seg->bpm);
+            t_ns = rhythm_add_sat_ns_(seg->time_ns, dt_s);
+            if (t_ns > RHYTHM_MAX_DURATION_NS) return LNV_ERR_INVALID_DATA;
+            n->time_ns = t_ns;
+            if (n->kind == (uint8_t)RHYTHM_NOTE_HOLD && n->end_beat > n->beat + 1e-6) {
+                seg = rhythm_find_bpm_for_beat_(chart, n->end_beat);
+                dt_s = (n->end_beat - seg->beat) * (60.0 / seg->bpm);
+                end_ns = rhythm_add_sat_ns_(seg->time_ns, dt_s);
+                if (end_ns > RHYTHM_MAX_DURATION_NS) return LNV_ERR_INVALID_DATA;
+                n->end_time_ns = end_ns;
+            } else {
+                n->kind = (uint8_t)RHYTHM_NOTE_TAP;
+                n->end_beat = n->beat;
+                n->end_time_ns = n->time_ns;
+            }
+            if (n->end_time_ns > max_t) max_t = n->end_time_ns;
         }
-        if (n->end_time_ns > max_t) max_t = n->end_time_ns;
     }
     if (chart->duration_ns < max_t + 2000 * LNV_NS_PER_MS) {
         chart->duration_ns = max_t + 2000 * LNV_NS_PER_MS;
@@ -569,6 +611,11 @@ LnvResult rhythm_chart_serialize(const RhythmChart *chart, char **out_text, size
     char line[512];
     uint32_t i;
     if (chart == NULL || out_text == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (!rhythm_valid_meta_line_(chart->title) ||
+        !rhythm_valid_meta_line_(chart->artist) ||
+        !rhythm_valid_meta_line_(chart->difficulty)) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
     *out_text = NULL;
     if (out_len != NULL) *out_len = 0u;
 
@@ -582,12 +629,12 @@ LnvResult rhythm_chart_serialize(const RhythmChart *chart, char **out_text, size
              chart->title, chart->artist, chart->difficulty,
              (unsigned)chart->audio_seed,
              (long long)(chart->preview_ns / LNV_NS_PER_MS));
-    if (!rhythm_sb_append_cstr_(&buf, &len, &cap, line)) goto oom;
+    if (!rhythm_sb_append_cstr_(&buf, &len, &cap, RHYTHM_MAX_CHART_BYTES, line)) goto oom;
 
     for (i = 0u; i < chart->bpm_count; ++i) {
         snprintf(line, sizeof(line), "bpm=%.6f,%.6f\n",
                  chart->bpm_points[i].beat, chart->bpm_points[i].bpm);
-        if (!rhythm_sb_append_cstr_(&buf, &len, &cap, line)) goto oom;
+        if (!rhythm_sb_append_cstr_(&buf, &len, &cap, RHYTHM_MAX_CHART_BYTES, line)) goto oom;
     }
     for (i = 0u; i < chart->note_count; ++i) {
         const RhythmNote *n = &chart->notes[i];
@@ -598,7 +645,7 @@ LnvResult rhythm_chart_serialize(const RhythmChart *chart, char **out_text, size
             snprintf(line, sizeof(line), "tap=%u,%.6f\n",
                      (unsigned)n->lane, n->beat);
         }
-        if (!rhythm_sb_append_cstr_(&buf, &len, &cap, line)) goto oom;
+        if (!rhythm_sb_append_cstr_(&buf, &len, &cap, RHYTHM_MAX_CHART_BYTES, line)) goto oom;
     }
 
     *out_text = buf;
@@ -799,11 +846,18 @@ void rhythm_synth_track_pcm(const RhythmChart *chart, uint64_t start_frame, uint
     for (i = 0u; i < frame_count; ++i) {
         uint64_t f = start_frame + (uint64_t)i;
         double t = (double)f / (double)RHYTHM_SAMPLE_RATE;
-        int64_t t_ns = (int64_t)llround(t * 1e9);
+        double t_ns_d = t * 1e9;
+        int64_t t_ns = (t_ns_d >= 9.0e18) ? INT64_MAX : (int64_t)llround(t_ns_d);
         double bpm = (chart != NULL) ? rhythm_chart_bpm_at_ns(chart, t_ns) : base_bpm;
-        double beat_s = 60.0 / bpm;
-        double beat_pos = fmod(t, beat_s) / beat_s;
-        uint32_t beat_idx = (uint32_t)(t / beat_s);
+        double beat_s, beat_pos, beat_mod;
+        uint32_t beat_idx;
+        if (!isfinite(bpm) || bpm < 20.0) bpm = 20.0;
+        if (bpm > 999.0) bpm = 999.0;
+        beat_s = 60.0 / bpm;
+        beat_pos = fmod(t, beat_s) / beat_s;
+        beat_mod = fmod(floor(t / beat_s), 32.0);
+        if (!isfinite(beat_mod) || beat_mod < 0.0) beat_mod = 0.0;
+        beat_idx = (uint32_t)beat_mod;
         double kick_env = exp(-beat_pos * 12.0);
         double kick_f = 55.0 + 95.0 * exp(-beat_pos * 24.0);
         double kick = sin(2.0 * RHYTHM_PI_ * kick_f * (beat_pos * beat_s)) * kick_env * 0.34;
@@ -871,15 +925,19 @@ void rhythm_calib_session_init(RhythmCalibSession *cs, int64_t start_time_ns)
 LnvResult rhythm_calib_session_record_tap(RhythmCalibSession *cs, int64_t tap_timestamp_ns,
                                           int64_t *out_delta_ns)
 {
-    int64_t rel, k, target, delta;
+    uint64_t p, diff, rem;
+    bool neg;
+    int64_t mag, delta;
     if (cs == NULL || cs->period_ns <= 0) return LNV_ERR_INVALID_ARGUMENT;
     if (cs->sample_count >= RHYTHM_CALIB_TAPS) return LNV_ERR_LIMIT_EXCEEDED;
-    rel = tap_timestamp_ns - cs->start_time_ns;
-    /* Snap to nearest beat multiple of period_ns. */
-    k = (rel >= 0) ? ((rel + cs->period_ns / 2) / cs->period_ns)
-                   : ((rel - cs->period_ns / 2) / cs->period_ns);
-    target = cs->start_time_ns + k * cs->period_ns;
-    delta = tap_timestamp_ns - target;
+    /* Snap to nearest beat multiple of period_ns using unsigned difference to avoid signed overflow. */
+    p = (uint64_t)cs->period_ns;
+    neg = tap_timestamp_ns < cs->start_time_ns;
+    diff = neg ? ((uint64_t)cs->start_time_ns - (uint64_t)tap_timestamp_ns)
+               : ((uint64_t)tap_timestamp_ns - (uint64_t)cs->start_time_ns);
+    rem = diff % p;
+    mag = (rem > p / 2u) ? -(int64_t)(p - rem) : (int64_t)rem;
+    delta = neg ? -mag : mag;
     cs->samples_ns[cs->sample_count++] = delta;
     if (out_delta_ns != NULL) *out_delta_ns = delta;
     return LNV_OK;
@@ -895,7 +953,13 @@ bool rhythm_calib_session_finish_phase(RhythmCalibSession *cs, int64_t *out_medi
     if ((cs->sample_count & 1u) != 0u) {
         med = sorted[cs->sample_count / 2u];
     } else {
-        med = (sorted[cs->sample_count / 2u - 1u] + sorted[cs->sample_count / 2u]) / 2;
+        int64_t a = sorted[cs->sample_count / 2u - 1u];
+        int64_t b = sorted[cs->sample_count / 2u];
+        if ((a < 0 && b > 0) || (a > 0 && b < 0)) {
+            med = (a + b) / 2;
+        } else {
+            med = (a / 2) + (b / 2) + (((a % 2) + (b % 2)) / 2);
+        }
     }
     if (cs->phase == RHYTHM_CALIB_AUDIO) {
         cs->audio_offset_ns = med;
@@ -953,7 +1017,8 @@ LnvResult rhythm_calib_store_upsert(RhythmCalibStore *store, const RhythmCalibEn
 {
     uint32_t i;
     if (store == NULL || entry == NULL ||
-        entry->audio_device_id[0] == '\0' || entry->display_id[0] == '\0') {
+        !rhythm_valid_calib_id_(entry->audio_device_id) ||
+        !rhythm_valid_calib_id_(entry->display_id)) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
     for (i = 0u; i < store->count; ++i) {
@@ -977,9 +1042,13 @@ LnvResult rhythm_calib_store_serialize(const RhythmCalibStore *store, char **out
     if (store == NULL || out_text == NULL) return LNV_ERR_INVALID_ARGUMENT;
     *out_text = NULL;
     if (out_len != NULL) *out_len = 0u;
-    if (!rhythm_sb_append_cstr_(&buf, &len, &cap, "LNVCALIB 1\n")) goto oom;
+    if (!rhythm_sb_append_cstr_(&buf, &len, &cap, RHYTHM_MAX_CALIB_BYTES, "LNVCALIB 1\n")) goto oom;
     for (i = 0u; i < store->count; ++i) {
         const RhythmCalibEntry *e = &store->entries[i];
+        if (!rhythm_valid_calib_id_(e->audio_device_id) || !rhythm_valid_calib_id_(e->display_id)) {
+            free(buf);
+            return LNV_ERR_INVALID_ARGUMENT;
+        }
         snprintf(line, sizeof(line), "%s|%s|%lld|%lld|%lld|%u|%u\n",
                  e->audio_device_id, e->display_id,
                  (long long)e->audio_offset_ns,
@@ -987,7 +1056,7 @@ LnvResult rhythm_calib_store_serialize(const RhythmCalibStore *store, char **out
                  (long long)e->input_offset_ns,
                  (unsigned)e->audio_samples,
                  (unsigned)e->visual_samples);
-        if (!rhythm_sb_append_cstr_(&buf, &len, &cap, line)) goto oom;
+        if (!rhythm_sb_append_cstr_(&buf, &len, &cap, RHYTHM_MAX_CALIB_BYTES, line)) goto oom;
     }
     *out_text = buf;
     if (out_len != NULL) *out_len = len;
@@ -1149,13 +1218,21 @@ void rhythm_editor_destroy(RhythmEditor *ed)
 LnvResult rhythm_editor_add_note(RhythmEditor *ed, uint8_t lane, double beat, double end_beat,
                                  uint32_t *out_index)
 {
+    RhythmChart tmp;
     LnvResult r;
     uint32_t i;
     if (ed == NULL) return LNV_ERR_INVALID_ARGUMENT;
-    r = chart_push_note_(&ed->chart, lane, beat, end_beat);
+    memset(&tmp, 0, sizeof(tmp));
+    r = rhythm_chart_copy(&tmp, &ed->chart);
     if (r != LNV_OK) return r;
-    r = rhythm_chart_compile_times(&ed->chart);
-    if (r != LNV_OK) return r;
+    r = chart_push_note_(&tmp, lane, beat, end_beat);
+    if (r == LNV_OK) r = rhythm_chart_compile_times(&tmp);
+    if (r != LNV_OK) {
+        rhythm_chart_destroy(&tmp);
+        return r;
+    }
+    rhythm_chart_destroy(&ed->chart);
+    ed->chart = tmp;
     ed->dirty = true;
     /* Find sorted index of the inserted note. */
     if (out_index != NULL) {
@@ -1174,12 +1251,18 @@ LnvResult rhythm_editor_add_note(RhythmEditor *ed, uint8_t lane, double beat, do
 LnvResult rhythm_editor_move_note(RhythmEditor *ed, uint32_t index, uint8_t new_lane,
                                   double new_beat, double new_end_beat)
 {
+    RhythmChart tmp;
     RhythmNote *n;
+    LnvResult r;
     if (ed == NULL || index >= ed->chart.note_count || new_lane >= RHYTHM_LANES ||
-        !isfinite(new_beat) || new_beat < 0.0 || !isfinite(new_end_beat)) {
+        !isfinite(new_beat) || new_beat < 0.0 || new_beat > RHYTHM_MAX_BEAT ||
+        !isfinite(new_end_beat) || new_end_beat < 0.0 || new_end_beat > RHYTHM_MAX_BEAT) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
-    n = &ed->chart.notes[index];
+    memset(&tmp, 0, sizeof(tmp));
+    r = rhythm_chart_copy(&tmp, &ed->chart);
+    if (r != LNV_OK) return r;
+    n = &tmp.notes[index];
     n->lane = new_lane;
     n->beat = new_beat;
     if (new_end_beat > new_beat + 1e-6) {
@@ -1189,8 +1272,15 @@ LnvResult rhythm_editor_move_note(RhythmEditor *ed, uint32_t index, uint8_t new_
         n->kind = (uint8_t)RHYTHM_NOTE_TAP;
         n->end_beat = new_beat;
     }
+    r = rhythm_chart_compile_times(&tmp);
+    if (r != LNV_OK) {
+        rhythm_chart_destroy(&tmp);
+        return r;
+    }
+    rhythm_chart_destroy(&ed->chart);
+    ed->chart = tmp;
     ed->dirty = true;
-    return rhythm_chart_compile_times(&ed->chart);
+    return LNV_OK;
 }
 
 LnvResult rhythm_editor_delete_note(RhythmEditor *ed, uint32_t index)
@@ -1209,23 +1299,37 @@ LnvResult rhythm_editor_delete_note(RhythmEditor *ed, uint32_t index)
 
 LnvResult rhythm_editor_add_bpm(RhythmEditor *ed, double beat, double bpm)
 {
+    RhythmChart tmp;
     uint32_t i;
+    bool replaced = false;
     LnvResult r;
-    if (ed == NULL || !isfinite(beat) || beat < 0.0 || !isfinite(bpm) || bpm < 20.0 || bpm > 999.0) {
+    if (ed == NULL || !isfinite(beat) || beat < 0.0 || beat > RHYTHM_MAX_BEAT ||
+        !isfinite(bpm) || bpm < 20.0 || bpm > 999.0) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
+    memset(&tmp, 0, sizeof(tmp));
+    r = rhythm_chart_copy(&tmp, &ed->chart);
+    if (r != LNV_OK) return r;
     /* Replace existing BPM point at exact same beat if present. */
-    for (i = 0u; i < ed->chart.bpm_count; ++i) {
-        if (fabs(ed->chart.bpm_points[i].beat - beat) < 1e-6) {
-            ed->chart.bpm_points[i].bpm = bpm;
-            ed->dirty = true;
-            return rhythm_chart_compile_times(&ed->chart);
+    for (i = 0u; i < tmp.bpm_count; ++i) {
+        if (fabs(tmp.bpm_points[i].beat - beat) < 1e-6) {
+            tmp.bpm_points[i].bpm = bpm;
+            replaced = true;
+            break;
         }
     }
-    r = chart_push_bpm_(&ed->chart, beat, bpm);
-    if (r != LNV_OK) return r;
+    if (!replaced) {
+        r = chart_push_bpm_(&tmp, beat, bpm);
+    }
+    if (r == LNV_OK) r = rhythm_chart_compile_times(&tmp);
+    if (r != LNV_OK) {
+        rhythm_chart_destroy(&tmp);
+        return r;
+    }
+    rhythm_chart_destroy(&ed->chart);
+    ed->chart = tmp;
     ed->dirty = true;
-    return rhythm_chart_compile_times(&ed->chart);
+    return LNV_OK;
 }
 
 LnvResult rhythm_editor_delete_bpm(RhythmEditor *ed, uint32_t bpm_index)
