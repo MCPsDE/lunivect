@@ -170,7 +170,7 @@ typedef struct LnvGlyphRasterDesc {
 
 ## 4. Lunivect 1.0 C ABI 兼容规则（适用于全部 1.x 版本）
 
-本节规则约束 `specs/1.0-stable-scope.md` 中定案的全部 **699 个 `@stability stable` 导出符号**及相关公共类型，并将由 `T4S-ADR-01`（`ADR-0018`）与 `T4S-ABI-01` 转化为自动化 CI 门禁。
+本节规则约束 `specs/1.0-stable-scope.md` 中定案的全部 **`@stability stable` 导出符号**（以 `schemas/api.schema.json` 为唯一事实来源；定案基线 695 项，计入 PR `#182` OQ-7 后 697 项）及相关公共类型，并将由 `T4S-ADR-01`（`ADR-0018`）与 `T4S-ABI-01` 转化为自动化 CI 门禁。
 
 ### 4.1 导出符号规则
 
