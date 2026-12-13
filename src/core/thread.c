@@ -17,6 +17,7 @@
 #  include <sys/resource.h>
 #  include <sys/syscall.h>
 #elif defined(LNV_PLATFORM_APPLE)
+#  include <pthread/qos.h>
 #  include <sys/sysctl.h>
 #endif
 
@@ -600,8 +601,19 @@ LnvCpuInfo lnv_cpu_info(void)
 
 LnvResult lnv_thread_set_current_priority(LnvThreadPriority priority)
 {
+    qos_class_t qos;
+    int rc;
     LNV_VERIFY_ARG(priority <= LNV_THREAD_PRIORITY_AUDIO);
-    return LNV_ERR_UNSUPPORTED;   /* QoS classes / time-constraint policy: see feature matrix */
+    switch (priority) {
+    case LNV_THREAD_PRIORITY_LOW:    qos = QOS_CLASS_UTILITY; break;
+    case LNV_THREAD_PRIORITY_NORMAL: qos = QOS_CLASS_DEFAULT; break;
+    case LNV_THREAD_PRIORITY_HIGH:   qos = QOS_CLASS_USER_INITIATED; break;
+    case LNV_THREAD_PRIORITY_AUDIO:  qos = QOS_CLASS_USER_INTERACTIVE; break;
+    default: return LNV_ERR_INVALID_ARGUMENT;
+    }
+    rc = pthread_set_qos_class_self_np(qos, 0);
+    if (rc == 0) return LNV_OK;
+    return rc == EPERM ? LNV_ERR_ACCESS_DENIED : LNV_ERR_UNSUPPORTED;
 }
 
 LnvCpuInfo lnv_cpu_info(void)

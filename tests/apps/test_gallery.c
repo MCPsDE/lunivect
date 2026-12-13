@@ -350,6 +350,141 @@ static void test_gallery_multi_window_10_arbitrary_close(void)
 }
 #endif
 
+/* Offscreen Gallery smoke with engine system fonts (ud.fonts = NULL, KI-048 / T4S-MAC-01):
+ * renders LNV_GAL_PAGE_OVERVIEW and LNV_GAL_PAGE_TEXT without any bundled application font,
+ * verifying system font discovery draws visible content and leaks zero objects. */
+static void test_gallery_system_fonts_smoke(void)
+{
+    const uint32_t W = 640u;
+    const uint32_t H = 420u;
+    const size_t row_bytes = ((size_t)W * 4u + 255u) & ~(size_t)255u;
+    const size_t total_bytes = row_bytes * (size_t)H;
+    static const LnvGalleryPageId k_pages[2] = {LNV_GAL_PAGE_OVERVIEW, LNV_GAL_PAGE_TEXT};
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *dev = NULL;
+    LnvRender2D *r2d = NULL;
+    LnvTextEngine *te = NULL;
+    LnvUi *ui = NULL;
+    LnvGalleryState gal;
+    LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvGalleryOptions go;
+    size_t pi;
+    int64_t t_ms = 16;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+#if defined(LNV_GOLDEN_METAL)
+    gd.backend = LNV_GPU_BACKEND_METAL;
+    gd.flags = 0u;
+#elif defined(LNV_GOLDEN_D3D11)
+    gd.backend = LNV_GPU_BACKEND_D3D11;
+    gd.flags = LNV_GPU_DEVICE_SOFTWARE;
+#else
+    gd.backend = LNV_GPU_BACKEND_VULKAN;
+    gd.flags = gal_t_device_flags(LNV_GPU_BACKEND_VULKAN);
+#endif
+    LNV_REQUIRE(lnv_gpu_device_create(ctx, &gd, &dev) == LNV_OK);
+    LNV_REQUIRE(lnv_render2d_create(dev, NULL, &r2d) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &te) == LNV_OK);
+
+    ud.render2d = r2d;
+    ud.text = te;
+    ud.fonts = NULL; /* engine system fonts only (no bundled font files) */
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+
+    memset(&go, 0, sizeof(go));
+    go.include_chrome = false;
+    go.initial_page = LNV_GAL_PAGE_OVERVIEW;
+    go.initial_theme = LNV_BUILTIN_THEME_LIGHT;
+    go.initial_density = LNV_DENSITY_REGULAR;
+    LNV_REQUIRE(lnv_gallery_init(ctx, ui, r2d, &go, &gal) == LNV_OK);
+
+    for (pi = 0u; pi < 2u; ++pi) {
+        LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+        LnvGpuTextureDesc td;
+        LnvGpuBufferDesc bd;
+        LnvGpuTexture tex = {0u};
+        LnvGpuBuffer readback = {0u};
+        LnvRender2DTarget rt;
+        LnvCanvas *canvas = NULL;
+        unsigned char *raw = NULL;
+        size_t non_clear = 0u;
+        uint32_t y, x;
+
+        LNV_CHECK_OK(lnv_gallery_select_page(&gal, k_pages[pi]));
+        fi.width = (float)W;
+        fi.height = (float)H;
+        fi.content_scale = 1.0f;
+        fi.time_ns = t_ms * LNV_NS_PER_MS;
+        t_ms += 16;
+        LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(ui));
+
+        memset(&td, 0, sizeof(td));
+        td.size = (uint32_t)sizeof(td);
+        td.width = W;
+        td.height = H;
+        td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+        td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+        LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, NULL, &tex) == LNV_OK);
+
+        memset(&bd, 0, sizeof(bd));
+        bd.size = (uint32_t)sizeof(bd);
+        bd.byte_size = (uint64_t)total_bytes;
+        bd.usage = LNV_GPU_BUFFER_COPY_DST;
+        bd.memory = LNV_GPU_MEMORY_READBACK;
+        LNV_REQUIRE(lnv_gpu_buffer_create(dev, &bd, NULL, &readback) == LNV_OK);
+
+        LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+        memset(&rt, 0, sizeof(rt));
+        rt.size = (uint32_t)sizeof(rt);
+        rt.texture = tex;
+        rt.load = LNV_GPU_LOAD_CLEAR;
+        rt.clear_color = lnv_color8(248u, 249u, 251u, 255u);
+        rt.content_scale = 1.0f;
+        rt.time_ns = fi.time_ns;
+        LNV_REQUIRE(lnv_render2d_begin(r2d, &rt, &canvas) == LNV_OK);
+        LNV_CHECK_OK(lnv_ui_draw(ui, canvas));
+        LNV_CHECK_OK(lnv_render2d_end(r2d, canvas, NULL));
+        {
+            LnvGpuCommandBuffer *cmd = NULL;
+            LnvGpuTextureRegion reg;
+            memset(&reg, 0, sizeof(reg));
+            reg.width = W;
+            reg.height = H;
+            LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+            lnv_gpu_cmd_copy_texture_to_buffer(cmd, tex, &reg, readback, 0u, (uint32_t)row_bytes);
+            LNV_REQUIRE(lnv_gpu_submit(dev, cmd) == LNV_OK);
+        }
+        LNV_REQUIRE(lnv_gpu_end_frame(dev) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_wait_idle(dev) == LNV_OK);
+
+        raw = (unsigned char *)malloc(total_bytes);
+        LNV_REQUIRE(raw != NULL);
+        LNV_REQUIRE(lnv_gpu_buffer_read(dev, readback, 0u, raw, (uint64_t)total_bytes) == LNV_OK);
+        for (y = 0u; y < H; ++y) {
+            const unsigned char *row = raw + (size_t)y * row_bytes;
+            for (x = 0u; x < W; ++x) {
+                if (row[x * 4u + 0u] != 248u || row[x * 4u + 1u] != 249u || row[x * 4u + 2u] != 251u) {
+                    non_clear++;
+                }
+            }
+        }
+        LNV_CHECK(non_clear > 1000u);
+        free(raw);
+        lnv_gpu_buffer_destroy(dev, readback);
+        lnv_gpu_texture_destroy(dev, tex);
+    }
+
+    lnv_gallery_fini(&gal);
+    lnv_ui_destroy(ui);
+    lnv_text_engine_destroy(te);
+    lnv_render2d_destroy(r2d);
+    lnv_gpu_device_destroy(dev);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 #if defined(LNV_GOLDEN_D3D11)
 static void test_gallery_golden_d3d11(void) { gal_run_golden_suite(LNV_GPU_BACKEND_D3D11); }
 #endif
@@ -370,6 +505,7 @@ LNV_TEST_SUITE(gallery_all) = {
 #if defined(LNV_GOLDEN_METAL)
     {"app.gallery.golden.metal", test_gallery_golden_metal},
 #endif
+    {"app.gallery.system_fonts_smoke", test_gallery_system_fonts_smoke},
 #if defined(LNV_GALLERY_HAS_APP)
     {"app.gallery.multi_window_10", test_gallery_multi_window_10_arbitrary_close},
 #endif
