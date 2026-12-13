@@ -190,6 +190,7 @@ static void test_job_host_executor(void)
     size_t i;
     memset(&h, 0, sizeof(h));
     LNV_REQUIRE(lnv_mutex_init(&h.mutex) == LNV_OK && lnv_cond_init(&h.cond) == LNV_OK);
+    h.iface = lnv_job_executor_init();
     h.iface.submit = host_submit;
     h.iface.help = NULL;
     h.iface.concurrency = 1;
@@ -462,6 +463,7 @@ static void test_logring_basic(void)
         SinkCapture s;
         LnvLogSink sink;
         memset(&s, 0, sizeof(s));
+        sink = lnv_log_sink_init();
         sink.write = sink_capture;
         sink.user = &s;
         sink.min_level = LNV_LOG_INFO;

@@ -480,6 +480,7 @@ static void test_transitions_reduced_motion_and_zero_alloc(void)
 
     memset(&cas, 0, sizeof(cas));
     memset(&ca, 0, sizeof(ca));
+    ca = lnv_allocator_init();
     ca.alloc = sca_alloc;
     ca.realloc = sca_realloc;
     ca.free = sca_free;
@@ -642,6 +643,7 @@ static void test_gradient_brush_state_zero_alloc(void)
 
     memset(&cas, 0, sizeof(cas));
     memset(&ca, 0, sizeof(ca));
+    ca = lnv_allocator_init();
     ca.alloc = sca_alloc;
     ca.realloc = sca_realloc;
     ca.free = sca_free;
@@ -782,6 +784,7 @@ static void test_themed_10k_node_memory_budget(void)
 
     memset(&cas, 0, sizeof(cas));
     memset(&ca, 0, sizeof(ca));
+    ca = lnv_allocator_init();
     ca.alloc = sca_alloc;
     ca.realloc = sca_realloc;
     ca.free = sca_free;
@@ -887,6 +890,7 @@ static void test_cache_gc_themes_registry_and_zero_alloc(void)
 
     memset(&cas, 0, sizeof(cas));
     memset(&alloc, 0, sizeof(alloc));
+    alloc = lnv_allocator_init();
     alloc.alloc = sca_alloc;
     alloc.realloc = sca_realloc;
     alloc.free = sca_free;

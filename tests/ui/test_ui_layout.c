@@ -903,6 +903,7 @@ static void test_custom_widget_cache_immutability_and_zero_alloc(void)
 
     memset(&stats, 0, sizeof(stats));
     memset(&alloc, 0, sizeof(alloc));
+    alloc = lnv_allocator_init();
     alloc.alloc = lay_alloc_fn;
     alloc.realloc = lay_realloc_fn;
     alloc.free = lay_free_fn;
@@ -1015,6 +1016,7 @@ static void test_scroll_1000_zero_alloc_deep_256_and_oom(void)
 
     memset(&stats, 0, sizeof(stats));
     memset(&alloc, 0, sizeof(alloc));
+    alloc = lnv_allocator_init();
     alloc.alloc = lay_alloc_fn;
     alloc.realloc = lay_realloc_fn;
     alloc.free = lay_free_fn;

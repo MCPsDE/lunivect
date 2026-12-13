@@ -643,6 +643,7 @@ static void test_animation_layer_and_zero_alloc(void)
     int64_t deadline = 0;
 
     memset(&cas, 0, sizeof(cas));
+    ca = lnv_allocator_init();
     ca.alloc = ca_alloc;
     ca.realloc = ca_realloc;
     ca.free = ca_free;
@@ -909,6 +910,7 @@ static void test_compact_storage_10k_nodes(void)
 
     memset(&cas, 0, sizeof(cas));
     memset(&ca, 0, sizeof(ca));
+    ca = lnv_allocator_init();
     ca.alloc = ca_alloc;
     ca.realloc = ca_realloc;
     ca.free = ca_free;

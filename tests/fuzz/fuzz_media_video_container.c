@@ -16,7 +16,7 @@ static void fuzz_noop_log_(void *user, const LnvLogRecord *record)
 
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
-    static const LnvLogSink silent_log = {fuzz_noop_log_, NULL, LNV_LOG_OFF};
+    static const LnvLogSink silent_log = {(uint32_t)sizeof(LnvLogSink), fuzz_noop_log_, NULL, LNV_LOG_OFF};
     LnvContext *ctx = NULL;
     LnvContextDesc cd = lnv_context_desc_default();
     LnvMediaSource *src = NULL;

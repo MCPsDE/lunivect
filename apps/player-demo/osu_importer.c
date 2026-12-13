@@ -101,15 +101,13 @@ static bool osu_parse_i64_strict_(const char *s, size_t len, int64_t *out_v)
 
 static bool osu_parse_f64_strict_(const char *s, size_t len, double *out_v)
 {
-    char buf[64];
-    char *end = NULL;
-    double v;
+    double v = 0.0;
+    size_t consumed = 0u;
     osu_trim_span_(s, len, &s, &len);
-    if (len == 0u || len >= sizeof(buf)) return false;
-    memcpy(buf, s, len);
-    buf[len] = '\0';
-    v = strtod(buf, &end);
-    if (end != buf + len || !isfinite(v)) return false;
+    if (len == 0u || len >= 64u) return false;
+    if (lnv_parse_f64(s, len, &v, &consumed) != LNV_OK || consumed != len || !isfinite(v)) {
+        return false;
+    }
     *out_v = v;
     return true;
 }

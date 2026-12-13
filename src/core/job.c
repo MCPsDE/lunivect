@@ -65,10 +65,22 @@ static void lnv_job_group_complete_(LnvJobGroup *group, uint32_t n)
     (void)lnv_atomic_fetch_sub_u32(&group->finishing_, 1u, LNV_ORDER_RELEASE);
 }
 
+LNV_STATIC_ASSERT(LNV_JOB_EXECUTOR_SIZE_1_0 <= sizeof(LnvJobExecutor),
+                  "RFC-0021: frozen 1.0 baseline must never exceed current sizeof");
+/* Pre-1.0 baseline check only: remove when appending 1.1+ fields; NEVER modify LNV_JOB_EXECUTOR_SIZE_1_0. */
+LNV_STATIC_ASSERT(LNV_JOB_EXECUTOR_SIZE_1_0 == sizeof(LnvJobExecutor),
+                  "RFC-0021 1.0 baseline: remove when appending 1.1+ fields; do not modify LNV_JOB_EXECUTOR_SIZE_1_0");
+
 void lnv_job_group_wait(LnvJobGroup *group, const LnvJobExecutor *executor)
 {
-    bool can_help = executor != NULL && executor->help != NULL;
+    bool can_help = false;
     LNV_VERIFY_ARG_VOID(group != NULL);
+    if (executor != NULL) {
+        LNV_ASSERT(executor->size >= LNV_JOB_EXECUTOR_SIZE_1_0);
+        if (executor->size >= LNV_JOB_EXECUTOR_SIZE_1_0 && LNV_DESC_HAS(executor, LnvJobExecutor, help)) {
+            can_help = executor->help != NULL;
+        }
+    }
     while (lnv_atomic_load_u32(&group->pending_, LNV_ORDER_SEQ_CST) != 0) {
         if (can_help && executor->help(executor->self)) continue;
         (void)lnv_atomic_fetch_add_u32(&group->waiters_, 1u, LNV_ORDER_SEQ_CST);
@@ -101,7 +113,7 @@ LnvResult lnv_job_submit(const LnvJobExecutor *executor, LnvJobGroup *group, Lnv
 {
     size_t i;
     LnvResult r;
-    LNV_VERIFY_ARG(executor != NULL && executor->submit != NULL);
+    LNV_VERIFY_ARG(executor != NULL && executor->size >= LNV_JOB_EXECUTOR_SIZE_1_0 && executor->submit != NULL);
     LNV_VERIFY_ARG(jobs != NULL || count == 0);
     LNV_VERIFY_ARG(count <= (size_t)(UINT32_MAX / 2u));
     if (count == 0) return LNV_OK;
@@ -128,7 +140,7 @@ static LnvResult lnv_job_inline_submit_(void *self, LnvJob *jobs, size_t count)
     return LNV_OK;
 }
 
-static const LnvJobExecutor lnv_job_inline_ = {lnv_job_inline_submit_, NULL, 1u, NULL};
+static const LnvJobExecutor lnv_job_inline_ = {(uint32_t)sizeof(LnvJobExecutor), lnv_job_inline_submit_, NULL, 1u, NULL};
 
 const LnvJobExecutor *lnv_job_inline_executor(void)
 {
@@ -265,6 +277,8 @@ LnvResult lnv_job_pool_create(const LnvJobPoolDesc *desc, LnvJobPool **out_pool)
     }
     LNV_VERIFY_ARG(d.thread_count <= LNV_JOB_POOL_MAX_THREADS);
     LNV_VERIFY_ARG(d.priority <= LNV_THREAD_PRIORITY_AUDIO);
+    LNV_VERIFY_ARG(d.allocator == NULL || (d.allocator->size >= LNV_ALLOCATOR_SIZE_1_0
+                                           && d.allocator->alloc != NULL && d.allocator->free != NULL));
     count = d.thread_count != 0 ? d.thread_count : lnv_job_pool_default_thread_count();
     a = d.allocator != NULL ? d.allocator : lnv_default_allocator();
 
@@ -297,6 +311,7 @@ LnvResult lnv_job_pool_create(const LnvJobPoolDesc *desc, LnvJobPool **out_pool)
         lnv_free(a, pool, sizeof(LnvJobPool), LNV_ALIGNOF(LnvJobPool));
         return r;
     }
+    pool->executor.size = (uint32_t)sizeof(LnvJobExecutor);
     pool->executor.submit = lnv_job_pool_submit_;
     pool->executor.help = lnv_job_pool_help_;
     pool->executor.concurrency = count;
@@ -361,7 +376,8 @@ LnvResult lnv_job_parallel_for(const LnvJobExecutor *executor, size_t count, siz
     uint64_t chunks;
     size_t n, i;
     uint32_t concurrency;
-    LNV_VERIFY_ARG(executor != NULL && executor->submit != NULL && fn != NULL);
+    LNV_VERIFY_ARG(executor != NULL && executor->size >= LNV_JOB_EXECUTOR_SIZE_1_0
+                   && executor->submit != NULL && fn != NULL);
     if (count == 0) return LNV_OK;
     concurrency = executor->concurrency != 0 ? executor->concurrency : 1u;
     if (grain == 0) {

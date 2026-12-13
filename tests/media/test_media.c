@@ -24,6 +24,7 @@
 #  include <dav1d/dav1d.h>
 #endif
 
+#include <locale.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1675,12 +1676,110 @@ static void test_media_dav1d_smoke(void)
 }
 #endif
 
+static void test_media_locale_numeric_replaygain(void)
+{
+    static const char *const k_cands[] = {
+#if defined(_WIN32)
+        "de-DE", "de_DE.UTF-8", "German_Germany.1252", "fr-FR"
+#else
+        "de_DE.UTF-8", "de_DE.utf8", "de_DE", "fr_FR.UTF-8"
+#endif
+    };
+    char saved[256];
+    const char *orig = setlocale(LC_ALL, NULL);
+    bool active = false;
+    size_t i;
+    if (orig == NULL || strlen(orig) >= sizeof(saved)) {
+        fprintf(stdout, "[SKIP] media.metadata.locale_numeric_replaygain: failed to snapshot current locale\n");
+        return;
+    }
+    memcpy(saved, orig, strlen(orig) + 1u);
+    for (i = 0u; i < sizeof(k_cands) / sizeof(k_cands[0]); i++) {
+        if (setlocale(LC_ALL, k_cands[i]) != NULL) {
+            const struct lconv *lc = localeconv();
+            if (lc != NULL && lc->decimal_point != NULL && lc->decimal_point[0] == ',') {
+                active = true;
+                break;
+            }
+        }
+    }
+    if (!active) {
+        (void)setlocale(LC_ALL, saved);
+        fprintf(stdout, "[SKIP] media.metadata.locale_numeric_replaygain: no comma-decimal locale installed\n");
+        return;
+    }
+
+    {
+        LnvContext *ctx = NULL;
+        LnvContextDesc cdesc;
+        uint8_t *wav = NULL;
+        size_t wav_sz = 0u;
+        uint8_t body[256];
+        uint8_t p[128];
+        size_t bpos = 0u;
+        memset(&cdesc, 0, sizeof(cdesc));
+        cdesc.size = (uint32_t)sizeof(cdesc);
+        if (lnv_context_create(&cdesc, &ctx) == LNV_OK && ctx != NULL) {
+            int16_t pcm[128];
+            memset(pcm, 0, sizeof(pcm));
+            wav = tmed_make_wav_s16_(48000u, 2u, 64u, pcm, &wav_sz);
+            if (wav != NULL) {
+                p[0] = 3u;
+                memcpy(p + 1, "REPLAYGAIN_TRACK_GAIN", 22);
+                memcpy(p + 23, "-6.25 dB", 8);
+                bpos += tmed_append_id3v23_frame_(body + bpos, "TXXX", p, 31u);
+                p[0] = 3u;
+                memcpy(p + 1, "REPLAYGAIN_TRACK_PEAK", 22);
+                memcpy(p + 23, "0.985", 5);
+                bpos += tmed_append_id3v23_frame_(body + bpos, "TXXX", p, 28u);
+                {
+                    size_t tot = 10u + bpos + wav_sz;
+                    uint8_t *doc = (uint8_t *)malloc(tot);
+                    if (doc != NULL) {
+                        LnvMediaSource *src = NULL;
+                        LnvMediaMetadata *meta = NULL;
+                        LnvMediaMetadataView mv;
+                        memcpy(doc, "ID3", 3);
+                        doc[3] = 3u;
+                        doc[4] = 0u;
+                        doc[5] = 0u;
+                        tmed_put_synchsafe_(doc + 6, (uint32_t)bpos);
+                        memcpy(doc + 10, body, bpos);
+                        memcpy(doc + 10 + bpos, wav, wav_sz);
+                        if (lnv_media_source_open_memory(ctx, doc, tot, NULL, &src) == LNV_OK) {
+                            if (lnv_media_source_read_metadata(src, NULL, &meta) == LNV_OK) {
+                                LNV_CHECK_EQ_INT(lnv_media_metadata_view(meta, &mv), LNV_OK);
+                                LNV_CHECK(mv.replay_gain.has_track_gain);
+                                LNV_CHECK(fabsf(mv.replay_gain.track_gain_db - (-6.25f)) < 0.001f);
+                                LNV_CHECK(mv.replay_gain.has_track_peak);
+                                LNV_CHECK(fabsf(mv.replay_gain.track_peak - 0.985f) < 0.001f);
+                                lnv_media_metadata_destroy(meta);
+                            } else {
+                                LNV_CHECK(0);
+                            }
+                            lnv_media_source_destroy(src);
+                        } else {
+                            LNV_CHECK(0);
+                        }
+                        free(doc);
+                    }
+                }
+                free(wav);
+            }
+            lnv_context_destroy(ctx);
+        }
+    }
+
+    (void)setlocale(LC_ALL, saved);
+}
+
 LNV_TEST_SUITE(media) = {
     { "media.decode.core_and_limits", test_media_decode_core },
 #if defined(LNV_TEST_MEDIA_DAV1D)
     { "media.decode.dav1d_smoke", test_media_dav1d_smoke },
 #endif
     { "media.metadata.all_formats_and_limits", test_media_metadata_all },
+    { "media.metadata.locale_numeric_replaygain", test_media_locale_numeric_replaygain },
     { "media.platform.caps_and_threads", test_media_platform_caps },
 #if defined(LNV_HAS_AUDIO)
     { "media.feeder.seek_gapless_and_cancel", test_media_feeder_all },

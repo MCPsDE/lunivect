@@ -90,6 +90,7 @@ int main(int argc, char **argv)
 
     memset(&astats, 0, sizeof(astats));
     astats.inner = lnv_default_allocator();
+    al = lnv_allocator_init();
     al.alloc = ab_alloc_;
     al.realloc = ab_realloc_;
     al.free = ab_free_;

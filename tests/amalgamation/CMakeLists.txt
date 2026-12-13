@@ -99,7 +99,9 @@ set(_amal_tests "${CMAKE_CURRENT_SOURCE_DIR}/..")
 add_executable(lnv_amal_unit_tests
     ${_amal_tests}/unit/test_main.c ${_amal_tests}/unit/lnv_test_runner.c ${_amal_tests}/unit/test_base_alloc.c
     ${_amal_tests}/unit/test_memory.c ${_amal_tests}/unit/test_containers.c ${_amal_tests}/unit/test_text.c
-    ${_amal_tests}/unit/test_math_thread_time.c ${_amal_tests}/unit/test_fs_context.c ${_amal_tests}/unit/test_jobs.c
+    ${_amal_tests}/unit/test_math_thread_time.c ${_amal_tests}/unit/test_fs_context.c
+    ${_amal_tests}/unit/test_rfc0021_deprecated.c ${_amal_tests}/unit/test_rfc0021_compat.c
+    ${_amal_tests}/unit/test_jobs.c
     ${_amal_tests}/unit/test_pak.c)
 target_include_directories(lnv_amal_unit_tests PRIVATE "${PROJECT_SOURCE_DIR}/include")
 target_link_libraries(lnv_amal_unit_tests PRIVATE lnv_amal)

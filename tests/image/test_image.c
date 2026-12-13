@@ -325,7 +325,7 @@ static void poison_free(void *user, void *ptr, size_t size, size_t align)
  * The output must not depend on what the memory held before: opaque black. (Pillow rejects the file.) */
 static void test_unwritten_pixels(void)
 {
-    LnvAllocator a = {poison_alloc, poison_realloc, poison_free, NULL};
+    LnvAllocator a = {(uint32_t)sizeof(LnvAllocator), poison_alloc, poison_realloc, poison_free, NULL};
     LnvContextDesc cd = lnv_context_desc_default();
     LnvContext *ctx = NULL;
     LnvImage x, y;

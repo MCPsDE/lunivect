@@ -956,6 +956,7 @@ static void test_window_chrome_inherited_prop_and_draw(void)
 
     memset(&cas, 0, sizeof(cas));
     memset(&ca, 0, sizeof(ca));
+    ca = lnv_allocator_init();
     ca.alloc = p5_alloc;
     ca.realloc = p5_realloc;
     ca.free = p5_free;

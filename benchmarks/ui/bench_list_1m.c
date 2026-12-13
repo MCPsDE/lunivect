@@ -227,7 +227,7 @@ static int run_mode(const char *mode_name, bool variable_heights, uint32_t rows,
     double sum = 0.0;
 
     memset(&st, 0, sizeof(st));
-    memset(&al, 0, sizeof(al));
+    al = lnv_allocator_init();
     al.alloc = lb_alloc;
     al.realloc = lb_realloc;
     al.free = lb_free;

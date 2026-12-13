@@ -46,14 +46,45 @@ static bool g_wd_atexit_registered_ = false;
 
 static void wd_end_(void);
 
-static int64_t wd_timeout_ms_(void)
+static int64_t wd_timeout_ms_(const char *test_name)
 {
     const char *v = getenv("LNV_TEST_APP_TIMEOUT_MS");
+    const char *drv;
     if (v != NULL && v[0] != '\0') {
         long ms = strtol(v, NULL, 10);
         if (ms >= 1000 && ms <= 600000) return (int64_t)ms;
     }
+    /* Shorter default watchdog for destroy_in_callbacks on Wayland (KI-056) to fail fast. */
+    drv = getenv("SDL_VIDEO_DRIVER");
+    if (drv != NULL && strcmp(drv, "wayland") == 0 &&
+        test_name != NULL && strcmp(test_name, "conformance.app.destroy_in_callbacks") == 0) {
+        return 10000;
+    }
     return 30000; /* 30 s per conformance.app test (instead of silent 300 s CTest hang) */
+}
+
+static void wd_dump_wayland_log_tail_(void)
+{
+    const char *path = getenv("LNV_WAYLAND_DEBUG_LOG");
+    FILE *fp;
+    long sz;
+    size_t nread;
+    char buf[8192];
+    if (path == NULL || path[0] == '\0') return;
+    fp = fopen(path, "rb");
+    if (fp == NULL) return;
+    if (fseek(fp, 0, SEEK_END) == 0) {
+        sz = ftell(fp);
+        if (sz > 0) {
+            long start = sz > (long)(sizeof(buf) - 1u) ? sz - (long)(sizeof(buf) - 1u) : 0;
+            if (fseek(fp, start, SEEK_SET) == 0) {
+                nread = fread(buf, 1u, sizeof(buf) - 1u, fp);
+                buf[nread] = '\0';
+                fprintf(stderr, "\n--- tail of LNV_WAYLAND_DEBUG_LOG (%s) ---\n%s\n--- end ---\n", path, buf);
+            }
+        }
+    }
+    fclose(fp);
 }
 
 static void wd_thread_(void *user)
@@ -72,6 +103,7 @@ static void wd_thread_(void *user)
             lnv_mutex_unlock(&wd->mu);
             fprintf(stderr, "\n[TIMEOUT] %s hung > %lld ms at step '%s'\n",
                     tname, (long long)lim, sname);
+            wd_dump_wayland_log_tail_();
             fflush(stderr);
             fflush(stdout);
             lnv_sleep_ns(500 * LNV_NS_PER_MS);
@@ -98,7 +130,7 @@ static void wd_begin_(const char *test_name)
     memset(&g_wd_, 0, sizeof(g_wd_));
     g_wd_.test_name = test_name;
     g_wd_.step_name = "init";
-    g_wd_.limit_ms = wd_timeout_ms_();
+    g_wd_.limit_ms = wd_timeout_ms_(test_name);
     g_wd_.deadline_ns = lnv_time_now_ns() + g_wd_.limit_ms * LNV_NS_PER_MS;
     if (lnv_mutex_init(&g_wd_.mu) != LNV_OK) return;
     if (lnv_cond_init(&g_wd_.cv) != LNV_OK) {
@@ -442,24 +474,30 @@ static void test_destroy_in_callbacks(void)
     WinState a, b;
     LnvWindow *wa, *wb;
     uint32_t ida;
-    memset(&a, 0, sizeof(a));
+    int cycle;
     memset(&b, 0, sizeof(b));
     wd_begin_("conformance.app.destroy_in_callbacks");
     FX_INIT(&f);
-    wd_step_("mk_window wa");
-    wa = mk_window(&f, &a, LNV_FRAME_CONTINUOUS, 120, 90, 0);
     wd_step_("mk_window wb");
     wb = mk_window(&f, &b, LNV_FRAME_CONTINUOUS, 120, 90, 0);
-    LNV_REQUIRE(wa != NULL && wb != NULL);
-    ida = lnv_window_id(wa);
-    wd_step_("poll_n(2)");
-    poll_n(&f, 2);
-    a.destroy_in_frame = true;
-    wd_step_("poll_n(1) destroy wa in frame");
-    poll_n(&f, 1);
-    LNV_CHECK(lnv_window_from_id(f.app, ida) == NULL);
-    {
-        uint32_t af = a.frames, bf = b.frames;
+    LNV_REQUIRE(wb != NULL);
+    /* Repeat 8 consecutive cycles of mid-frame window destruction while wb runs continuously
+     * to reliably exercise the Wayland FIFO WSI teardown race (KI-056). */
+    for (cycle = 0; cycle < 8; ++cycle) {
+        uint32_t af, bf;
+        memset(&a, 0, sizeof(a));
+        wd_step_("mk_window wa");
+        wa = mk_window(&f, &a, LNV_FRAME_CONTINUOUS, 120, 90, 0);
+        LNV_REQUIRE(wa != NULL);
+        ida = lnv_window_id(wa);
+        wd_step_("poll_n(2)");
+        poll_n(&f, 2);
+        a.destroy_in_frame = true;
+        wd_step_("poll_n(1) destroy wa in frame");
+        poll_n(&f, 1);
+        LNV_CHECK(lnv_window_from_id(f.app, ida) == NULL);
+        af = a.frames;
+        bf = b.frames;
         wd_step_("poll_n(3) wb continues");
         poll_n(&f, 3);
         LNV_CHECK_EQ_U64(a.frames, af);       /* gone */

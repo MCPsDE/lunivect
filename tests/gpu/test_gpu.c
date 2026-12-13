@@ -43,6 +43,7 @@ static bool fx_init_ex(Fx *f, uint32_t frames, bool host_completion, uint32_t ri
     LnvContextDesc cd = lnv_context_desc_default();
     LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
     memset(f, 0, sizeof(*f));
+    f->sink = lnv_log_sink_init();
     f->sink.write = capture_log;
     f->sink.user = &f->log;
     f->sink.min_level = LNV_LOG_WARN;

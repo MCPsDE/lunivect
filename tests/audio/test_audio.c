@@ -79,6 +79,7 @@ static LnvContext *make_test_ctx_(TestAllocState_ *st, LnvAllocator *alloc_out)
     LnvContextDesc cd = lnv_context_desc_default();
     LnvContext *ctx = NULL;
     memset(st, 0, sizeof(*st));
+    *alloc_out = lnv_allocator_init();
     alloc_out->alloc = test_alloc_fn_;
     alloc_out->realloc = test_realloc_fn_;
     alloc_out->free = test_free_fn_;

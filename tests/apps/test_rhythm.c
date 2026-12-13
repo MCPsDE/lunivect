@@ -25,6 +25,7 @@
 #include "lunivect/render2d.h"
 #include "lunivect/text.h"
 
+#include <locale.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -834,6 +835,84 @@ static void test_parser_and_math_audit_regressions(void)
     }
 }
 
+static void test_locale_numeric_chart_roundtrip(void)
+{
+    static const char *const k_cands[] = {
+#if defined(_WIN32)
+        "de-DE", "de_DE.UTF-8", "German_Germany.1252", "fr-FR"
+#else
+        "de_DE.UTF-8", "de_DE.utf8", "de_DE", "fr_FR.UTF-8"
+#endif
+    };
+    char saved[256];
+    const char *orig = setlocale(LC_ALL, NULL);
+    bool active = false;
+    size_t i;
+    if (orig == NULL || strlen(orig) >= sizeof(saved)) {
+        fprintf(stdout, "[SKIP] app.rhythm.locale_numeric_chart_roundtrip: failed to snapshot current locale\n");
+        return;
+    }
+    memcpy(saved, orig, strlen(orig) + 1u);
+    for (i = 0u; i < sizeof(k_cands) / sizeof(k_cands[0]); i++) {
+        if (setlocale(LC_ALL, k_cands[i]) != NULL) {
+            const struct lconv *lc = localeconv();
+            if (lc != NULL && lc->decimal_point != NULL && lc->decimal_point[0] == ',') {
+                active = true;
+                break;
+            }
+        }
+    }
+    if (!active) {
+        (void)setlocale(LC_ALL, saved);
+        fprintf(stdout, "[SKIP] app.rhythm.locale_numeric_chart_roundtrip: no comma-decimal locale installed\n");
+        return;
+    }
+
+    {
+        static const char k_src[] =
+            "LNVCHART 1\n"
+            "title=LocaleTest\n"
+            "bpm=0.0,128.5\n"
+            "tap=0,1.25\n"
+            "hold=2,2.5,3.75\n";
+        RhythmChart c1, c2;
+        char *ser = NULL;
+        size_t ser_len = 0u;
+        memset(&c1, 0, sizeof(c1));
+        memset(&c2, 0, sizeof(c2));
+        if (rhythm_chart_parse(k_src, strlen(k_src), &c1) == LNV_OK) {
+            LNV_CHECK_EQ_U64(c1.bpm_count, 1u);
+            LNV_CHECK(fabs(c1.bpm_points[0].bpm - 128.5) < 1e-9);
+            LNV_CHECK_EQ_U64(c1.note_count, 2u);
+            LNV_CHECK(fabs(c1.notes[0].beat - 1.25) < 1e-9);
+            LNV_CHECK(fabs(c1.notes[1].beat - 2.5) < 1e-9);
+            LNV_CHECK(fabs(c1.notes[1].end_beat - 3.75) < 1e-9);
+            if (rhythm_chart_serialize(&c1, &ser, &ser_len) == LNV_OK && ser != NULL) {
+                LNV_CHECK(strstr(ser, "bpm=0,128.5\n") != NULL);
+                LNV_CHECK(strstr(ser, "tap=0,1.25\n") != NULL);
+                LNV_CHECK(strstr(ser, "hold=2,2.5,3.75\n") != NULL);
+                if (rhythm_chart_parse(ser, ser_len, &c2) == LNV_OK) {
+                    LNV_CHECK_EQ_U64(c2.note_count, 2u);
+                    LNV_CHECK(fabs(c2.bpm_points[0].bpm - 128.5) < 1e-6);
+                    LNV_CHECK(fabs(c2.notes[0].beat - 1.25) < 1e-6);
+                    LNV_CHECK(fabs(c2.notes[1].end_beat - 3.75) < 1e-6);
+                    rhythm_chart_destroy(&c2);
+                } else {
+                    LNV_CHECK(0);
+                }
+                free(ser);
+            } else {
+                LNV_CHECK(0);
+            }
+            rhythm_chart_destroy(&c1);
+        } else {
+            LNV_CHECK(0);
+        }
+    }
+
+    (void)setlocale(LC_ALL, saved);
+}
+
 LNV_TEST_SUITE(rhythm_all) = {
     { "app.rhythm.failed_chart_load_keeps_session_consistent", test_failed_chart_load_keeps_session_consistent },
     { "app.rhythm.parser_and_math_audit_regressions", test_parser_and_math_audit_regressions },
@@ -841,6 +920,7 @@ LNV_TEST_SUITE(rhythm_all) = {
     { "app.rhythm.offline_timestamp_judgment_p99",   test_offline_timestamp_judgment_p99 },
     { "app.rhythm.autoplay_and_zero_underruns",      test_autoplay_and_zero_underruns },
     { "app.rhythm.calibration_and_editor_roundtrip", test_calibration_and_editor_roundtrip },
+    { "app.rhythm.locale_numeric_chart_roundtrip",   test_locale_numeric_chart_roundtrip },
 #if defined(LNV_GOLDEN_D3D11)
     { "app.rhythm.golden.d3d11",  test_rhythm_golden_d3d11 },
 #endif

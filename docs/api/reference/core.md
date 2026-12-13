@@ -47,6 +47,7 @@ passed back on free/realloc, which enables sized deallocation and cheap tracking
 
 ```c
 typedef struct LnvAllocator {
+    uint32_t size; /* = sizeof(LnvAllocator) */
     void *(*alloc)(void *user, size_t size, size_t align);
     void *(*realloc)(void *user, void *ptr, size_t old_size, size_t new_size, size_t align);
     void (*free)(void *user, void *ptr, size_t size, size_t align);
@@ -54,9 +55,17 @@ typedef struct LnvAllocator {
 } LnvAllocator;
 ```
 
-Allocator interface. `align` is a power of two. `alloc` returns NULL on failure.
+Allocator interface (RFC-0021 §3.2). Set `size = sizeof(LnvAllocator)` (or use lnv_allocator_init()).
+`align` is a power of two. `alloc` returns NULL on failure.
 `realloc` returns NULL on failure and leaves the old block untouched.
 `free` accepts NULL. Implementations used by more than one thread must be thread-safe.
+
+#### `lnv_allocator_init`
+
+```c
+LNV_INLINE LnvAllocator lnv_allocator_init(void)
+;
+```
 
 #### `lnv_default_allocator`
 
@@ -86,6 +95,11 @@ LNV_INLINE void *lnv_realloc(const LnvAllocator *a, void *ptr, size_t old_size, 
 LNV_INLINE void lnv_free(const LnvAllocator *a, void *ptr, size_t size, size_t align)
 ;
 ```
+
+Release a block allocated from `a`. Accepts NULL `ptr`.
+Contract (RFC-0021 §3.3 / OQ-4): if `a` has an invalid `size` (`< LNV_ALLOCATOR_SIZE_1_0`),
+Debug builds assert via LNV_ASSERT, while Release builds safely skip the call without
+out-of-bounds reads — which silently leaks `ptr`. Callers must initialize `a->size = sizeof(LnvAllocator)`.
 
 #### `lnv_alloc_array`
 
@@ -1549,9 +1563,10 @@ typedef struct LnvFile LnvFile;
 
 ```c
 typedef struct LnvFileSystem {
+    uint32_t size; /* = sizeof(LnvFileSystem) (RFC-0021 §3.2) */
     LnvResult (*open_read)(void *user, const char *path, LnvFile **out_file);
     LnvResult (*read)(void *user, LnvFile *file, void *dst, size_t size, size_t *out_read);
-    LnvResult (*size)(void *user, LnvFile *file, uint64_t *out_size);
+    LnvResult (*file_size)(void *user, LnvFile *file, uint64_t *out_size);
     void (*close)(void *user, LnvFile *file);
     void *user;
     /* Optional, both NULL when unsupported. Map the whole open file read-only; the mapping
@@ -1563,6 +1578,13 @@ typedef struct LnvFileSystem {
      * without changing the current position. */
     LnvResult (*seek)(void *user, LnvFile *file, uint64_t offset);
 } LnvFileSystem;
+```
+
+#### `lnv_file_system_init`
+
+```c
+LNV_INLINE LnvFileSystem lnv_file_system_init(void)
+;
 ```
 
 #### `lnv_native_file_system`
@@ -1729,6 +1751,7 @@ LNV_INLINE LnvJob lnv_job_make(LnvJobFn fn, void *user, LnvJobPriority priority)
 
 ```c
 typedef struct LnvJobExecutor {
+    uint32_t size; /* = sizeof(LnvJobExecutor) (RFC-0021 §3.2) */
     LnvResult (*submit)(void *self, LnvJob *jobs, size_t count);
     bool (*help)(void *self);
     uint32_t concurrency;
@@ -1744,6 +1767,13 @@ Executor interface. Implementations:
    returns true if it ran one. Waiting threads use it instead of sleeping.
  - `concurrency` is the number of threads that may run jobs at the same time (>= 1).
 @thread any-thread for all members
+
+#### `lnv_job_executor_init`
+
+```c
+LNV_INLINE LnvJobExecutor lnv_job_executor_init(void)
+;
+```
 
 #### `lnv_job_group_init`
 
@@ -1956,13 +1986,22 @@ typedef struct LnvLogRecord {
 
 ```c
 typedef struct LnvLogSink {
+    uint32_t size; /* = sizeof(LnvLogSink) (RFC-0021 §3.2) */
     void (*write)(void *user, const LnvLogRecord *record);
     void *user;
     LnvLogLevel min_level;   /* records below this level are discarded before formatting */
 } LnvLogSink;
 ```
 
-A sink receives records. `write` must be thread-safe if the sink is shared across threads.
+A sink receives records. Set `size = sizeof(LnvLogSink)` (or use lnv_log_sink_init()).
+ `write` must be thread-safe if the sink is shared across threads.
+
+#### `lnv_log_sink_init`
+
+```c
+LNV_INLINE LnvLogSink lnv_log_sink_init(void)
+;
+```
 
 #### `lnv_log_default_sink`
 
@@ -3522,6 +3561,51 @@ LNV_API LnvStr lnv_str_intern_get(const LnvStrIntern *in, uint32_t id);
 ```c
 LNV_API uint32_t lnv_str_intern_count(const LnvStrIntern *in);
 ```
+
+#### `lnv_parse_f64`
+
+```c
+LNV_API LnvResult lnv_parse_f64(const char *str, size_t len, double *out_value, size_t *out_consumed);
+```
+
+Parse a decimal floating-point number from `str[0..len)` using the "C" locale regardless of
+the process LC_NUMERIC. Does not require NUL termination and does not skip leading whitespace.
+Accepts `[+|-] (digits [. digits] | . digits) [(e|E) [+|-] digits]` up to 127 bytes; rejects
+`inf`, `infinity`, `nan`, hex floats, and locale comma decimal separators (stopping before
+unconsumed characters and reporting bytes consumed in `*out_consumed` when non-NULL).
+Underflow rounds to `±0.0` and returns `LNV_OK`.
+
+@param str          Input byte slice (borrowed; need not be NUL-terminated).
+@param len          Maximum bytes to inspect from `str`.
+@param out_value    Receives the parsed value (set to `0.0` on error, or `±HUGE_VAL` on overflow).
+@param out_consumed Optional; receives the number of bytes consumed (`0` on `INVALID_ARGUMENT`/`INVALID_DATA`).
+@thread any-thread
+@ownership Borrows `str` for the call.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL `str` or `out_value`),
+        LNV_ERR_INVALID_DATA (empty slice, no decimal number at `str`, `inf`/`nan`, or token > 127 B),
+        LNV_ERR_LIMIT_EXCEEDED (overflow; `±HUGE_VAL` is still written to `*out_value`).
+@stability stable
+
+#### `lnv_format_f64`
+
+```c
+LNV_API LnvResult lnv_format_f64(double value, int significant_digits, char *buf, size_t cap, size_t *out_len);
+```
+
+Format a finite `double` with `"%.*g"` semantics using the "C" locale (`'.'` decimal point
+regardless of the process LC_NUMERIC). Output is NUL-terminated on `LNV_OK`.
+Non-finite values (`NaN`, `±Inf`) and `significant_digits` outside `[1, 17]` are rejected.
+
+@param value              Finite floating-point value to format.
+@param significant_digits Precision passed to `"%.*g"` (`1..17`).
+@param buf                Destination buffer (may be NULL only when `cap == 0` and `out_len != NULL` to query length).
+@param cap                Capacity of `buf` in bytes, including space for the NUL terminator.
+@param out_len            Optional; receives formatted length excluding NUL (including required length on `LNV_ERR_LIMIT_EXCEEDED`).
+@thread any-thread
+@ownership Writes to caller-owned `buf`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (non-finite `value`, `significant_digits` not in `1..17`, or invalid `buf`/`cap`),
+        LNV_ERR_LIMIT_EXCEEDED (`cap` too small for output + NUL; `*out_len` receives required length excluding NUL).
+@stability stable
 
 ## `lunivect/core/thread.h`
 
