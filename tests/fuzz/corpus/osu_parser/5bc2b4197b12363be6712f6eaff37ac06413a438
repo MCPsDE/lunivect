@@ -1,0 +1,8 @@
+osu file format v25
+
+[P
+[Events]
+
+0,0,7000
+Sprite,,1
+ M,100,20,2z,1,02

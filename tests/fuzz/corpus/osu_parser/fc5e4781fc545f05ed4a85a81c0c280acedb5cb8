@@ -1,0 +1,26 @@
+osu file format v03
+]
+AudioStID: 500
+
+[Events]
+0,0",0,0
+Vio,100,"bg_vidmp4"
+2,5000,7000
+B(kkground0,"bg_videU.mp4"
+2,5000,7000
+Spritkkg)obgSpri100,"bg_videU.mp8"
+2,5000,7000
+Sprite,BVid=o,100,"bg_video.mp4"
+2,5000,70
+2,5000,7000
+,1
+ M,1, ,0,=Lmp
+2,5000,7000
+o.
+2,5000,7000
+,1
+ M,1, ,0,=LPT²o.mp4"
+2,5000,7000
+Spri"
+2,5000,7000
+Spri100,"bg_v4"

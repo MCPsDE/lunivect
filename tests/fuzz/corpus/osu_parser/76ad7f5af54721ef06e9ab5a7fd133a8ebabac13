@@ -1,0 +1,22 @@
+osu file format v14
+
+[General]00
+
+[Events]
+0,0,"bg.jpg‘0,0
+~Vi,do1e
+2,5000,7000
+Sprite,Bag‘",0,0
+~Video,1
+2,5000,7000
+Sprite,Background,Centh20,240
+ F,0,0,10¡0,0,1
+ M,,0,0,0500,0,11e
+2,5000,7000,0,0
+~Video,1
+2,5000,7000
+Sprite,Background,Centre,"sb/flash.pn«g",3203240
+ F,0,0,10¡0,0,1
+ M,,0,0,1000,0,1
+ M,1,0,2615,100,200,3
+ S,2,500,1500,0.5,1.25cosu filek 

@@ -1,0 +1,7 @@
+osu file format v41
+[
+[General]
+Auio
+AudioLeadIn: 5002000
+Mod
+AudioLeadIn: 5002000

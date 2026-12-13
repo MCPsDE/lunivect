@@ -1,0 +1,8 @@
+osu file format v14
+
+utle: 
+[Events]
+
+Sprite,G0,1,500,,0.9
+_MX,0,210,800,60ß80
+_MX,1,0,800,100:

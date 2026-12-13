@@ -1,0 +1,7 @@
+osu file format v1
+ce Probe
+[Events]
+0,0:7000
+Sprite,0
+ L,2,500,15000.,5,1.50
+ C,0,0,6t,

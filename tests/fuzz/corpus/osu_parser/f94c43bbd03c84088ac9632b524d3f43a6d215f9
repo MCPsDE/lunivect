@@ -1,0 +1,21 @@
+osu file format v30
+[Gst
+[Events]
+21
+Sprite,Banf
+ S,0,100,,
+ S,,100,,nf
+ S,0,100,,1Inf
+ S,1,000,,`Inf
+ S,8,99,SaN,Inf
+ S,0,100,,nf
+  S,0,100,,
+ S,0,100,,,IId
+ S,0,99,NaN,Inf
+ S,0,100,,1J-f
+ S,1,00,,0Inf
+ S,,10,kÅ,NaN,nf
+ S,0,100,,0Inf
+ S,8,99,SaN,Inf
+ S,0,100,,nf
+ S,0,100,,0¡ˇ

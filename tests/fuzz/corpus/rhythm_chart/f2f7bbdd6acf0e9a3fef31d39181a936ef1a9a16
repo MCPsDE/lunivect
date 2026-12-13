@@ -1,0 +1,10 @@
+LNVCALIB 1
+wasapi:us1|disp:24led|23000000|000|18000000|30|3
+coresasb-d:usb-dc-01|di|230000|0000000000|18000|30|30
+c0hYYasb-dac-01|led|23000000|000|18000000|30|34
+coresasb-d:usb-dc-01|diçè:240hz-oled|23000000|000|18|30|30
+co-01|led|2300000|000|1000000|30|30
+coresasb-d:usb-dc-01|disp:2hz-od|1500000|-00|18000000|30|30
+c0hYYasb-dac-01|hz-oled|000|-7000000|0000|30|30
+i:us|07060
+#

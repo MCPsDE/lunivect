@@ -1,0 +1,9 @@
+osu file format v14
+RBeatmapSetID:&500
+
+[Events]
+video.mp4"
+:,5000,+Ü00
+Sprite,B1
+ M,0,2000,100,2 0,3ÿ,241
+ S,6,500,1500,0.5,1. ,0,0,55,128,64,128,2

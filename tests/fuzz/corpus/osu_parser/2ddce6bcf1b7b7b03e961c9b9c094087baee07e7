@@ -1,0 +1,6 @@
+osu file format v14
+[General]
+[Events]
+ir/foo,320,240
+Sprite,Band,Ce
+ F,99,-500,999ddddddDddddddddddddddddddddddddhddddddddddddd,

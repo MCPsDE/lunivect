@@ -108,6 +108,7 @@ jobs:
           MAX_S: ${{ github.event.inputs.max_seconds }}
           CHUNK_S: ${{ github.event.inputs.chunk_seconds }}
           MAX_CORPUS_B: ${{ github.event.inputs.max_corpus_bytes }}
+          LSAN_OPTIONS: "suppressions=${{ github.workspace }}/tests/fuzz/lsan.supp"
         run: |
           COMPILER_VER=$(clang --version 2>/dev/null | head -n 1 || echo "clang")
           python3 tools/fuzz/run_campaign.py \

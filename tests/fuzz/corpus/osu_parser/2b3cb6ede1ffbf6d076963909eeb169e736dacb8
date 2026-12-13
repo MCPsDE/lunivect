@@ -1,0 +1,7 @@
+osu file format v14
+
+[TimingPoints]
+010,00
+-50,00
+-50,0
+-550,41,,

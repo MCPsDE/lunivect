@@ -1,0 +1,7 @@
+osu file format v15
+[Get
+[Events]
+0,d,CentreL,"@,240
+Sprite,Backgr00,0,1
+ M,1,0,200p,1f.1
+ M,7,0,2#00,1foo.pn3204

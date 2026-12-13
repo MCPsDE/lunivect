@@ -1,0 +1,7 @@
+osu file format v28
+
+[Events]
+Sprite,format v9
+_MX,1,200,800,160,480
+_
+_MX,1,200,800,10:0:0:0:

@@ -1,0 +1,5 @@
+# Upstream LeakSanitizer suppression (KI-071):
+# System libfontconfig leaks 256 B direct (+ 64 B indirect) while parsing XML
+# configuration inside FcInitLoadConfigAndFonts on Ubuntu 24.04 runners.
+# Narrowly scoped to FcInitLoadConfigAndFonts only (never suppress all of libfontconfig).
+leak:FcInitLoadConfigAndFonts

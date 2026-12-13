@@ -1,0 +1,7 @@
+osu file format v14
+
+-[Gen
+[Events]
+0
+Sprite, S,25
+ C,0,0,1000,255,256,612,50n
