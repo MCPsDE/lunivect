@@ -2,6 +2,9 @@
  * Tests: path normalization, file systems, context.
  * SPDX-License-Identifier: MIT
  */
+#if !defined(_WIN32) && !defined(__APPLE__) && !defined(_POSIX_C_SOURCE)
+#  define _POSIX_C_SOURCE 200809L
+#endif
 #include "lnv_test.h"
 #include "lunivect/core.h"
 
