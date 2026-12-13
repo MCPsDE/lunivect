@@ -150,6 +150,71 @@ class VerifyTest(unittest.TestCase):
         with self.assertRaises(deps.DepsError):
             deps.verify(self.t.root)
 
+    def test_shared_notices_verify_and_filter(self):
+        notice_bytes = b"UNICODE LICENSE V3\nCopyright Unicode.\n"
+        self.t.write("third_party/SHARED.txt", notice_bytes)
+        sha = hashlib.sha256(notice_bytes).hexdigest()
+        self.t.manifest["own_files"].append("SHARED.txt")
+        self.t.manifest["shared_notices"] = [{
+            "name": "Unicode Data",
+            "version": "17.0",
+            "upstream": "https://www.unicode.org/license.txt",
+            "spdx": "Unicode-3.0",
+            "file": "SHARED.txt",
+            "sha256": sha,
+            "applies_to_dirs": ["lib"],
+            "used_by": "Lib tables",
+        }]
+        self.t.save()
+        self.assertEqual(deps.verify(self.t.root), [])
+
+        # Included in full notices and when 'lib' is in dirs; omitted when 'lib' is absent.
+        full_txt = deps.notices(self.t.root)
+        self.assertIn("Unicode Data 17.0", full_txt)
+        self.assertIn("UNICODE LICENSE V3", full_txt)
+        self.assertIn("Unicode Data 17.0", deps.notices(self.t.root, dirs={"lib"}))
+        self.assertNotIn("Unicode Data 17.0", deps.notices(self.t.root, dirs={"other"}))
+
+        # Tampering with file fails verify.
+        self.t.write("third_party/SHARED.txt", b"tampered\n")
+        self.assertFlags("third_party/SHARED.txt: sha256 is")
+        self.t.write("third_party/SHARED.txt", notice_bytes)
+
+        # Unknown applies_to_dirs fails verify.
+        self.t.manifest["shared_notices"][0]["applies_to_dirs"] = ["missing_dep"]
+        self.t.save()
+        self.assertFlags("unknown dependency 'missing_dep'")
+        self.t.manifest["shared_notices"][0]["applies_to_dirs"] = ["lib"]
+
+        # Not listed in own_files fails verify.
+        self.t.manifest["own_files"].remove("SHARED.txt")
+        self.t.save()
+        self.assertFlags("must be listed in own_files")
+
+    def test_sbom_deterministic_and_module_filtered(self):
+        self.t.write("third_party/med/LICENSE", LICENSE)
+        self.t.write("third_party/med/m.c", b"int m(void) { return 0; }\n")
+        self.t.manifest["dependencies"].append({
+            "name": "Med", "dir": "med", "version": "2.0", "upstream": "https://example.invalid/med",
+            "tag": "v2.0", "commit": "1" * 40, "spdx": "BSD-2-Clause", "license_files": ["LICENSE"],
+            "modules": ["media (decoder)"], "files": ["LICENSE", "m.c"],
+            "tree_sha256": deps.tree_hash(self.t.root / "third_party" / "med"),
+        })
+        self.t.save()
+
+        s1 = deps.sbom(self.t.root, modules=["core"], version="1.0.0")
+        s2 = deps.sbom(self.t.root, modules=["core"], version="1.0.0")
+        self.assertEqual(s1, s2)
+        doc = json.loads(s1)
+        self.assertEqual(doc["spdxVersion"], "SPDX-2.3")
+        names = [p["name"] for p in doc["packages"]]
+        self.assertIn("Lunivect", names)
+        self.assertIn("Lib", names)
+        self.assertNotIn("Med", names)
+
+        doc_all = json.loads(deps.sbom(self.t.root, modules=None, version="1.0.0"))
+        self.assertIn("Med", [p["name"] for p in doc_all["packages"]])
+
 
 @unittest.skipUnless(shutil.which("git"), "git not available")
 class ImportTest(unittest.TestCase):

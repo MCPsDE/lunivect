@@ -20,9 +20,10 @@
 | Zlib | 与 SDL 一致，极宽松；知名度低于 MIT |
 
 ## 前置审计清单
-- [ ] `third_party/MANIFEST.json` 中所有运行时依赖许可证与本决策兼容
-- [ ] FreeType FTL 署名义务的自动化处理落地
-- [ ] 无 GPL 组件进入任何默认构建
+- [x] `third_party/MANIFEST.json` 中所有运行时依赖许可证与本决策兼容（2026-12-13 `T4S-LIC-01` 全量复核 18 项依赖与 `UNICODE_LICENSE_V3.txt`）
+- [x] FreeType FTL 署名义务与 Unicode License v3 的自动化处理落地（`tools/deps/deps.py notices` → `THIRD_PARTY_NOTICES.txt`）
+- [x] 无 GPL 组件进入任何默认构建（`LNV_MEDIA_FFMPEG` 默认 `OFF` 且仅运行时动态加载；FreeType 选用 FTL，HIDAPI 选用 BSD-style）
+- [x] 根目录 `LICENSE`（MIT）复核完毕、新增根目录 `TRADEMARK.md`（最终法务/发布签字归负责人）
 
 ## 验证
 审计完成后由负责人设为 Accepted，并添加根目录 `LICENSE`。

@@ -5,6 +5,7 @@ Usage:
   python tools/deps/deps.py verify [--root DIR]
   python tools/deps/deps.py import NAME [--root DIR]      (network: the pinned tag's trees and declared files)
   python tools/deps/deps.py notices --out FILE [--root DIR]
+  python tools/deps/deps.py sbom --out FILE [--modules LIST] [--version VER] [--root DIR]
 
 third_party/MANIFEST.json lists every dependency: upstream, tag and commit, SPDX licence,
 licence files, the modules that use it, the upstream files taken ("files": glob patterns) and
@@ -39,6 +40,7 @@ import tempfile
 MANIFEST = "third_party/MANIFEST.json"
 REQUIRED = ("name", "dir", "version", "upstream", "tag", "commit", "spdx", "license_files", "modules", "files",
             "tree_sha256")
+SHARED_NOTICE_REQUIRED = ("name", "upstream", "spdx", "file", "sha256")
 
 
 class DepsError(Exception):
@@ -62,6 +64,19 @@ def load(root):
             raise DepsError(f"{MANIFEST}: {d['name']}: bad dir {d['dir']!r}")
         names.add(d["name"])
         dirs.add(d["dir"])
+    sn_names = set()
+    for s in data.get("shared_notices", []):
+        missing = [k for k in SHARED_NOTICE_REQUIRED if k not in s]
+        if missing:
+            raise DepsError(f"{MANIFEST}: shared_notice {s.get('name', '?')} lacks {', '.join(missing)}")
+        if s["name"] in sn_names:
+            raise DepsError(f"{MANIFEST}: shared_notice {s['name']} is listed twice")
+        if not s["file"] or "/" in s["file"] or "\\" in s["file"] or s["file"].startswith("."):
+            raise DepsError(f"{MANIFEST}: shared_notice {s['name']}: bad file {s['file']!r}")
+        applies = s.get("applies_to_dirs", [])
+        if not isinstance(applies, list) or not all(isinstance(x, str) for x in applies):
+            raise DepsError(f"{MANIFEST}: shared_notice {s['name']}: bad applies_to_dirs {applies!r}")
+        sn_names.add(s["name"])
     return data
 
 
@@ -132,6 +147,19 @@ def verify(root):
             errors.append(f"third_party/{d['dir']}/: tree_sha256 is {got} but {MANIFEST} says {d['tree_sha256']}. "
                           f"Upstream code must stay unmodified; dependency updates go through "
                           f"'deps.py import' in their own PR")
+    for s in data.get("shared_notices", []):
+        if s["file"] not in own:
+            errors.append(f"third_party/{s['file']}: shared notice of {s['name']} must be listed in own_files")
+        for ad in s.get("applies_to_dirs", []):
+            if ad not in deps:
+                errors.append(f"shared_notices/{s['name']}: applies_to_dirs references unknown dependency '{ad}'")
+        fpath = tp / s["file"]
+        if not fpath.is_file():
+            errors.append(f"third_party/{s['file']}: shared notice file of {s['name']} is missing")
+        else:
+            got = hashlib.sha256(fpath.read_bytes()).hexdigest()
+            if got != s["sha256"]:
+                errors.append(f"third_party/{s['file']}: sha256 is {got} but {MANIFEST} says {s['sha256']}")
     return errors
 
 
@@ -265,7 +293,137 @@ def notices(root, dirs=None):
                 out += [f"--- {path}, lines {lines[0]}-{lines[1]} ---", text, ""]
             else:
                 out += [f"--- {path} ---", text, ""]
+    for s in sorted(data.get("shared_notices", []), key=lambda x: x["name"].lower()):
+        applies = s.get("applies_to_dirs", [])
+        if dirs is not None and applies and not (set(applies) & set(dirs)):
+            continue
+        title = f"{s['name']} {s['version']}" if s.get("version") else s["name"]
+        out += ["=" * 78, title,
+                f"Upstream: {s['upstream']}",
+                f"Licence: {s['spdx']}"]
+        if s.get("used_by"):
+            out.append(f"Used by: {s['used_by']}")
+        text = (tp / s["file"]).read_bytes().decode("utf-8").replace("\r\n", "\n").rstrip("\n")
+        out += ["", f"--- {s['file']} ---", text, ""]
     return "\n".join(out) + "\n"
+
+
+def _project_version(root):
+    import re
+    cm = root / "CMakeLists.txt"
+    if cm.is_file():
+        m = re.search(r"project\(Lunivect\s+VERSION\s+([0-9.]+)", cm.read_text(encoding="utf-8"))
+        if m:
+            return m.group(1)
+    return "0.0.0"
+
+
+def _spdx_id(name):
+    import re
+    return "SPDXRef-" + re.sub(r"[^A-Za-z0-9.-]+", "-", name).strip("-")
+
+
+def sbom(root, modules=None, version=None):
+    """Deterministic SPDX 2.3 JSON SBOM derived from third_party/MANIFEST.json (ADR-0018 §4.3).
+
+    `modules`: optional iterable of enabled module names (e.g. ['core', 'gpu', 'ui']).
+    When provided, only dependencies whose MANIFEST `modules` match at least one enabled module
+    are included (e.g. omitting 'media' excludes dav1d/opus/vorbis/ogg/dr_libs).
+    """
+    data = load(root)
+    ver = version or _project_version(root)
+    mod_set = {m.strip().lower() for m in modules if m.strip()} if modules is not None else None
+    deps_selected = []
+    for d in sorted(data.get("dependencies", []), key=lambda x: x["name"].lower()):
+        dep_mods = {m.split()[0].lower() for m in d.get("modules", [])}
+        if mod_set is not None:
+            if not (dep_mods & mod_set):
+                continue
+        else:
+            # Default runtime SBOM omits test-only font fixtures unless 'tests' is explicitly requested.
+            if dep_mods == {"tests"}:
+                continue
+        deps_selected.append(d)
+
+    selected_dirs = {d["dir"] for d in deps_selected}
+    packages = [{
+        "SPDXID": "SPDXRef-Package-Lunivect",
+        "name": "Lunivect",
+        "versionInfo": ver,
+        "downloadLocation": "https://github.com/cux-rn/lunivect",
+        "filesAnalyzed": False,
+        "licenseConcluded": "MIT",
+        "licenseDeclared": "MIT",
+        "copyrightText": "Copyright (c) 2026 The Lunivect Authors",
+    }]
+    relationships = [{
+        "spdxElementId": "SPDXRef-DOCUMENT",
+        "relationshipType": "DESCRIBES",
+        "relatedSpdxElement": "SPDXRef-Package-Lunivect",
+    }]
+
+    for d in deps_selected:
+        pkg_id = _spdx_id("Package-" + d["dir"])
+        lic_concluded = d["spdx"]
+        if d.get("license_choice") and d["license_choice"] in ("MIT", "FTL", "MIT-0", "Apache-2.0", "BSD-3-Clause"):
+            lic_concluded = d["license_choice"]
+        pkg = {
+            "SPDXID": pkg_id,
+            "name": d["name"],
+            "versionInfo": d["version"],
+            "downloadLocation": f"{d['upstream']}@{d['commit']}",
+            "filesAnalyzed": False,
+            "checksums": [{"algorithm": "SHA256", "checksumValue": d["tree_sha256"]}],
+            "licenseConcluded": lic_concluded,
+            "licenseDeclared": d["spdx"],
+            "copyrightText": "NOASSERTION",
+            "comment": f"third_party/{d['dir']} (tag {d['tag']}); used by: {', '.join(d['modules'])}",
+        }
+        packages.append(pkg)
+        relationships.append({
+            "spdxElementId": "SPDXRef-Package-Lunivect",
+            "relationshipType": "DEPENDS_ON",
+            "relatedSpdxElement": pkg_id,
+        })
+
+    for s in sorted(data.get("shared_notices", []), key=lambda x: x["name"].lower()):
+        applies = s.get("applies_to_dirs", [])
+        if applies and not (set(applies) & selected_dirs):
+            continue
+        pkg_id = _spdx_id("Notice-" + s["file"])
+        packages.append({
+            "SPDXID": pkg_id,
+            "name": s["name"],
+            "versionInfo": s.get("version", "NOASSERTION"),
+            "downloadLocation": s["upstream"],
+            "filesAnalyzed": False,
+            "checksums": [{"algorithm": "SHA256", "checksumValue": s["sha256"]}],
+            "licenseConcluded": s["spdx"],
+            "licenseDeclared": s["spdx"],
+            "copyrightText": "NOASSERTION",
+            "comment": s.get("used_by", ""),
+        })
+        relationships.append({
+            "spdxElementId": "SPDXRef-Package-Lunivect",
+            "relationshipType": "DEPENDS_ON",
+            "relatedSpdxElement": pkg_id,
+        })
+
+    doc_slug = "all" if mod_set is None else "-".join(sorted(mod_set))
+    doc = {
+        "spdxVersion": "SPDX-2.3",
+        "dataLicense": "CC0-1.0",
+        "SPDXID": "SPDXRef-DOCUMENT",
+        "name": f"Lunivect-{ver}-{doc_slug}",
+        "documentNamespace": f"https://github.com/cux-rn/lunivect/spdx/{ver}/{doc_slug}",
+        "creationInfo": {
+            "created": "1970-01-01T00:00:00Z",
+            "creators": ["Tool: Lunivect-deps.py"],
+        },
+        "packages": packages,
+        "relationships": relationships,
+    }
+    return json.dumps(doc, indent=2, ensure_ascii=False) + "\n"
 
 
 def notice_entry(entry):
@@ -290,6 +448,10 @@ def main(argv=None):
     imp.add_argument("name")
     nt = sub.add_parser("notices", help="write THIRD_PARTY_NOTICES.txt")
     nt.add_argument("--out", required=True)
+    sb = sub.add_parser("sbom", help="write deterministic SPDX 2.3 SBOM JSON (ADR-0018)")
+    sb.add_argument("--out", required=True)
+    sb.add_argument("--modules", default="all", help="comma-separated enabled modules, or 'all' (runtime deps)")
+    sb.add_argument("--version", default=None, help="override Lunivect version in SBOM")
     args = ap.parse_args(argv)
     root = pathlib.Path(args.root).resolve()
     try:
@@ -302,10 +464,16 @@ def main(argv=None):
             print(f"deps: third_party/ matches {MANIFEST}")
         elif args.command == "import":
             import_dep(root, args.name)
-        else:
+        elif args.command == "notices":
             out = pathlib.Path(args.out)
             out.parent.mkdir(parents=True, exist_ok=True)
             out.write_bytes(notices(root).encode("utf-8"))
+            print(f"deps: wrote {out}")
+        elif args.command == "sbom":
+            mods = None if args.modules.strip().lower() == "all" else [m for m in args.modules.split(",") if m.strip()]
+            out = pathlib.Path(args.out)
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(sbom(root, modules=mods, version=args.version).encode("utf-8"))
             print(f"deps: wrote {out}")
     except (DepsError, OSError, UnicodeDecodeError) as e:
         print(f"deps: error: {e}", file=sys.stderr)

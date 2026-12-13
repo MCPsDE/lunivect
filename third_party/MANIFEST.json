@@ -4,6 +4,7 @@
     "MANIFEST.json",
     "README.md",
     "CMakeLists.txt",
+    "UNICODE_LICENSE_V3.txt",
     "lnv_volk.h",
     "volk_impl.cpp",
     "vma_impl.cpp",
@@ -672,6 +673,22 @@
         "src/win32/thread.c"
       ],
       "tree_sha256": "9536e94a7841502264cbec0951d65424d7cb195d42b5e472f855bcc1763d74c9"
+    }
+  ],
+  "shared_notices": [
+    {
+      "name": "Unicode Character Database & Data Files",
+      "version": "Unicode 17.0 (Unicode License v3)",
+      "upstream": "https://www.unicode.org/license.txt",
+      "spdx": "Unicode-3.0",
+      "file": "UNICODE_LICENSE_V3.txt",
+      "sha256": "e7a93b009565cfce55919a381437ac4db883e9da2126fa28b91d12732bc53d96",
+      "applies_to_dirs": [
+        "harfbuzz",
+        "libunibreak",
+        "sheenbidi"
+      ],
+      "used_by": "HarfBuzz, SheenBidi, libunibreak, and text emoji/break tables (KI-031)"
     }
   ]
 }
