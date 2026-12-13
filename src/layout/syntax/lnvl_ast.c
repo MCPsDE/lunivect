@@ -165,7 +165,8 @@ LnvResult lnvl_build_red_table_(LnvlCst *cst)
     uint32_t cursor = 1u;
 
     if (cst == NULL || cst->root == NULL) return LNV_ERR_INVALID_ARGUMENT;
-    total = lnvl_count_green_nodes_(cst->root);
+    total = cst->root->total_green_count;
+    if (total == 0u) total = lnvl_count_green_nodes_(cst->root);
     if (lnv_mul_overflow_size((size_t)total, sizeof(LnvlRedEntry_), &bytes)) {
         return LNV_ERR_OUT_OF_MEMORY;
     }

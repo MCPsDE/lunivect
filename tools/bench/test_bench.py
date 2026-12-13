@@ -506,6 +506,44 @@ class SuitesTest(unittest.TestCase):
         self.assertIn("FAIL", slow_m["incremental_diag_ms"]["note"])
         self.assertIn("exceeds 20.0 ms", slow_m["incremental_diag_ms"]["note"])
 
+    def test_env_interference_detection(self):
+        # 1. Flat clean series -> no warning
+        self.assertIsNone(bench.detect_env_interference([4.4 + (i % 3) * 0.05 for i in range(200)]))
+        # 2. Near-zero deterministic series -> no false positive
+        self.assertIsNone(bench.detect_env_interference([0.0] * 100 + [0.001] * 100))
+        # 3. Half-split > 20% drift -> warning
+        w_half = bench.detect_env_interference([10.0] * 100 + [13.5] * 100)
+        self.assertIsNotNone(w_half)
+        self.assertIn("ENV WARNING:", w_half)
+        self.assertIn("half-split median drift", w_half)
+        # 4. Tail step-change (176 @ 15.5 ms + 24 @ 28.0 ms, matching PR #163) -> step warning
+        w_step = bench.detect_env_interference([15.5] * 176 + [28.0] * 24)
+        self.assertIsNotNone(w_step)
+        self.assertIn("ENV WARNING:", w_step)
+        self.assertIn("step change", w_step)
+
+        # 5. End-to-end suite_lsp_inc + render_md surfaces ENV WARNING cleanly and validates schema
+        noisy_script = self.dir / "mock_lsp_noisy.py"
+        noisy_script.write_text(
+            "import sys, pathlib\n"
+            "csv_p = pathlib.Path(sys.argv[sys.argv.index('--csv') + 1])\n"
+            "lines = ['edit,edit_ms,open_ms,reused_green_nodes,reused_tokens,diag_bytes']\n"
+            "for i in range(40):\n"
+            "    v = 10.0 if i < 34 else 25.0\n"
+            "    lines.append(f'{i},{v:.3f},15.0,1256,157439,128')\n"
+            "csv_p.write_text('\\n'.join(lines) + '\\n', encoding='utf-8')\n"
+            "print('B-LSP-INC ok')\n",
+            encoding="utf-8",
+        )
+        noisy_prog = bench.Program("bench-lsp-inc", pathlib.Path(sys.executable), r"^B-LSP-INC", prefix=[str(noisy_script)])
+        noisy_suite = bench.suite_lsp_inc(noisy_prog, self.dir / "raw_noisy", quick=True)
+        rep = copy.deepcopy(minimal_report())
+        rep["suites"] = noisy_suite
+        jsonschema.validate(rep, SCHEMA)
+        md = bench.render_md(rep)
+        self.assertIn("Environment interference warning", md)
+        self.assertIn("ENV WARNING:", noisy_suite[0]["metrics"][0]["note"])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

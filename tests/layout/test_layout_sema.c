@@ -1126,11 +1126,153 @@ static void test_review_blocking_fixes(void)
     }
 }
 
+static void assert_sema_diags_equal_(const LnvlSemaDiagList *a, const LnvlSemaDiagList *b)
+{
+    uint32_t i;
+    LNV_REQUIRE(a != NULL && b != NULL);
+    LNV_CHECK_EQ_U64(a->count, b->count);
+    LNV_CHECK_EQ_U64(a->error_count, b->error_count);
+    LNV_CHECK_EQ_U64(a->warning_count, b->warning_count);
+    if (a->count != b->count) return;
+    for (i = 0u; i < a->count; i++) {
+        LNV_CHECK(strcmp(a->items[i].code, b->items[i].code) == 0);
+        LNV_CHECK_EQ_U64(a->items[i].severity, b->items[i].severity);
+        LNV_CHECK_EQ_U64(a->items[i].offset, b->items[i].offset);
+        LNV_CHECK_EQ_U64(a->items[i].length, b->items[i].length);
+        LNV_CHECK_EQ_U64(a->items[i].start_line, b->items[i].start_line);
+        LNV_CHECK_EQ_U64(a->items[i].start_col, b->items[i].start_col);
+        LNV_CHECK(strcmp(a->items[i].message, b->items[i].message) == 0);
+    }
+}
+
+static void test_incremental_sema_cache_equivalence(void)
+{
+    LnvTrackingAllocator trk;
+    LnvlSemaDiagCache *cache = NULL;
+    LnvlCst *cst = NULL;
+    LnvlSemaOptions opts;
+    uint32_t step;
+
+    static const char *const k_versions[] = {
+        /* 0: initial clean UI doc with bindings, ids, buttons */
+        "--! lnvl 1\n"
+        "{ Column;\n"
+        "  id = \"root\";\n"
+        "  { Row; id = \"r1\"; gap = 4; { Text; text = bind \"fmt('{0}', x)\"; }; { Button; text = \"Ok\"; }; };\n"
+        "  { Row; id = \"r2\"; gap = 8; { Text; text = \"Hello\"; }; { Button; { Text; text = \"Child\"; }; }; };\n"
+        "  { Row; id = \"r3\"; gap = 6; { Slider; min = 0; max = 100; value = 50; }; };\n"
+        "}\n",
+        /* 1: single-char edit in r2 -> r1 & r3 hit cache */
+        "--! lnvl 1\n"
+        "{ Column;\n"
+        "  id = \"root\";\n"
+        "  { Row; id = \"r1\"; gap = 4; { Text; text = bind \"fmt('{0}', x)\"; }; { Button; text = \"Ok\"; }; };\n"
+        "  { Row; id = \"r2\"; gap = 9; { Text; text = \"Hello\"; }; { Button; { Text; text = \"Child\"; }; }; };\n"
+        "  { Row; id = \"r3\"; gap = 6; { Slider; min = 0; max = 100; value = 50; }; };\n"
+        "}\n",
+        /* 2: introduce unknown property (LNVL3002) & textless Button (LNVL6002) in r2 */
+        "--! lnvl 1\n"
+        "{ Column;\n"
+        "  id = \"root\";\n"
+        "  { Row; id = \"r1\"; gap = 4; { Text; text = bind \"fmt('{0}', x)\"; }; { Button; text = \"Ok\"; }; };\n"
+        "  { Row; id = \"r2\"; bogusProp = 1; { Button; }; };\n"
+        "  { Row; id = \"r3\"; gap = 6; { Slider; min = 0; max = 100; value = 50; }; };\n"
+        "}\n",
+        /* 3: cross-sibling duplicate id collision (r3 collides with cached r1) -> LNVL3006 */
+        "--! lnvl 1\n"
+        "{ Column;\n"
+        "  id = \"root\";\n"
+        "  { Row; id = \"r1\"; gap = 4; { Text; text = bind \"fmt('{0}', x)\"; }; { Button; text = \"Ok\"; }; };\n"
+        "  { Row; id = \"r2\"; gap = 9; { Text; text = \"Hello\"; }; { Button; text = \"Ok\"; }; };\n"
+        "  { Row; id = \"r1\"; gap = 6; { Slider; min = 0; max = 100; value = 50; }; };\n"
+        "}\n",
+        /* 4: parent width="wrap" with child width="fill" -> LNVL6003 */
+        "--! lnvl 1\n"
+        "{ Column;\n"
+        "  id = \"root\";\n"
+        "  width = \"wrap\";\n"
+        "  { Row; id = \"r1\"; width = \"fill\"; gap = 4; { Text; text = \"A\"; }; };\n"
+        "  { Row; id = \"r2\"; gap = 9; { Text; text = \"B\"; }; };\n"
+        "}\n",
+        /* 5: change parent width from "wrap" to 400 -> LNVL6003 must disappear even though r1 green unchanged! */
+        "--! lnvl 1\n"
+        "{ Column;\n"
+        "  id = \"root\";\n"
+        "  width = 400;\n"
+        "  { Row; id = \"r1\"; width = \"fill\"; gap = 4; { Text; text = \"A\"; }; };\n"
+        "  { Row; id = \"r2\"; gap = 9; { Text; text = \"B\"; }; };\n"
+        "}\n",
+        /* 6: ScrollView ancestor with Repeat -> LNVL6004 */
+        "--! lnvl 1\n"
+        "{ ScrollView;\n"
+        "  { Column; { Repeat; items = bind \"list\"; { Text; text = \"row\"; }; }; };\n"
+        "}\n",
+        /* 7: syntax error then recover cleanly */
+        "--! lnvl 1\n{ Column; { Row; gap = ; }; }\n",
+        "--! lnvl 1\n{ Column; { Row; gap = 5; { Text; text = \"Recovered\"; }; }; }\n",
+    };
+
+    LNV_REQUIRE(lnv_tracking_allocator_init(&trk, NULL) == LNV_OK);
+    cache = lnvl_sema_diag_cache_create(&trk.iface);
+    LNV_REQUIRE(cache != NULL);
+    memset(&opts, 0, sizeof(opts));
+    opts.source_name = "inc_equiv.lnvl";
+
+    for (step = 0u; step < (uint32_t)(sizeof(k_versions) / sizeof(k_versions[0])); step++) {
+        const char *src = k_versions[step];
+        size_t slen = strlen(src);
+        LnvlCst *ncst = NULL;
+        LnvlSemaDiagList *inc_diags = NULL;
+        LnvlSemaDiagList *full_diags = NULL;
+        LnvlSemaDoc *full_doc = NULL;
+        LnvResult r_inc, r_full;
+
+        if (cst == NULL) {
+            LNV_REQUIRE(lnvl_parse(&trk.iface, src, slen, LNVL_PARSE_DEFAULT, &ncst) == LNV_OK);
+        } else {
+            /* Compute minimal common prefix/suffix edit so incremental parser reuses unchanged subtrees. */
+            LnvlStr prev = lnvl_cst_source(cst);
+            size_t pref = 0u, suff = 0u;
+            LnvlTextEdit ed;
+            while (pref < prev.len && pref < slen && prev.data[pref] == src[pref]) pref++;
+            while (suff < (prev.len - pref) && suff < (slen - pref)
+                   && prev.data[prev.len - 1u - suff] == src[slen - 1u - suff]) suff++;
+            ed.offset = (uint32_t)pref;
+            ed.old_len = (uint32_t)(prev.len - pref - suff);
+            ed.new_text = src + pref;
+            ed.new_len = (uint32_t)(slen - pref - suff);
+            LNV_REQUIRE(lnvl_parse_incremental(cst, &ed, LNVL_PARSE_DEFAULT, &ncst, NULL) == LNV_OK);
+            lnvl_cst_destroy(cst);
+        }
+        cst = ncst;
+
+        r_inc = lnvl_sema_analyze_incremental(&trk.iface, cst, &opts, cache, &inc_diags);
+        r_full = lnvl_sema_analyze(&trk.iface, cst, &opts, &full_doc, &full_diags);
+
+        LNV_CHECK_EQ_INT(r_inc, r_full);
+        assert_sema_diags_equal_(inc_diags, full_diags);
+
+        lnvl_sema_diag_list_destroy(inc_diags);
+        lnvl_sema_diag_list_destroy(full_diags);
+        lnvl_sema_doc_destroy(full_doc);
+    }
+
+    lnvl_cst_destroy(cst);
+    lnvl_sema_diag_cache_destroy(cache);
+    {
+        LnvAllocStats st;
+        lnv_tracking_allocator_stats(&trk, &st);
+        LNV_CHECK_EQ_U64(st.live_bytes, 0u);
+    }
+    lnv_tracking_allocator_destroy(&trk);
+}
+
 LNV_TEST_SUITE(layout_sema) = {
     { "layout.sema.bind_compiler_and_verifier", test_bind_compiler_and_verifier },
     { "layout.sema.all_types_and_diagnostics",  test_sema_all_types_and_diagnostics },
     { "layout.sema.binary_roundtrip_security",  test_binary_roundtrip_and_security },
     { "layout.sema.perf_10k_lines",             test_perf_10k_lines },
     { "layout.sema.review_blocking_fixes",      test_review_blocking_fixes },
+    { "layout.sema.incremental_cache_equivalence", test_incremental_sema_cache_equivalence },
 };
 LNV_TEST_SUITE_COUNT(layout_sema);

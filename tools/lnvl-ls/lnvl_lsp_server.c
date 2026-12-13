@@ -91,6 +91,7 @@ static void doc_destroy_(const LnvAllocator *alloc, LnvlLspDoc_ *doc)
     if (doc->cst != NULL) lnvl_cst_destroy(doc->cst);
     lnvl_line_index_destroy(&doc->line_index);
     if (doc->diags != NULL) lnvl_sema_diag_list_destroy(doc->diags);
+    if (doc->sema_cache != NULL) lnvl_sema_diag_cache_destroy(doc->sema_cache);
     memset(doc, 0, sizeof(*doc));
 }
 
@@ -131,7 +132,6 @@ static LnvResult doc_set_text_(const LnvAllocator *alloc, LnvlLspDoc_ *doc, cons
 static LnvResult doc_analyze_(LnvlLspServer *srv, LnvlLspDoc_ *doc)
 {
     LnvlSemaOptions opts;
-    LnvlSemaDoc *sema_doc = NULL;
     LnvlSemaDiagList *new_diags = NULL;
     LnvResult r;
 
@@ -141,12 +141,14 @@ static LnvResult doc_analyze_(LnvlLspServer *srv, LnvlLspDoc_ *doc)
     }
     if (doc->cst == NULL) return LNV_OK;
 
+    if (doc->sema_cache == NULL) {
+        doc->sema_cache = lnvl_sema_diag_cache_create(srv->alloc);
+        if (doc->sema_cache == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    }
+
     memset(&opts, 0, sizeof(opts));
     opts.source_name = doc->uri;
-    r = lnvl_sema_analyze(srv->alloc, doc->cst, &opts, &sema_doc, &new_diags);
-    if (sema_doc != NULL) {
-        lnvl_sema_doc_destroy(sema_doc);
-    }
+    r = lnvl_sema_analyze_incremental(srv->alloc, doc->cst, &opts, doc->sema_cache, &new_diags);
     doc->diags = new_diags;
     if (r == LNV_ERR_OUT_OF_MEMORY) return r;
     return LNV_OK;
