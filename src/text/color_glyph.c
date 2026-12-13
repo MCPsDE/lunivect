@@ -71,12 +71,37 @@ typedef struct CgCtx_ {
     uint32_t palette_entries;
     size_t scratch_used;
     uint32_t paints_visited;
+    uint64_t pixel_work;
+    uint64_t pixel_work_budget;
     bool uses_foreground;
     uint32_t glyph_stack[CG_STACK_CAP];
     uint32_t glyph_depth;
     const FT_Byte *paint_stack[CG_STACK_CAP];
     uint32_t paint_depth;
 } CgCtx_;
+
+static uint64_t cg_budget_for_canvas(uint32_t w, uint32_t h)
+{
+    uint64_t area = (uint64_t)w * (uint64_t)h;
+    uint64_t scaled = area * LNV_TEXT_COLOR_PIXEL_BUDGET_MULT;
+    return (scaled > LNV_TEXT_COLOR_PIXEL_BUDGET_MIN) ? scaled : LNV_TEXT_COLOR_PIXEL_BUDGET_MIN;
+}
+
+static LnvResult cg_charge_work(CgCtx_ *ctx, uint64_t units)
+{
+    if (units > ctx->pixel_work_budget || ctx->pixel_work > ctx->pixel_work_budget - units) {
+        return LNV_ERR_LIMIT_EXCEEDED;
+    }
+    ctx->pixel_work += units;
+    return LNV_OK;
+}
+
+static void cg_record_stats(const CgCtx_ *ctx)
+{
+    ctx->engine->last_color_pixel_work = ctx->pixel_work;
+    ctx->engine->last_color_pixel_budget = ctx->pixel_work_budget;
+    ctx->engine->last_color_paints_visited = ctx->paints_visited;
+}
 
 static float cg_clamp01(float v)
 {
@@ -703,6 +728,7 @@ static LnvResult cg_enter_paint(CgCtx_ *ctx, FT_OpaquePaint opaque, uint32_t dep
     *out_pushed = false;
     if (depth > LNV_TEXT_MAX_COLOR_DEPTH) return LNV_ERR_LIMIT_EXCEEDED;
     if (++ctx->paints_visited > LNV_TEXT_MAX_COLOR_PAINTS) return LNV_ERR_LIMIT_EXCEEDED;
+    if (cg_charge_work(ctx, LNV_TEXT_COLOR_PAINT_WORK_BASE) != LNV_OK) return LNV_ERR_LIMIT_EXCEEDED;
     if (!opaque.insert_root_transform && opaque.p != NULL) {
         for (i = 0u; i < ctx->paint_depth; ++i) {
             if (ctx->paint_stack[i] == opaque.p) return LNV_ERR_INVALID_DATA;
@@ -742,16 +768,20 @@ typedef struct CgBbox_ {
     float min_x, min_y, max_x, max_y;
 } CgBbox_;
 
-static void cg_bbox_include_outline(CgCtx_ *ctx, uint32_t glyph_id, CgAffine_ m, CgBbox_ *bbox)
+static LnvResult cg_bbox_include_outline(CgCtx_ *ctx, uint32_t glyph_id, CgAffine_ m, CgBbox_ *bbox)
 {
     FT_Outline *ol;
     int i;
+    LnvResult res = cg_charge_work(ctx, LNV_TEXT_COLOR_OUTLINE_WORK_BASE);
+    if (res != LNV_OK) return res;
     if (FT_Load_Glyph(ctx->ft_face, (FT_UInt)glyph_id, FT_LOAD_NO_SCALE | FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP) != 0) {
-        return;
+        return LNV_OK;
     }
-    if (ctx->ft_face->glyph->format != FT_GLYPH_FORMAT_OUTLINE) return;
+    if (ctx->ft_face->glyph->format != FT_GLYPH_FORMAT_OUTLINE) return LNV_OK;
     ol = &ctx->ft_face->glyph->outline;
-    if (ol->n_points <= 0) return;
+    if (ol->n_points <= 0) return LNV_OK;
+    res = cg_charge_work(ctx, (uint64_t)ol->n_points * 16ull);
+    if (res != LNV_OK) return res;
 
     for (i = 0; i < ol->n_points; ++i) {
         float x = (float)ol->points[i].x;
@@ -769,6 +799,7 @@ static void cg_bbox_include_outline(CgCtx_ *ctx, uint32_t glyph_id, CgAffine_ m,
             if (ty > bbox->max_y) bbox->max_y = ty;
         }
     }
+    return LNV_OK;
 }
 
 static LnvResult cg_collect_bbox(CgCtx_ *ctx, FT_OpaquePaint opaque, CgAffine_ m, uint32_t depth, CgBbox_ *bbox)
@@ -808,7 +839,11 @@ static LnvResult cg_collect_bbox(CgCtx_ *ctx, FT_OpaquePaint opaque, CgAffine_ m
             break;
         }
         case FT_COLR_PAINTFORMAT_GLYPH:
-            cg_bbox_include_outline(ctx, (uint32_t)paint.u.glyph.glyphID, m, bbox);
+            res = cg_bbox_include_outline(ctx, (uint32_t)paint.u.glyph.glyphID, m, bbox);
+            if (res != LNV_OK) {
+                cg_leave_paint(ctx, pushed);
+                return res;
+            }
             break;
         case FT_COLR_PAINTFORMAT_COLR_GLYPH: {
             FT_OpaquePaint sub;
@@ -1378,20 +1413,33 @@ static LnvResult cg_eval_paint_glyph(CgCtx_ *ctx, uint32_t glyph_id, FT_OpaquePa
             ctx->scratch_used = stop_mark;
             return res;
         }
-        if (sh.valid && cg_prepare_transformed_outline(ctx, glyph_id, m, &surf, &bx0, &by0, &bx1, &by1)) {
-            FT_Raster_Params rp;
-            CgDirectSpanCtx_ sc;
-            sc.surf = &surf;
-            sc.sh = &sh;
-            memset(&rp, 0, sizeof(rp));
-            rp.flags = FT_RASTER_FLAG_AA | FT_RASTER_FLAG_DIRECT | FT_RASTER_FLAG_CLIP;
-            rp.gray_spans = cg_span_cb_direct;
-            rp.user = &sc;
-            rp.clip_box.xMin = bx0;
-            rp.clip_box.yMin = by0;
-            rp.clip_box.xMax = bx1;
-            rp.clip_box.yMax = by1;
-            (void)FT_Outline_Render((FT_Library)ctx->engine->ft_lib, &ctx->ft_face->glyph->outline, &rp);
+        if (sh.valid) {
+            res = cg_charge_work(ctx, LNV_TEXT_COLOR_OUTLINE_WORK_BASE);
+            if (res != LNV_OK) {
+                ctx->scratch_used = stop_mark;
+                return res;
+            }
+            if (cg_prepare_transformed_outline(ctx, glyph_id, m, &surf, &bx0, &by0, &bx1, &by1)) {
+                uint64_t area = (uint64_t)(bx1 - bx0) * (uint64_t)(by1 - by0);
+                FT_Raster_Params rp;
+                CgDirectSpanCtx_ sc;
+                res = cg_charge_work(ctx, area);
+                if (res != LNV_OK) {
+                    ctx->scratch_used = stop_mark;
+                    return res;
+                }
+                sc.surf = &surf;
+                sc.sh = &sh;
+                memset(&rp, 0, sizeof(rp));
+                rp.flags = FT_RASTER_FLAG_AA | FT_RASTER_FLAG_DIRECT | FT_RASTER_FLAG_CLIP;
+                rp.gray_spans = cg_span_cb_direct;
+                rp.user = &sc;
+                rp.clip_box.xMin = bx0;
+                rp.clip_box.yMin = by0;
+                rp.clip_box.xMax = bx1;
+                rp.clip_box.yMax = by1;
+                (void)FT_Outline_Render((FT_Library)ctx->engine->ft_lib, &ctx->ft_face->glyph->outline, &rp);
+            }
         }
         ctx->scratch_used = stop_mark;
         return LNV_OK;
@@ -1400,6 +1448,8 @@ static LnvResult cg_eval_paint_glyph(CgCtx_ *ctx, uint32_t glyph_id, FT_OpaquePa
     /* General path: rewind paints_visited from the leaf probe, rasterize glyph mask into tight bbox,
      * evaluate the complex fill paint into a tight sub-canvas, and composite masked onto parent. */
     ctx->paints_visited = saved_visited;
+    res = cg_charge_work(ctx, LNV_TEXT_COLOR_OUTLINE_WORK_BASE);
+    if (res != LNV_OK) return res;
     if (!cg_prepare_transformed_outline(ctx, glyph_id, m, &surf, &bx0, &by0, &bx1, &by1)) {
         return LNV_OK;
     }
@@ -1415,6 +1465,9 @@ static LnvResult cg_eval_paint_glyph(CgCtx_ *ctx, uint32_t glyph_id, FT_OpaquePa
         FT_Raster_Params rp;
         int32_t sub_left = surf_left + bx0;
         int32_t sub_top = (surf_top - (int32_t)surf_h) + by1;
+
+        res = cg_charge_work(ctx, 3ull * (uint64_t)bw * (uint64_t)bh);
+        if (res != LNV_OK) return res;
 
         res = cg_scratch_push(ctx, mask_bytes, &mask_off);
         if (res != LNV_OK) return res;
@@ -1540,6 +1593,11 @@ static LnvResult cg_eval_paint(CgCtx_ *ctx, FT_OpaquePaint opaque, CgAffine_ m, 
                 cg_leave_paint(ctx, pushed);
                 return LNV_ERR_INVALID_DATA;
             }
+            res = cg_charge_work(ctx, 3ull * (uint64_t)npix);
+            if (res != LNV_OK) {
+                cg_leave_paint(ctx, pushed);
+                return res;
+            }
             res = cg_scratch_push(ctx, buf_bytes, &back_off);
             if (res == LNV_OK) res = cg_scratch_push(ctx, buf_bytes, &src_off);
             if (res != LNV_OK) {
@@ -1608,6 +1666,9 @@ static LnvResult cg_eval_paint(CgCtx_ *ctx, FT_OpaquePaint opaque, CgAffine_ m, 
                 }
             }
             res = cg_init_shader(ctx, &paint, m, stop_buf, &sh);
+            if (res == LNV_OK) {
+                res = cg_charge_work(ctx, (uint64_t)surf_w * (uint64_t)surf_h);
+            }
             if (res == LNV_OK) {
                 CgSurface_ surf;
                 surf.pixels = cg_scratch_rgba(ctx, surf_off);
@@ -1706,6 +1767,7 @@ static LnvResult cg_rasterize_colrv1(LnvTextEngine *engine, FT_Face ft_face, uin
     ctx.desc = desc;
     ctx.palette = palette;
     ctx.palette_entries = palette_entries;
+    ctx.pixel_work_budget = LNV_TEXT_COLOR_PIXEL_BUDGET_MIN;
     ctx.glyph_stack[0] = glyph;
     ctx.glyph_depth = 1u;
 
@@ -1734,8 +1796,12 @@ static LnvResult cg_rasterize_colrv1(LnvTextEngine *engine, FT_Face ft_face, uin
         CgBbox_ bb;
         memset(&bb, 0, sizeof(bb));
         res = cg_collect_bbox(&ctx, root, cg_affine_identity(), 0u, &bb);
-        if (res != LNV_OK) return res;
+        if (res != LNV_OK) {
+            cg_record_stats(&ctx);
+            return res;
+        }
         if (!bb.valid) {
+            cg_record_stats(&ctx);
             out_bitmap->format = LNV_GLYPH_BITMAP_RGBA8_PREMUL;
             return LNV_OK;
         }
@@ -1751,23 +1817,36 @@ static LnvResult cg_rasterize_colrv1(LnvTextEngine *engine, FT_Face ft_face, uin
     }
 
     if (max_x <= min_x || max_y <= min_y) {
+        cg_record_stats(&ctx);
         out_bitmap->format = LNV_GLYPH_BITMAP_RGBA8_PREMUL;
         return LNV_OK;
     }
     if ((int64_t)max_x - (int64_t)min_x > (int64_t)CG_MAX_CANVAS_DIM ||
         (int64_t)max_y - (int64_t)min_y > (int64_t)CG_MAX_CANVAS_DIM) {
+        cg_record_stats(&ctx);
         return LNV_ERR_LIMIT_EXCEEDED;
     }
     w = (uint32_t)(max_x - min_x);
     h = (uint32_t)(max_y - min_y);
+    ctx.pixel_work_budget = cg_budget_for_canvas(w, h);
     if (lnv_mul_overflow_size((size_t)w * (size_t)h, sizeof(CgRgba_), &root_bytes)) {
+        cg_record_stats(&ctx);
         return LNV_ERR_LIMIT_EXCEEDED;
     }
+    res = cg_charge_work(&ctx, (uint64_t)w * (uint64_t)h);
+    if (res != LNV_OK) {
+        cg_record_stats(&ctx);
+        return res;
+    }
     res = cg_scratch_push(&ctx, root_bytes, &root_off);
-    if (res != LNV_OK) return res;
+    if (res != LNV_OK) {
+        cg_record_stats(&ctx);
+        return res;
+    }
     memset(engine->color_scratch + root_off, 0, root_bytes);
 
     res = cg_eval_paint(&ctx, root, cg_affine_identity(), 0u, root_off, w, h, min_x, max_y);
+    cg_record_stats(&ctx);
     if (res != LNV_OK) return res;
 
     return cg_pack_output(engine, cg_scratch_rgba(&ctx, root_off), w, h, min_x, max_y, ctx.uses_foreground, out_bitmap);
@@ -1802,19 +1881,36 @@ static LnvResult cg_rasterize_colrv0(LnvTextEngine *engine, FT_Face ft_face, uin
     ctx.desc = desc;
     ctx.palette = palette;
     ctx.palette_entries = palette_entries;
+    ctx.pixel_work_budget = LNV_TEXT_COLOR_PIXEL_BUDGET_MIN;
 
     /* Pass 1: compute union pixel bounding box across all layers. */
     do {
         CgRgba_ dummy;
-        if (++layer_count > LNV_TEXT_MAX_COLOR_PAINTS) return LNV_ERR_LIMIT_EXCEEDED;
+        if (++layer_count > LNV_TEXT_MAX_COLOR_PAINTS) {
+            cg_record_stats(&ctx);
+            return LNV_ERR_LIMIT_EXCEEDED;
+        }
+        res = cg_charge_work(&ctx, LNV_TEXT_COLOR_OUTLINE_WORK_BASE);
+        if (res != LNV_OK) {
+            cg_record_stats(&ctx);
+            return res;
+        }
         res = cg_lookup_color(&ctx, (uint16_t)layer_cid, 0x4000, &dummy);
-        if (res != LNV_OK) return res;
+        if (res != LNV_OK) {
+            cg_record_stats(&ctx);
+            return res;
+        }
         if (FT_Load_Glyph(ft_face, layer_gid, FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP) == 0 &&
             ft_face->glyph->format == FT_GLYPH_FORMAT_OUTLINE &&
             FT_Render_Glyph(ft_face->glyph, FT_RENDER_MODE_NORMAL) == 0) {
             uint32_t bw = (uint32_t)ft_face->glyph->bitmap.width;
             uint32_t bh = (uint32_t)ft_face->glyph->bitmap.rows;
             if (bw > 0u && bh > 0u) {
+                res = cg_charge_work(&ctx, (uint64_t)bw * (uint64_t)bh);
+                if (res != LNV_OK) {
+                    cg_record_stats(&ctx);
+                    return res;
+                }
                 int32_t lx0 = (int32_t)ft_face->glyph->bitmap_left;
                 int32_t ly1 = (int32_t)ft_face->glyph->bitmap_top;
                 int32_t lx1 = lx0 + (int32_t)bw;
@@ -1846,11 +1942,21 @@ static LnvResult cg_rasterize_colrv0(LnvTextEngine *engine, FT_Face ft_face, uin
     }
     w = (uint32_t)(max_x - min_x);
     h = (uint32_t)(max_y - min_y);
+    ctx.pixel_work_budget = cg_budget_for_canvas(w, h);
     if (lnv_mul_overflow_size((size_t)w * (size_t)h, sizeof(CgRgba_), &root_bytes)) {
+        cg_record_stats(&ctx);
         return LNV_ERR_LIMIT_EXCEEDED;
     }
+    res = cg_charge_work(&ctx, (uint64_t)w * (uint64_t)h);
+    if (res != LNV_OK) {
+        cg_record_stats(&ctx);
+        return res;
+    }
     res = cg_scratch_push(&ctx, root_bytes, &root_off);
-    if (res != LNV_OK) return res;
+    if (res != LNV_OK) {
+        cg_record_stats(&ctx);
+        return res;
+    }
     memset(engine->color_scratch + root_off, 0, root_bytes);
 
     /* Pass 2: render each layer and SRC_OVER composite onto the union canvas. */
@@ -1862,8 +1968,16 @@ static LnvResult cg_rasterize_colrv0(LnvTextEngine *engine, FT_Face ft_face, uin
         int32_t ox, oy;
         CgRgba_ *dst_px = cg_scratch_rgba(&ctx, root_off);
 
+        res = cg_charge_work(&ctx, LNV_TEXT_COLOR_OUTLINE_WORK_BASE);
+        if (res != LNV_OK) {
+            cg_record_stats(&ctx);
+            return res;
+        }
         res = cg_lookup_color(&ctx, (uint16_t)layer_cid, 0x4000, &col_val);
-        if (res != LNV_OK) return res;
+        if (res != LNV_OK) {
+            cg_record_stats(&ctx);
+            return res;
+        }
         if (col_val.a <= 0.0f) continue;
         if (FT_Load_Glyph(ft_face, layer_gid, FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP) != 0 ||
             ft_face->glyph->format != FT_GLYPH_FORMAT_OUTLINE ||
@@ -1874,6 +1988,11 @@ static LnvResult cg_rasterize_colrv0(LnvTextEngine *engine, FT_Face ft_face, uin
         bw = (uint32_t)bm->width;
         bh = (uint32_t)bm->rows;
         if (bw == 0u || bh == 0u || bm->buffer == NULL) continue;
+        res = cg_charge_work(&ctx, (uint64_t)bw * (uint64_t)bh);
+        if (res != LNV_OK) {
+            cg_record_stats(&ctx);
+            return res;
+        }
         ox = (int32_t)ft_face->glyph->bitmap_left - min_x;
         oy = max_y - (int32_t)ft_face->glyph->bitmap_top;
 
@@ -1899,6 +2018,7 @@ static LnvResult cg_rasterize_colrv0(LnvTextEngine *engine, FT_Face ft_face, uin
         }
     }
 
+    cg_record_stats(&ctx);
     return cg_pack_output(engine, cg_scratch_rgba(&ctx, root_off), w, h, min_x, max_y, ctx.uses_foreground, out_bitmap);
 }
 
