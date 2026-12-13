@@ -424,6 +424,8 @@ typedef struct Mp4TrackBuild_ {
     uint32_t      *stss;
     uint32_t       stss_count;
     bool           has_stss;
+    int64_t        stbl_start;
+    int64_t        stbl_end;
 } Mp4TrackBuild_;
 
 static void mp4_tb_free_(const LnvAllocator *alloc, Mp4TrackBuild_ *tb)
@@ -803,9 +805,10 @@ static LnvResult mp4_parse_trak_(LnvContext *ctx, const LnvAllocator *alloc, Lnv
         if (fcc == MP4_FCC('m','d','i','a') || fcc == MP4_FCC('m','i','n','f')) {
             LnvResult res = mp4_parse_trak_(ctx, alloc, r, pay, next, tb, box_count, depth + 1u);
             if (res != LNV_OK) return res;
-        } else if (fcc == MP4_FCC('s','t','b','l')) {
-            LnvResult res = mp4_parse_stbl_(alloc, r, pay, next, tb, box_count);
-            if (res != LNV_OK) return res;
+        } else if (fcc == MP4_FCC('s','t','b','l') && tb->stbl_end == 0) {
+            /* Defer stbl parsing until hdlr has been read (ISO 14496-12 allows minf before hdlr). */
+            tb->stbl_start = pay;
+            tb->stbl_end = next;
         } else if (fcc == MP4_FCC('m','d','h','d') && next - pay >= 24) {
             uint8_t b[36];
             size_t want = (size_t)((next - pay) < 36 ? (next - pay) : 36);
@@ -887,6 +890,9 @@ LnvResult lnv_media_mp4_probe_video_and_subs_(LnvMediaSource *src)
                         Mp4TrackBuild_ tb;
                         memset(&tb, 0, sizeof(tb));
                         res = mp4_parse_trak_(src->ctx, src->alloc, &src->reader, mpay, mnext, &tb, &box_count, 1u);
+                        if (res == LNV_OK && tb.stbl_end > tb.stbl_start) {
+                            res = mp4_parse_stbl_(src->alloc, &src->reader, tb.stbl_start, tb.stbl_end, &tb, &box_count);
+                        }
                         if (res == LNV_OK && tb.handler_fourcc == MP4_FCC('v','i','d','e') &&
                             tb.video_codec != LNV_MEDIA_CODEC_UNKNOWN) {
                             res = lnv_vid_validate_dims_(src->ctx, tb.width, tb.height);

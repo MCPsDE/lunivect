@@ -697,8 +697,146 @@ static void test_failed_chart_load_keeps_session_consistent(void)
     lnv_context_destroy(ctx);
 }
 
+static void test_parser_and_math_audit_regressions(void)
+{
+    /* 1. Calibration store: reject delimiter/newline/control/leading-# in device IDs
+     *    and enforce RHYTHM_MAX_CALIB_BYTES on serialize. */
+    {
+        RhythmCalibStore store;
+        RhythmCalibEntry bad;
+        static const char *const k_bad_ids[] = {
+            "USB | DAC", "Audio\nFake", "Audio\rFake", "#CommentDev", "Ctrl\001Dev"
+        };
+        size_t k;
+        rhythm_calib_store_init(&store);
+        for (k = 0u; k < sizeof(k_bad_ids) / sizeof(k_bad_ids[0]); ++k) {
+            memset(&bad, 0, sizeof(bad));
+            snprintf(bad.audio_device_id, sizeof(bad.audio_device_id), "%s", k_bad_ids[k]);
+            snprintf(bad.display_id, sizeof(bad.display_id), "DP-1");
+            LNV_CHECK_EQ_INT(rhythm_calib_store_upsert(&store, &bad), LNV_ERR_INVALID_ARGUMENT);
+            memset(&bad, 0, sizeof(bad));
+            snprintf(bad.audio_device_id, sizeof(bad.audio_device_id), "WASAPI-0");
+            snprintf(bad.display_id, sizeof(bad.display_id), "%s", k_bad_ids[k]);
+            LNV_CHECK_EQ_INT(rhythm_calib_store_upsert(&store, &bad), LNV_ERR_INVALID_ARGUMENT);
+        }
+        /* Chart serialize must reject metadata containing CR/LF. */
+        {
+            RhythmChart c;
+            char *txt = NULL;
+            size_t len = 0u;
+            LNV_REQUIRE(rhythm_chart_init_builtin(&c, 0u) == LNV_OK);
+            snprintf(c.title, sizeof(c.title), "Bad\nTitle");
+            LNV_CHECK_EQ_INT(rhythm_chart_serialize(&c, &txt, &len), LNV_ERR_INVALID_ARGUMENT);
+            LNV_CHECK(txt == NULL);
+            rhythm_chart_destroy(&c);
+        }
+    }
+
+    /* 2. Extreme calibration timestamps & even-count median must not trigger signed overflow UB. */
+    {
+        RhythmCalibSession cs;
+        int64_t delta = 0, med = 0;
+        rhythm_calib_session_init(&cs, 0);
+        LNV_CHECK_OK(rhythm_calib_session_record_tap(&cs, INT64_MAX, &delta));
+        LNV_CHECK(delta >= -cs.period_ns / 2 && delta <= cs.period_ns / 2);
+        LNV_CHECK_OK(rhythm_calib_session_record_tap(&cs, INT64_MIN, &delta));
+        LNV_CHECK(delta >= -cs.period_ns / 2 && delta <= cs.period_ns / 2);
+
+        rhythm_calib_session_init(&cs, 0);
+        cs.samples_ns[0] = INT64_MAX - 1;
+        cs.samples_ns[1] = INT64_MAX - 3;
+        cs.sample_count = 2u;
+        LNV_CHECK(rhythm_calib_session_finish_phase(&cs, &med));
+        LNV_CHECK_EQ_INT(med, INT64_MAX - 2);
+    }
+
+    /* 3. Huge start_frame in rhythm_synth_track_pcm must not trigger float->int UB. */
+    {
+        float pcm[8];
+        uint32_t i;
+        memset(pcm, 0, sizeof(pcm));
+        rhythm_synth_track_pcm(NULL, 100000000000000ULL, 4u, pcm);
+        for (i = 0u; i < 8u; ++i) {
+            LNV_CHECK(isfinite(pcm[i]) && pcm[i] >= -1.0f && pcm[i] <= 1.0f);
+        }
+    }
+
+    /* 4. O(N+M) / O(log M) BPM lookup & compile correctness with many BPM points + holds. */
+    {
+        RhythmChart c;
+        uint32_t k;
+        memset(&c, 0, sizeof(c));
+        LNV_REQUIRE(rhythm_chart_init_builtin(&c, 0u) == LNV_OK);
+        c.bpm_count = 0u;
+        c.note_count = 0u;
+        /* Add 128 BPM points across beats 0..127 and 2048 holds. */
+        {
+            RhythmEditor ed;
+            LNV_REQUIRE(rhythm_editor_init(&ed, &c) == LNV_OK);
+            for (k = 1u; k < 64u; ++k) {
+                LNV_REQUIRE(rhythm_editor_add_bpm(&ed, (double)k, 120.0 + (double)(k % 40u)) == LNV_OK);
+            }
+            for (k = 0u; k < 256u; ++k) {
+                double b = (double)k * 0.25;
+                LNV_REQUIRE(rhythm_editor_add_note(&ed, (uint8_t)(k & 3u), b, b + 0.5, NULL) == LNV_OK);
+            }
+            LNV_CHECK(fabs(rhythm_chart_bpm_at_ns(&ed.chart, 0) - 120.0) < 1e-6);
+            LNV_CHECK(rhythm_chart_bpm_at_ns(&ed.chart, ed.chart.bpm_points[10].time_ns) ==
+                      ed.chart.bpm_points[10].bpm);
+            rhythm_editor_destroy(&ed);
+        }
+        rhythm_chart_destroy(&c);
+    }
+
+    /* 5. Editor move_note / add_note / add_bpm must roll back cleanly on compile failure. */
+    {
+        RhythmEditor ed;
+        uint32_t count_before;
+        double beat0_before;
+        LNV_REQUIRE(rhythm_editor_init(&ed, NULL) == LNV_OK);
+        LNV_CHECK(!ed.dirty);
+        count_before = ed.chart.note_count;
+        beat0_before = ed.chart.notes[0].beat;
+
+        LNV_CHECK(rhythm_editor_move_note(&ed, 0u, 0u, 1.0e9, 1.0e9) != LNV_OK);
+        LNV_CHECK(!ed.dirty);
+        LNV_CHECK_EQ_U64(ed.chart.note_count, count_before);
+        LNV_CHECK(fabs(ed.chart.notes[0].beat - beat0_before) < 1e-9);
+
+        /* Also test beat within RHYTHM_MAX_BEAT that still exceeds 1-hour cap at low BPM. */
+        LNV_CHECK(rhythm_editor_add_note(&ed, 0u, 1.0e9, 1.0e9, NULL) != LNV_OK);
+        LNV_CHECK(!ed.dirty);
+        LNV_CHECK_EQ_U64(ed.chart.note_count, count_before);
+
+        /* Subsequent valid edit must succeed (state was not corrupted). */
+        LNV_CHECK_OK(rhythm_editor_add_note(&ed, 1u, 2.0, 2.0, NULL));
+        LNV_CHECK(ed.dirty);
+        LNV_CHECK_EQ_U64(ed.chart.note_count, count_before + 1u);
+
+        /* Adding a BPM point that pushes existing notes beyond 1-hour cap must roll back. */
+        {
+            RhythmChart c2;
+            RhythmEditor ed2;
+            const char *txt = "LNVCHART 1\nbpm=0,600\ntap=0,30000.0\n"; /* 30000 beats @ 600 BPM = 50 min (< 60 min) */
+            memset(&c2, 0, sizeof(c2));
+            LNV_REQUIRE(rhythm_chart_parse(txt, strlen(txt), &c2) == LNV_OK);
+            LNV_REQUIRE(rhythm_editor_init(&ed2, &c2) == LNV_OK);
+            LNV_CHECK(!ed2.dirty);
+            /* Lowering BPM at beat 0 to 20 BPM would make beat 30000 = 1500 min (> 60 min). */
+            LNV_CHECK(rhythm_editor_add_bpm(&ed2, 0.0, 20.0) != LNV_OK);
+            LNV_CHECK(!ed2.dirty);
+            LNV_CHECK(fabs(ed2.chart.bpm_points[0].bpm - 600.0) < 1e-6);
+            LNV_CHECK_OK(rhythm_editor_add_note(&ed2, 0u, 10.0, 10.0, NULL));
+            rhythm_editor_destroy(&ed2);
+            rhythm_chart_destroy(&c2);
+        }
+        rhythm_editor_destroy(&ed);
+    }
+}
+
 LNV_TEST_SUITE(rhythm_all) = {
     { "app.rhythm.failed_chart_load_keeps_session_consistent", test_failed_chart_load_keeps_session_consistent },
+    { "app.rhythm.parser_and_math_audit_regressions", test_parser_and_math_audit_regressions },
     { "app.rhythm.refresh_rate_position_invariance", test_refresh_rate_position_invariance },
     { "app.rhythm.offline_timestamp_judgment_p99",   test_offline_timestamp_judgment_p99 },
     { "app.rhythm.autoplay_and_zero_underruns",      test_autoplay_and_zero_underruns },

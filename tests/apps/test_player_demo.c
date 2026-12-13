@@ -26,6 +26,10 @@
 #include <stdlib.h>
 #include <string.h>
 #if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
 #  include <direct.h>
 #  include <process.h>
 #  include <sys/stat.h>
@@ -395,6 +399,159 @@ static bool pd_write_text_file_(const char *path, const char *text)
     return true;
 }
 
+static bool pd_mkdir_utf8_(const char *path)
+{
+#if defined(_WIN32)
+    WCHAR wpath[512];
+    size_t wlen = 0u;
+    if (lnv_utf8_to_utf16(path, strlen(path), NULL, 0u, &wlen) != LNV_OK || wlen + 1u > 512u) return false;
+    (void)lnv_utf8_to_utf16(path, strlen(path), (uint16_t *)wpath, wlen, &wlen);
+    wpath[wlen] = 0;
+    return CreateDirectoryW(wpath, NULL) != 0 || GetLastError() == ERROR_ALREADY_EXISTS;
+#else
+    return mkdir(path, 0700) == 0;
+#endif
+}
+
+static bool pd_write_text_file_utf8_(const char *path, const char *text)
+{
+#if defined(_WIN32)
+    WCHAR wpath[512];
+    size_t wlen = 0u;
+    FILE *fp;
+    size_t n;
+    if (lnv_utf8_to_utf16(path, strlen(path), NULL, 0u, &wlen) != LNV_OK || wlen + 1u > 512u) return false;
+    (void)lnv_utf8_to_utf16(path, strlen(path), (uint16_t *)wpath, wlen, &wlen);
+    wpath[wlen] = 0;
+    fp = _wfopen(wpath, L"wb");
+    if (fp == NULL) return false;
+    n = strlen(text);
+    if (fwrite(text, 1u, n, fp) != n) { fclose(fp); return false; }
+    fclose(fp);
+    return true;
+#else
+    return pd_write_text_file_(path, text);
+#endif
+}
+
+static void pd_remove_utf8_(const char *path)
+{
+#if defined(_WIN32)
+    WCHAR wpath[512];
+    size_t wlen = 0u;
+    if (lnv_utf8_to_utf16(path, strlen(path), NULL, 0u, &wlen) == LNV_OK && wlen + 1u <= 512u) {
+        (void)lnv_utf8_to_utf16(path, strlen(path), (uint16_t *)wpath, wlen, &wlen);
+        wpath[wlen] = 0;
+        (void)DeleteFileW(wpath);
+    }
+#else
+    (void)remove(path);
+#endif
+}
+
+static void pd_rmdir_utf8_(const char *path)
+{
+#if defined(_WIN32)
+    WCHAR wpath[512];
+    size_t wlen = 0u;
+    if (lnv_utf8_to_utf16(path, strlen(path), NULL, 0u, &wlen) == LNV_OK && wlen + 1u <= 512u) {
+        (void)lnv_utf8_to_utf16(path, strlen(path), (uint16_t *)wpath, wlen, &wlen);
+        wpath[wlen] = 0;
+        (void)RemoveDirectoryW(wpath);
+    }
+#else
+    (void)rmdir(path);
+#endif
+}
+
+static void test_osu_audit_regressions(void)
+{
+    LnvContext *ctx = NULL;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvOsuBeatmap bm;
+
+    /* 1. Embedded NUL byte in path fields must be rejected and flag rejected_unsafe_path. */
+    {
+        static const uint8_t k_nul_osu[] =
+            "osu file format v14\n[General]\nAudioFilename: a.mp3\0/../evil\n"
+            "[Metadata]\nTitle: NulTest\n"
+            "[Events]\n0,0,\"bg.png\0/../x\"\nVideo,0,\"v.mp4\0/../y\"\n"
+            "Sprite,Background,Centre,\"sp.png\0/../z\",0,0\n";
+        LNV_REQUIRE(lnv_osu_parse_beatmap_mem(k_nul_osu, sizeof(k_nul_osu) - 1u, &bm) == LNV_OK);
+        LNV_CHECK(bm.rejected_unsafe_path);
+        LNV_CHECK(bm.audio_file[0] == '\0');
+        LNV_CHECK(bm.bg_image_file[0] == '\0');
+        LNV_CHECK(!bm.has_bg_video);
+        LNV_CHECK(bm.bg_video_file[0] == '\0');
+    }
+
+    /* 2. Integer overflow in BeatmapID / BeatmapSetID must be rejected, not silently saturated. */
+    {
+        static const char k_ovf_osu[] =
+            "osu file format v14\n[Metadata]\nTitle: OvfTest\n"
+            "BeatmapID: 99999999999999999999\nBeatmapSetID: -99999999999999999999\n";
+        LNV_REQUIRE(lnv_osu_parse_beatmap_mem((const uint8_t *)k_ovf_osu, sizeof(k_ovf_osu) - 1u, &bm) == LNV_OK);
+        LNV_CHECK_EQ_INT(bm.beatmap_id, 0);
+        LNV_CHECK_EQ_INT(bm.beatmap_set_id, 0);
+    }
+
+    /* 3. Root stray .osb must NOT leak into child subdirectory beatmaps;
+     *    Unicode CJK folder & .osu/.osb filenames must import cleanly on Windows & POSIX. */
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    {
+        char root_dir[256], sub_ascii[320], sub_cjk[320];
+        char stray_osb[384], ascii_osu[384], cjk_osu[384], cjk_osb[384];
+        LnvOsuImportedEntry entries[8];
+        uint32_t count = 0u, i;
+        const LnvOsuBeatmap *bm_ascii = NULL, *bm_cjk = NULL;
+
+        snprintf(root_dir, sizeof(root_dir), "%s/lnv_osu_audit_%d", LNV_GOLDEN_OUT_DIR, lnv_test_getpid_());
+        (void)lnv_test_mkdir_(LNV_GOLDEN_OUT_DIR);
+        LNV_REQUIRE(pd_mkdir_utf8_(root_dir));
+        snprintf(sub_ascii, sizeof(sub_ascii), "%s/100_AsciiSet", root_dir);
+        /* UTF-8 bytes for "101_日本語テスト" and "譜面" to stay pure ASCII in C source. */
+        snprintf(sub_cjk, sizeof(sub_cjk), "%s/101_\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E\xE3\x83\x86\xE3\x82\xB9\xE3\x83\x88", root_dir);
+        LNV_REQUIRE(pd_mkdir_utf8_(sub_ascii));
+        LNV_REQUIRE(pd_mkdir_utf8_(sub_cjk));
+
+        snprintf(stray_osb, sizeof(stray_osb), "%s/stray.osb", root_dir);
+        snprintf(ascii_osu, sizeof(ascii_osu), "%s/plain.osu", sub_ascii);
+        snprintf(cjk_osu, sizeof(cjk_osu), "%s/\xE8\xAD\x9C\xE9\x9D\xA2.osu", sub_cjk);
+        snprintf(cjk_osb, sizeof(cjk_osb), "%s/\xE8\xAD\x9C\xE9\x9D\xA2.osb", sub_cjk);
+
+        LNV_REQUIRE(pd_write_text_file_utf8_(stray_osb,
+            "[Events]\nSprite,Overlay,Centre,\"stray.png\",320,240\n F,0,0,500,0.0,1.0\n"));
+        LNV_REQUIRE(pd_write_text_file_utf8_(ascii_osu,
+            "osu file format v14\n[General]\nAudioFilename: a.ogg\n[Metadata]\nTitle: PlainSub\n"));
+        LNV_REQUIRE(pd_write_text_file_utf8_(cjk_osu,
+            "osu file format v14\n[General]\nAudioFilename: song.ogg\n[Metadata]\nTitle: CjkSet\n"));
+        LNV_REQUIRE(pd_write_text_file_utf8_(cjk_osb,
+            "[Events]\nSprite,Overlay,Centre,\"cjk.png\",320,240\n S,0,0,500,0.5,1.5\n"));
+
+        LNV_REQUIRE(lnv_osu_import_dir(ctx, root_dir, entries, 8u, &count) == LNV_OK);
+        LNV_CHECK_EQ_U64(count, 2u);
+        for (i = 0u; i < count; ++i) {
+            if (strcmp(entries[i].beatmap.title, "PlainSub") == 0) bm_ascii = &entries[i].beatmap;
+            if (strcmp(entries[i].beatmap.title, "CjkSet") == 0) bm_cjk = &entries[i].beatmap;
+        }
+        LNV_REQUIRE(bm_ascii != NULL);
+        LNV_REQUIRE(bm_cjk != NULL);
+        /* Root stray.osb must not bleed into sub_ascii/plain.osu. */
+        LNV_CHECK_EQ_U64(bm_ascii->sb_command_count, 0u);
+        /* CJK sibling .osb must merge cleanly into CJK .osu (exactly 1 S command, not stray.osb's F). */
+        LNV_CHECK_EQ_U64(bm_cjk->sb_command_count, 1u);
+
+        pd_remove_utf8_(stray_osb);
+        pd_remove_utf8_(ascii_osu);
+        pd_remove_utf8_(cjk_osu);
+        pd_remove_utf8_(cjk_osb);
+        pd_rmdir_utf8_(sub_ascii);
+        pd_rmdir_utf8_(sub_cjk);
+        pd_rmdir_utf8_(root_dir);
+    }
+    lnv_context_destroy(ctx);
+}
+
 static void test_opus_bg_storyboard_osu(void)
 {
     LnvContext *ctx = NULL;
@@ -714,6 +871,7 @@ static void test_endurance_short(void)
 LNV_TEST_SUITE(player_demo_all) = {
     { "app.player_demo.functional", test_player_demo_functional },
     { "app.player_demo.opus_bg_storyboard_osu", test_opus_bg_storyboard_osu },
+    { "app.player_demo.osu_audit_regressions", test_osu_audit_regressions },
     { "app.player_demo.endurance_short", test_endurance_short },
 #if defined(LNV_GOLDEN_D3D11)
     { "app.player_demo.golden.d3d11", test_player_golden_d3d11 },
