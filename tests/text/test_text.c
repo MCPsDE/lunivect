@@ -706,6 +706,41 @@ static void test_system_fonts(void)
         }
     }
 
+    /* Unassigned codepoint (U+0378) must NOT be satisfied by macOS LastResort; engine emits .notdef
+     * uniformly across Windows and macOS (PR #203 follow-up). */
+    {
+        uint32_t unassigned_cp = 0x0378u;
+        LnvTextBlob_ *fb_blob = NULL;
+        uint32_t fb_idx = 0u;
+        char fb_fam[64];
+        LnvTextLayout *ly = NULL;
+        LnvTextStyle st;
+        LnvTextLayoutDesc ld;
+        LnvTextMetrics tm;
+        memset(fb_fam, 0, sizeof(fb_fam));
+        LNV_CHECK(!lnv_text_plat_fallback_cluster_(eng->plat, lnv_context_allocator(ctx), &unassigned_cp, 1u,
+                                                   "system-ui", 400u, LNV_FONT_STYLE_NORMAL, 1.0f, "en", false,
+                                                   &fb_blob, &fb_idx, fb_fam, sizeof(fb_fam)));
+        if (fb_blob != NULL) lnv_text_blob_release_(fb_blob);
+
+        memset(&st, 0, sizeof(st));
+        st.font.family = "system-ui";
+        st.size = 18.0f;
+        st.lang = "en";
+        st.color = lnv_color8(255u, 255u, 255u, 255u);
+        memset(&ld, 0, sizeof(ld));
+        ld.size = (uint32_t)sizeof(ld);
+        ld.fonts = NULL;
+        ld.text = "\xCD\xB8"; /* U+0378 (unassigned) */
+        ld.text_len = 2u;
+        ld.styles = &st;
+        ld.style_count = 1u;
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+        lnv_text_layout_metrics(ly, &tm);
+        LNV_CHECK(tm.missing_glyphs == 1u);
+        lnv_text_layout_destroy(ly);
+    }
+
     /* OS SA-script Thai word breaking (DirectWrite on Windows, CFStringTokenizer on macOS; ADR-0005 #7) */
     {
         /* "ภาษาไทยไม่มีช่องว่าง" (Thai: "Thai language has no spaces", 20 codepoints) */
