@@ -25,6 +25,7 @@ option(LNV_BUILD_SHARED "Also build liblunivect, one shared library with every e
 option(LNV_BUILD_TESTS "Build unit tests" ${_lnv_dev})
 option(LNV_FUZZ "Build libFuzzer targets (Clang only)" OFF)
 option(LNV_WARNINGS_AS_ERRORS "Treat warnings as errors" OFF)
+option(LNV_REPRODUCIBLE_BUILD "Enable deterministic compiler and linker flags (ADR-0018)" ON)
 set(LNV_SANITIZE "" CACHE STRING "Sanitizers: e.g. 'address;undefined' or 'thread'")
 
 # Modules (docs/architecture/04-modules.md). Only Core and the GPU common layer exist so far.
@@ -79,6 +80,7 @@ endif()
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(LunivectCompilerOptions)
+lnv_configure_reproducible_build()
 include(GNUInstallDirs)
 
 if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
