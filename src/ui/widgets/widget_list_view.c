@@ -815,14 +815,17 @@ static void lnv_wlv_apply_change_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewS
         uint32_t idx = c->index;
         uint32_t cnt = c->count;
         uint32_t new_count;
-        if (cnt == 0u || idx > old_count) {
+        /* A change that does not fit the rows we know, or that would pass LNV_LIST_MAX_ITEMS, is resynchronised
+           from model->count() like a RESET: clamping it would break new_count == old_count + cnt, which the
+           row shifts below rely on. old_count <= LNV_LIST_MAX_ITEMS, so the subtraction cannot wrap. */
+        if (cnt == 0u || idx > old_count || cnt > LNV_LIST_MAX_ITEMS - old_count) {
             lnv_wlv_apply_reset_state_(ui, n, st);
             return;
         }
-        new_count = (old_count <= LNV_LIST_MAX_ITEMS - cnt) ? (old_count + cnt) : LNV_LIST_MAX_ITEMS;
+        new_count = old_count + cnt;
         if (st->fenwick_delta != NULL) {
             if (lnv_wlv_fenwick_ensure_(ui, st, new_count) == LNV_OK && idx < old_count) {
-                uint32_t move_n = (old_count - idx <= new_count - idx - cnt) ? (old_count - idx) : (new_count - idx - cnt);
+                uint32_t move_n = old_count - idx;
                 if (move_n > 0u) {
                     memmove(st->fenwick_delta + idx + cnt, st->fenwick_delta + idx, (size_t)move_n * sizeof(float));
                 }

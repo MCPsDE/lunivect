@@ -1397,6 +1397,67 @@ static void test_list_view_move_immediate_semantics_and_var_anchor(void)
     lnv_context_destroy(ctx);
 }
 
+/* ==== T5-QA-01 Regressions ================================================================== */
+
+/* [10#1] An INSERT whose count does not fit beside the current row count (a model bug, or more rows than
+   LNV_LIST_MAX_ITEMS) must not wrap the 32-bit row arithmetic and write past the Fenwick arrays: the view
+   re-reads model->count() as for a RESET. */
+static void test_list_view_insert_count_overflow(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode lv = {0u};
+    WxListModel lm;
+    WxDelegateStats ds;
+    LnvListViewDelegate del = lnv_list_view_delegate_default();
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED));
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_LIST_VIEW, &lv));
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), lv));
+
+    memset(&lm, 0, sizeof(lm));
+    lm.base.vtbl = &g_wx_lm_vtbl_with_lookup;
+    lm.count = 10u;
+    memset(&ds, 0, sizeof(ds));
+    ds.variable_heights = true; /* rows differ from the estimate, so the Fenwick arrays exist */
+    del.create_item = wx_del_notext_create;
+    del.bind_item = wx_del_notext_bind;
+    del.unbind_item = wx_del_notext_unbind;
+    del.user = &ds;
+    LNV_CHECK_OK(lnv_node_set_float(ui, lv, LNV_PROP_ITEM_EXTENT, 0.0f));
+    LNV_CHECK_OK(lnv_node_set_float(ui, lv, LNV_PROP_ESTIMATED_ITEM_EXTENT, 32.0f));
+    LNV_CHECK_OK(lnv_list_view_set_delegate(ui, lv, &del));
+    LNV_CHECK_OK(lnv_list_view_set_model(ui, lv, &lm.base));
+    wx_step(ui, 400.0f, 300.0f, 16000000LL);
+    wx_step(ui, 400.0f, 300.0f, 32000000LL);
+
+    /* old_count + count wraps to 5 rows. */
+    wx_lm_notify(&lm, LNV_LIST_CHANGE_INSERT, 5u, UINT32_MAX - 4u);
+    wx_step(ui, 400.0f, 300.0f, 48000000LL);
+    LNV_CHECK_OK(lnv_list_view_scroll_to_index(ui, lv, 9u, LNV_LIST_SCROLL_START, false));
+    LNV_CHECK_EQ_INT(lnv_list_view_scroll_to_index(ui, lv, 10u, LNV_LIST_SCROLL_START, false),
+                     LNV_ERR_INVALID_ARGUMENT);
+
+    /* More rows than the cap: the clamped count is smaller than index + count. */
+    wx_lm_notify(&lm, LNV_LIST_CHANGE_INSERT, 5u, LNV_LIST_MAX_ITEMS);
+    wx_step(ui, 400.0f, 300.0f, 64000000LL);
+    LNV_CHECK_EQ_INT(lnv_list_view_scroll_to_index(ui, lv, 10u, LNV_LIST_SCROLL_START, false),
+                     LNV_ERR_INVALID_ARGUMENT);
+
+    /* A well-formed INSERT still works afterwards. */
+    lm.count = 12u;
+    wx_lm_notify(&lm, LNV_LIST_CHANGE_INSERT, 10u, 2u);
+    wx_step(ui, 400.0f, 300.0f, 80000000LL);
+    LNV_CHECK_OK(lnv_list_view_scroll_to_index(ui, lv, 11u, LNV_LIST_SCROLL_END, false));
+    wx_step(ui, 400.0f, 300.0f, 96000000LL);
+
+    LNV_CHECK_OK(lnv_list_view_set_model(ui, lv, NULL));
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_widgets_extended) = {
     {"ui.widgets.extended.list_view_registration_and_semantics", test_list_view_registration_and_semantics},
     {"ui.widgets.extended.list_view_tier1_zero_alloc_scroll", test_list_view_tier1_zero_alloc_scroll},
@@ -1405,5 +1466,6 @@ LNV_TEST_SUITE(ui_widgets_extended) = {
     {"ui.widgets.extended.list_view_reset_anchoring_selection_and_keys", test_list_view_reset_anchoring_selection_and_keys},
     {"ui.widgets.extended.split_view_layout_drag_collapse_rtl_and_keys", test_split_view_layout_drag_collapse_rtl_and_keys},
     {"ui.widgets.extended.list_view_move_immediate_semantics_and_var_anchor", test_list_view_move_immediate_semantics_and_var_anchor},
+    {"ui.widgets.extended.list_view_insert_count_overflow", test_list_view_insert_count_overflow},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_extended);
