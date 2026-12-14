@@ -1248,11 +1248,13 @@ LNV_API LnvResult lnv_g2d_grid_upsert(LnvG2dSpatialGrid *grid, uint64_t body_id,
                                       uint32_t layer_mask);
 ```
 
-Insert or update `body_id` with its world-space AABB and collision `layer_mask`.
+Insert or update `body_id` with its world-space AABB and collision `layer_mask`. On failure an
+existing body keeps its previous AABB, mask and cells.
 
 @thread owner-thread
 @ownership Mutates `grid`.
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (non-finite or negative-size AABB), LNV_ERR_LIMIT_EXCEEDED
+        (the AABB spans more than 65536 cells, or the grid is full), or LNV_ERR_OUT_OF_MEMORY.
 @stability experimental
 
 #### `lnv_g2d_grid_remove`

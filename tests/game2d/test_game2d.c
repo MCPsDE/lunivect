@@ -479,6 +479,43 @@ static void test_g2d_grid_create_limits(void)
     g2d_destroy_ctx_(ctx, &tr);
 }
 
+/* T5-QA-01 (Gemini [14][28#31] lnv_g2d_grid_upsert): when moving a body to new cells ran out of
+ * memory, the body was already unlinked from its old cells and vanished from cell queries. */
+static void test_g2d_grid_upsert_oom(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContext *ctx = g2d_make_ctx_(&tr);
+    LnvG2dSpatialGrid *grid = NULL;
+    LnvG2dGridDesc gd;
+    uint64_t ids[4];
+
+    LNV_REQUIRE(ctx != NULL);
+    memset(&gd, 0, sizeof(gd));
+    gd.size = (uint32_t)sizeof(gd);
+    gd.cell_size = 10.0f;
+    gd.initial_bodies = 1u;   /* 4 cell nodes */
+    LNV_CHECK_OK(lnv_g2d_grid_create(ctx, &gd, &grid));
+    LNV_CHECK_OK(lnv_g2d_grid_upsert(grid, 7u, lnv_rect(1.0f, 1.0f, 2.0f, 2.0f), 1u));
+    LNV_CHECK_EQ_U64(lnv_g2d_grid_query_point(grid, lnv_vec2(2.0f, 2.0f), 0u, ids, 4u), 1u);
+
+    /* Moving it over 10 x 10 cells needs more nodes than the pool has: fails, state unchanged. */
+    lnv_tracking_allocator_fail_after(&tr, 0);
+    LNV_CHECK_EQ_INT(lnv_g2d_grid_upsert(grid, 7u, lnv_rect(200.0f, 200.0f, 95.0f, 95.0f), 1u),
+                     LNV_ERR_OUT_OF_MEMORY);
+    lnv_tracking_allocator_fail_after(&tr, -1);
+    LNV_CHECK_EQ_U64(lnv_g2d_grid_query_point(grid, lnv_vec2(2.0f, 2.0f), 0u, ids, 4u), 1u);
+    LNV_CHECK_EQ_U64(lnv_g2d_grid_query_point(grid, lnv_vec2(250.0f, 250.0f), 0u, ids, 4u), 0u);
+    LNV_CHECK_EQ_U64(lnv_g2d_grid_query_aabb(grid, lnv_rect(0.0f, 0.0f, 5.0f, 5.0f), 0u, ids, 4u), 1u);
+
+    /* Without the failure the move succeeds. */
+    LNV_CHECK_OK(lnv_g2d_grid_upsert(grid, 7u, lnv_rect(200.0f, 200.0f, 95.0f, 95.0f), 1u));
+    LNV_CHECK_EQ_U64(lnv_g2d_grid_query_point(grid, lnv_vec2(2.0f, 2.0f), 0u, ids, 4u), 0u);
+    LNV_CHECK_EQ_U64(lnv_g2d_grid_query_point(grid, lnv_vec2(250.0f, 250.0f), 0u, ids, 4u), 1u);
+
+    lnv_g2d_grid_destroy(grid);
+    g2d_destroy_ctx_(ctx, &tr);
+}
+
 static void test_g2d_render_and_zero_alloc(void)
 {
     LnvTrackingAllocator g2d_tr;
@@ -1470,6 +1507,7 @@ LNV_TEST_SUITE(game2d) = {
     {"game2d.camera", test_g2d_camera},
     {"game2d.collision_and_grid", test_g2d_collision_and_grid},
     {"game2d.grid_create_limits", test_g2d_grid_create_limits},
+    {"game2d.grid_upsert_oom", test_g2d_grid_upsert_oom},
     {"game2d.render_and_zero_alloc", test_g2d_render_and_zero_alloc},
     {"game2d.assets", test_g2d_assets},
     {"game2d.assets_refcounts", test_g2d_assets_refcounts},

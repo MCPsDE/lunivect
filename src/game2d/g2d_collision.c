@@ -827,14 +827,24 @@ LnvResult lnv_g2d_grid_upsert(LnvG2dSpatialGrid *grid, uint64_t body_id, LnvRect
     if (idx != G2D_GRID_NONE_) {
         GridBody_ *b = &grid->bodies[idx];
         if (b->min_cx != min_cx || b->min_cy != min_cy || b->max_cx != max_cx || b->max_cy != max_cy) {
+            const GridBody_ old = *b;
             g2d_grid_unlink_body_cells_(grid, idx);
             b->min_cx = min_cx;
             b->min_cy = min_cy;
             b->max_cx = max_cx;
             b->max_cy = max_cy;
             r = g2d_grid_link_body_cells_(grid, idx);
-            if (r != LNV_OK) return r;
+            if (r != LNV_OK) {
+                /* Put the body back in its old cells. Their nodes went to the free list when they
+                 * were unlinked (and the rolled-back partial link returned its own), so relinking
+                 * them takes no allocation and cannot fail. */
+                *b = old;
+                (void)g2d_grid_link_body_cells_(grid, idx);
+                return r;
+            }
         }
+        b->aabb = world_aabb;
+        b->layer_mask = layer_mask;
         return LNV_OK;
     }
 
