@@ -31,6 +31,7 @@
 #define LNV_UI_NODE_FLAG_HAS_BINDING 0x20u
 #define LNV_UI_NODE_FLAG_POPUP_ROOT 0x40u
 #define LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT 0x80u
+#define LNV_UI_NODE_FLAG_INIT_FAILED 0x100u /* widget init failed: reclaim without calling fini */
 
 #define LNV_HANDLE_TAG_UI_BINDING_ 0x3Bu
 

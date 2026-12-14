@@ -518,6 +518,110 @@ static void test_register_widget_oom_sweep(void)
     LNV_CHECK(registered);
 }
 
+/* Gemini review [28#28]: a widget init that fails must leave nothing behind. Init attaches the new node to the root,
+   gives it a child, a name and a handler, then fails; fini must not run for a node that was never created. */
+typedef struct InitProbe {
+    int mode; /* 0: succeed, 1: fail, 2: destroy self then fail */
+    LnvNode child;
+    uint32_t fini_calls;
+} InitProbe;
+static InitProbe g_init_probe;
+
+static void init_probe_handler(LnvUi *ui, LnvUiEvent *event, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(event);
+    LNV_UNUSED(user);
+}
+
+static LnvResult init_probe_init(const LnvWidgetSelf *self)
+{
+    LnvWidgetClassId col = 0u;
+    LnvNode child = {0u};
+    LnvResult r = lnv_ui_find_widget(self->ui, "Column", &col);
+    if (r == LNV_OK) r = lnv_node_create(self->ui, col, &child);
+    if (r == LNV_OK) r = lnv_node_append(self->ui, self->node, child);
+    if (r == LNV_OK) r = lnv_node_append(self->ui, lnv_ui_root(self->ui), self->node);
+    if (r == LNV_OK) r = lnv_node_set_name(self->ui, self->node, "init-probe");
+    if (r == LNV_OK) r = lnv_node_on(self->ui, self->node, LNV_UI_EVENT_POINTER_DOWN, 0u, init_probe_handler, NULL, NULL);
+    g_init_probe.child = child;
+    if (r != LNV_OK) return r;
+    if (g_init_probe.mode == 2) lnv_node_destroy(self->ui, self->node);
+    return g_init_probe.mode == 0 ? LNV_OK : LNV_ERR_INVALID_DATA;
+}
+
+static void init_probe_fini(const LnvWidgetSelf *self)
+{
+    LNV_UNUSED(self);
+    g_init_probe.fini_calls++;
+}
+
+static LnvWidgetCallbacks g_init_probe_cb = {
+    (uint32_t)sizeof(LnvWidgetCallbacks),
+    init_probe_init, init_probe_fini, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+    NULL, NULL, NULL, NULL, NULL
+};
+
+static void test_widget_init_failure_undoes_init(void)
+{
+    LnvTrackingAllocator tracker;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvWidgetClassDesc d;
+    LnvWidgetClassId cls = 0u;
+    LnvNode node = {0u};
+    LnvAllocStats first, after;
+    int mode;
+
+    lnv_tracking_allocator_init(&tracker, NULL);
+    cd.allocator = &tracker.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT) == LNV_OK);
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    d.name = "InitProbe";
+    d.base = "Control";
+    d.content = LNV_CONTENT_MULTIPLE;
+    d.callbacks = &g_init_probe_cb;
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &d, &cls) == LNV_OK);
+
+    memset(&g_init_probe, 0, sizeof(g_init_probe));
+    LNV_REQUIRE(lnv_node_create(ui, cls, &node) == LNV_OK);
+    LNV_CHECK_EQ_U64(lnv_node_child_count(ui, lnv_ui_root(ui)), 1u);
+    lnv_node_destroy(ui, node);
+    LNV_CHECK_EQ_U64(g_init_probe.fini_calls, 1u);
+
+    /* Each failing mode runs twice: the first run may grow containers for good, the second must not allocate. */
+    for (mode = 1; mode <= 2; ++mode) {
+        int run;
+        for (run = 0; run < 2; ++run) {
+            memset(&g_init_probe, 0, sizeof(g_init_probe));
+            g_init_probe.mode = mode;
+            node.id = 0u;
+            LNV_CHECK_EQ_INT(lnv_node_create(ui, cls, &node), LNV_ERR_INVALID_DATA);
+            LNV_CHECK_EQ_U64(node.id, 0u);
+            LNV_CHECK_EQ_U64(g_init_probe.fini_calls, 0u);
+            /* Not left in the root's child list, and the child it created is gone too. */
+            LNV_CHECK_EQ_U64(lnv_node_child_count(ui, lnv_ui_root(ui)), 0u);
+            LNV_CHECK_EQ_U64(lnv_node_first_child(ui, lnv_ui_root(ui)).id, 0u);
+            LNV_CHECK(g_init_probe.child.id != 0u);
+            LNV_CHECK_EQ_INT(lnv_node_set_name(ui, g_init_probe.child, "orphan"), LNV_ERR_STALE_HANDLE);
+            LNV_CHECK_OK(lnv_ui_update(ui));
+            lnv_tracking_allocator_stats(&tracker, run == 0 ? &first : &after);
+        }
+        LNV_CHECK_EQ_U64(after.live_count, first.live_count);
+    }
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tracker, &after);
+    LNV_CHECK_EQ_U64(after.live_count, 0u);
+    lnv_tracking_allocator_destroy(&tracker);
+}
+
 static void test_node_tree(void)
 {
     LnvContext *ctx = NULL;
@@ -1098,6 +1202,7 @@ LNV_TEST_SUITE(ui_core) = {
     {"ui.core.lifecycle_and_threads", test_lifecycle_and_threads},
     {"ui.core.registry_and_callbacks", test_registry_and_callbacks},
     {"ui.core.register_widget_oom_sweep", test_register_widget_oom_sweep},
+    {"ui.core.widget_init_failure_undoes_init", test_widget_init_failure_undoes_init},
     {"ui.core.node_tree", test_node_tree},
     {"ui.core.property_system", test_property_system},
     {"ui.core.animation_and_zero_alloc", test_animation_layer_and_zero_alloc},
