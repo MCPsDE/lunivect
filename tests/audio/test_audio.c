@@ -1038,10 +1038,63 @@ static void test_hotplug_100x_policies(void)
     LNV_CHECK_EQ_INT(lnv_atomic_load_u64(&ast.live_bytes, LNV_ORDER_RELAXED), 0u);
 }
 
+/* [13#3] Stopping or uninitialising the miniaudio device ourselves (pause on disconnect, reopen) raises
+   miniaudio's "stopped" notification; it must not be mistaken for a new disconnect, or every poll reopens
+   the device (SWITCH_TO_DEFAULT) or re-reports DEVICE_DISCONNECTED (PAUSE). Uses the null device. */
+static void test_clock_qa_self_stop_no_reopen_loop(void)
+{
+    TestAllocState_ ast;
+    LnvAllocator alloc;
+    LnvContext *ctx = make_test_ctx_(&ast, &alloc);
+    LnvAudioEngine *eng = NULL;
+    uint32_t pass;
+
+    LNV_CHECK(ctx != NULL);
+    LNV_CHECK_EQ_INT(lnv_audio_engine_create_null_for_test_(ctx, &eng), LNV_OK);
+    for (pass = 0u; pass < 2u; pass++) {
+        EventLog_ evlog;
+        LnvAudioOutputDesc od = lnv_audio_output_desc_default();
+        LnvAudioOutput *out = NULL;
+        uint32_t i;
+
+        memset(&evlog, 0, sizeof(evlog));
+        od.mode = LNV_AUDIO_MODE_STANDARD;
+        od.desired_period_frames = 256u;
+        od.disconnect_policy = (pass == 0u) ? LNV_AUDIO_ON_DISCONNECT_SWITCH_TO_DEFAULT
+                                            : LNV_AUDIO_ON_DISCONNECT_PAUSE;
+        od.on_event = test_event_cb_;
+        od.user = &evlog;
+        evlog.in_poll = true;
+        LNV_CHECK_EQ_INT(lnv_audio_output_open(eng, &od, &out), LNV_OK);
+        lnv_sleep_ns(20LL * LNV_NS_PER_MS);
+        LNV_CHECK_EQ_INT(lnv_audio_output_poll(out), LNV_OK);
+        LNV_CHECK_EQ_INT(evlog.switched + evlog.disconnected, 0u);
+
+        lnv_audio_offline_trigger_disconnect_(out);
+        LNV_CHECK_EQ_INT(lnv_audio_output_poll(out), LNV_OK);
+        for (i = 0u; i < 5u; i++) {
+            lnv_sleep_ns(20LL * LNV_NS_PER_MS);
+            LNV_CHECK_EQ_INT(lnv_audio_output_poll(out), LNV_OK);
+        }
+        if (pass == 0u) {
+            LNV_CHECK_EQ_INT(evlog.switched, 1u);
+            LNV_CHECK_EQ_INT(evlog.disconnected, 0u);
+        } else {
+            LNV_CHECK_EQ_INT(evlog.switched, 0u);
+            LNV_CHECK_EQ_INT(evlog.disconnected, 1u);
+        }
+        lnv_audio_output_close(out);
+    }
+    lnv_audio_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    LNV_CHECK_EQ_U64(lnv_atomic_load_u64(&ast.live_bytes, LNV_ORDER_RELAXED), 0u);
+}
+
 LNV_TEST_SUITE(audio_clock) = {
     { "audio.clock.seek_gapless_and_eos", test_clock_seek_gapless_and_eos },
     { "audio.clock.high_latency_variable_rate", test_clock_high_latency_variable_rate },
     { "audio.clock.hotplug_100x_policies", test_hotplug_100x_policies },
+    { "audio.clock.qa_self_stop_no_reopen_loop", test_clock_qa_self_stop_no_reopen_loop },
 };
 LNV_TEST_SUITE_COUNT(audio_clock);
 

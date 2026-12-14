@@ -298,10 +298,17 @@ typedef struct LnvMaEngine_ {
 } LnvMaEngine_;
 
 typedef struct LnvMaOutput_ {
-    ma_device device;
-    bool      device_inited;
-    bool      is_alsa_hw;
+    ma_device    device;        /* must stay the first member: the notification callback recovers the container */
+    bool         device_inited;
+    bool         is_alsa_hw;
+    LnvAtomicU32 self_stopping; /* set before WE stop/uninit the device; its "stopped" notice is then ours */
 } LnvMaOutput_;
+
+/* Stop or uninitialise a device we own without reporting it as a disconnect. */
+static void lnv_ma_mark_self_stop_(LnvMaOutput_ *mo)
+{
+    lnv_atomic_store_u32(&mo->self_stopping, 1u, LNV_ORDER_SEQ_CST);
+}
 
 /* Real-time data callback (invoked on OS audio thread; STRICTLY RT-SAFE). */
 static void lnv_ma_data_cb_(ma_device *pDevice, void *pOutput, const void *pInput, ma_uint32 frameCount)
@@ -333,8 +340,15 @@ static void lnv_ma_notification_cb_(const ma_device_notification *pNotification)
 
     if (pNotification->type == ma_device_notification_type_rerouted) {
         lnv_atomic_store_u32(&output->backend_default_changed, 1u, LNV_ORDER_RELEASE);
-    } else if (pNotification->type == ma_device_notification_type_stopped
-               || pNotification->type == ma_device_notification_type_interruption_began) {
+    } else if (pNotification->type == ma_device_notification_type_stopped) {
+        /* miniaudio also posts "stopped" when we call ma_device_stop/ma_device_uninit ourselves (pause on
+           disconnect, reopen, close); only a stop we did not ask for is a disconnect. Only devices embedded
+           in LnvMaOutput_ register this callback (probe devices pass NULL). */
+        const LnvMaOutput_ *mo = (const LnvMaOutput_ *)(const void *)pNotification->pDevice;
+        if (lnv_atomic_load_u32(&mo->self_stopping, LNV_ORDER_SEQ_CST) == 0u) {
+            lnv_atomic_store_u32(&output->backend_disconnect_flag, 1u, LNV_ORDER_RELEASE);
+        }
+    } else if (pNotification->type == ma_device_notification_type_interruption_began) {
         lnv_atomic_store_u32(&output->backend_disconnect_flag, 1u, LNV_ORDER_RELEASE);
     }
 }
@@ -640,6 +654,7 @@ static LnvResult lnv_ma_output_open_(LnvAudioOutput *output, const char *device_
 
     mr = ma_device_start(&mo->device);
     if (mr != MA_SUCCESS) {
+        lnv_ma_mark_self_stop_(mo);
         ma_device_uninit(&mo->device);
         mo->device_inited = false;
         output->backend_output = NULL;
@@ -653,6 +668,7 @@ static void lnv_ma_output_stop_(LnvAudioOutput *output)
 {
     LnvMaOutput_ *mo = (LnvMaOutput_ *)output->backend_output;
     if (mo == NULL || !mo->device_inited) return;
+    lnv_ma_mark_self_stop_(mo);
     (void)ma_device_stop(&mo->device);
 }
 
@@ -661,6 +677,7 @@ static void lnv_ma_output_close_(LnvAudioOutput *output)
     LnvMaOutput_ *mo = (LnvMaOutput_ *)output->backend_output;
     if (mo == NULL) return;
     if (mo->device_inited) {
+        lnv_ma_mark_self_stop_(mo);
         ma_device_uninit(&mo->device);
         mo->device_inited = false;
     }
@@ -684,6 +701,7 @@ static LnvResult lnv_ma_output_reopen_(LnvAudioOutput *output, const char *new_d
 
     /* Stop old device first so exclusive locks are released before probing/opening the replacement. */
     if (old_mo->device_inited) {
+        lnv_ma_mark_self_stop_(old_mo);
         ma_device_uninit(&old_mo->device);
         old_mo->device_inited = false;
     }
@@ -703,6 +721,7 @@ static LnvResult lnv_ma_output_reopen_(LnvAudioOutput *output, const char *new_d
 
     mr = ma_device_start(&new_mo->device);
     if (mr != MA_SUCCESS) {
+        lnv_ma_mark_self_stop_(new_mo);
         ma_device_uninit(&new_mo->device);
         new_mo->device_inited = false;
         return lnv_ma_result_to_lnv_(mr);
