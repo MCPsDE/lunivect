@@ -293,6 +293,21 @@ static void g2d_emitter_spawn_one_(G2dEmitterRec_ *em)
     p->spin_rad = lnv_lerpf(em->desc.spin_min_rad, em->desc.spin_max_rad, r_spin);
 }
 
+/* Every float parameter feeds positions, sizes, or the emission accumulator that is converted to
+ * an integer particle count: NaN or infinity is never meaningful. */
+static bool g2d_emitter_desc_finite_(const LnvG2dEmitterDesc *d)
+{
+    const float v[] = { d->rate_per_sec, d->life_min_s, d->life_max_s, d->speed_min, d->speed_max,
+                        d->angle_rad, d->spread_rad, d->gravity.x, d->gravity.y, d->drag,
+                        d->size_start, d->size_end, d->spin_min_rad, d->spin_max_rad,
+                        d->src_px.x, d->src_px.y, d->src_px.w, d->src_px.h };
+    size_t i;
+    for (i = 0u; i < sizeof(v) / sizeof(v[0]); ++i) {
+        if (!isfinite(v[i])) return false;
+    }
+    return true;
+}
+
 LnvResult lnv_g2d_emitter_create(LnvG2dWorld *world, const LnvG2dEmitterDesc *desc,
                                  LnvG2dEmitter *out_emitter)
 {
@@ -307,7 +322,7 @@ LnvResult lnv_g2d_emitter_create(LnvG2dWorld *world, const LnvG2dEmitterDesc *de
     if (desc->max_particles == 0u || desc->max_particles > LNV_G2D_MAX_PARTICLES) {
         return LNV_ERR_LIMIT_EXCEEDED;
     }
-    if (desc->life_min_s < 0.0f || desc->life_max_s < desc->life_min_s ||
+    if (!g2d_emitter_desc_finite_(desc) || desc->life_min_s < 0.0f || desc->life_max_s < desc->life_min_s ||
         desc->rate_per_sec < 0.0f || desc->drag < 0.0f || desc->drag > 1.0f) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
@@ -404,6 +419,9 @@ LnvResult lnv_g2d_emitter_step(LnvG2dWorld *world, LnvG2dEmitter emitter, int64_
     if (em->emitting && em->desc.rate_per_sec > 0.0f) {
         uint32_t to_spawn;
         em->emit_accum += (double)em->desc.rate_per_sec * (double)dt_s;
+        /* Particles beyond the free capacity would be dropped anyway; capping first keeps the
+         * conversion below in range however long the step was. */
+        if (em->emit_accum > (double)em->desc.max_particles) em->emit_accum = (double)em->desc.max_particles;
         to_spawn = (uint32_t)floor(em->emit_accum);
         em->emit_accum -= (double)to_spawn;
         for (i = 0u; i < to_spawn && em->alive < em->desc.max_particles; ++i) {

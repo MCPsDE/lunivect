@@ -711,9 +711,12 @@ LNV_API LnvResult lnv_platform_raw_input_caps(const LnvPlatform *platform,
                                               LnvPlatformRawInputCaps *out_caps);
 ```
 
-Query high-precision raw input capabilities of `platform` (RFC-0018).
-Caller must set `out_caps->size = sizeof(LnvPlatformRawInputCaps)`.
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+Query high-precision raw input capabilities of `platform` (RFC-0018, RFC-0022 OQ-1 / KI-073).
+Caller must set `out_caps->size = sizeof(LnvPlatformRawInputCaps)`. Writes at most
+min(out_caps->size, sizeof(LnvPlatformRawInputCaps)) bytes, never touches bytes past that range,
+and writes back the actual written byte count into `out_caps->size`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT (writes 0 bytes if `out_caps == NULL` or
+        `out_caps->size < LNV_PLATFORM_RAW_INPUT_CAPS_SIZE_1_0`), or LNV_ERR_WRONG_THREAD.
 @ownership Does not retain `out_caps`.
 @thread platform thread
 @stability experimental

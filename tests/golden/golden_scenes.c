@@ -59,11 +59,12 @@ static const LnvGpuVertexAttribute g_arr_attrs[4] = {
 
 static LnvGpuShader g_shader(GCtx *g, GShaderFn fn)
 {
-    LnvGpuCaps caps;
+    LnvGpuCaps caps = lnv_gpu_caps_init();
     LnvGpuShaderDesc d;
     LnvGpuShader s = {0};
-    lnv_gpu_device_caps(g->dev, &caps);
-    if (fn(caps.shader_format, &d)) (void)lnv_gpu_shader_create(g->dev, &d, &s);
+    if (lnv_gpu_device_caps(g->dev, &caps) == LNV_OK && fn(caps.shader_format, &d)) {
+        (void)lnv_gpu_shader_create(g->dev, &d, &s);
+    }
     return s;
 }
 

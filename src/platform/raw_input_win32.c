@@ -247,7 +247,9 @@ static LRESULT CALLBACK lnv_raw_win32_wndproc_(HWND hwnd, UINT msg, WPARAM wp, L
                                              scancode, LNV_RAW_INPUT_KEYBOARD, ev_flags);
             }
         }
-        return 0;
+        /* WM_INPUT documentation: for RIM_INPUT "the application must call DefWindowProc so the
+         * system can perform cleanup". */
+        return DefWindowProcW(hwnd, msg, wp, lp);
     }
 
     return DefWindowProcW(hwnd, msg, wp, lp);

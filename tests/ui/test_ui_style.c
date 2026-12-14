@@ -994,6 +994,77 @@ static void test_cache_gc_themes_registry_and_zero_alloc(void)
     lnv_context_destroy(ctx);
 }
 
+/* ==== T5-QA-01 Regressions ================================================================== */
+
+/* [10#14] Fail every allocation of the frame that compiles a theme with class rules. A rule whose setters cannot
+   be allocated must release its class names too: nothing may be left allocated after lnv_ui_destroy. */
+static void test_compile_theme_oom_sweep(void)
+{
+    int64_t step;
+    bool done = false;
+    for (step = 0; step < 4096 && !done; ++step) {
+        LnvTrackingAllocator tracker;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvContext *ctx = NULL;
+        LnvTheme *th = NULL;
+        LnvUi *ui = NULL;
+        LnvWidgetClassId panel_id = 0u, btn_id = 0u;
+        LnvNode btn = {0u};
+        LnvResult r;
+
+        lnv_tracking_allocator_init(&tracker, NULL);
+        cd.allocator = &tracker.iface;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        {
+            LnvStyleSetter s_pill[2] = {
+                {"opacity", tv_float(0.5f), NULL, 0, lnv_easing_preset(LNV_EASE_LINEAR)},
+                {"background", tv_color(lnv_color8(10u, 20u, 30u, 255u)), NULL, 0, lnv_easing_preset(LNV_EASE_LINEAR)},
+            };
+            LnvStyleSetter s_wide[1] = {
+                {"opacity", tv_float(0.25f), NULL, 0, lnv_easing_preset(LNV_EASE_LINEAR)},
+            };
+            LnvStyleRule rules[2] = {
+                {"Button", "pill wide", 0u, s_pill, 2u},
+                {NULL, "wide", LNV_STATE_CHECKED, s_wide, 1u},
+            };
+            LnvThemeDesc td = lnv_theme_desc_default();
+            td.rules = rules;
+            td.rule_count = 2u;
+            LNV_REQUIRE(lnv_theme_create(ctx, &td, &th) == LNV_OK);
+        }
+        {
+            LnvUiDesc ud = lnv_ui_desc_default();
+            ud.theme = th;
+            LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+        }
+        LNV_REQUIRE(register_styled_widgets(ui, &panel_id, &btn_id) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(ui, btn_id, &btn) == LNV_OK);
+        LNV_REQUIRE(lnv_node_add_class(ui, btn, "pill") == LNV_OK);
+        LNV_REQUIRE(lnv_node_add_class(ui, btn, "wide") == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), btn) == LNV_OK);
+
+        lnv_tracking_allocator_fail_after(&tracker, step);
+        r = lnv_ui_update(ui);
+        lnv_tracking_allocator_fail_after(&tracker, -1);
+        done = (r == LNV_OK);
+        LNV_CHECK(r == LNV_OK || r == LNV_ERR_OUT_OF_MEMORY);
+
+        LNV_CHECK_OK(lnv_ui_update(ui));
+
+        lnv_ui_destroy(ui);
+        lnv_theme_release(th);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+        {
+            LnvAllocStats stats;
+            lnv_tracking_allocator_stats(&tracker, &stats);
+            LNV_CHECK_EQ_U64(stats.live_count, 0u);
+        }
+        lnv_tracking_allocator_destroy(&tracker);
+    }
+    LNV_CHECK(done);
+}
+
 LNV_TEST_SUITE(ui_style) = {
     {"ui.style.builtin_themes_and_threads", test_builtin_themes_and_threads},
     {"ui.style.selector_precedence_and_scopes", test_selector_precedence_and_scopes},
@@ -1002,5 +1073,6 @@ LNV_TEST_SUITE(ui_style) = {
     {"ui.style.gradient_brush_state_zero_alloc", test_gradient_brush_state_zero_alloc},
     {"ui.style.themed_10k_node_memory_budget", test_themed_10k_node_memory_budget},
     {"ui.style.cache_gc_themes_registry_and_zero_alloc", test_cache_gc_themes_registry_and_zero_alloc},
+    {"ui.style.compile_theme_oom_sweep", test_compile_theme_oom_sweep},
 };
 LNV_TEST_SUITE_COUNT(ui_style);

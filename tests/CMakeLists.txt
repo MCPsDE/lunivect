@@ -743,8 +743,9 @@ if(TARGET Lunivect::Layout)
     set_tests_properties(layout.runtime PROPERTIES TIMEOUT 180 LABELS "unit")
 endif()
 # ---- App (T1-APP-01) ------------------------------------------------------------------------
-# app.args: argument checks, everywhere. conformance.app: the main loop on real windows; needs a
-# display and the SDL3 backend, so it carries the "conformance" label like conformance.platform.
+# app.args: argument checks, everywhere. app.oom: out-of-memory paths that stop before any window
+# exists. conformance.app: the main loop on real windows; needs a display and the SDL3 backend, so it
+# carries the "conformance" label like conformance.platform.
 if(TARGET Lunivect::App)
     add_executable(lnv_app_tests app/app_main.c app/test_app.c unit/lnv_test_runner.c)
     target_include_directories(lnv_app_tests PRIVATE unit)
@@ -761,6 +762,8 @@ if(TARGET Lunivect::App)
     lnv_apply_defaults(lnv_app_tests)
     add_test(NAME app.args COMMAND lnv_app_tests app.args)
     set_tests_properties(app.args PROPERTIES TIMEOUT 60 LABELS "unit")
+    add_test(NAME app.oom COMMAND lnv_app_tests app.oom.)   # out-of-memory paths that need no display
+    set_tests_properties(app.oom PROPERTIES TIMEOUT 60 LABELS "unit")
     if(TARGET SDL3::SDL3-static)
         add_test(NAME conformance.app COMMAND lnv_app_tests conformance.app.)
         set_tests_properties(conformance.app PROPERTIES TIMEOUT 300 LABELS "conformance")

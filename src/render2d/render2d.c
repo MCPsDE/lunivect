@@ -962,7 +962,9 @@ LnvResult lnv_render2d_create(LnvGpuDevice *device, const LnvRender2DDesc *desc,
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "lnv_render2d_create: flags must be 0");
     }
 
-    lnv_gpu_device_caps(device, &caps);
+    caps = lnv_gpu_caps_init();
+    res = lnv_gpu_device_caps(device, &caps);
+    if (res != LNV_OK) return lnv_context_fail(ctx, res, "lnv_render2d_create: failed to query GPU caps");
 
     page_size = d.atlas_page_size == 0u ? 1024u : d.atlas_page_size;
     if (!r2d_is_pow2_u32(page_size) || page_size < 256u || page_size > 4096u || page_size > caps.max_texture_2d) {

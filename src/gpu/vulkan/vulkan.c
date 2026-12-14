@@ -784,6 +784,40 @@ static void lnv_vk_destroy(void *self)
 
 static void lnv_vk_caps(void *self, LnvGpuCaps *out) { *out = lnv_vk_(self)->caps; }
 
+static LnvGpuFormatFeatures lnv_vk_format_features(void *self, LnvGpuFormat format)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    const LnvGpuFormatInfo *info = lnv_gpu_format_info(format);
+    VkFormat vkf = lnv_vk_format_(format);
+    VkFormatProperties fp;
+    VkFormatFeatureFlags opt;
+    LnvGpuFormatFeatures bits = 0u;
+    if (info == NULL || vkf == VK_FORMAT_UNDEFINED) return 0u;
+    memset(&fp, 0, sizeof(fp));
+    d->it.vkGetPhysicalDeviceFormatProperties(d->phys, vkf, &fp);
+    opt = fp.optimalTilingFeatures;
+    if ((opt & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0u) {
+        bits |= LNV_GPU_FORMAT_FEATURE_SAMPLED;
+    }
+    if ((opt & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0u && info->filterable) {
+        bits |= LNV_GPU_FORMAT_FEATURE_FILTERABLE;
+    }
+    if ((opt & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) != 0u) {
+        bits |= LNV_GPU_FORMAT_FEATURE_RENDER_TARGET;
+    }
+    if ((opt & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BLEND_BIT) != 0u && info->blendable) {
+        bits |= LNV_GPU_FORMAT_FEATURE_BLENDABLE;
+    }
+    if (d->swapchain_ext && lnv_gpu_swapchain_format_ok_(format) &&
+        (opt & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) != 0u) {
+        bits |= LNV_GPU_FORMAT_FEATURE_SWAPCHAIN;
+    }
+    if ((opt & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) != 0u && d->caps.max_msaa_samples > 1u) {
+        bits |= LNV_GPU_FORMAT_FEATURE_MSAA;
+    }
+    return bits;
+}
+
 /* ==== Buffers ============================================================================================== */
 
 static LnvResult lnv_vk_new_buffer_(LnvVk_ *d, uint64_t size, VkBufferUsageFlags usage, VmaAllocationCreateFlags flags,
@@ -2204,7 +2238,8 @@ static void lnv_vk_swapchain_free_(LnvVk_ *d, LnvVkSwapchain_ *s)
     lnv_free(d->allocator, s, sizeof(LnvVkSwapchain_), LNV_ALIGNOF(LnvVkSwapchain_));
 }
 
-static LnvResult lnv_vk_swapchain_create(void *self, const LnvGpuSwapchainDesc *desc, LnvGpuNative *out)
+static LnvResult lnv_vk_swapchain_create(void *self, const LnvGpuSwapchainDesc *desc, LnvGpuNative *out,
+                                         LnvGpuFormat *out_format)
 {
     LnvVk_ *d = lnv_vk_(self);
     LnvVkSwapchain_ *s;
@@ -2236,17 +2271,41 @@ static LnvResult lnv_vk_swapchain_create(void *self, const LnvGpuSwapchainDesc *
     }
     vr = d->it.vkGetPhysicalDeviceSurfaceFormatsKHR(d->phys, s->surface, &nf, formats);
     if (vr != VK_SUCCESS && vr != VK_INCOMPLETE) nf = 0;
-    s->vk_format = lnv_vk_format_(desc->format);
-    for (i = 0; i < nf && !found; ++i) {
-        if (formats[i].format == s->vk_format && formats[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
-            s->color_space = formats[i].colorSpace;
-            found = true;
+    if (desc->format == LNV_GPU_FORMAT_UNDEFINED) {
+        static const LnvGpuFormat pref[] = {
+            LNV_GPU_FORMAT_BGRA8_UNORM,
+            LNV_GPU_FORMAT_RGBA8_UNORM,
+            LNV_GPU_FORMAT_BGRA8_UNORM_SRGB,
+            LNV_GPU_FORMAT_RGBA8_UNORM_SRGB,
+            LNV_GPU_FORMAT_RGBA16_FLOAT,
+        };
+        uint32_t p;
+        for (p = 0u; p < (uint32_t)(sizeof(pref) / sizeof(pref[0])) && !found; ++p) {
+            VkFormat cand = lnv_vk_format_(pref[p]);
+            for (i = 0; i < nf; ++i) {
+                if (formats[i].format == cand && formats[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
+                    s->format = pref[p];
+                    s->vk_format = cand;
+                    s->color_space = formats[i].colorSpace;
+                    found = true;
+                    break;
+                }
+            }
+        }
+    } else {
+        s->vk_format = lnv_vk_format_(desc->format);
+        for (i = 0; i < nf && !found; ++i) {
+            if (formats[i].format == s->vk_format && formats[i].colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) {
+                s->color_space = formats[i].colorSpace;
+                found = true;
+            }
         }
     }
     if (!found) {
         lnv_vk_swapchain_free_(d, s);
         return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: the surface cannot present %s",
-                                lnv_vk_format_name_(desc->format));
+                                desc->format != LNV_GPU_FORMAT_UNDEFINED ? lnv_vk_format_name_(desc->format)
+                                                                         : "any supported format");
     }
     vr = d->it.vkGetPhysicalDeviceSurfacePresentModesKHR(d->phys, s->surface, &nm, modes);
     if (vr != VK_SUCCESS && vr != VK_INCOMPLETE) nm = 0;
@@ -2281,6 +2340,7 @@ static LnvResult lnv_vk_swapchain_create(void *self, const LnvGpuSwapchainDesc *
         return r;
     }
     *out = LNV_VK_NATIVE(s);
+    if (out_format != NULL) *out_format = s->format;
     return LNV_OK;
 }
 
@@ -2564,6 +2624,7 @@ static const LnvGpuBackendInterface lnv_vk_iface_ = {
     lnv_vk_timing_begin_frame,
     lnv_vk_timing_end_frame,
     lnv_vk_timing_read,
+    lnv_vk_format_features,
 };
 
 /* Imported devices: the host reports completion and owns presentation. */
@@ -2604,6 +2665,7 @@ static const LnvGpuBackendInterface lnv_vk_iface_imported_ = {
     lnv_vk_timing_begin_frame,
     lnv_vk_timing_end_frame,
     lnv_vk_timing_read,
+    lnv_vk_format_features,
 };
 
 /* ==== Instance and device creation ================================================================================= */
@@ -3013,6 +3075,7 @@ static LnvResult lnv_vk_finish_init_(LnvVk_ *d)
     }
 
     memset(c, 0, sizeof(*c));
+    c->size = (uint32_t)sizeof(*c);
     c->backend = LNV_GPU_BACKEND_VULKAN;
     c->vendor_id = d->props.vendorID;
     c->device_id = d->props.deviceID;
@@ -3041,8 +3104,6 @@ static LnvResult lnv_vk_finish_init_(LnvVk_ *d)
         c->present_modes |= (1u << LNV_GPU_PRESENT_MAILBOX) | (1u << LNV_GPU_PRESENT_IMMEDIATE);
     }
     c->software = d->props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU;
-    c->compute = true;
-    c->storage_textures = true;
     {
         VkQueueFamilyProperties qf[32];
         uint32_t nq = 32;
@@ -3056,7 +3117,30 @@ static LnvResult lnv_vk_finish_init_(LnvVk_ *d)
         d->it.vkGetPhysicalDeviceFeatures(d->phys, &f);
         c->bc_compression = f.textureCompressionBC == VK_TRUE;
         c->astc_compression = f.textureCompressionASTC_LDR == VK_TRUE;
+        c->features = LNV_GPU_FEATURE_DRAW_BASE_VERTEX | LNV_GPU_FEATURE_DEPTH_CLIP_ZERO_TO_ONE;
+        if (f.independentBlend == VK_TRUE) c->features |= LNV_GPU_FEATURE_INDEPENDENT_BLEND;
+        if (f.samplerAnisotropy == VK_TRUE && d->props.limits.maxSamplerAnisotropy >= 2.0f) {
+            uint32_t ma = (uint32_t)d->props.limits.maxSamplerAnisotropy;
+            if (ma > 16u) ma = 16u;
+            if (ma < 1u) ma = 1u;
+            c->features |= LNV_GPU_FEATURE_ANISOTROPY;
+            c->max_anisotropy = ma;
+        } else {
+            c->max_anisotropy = 1u;
+        }
     }
+    c->max_uniform_block_size = d->props.limits.maxUniformBufferRange < LNV_GPU_MAX_UNIFORM_SIZE
+                                    ? d->props.limits.maxUniformBufferRange
+                                    : LNV_GPU_MAX_UNIFORM_SIZE;
+    c->max_uniform_blocks_per_stage = d->props.limits.maxPerStageDescriptorUniformBuffers < LNV_GPU_MAX_UNIFORM_SLOTS
+                                          ? d->props.limits.maxPerStageDescriptorUniformBuffers
+                                          : LNV_GPU_MAX_UNIFORM_SLOTS;
+    c->max_sampled_textures_per_stage = d->props.limits.maxPerStageDescriptorSampledImages < LNV_GPU_MAX_TEXTURE_SLOTS
+                                            ? d->props.limits.maxPerStageDescriptorSampledImages
+                                            : LNV_GPU_MAX_TEXTURE_SLOTS;
+    c->max_samplers_per_stage = d->props.limits.maxPerStageDescriptorSamplers < LNV_GPU_MAX_SAMPLER_SLOTS
+                                    ? d->props.limits.maxPerStageDescriptorSamplers
+                                    : LNV_GPU_MAX_SAMPLER_SLOTS;
     c->present_wait = d->present_wait;
 #if LNV_VK_HAS_ANDROID_AHB
     if (d->ahb_ext && d->it.vkGetDeviceProcAddr != NULL) {
