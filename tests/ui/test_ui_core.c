@@ -1176,6 +1176,163 @@ static void test_reentry_set_prop_changed_destroy(void)
     lnv_context_destroy(ctx);
 }
 
+static LnvNode g_re_destroy_on_focus_lost; /* destroyed from a FOCUS_LOST handler */
+static LnvNode g_re_spawned;              /* created from a FOCUS_GAINED handler */
+
+static void re_on_focus_lost(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LNV_UNUSED(ev);
+    LNV_UNUSED(user);
+    if (g_re_destroy_on_focus_lost.id != 0u) {
+        LnvNode victim = g_re_destroy_on_focus_lost;
+        g_re_destroy_on_focus_lost.id = 0u;
+        lnv_node_destroy(ui, victim);
+    }
+}
+
+static void re_on_focus_gained(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LNV_UNUSED(user);
+    if (g_re_spawned.id == 0u) {
+        LNV_CHECK_OK(lnv_node_create(ui, lnv_node_widget(ui, ev->current), &g_re_spawned));
+    }
+}
+
+/* Counts the children reachable through the sibling links, so a dangling link shows up as a mismatch
+   with lnv_node_child_count. */
+static uint32_t re_walk_children(const LnvUi *ui, LnvNode parent)
+{
+    uint32_t count = 0u;
+    LnvNode c = lnv_node_first_child(ui, parent);
+    while (c.id != 0u && count < 1000u) {
+        if (!lnv_node_is_valid(ui, c)) break;
+        count++;
+        c = lnv_node_next_sibling(ui, c);
+    }
+    return count;
+}
+
+/* Builds root -> grand (focusable) -> parent -> child (focused). FOCUS_LOST on child destroys
+   `parent`; FOCUS_GAINED on grand creates a new node, which reuses the most recently freed slot. */
+static void re_build_focus_tree(LnvUi *ui, LnvWidgetClassId re_id, LnvNode *grand, LnvNode *parent, LnvNode *child)
+{
+    memset(&g_re_destroy_on_focus_lost, 0, sizeof(g_re_destroy_on_focus_lost));
+    memset(&g_re_spawned, 0, sizeof(g_re_spawned));
+    LNV_REQUIRE(lnv_node_create(ui, re_id, grand) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, re_id, parent) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, re_id, child) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), *grand) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, *grand, *parent) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, *parent, *child) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_bool(ui, *parent, LNV_PROP_FOCUSABLE, false));
+    LNV_CHECK_OK(lnv_node_on(ui, *child, LNV_UI_EVENT_FOCUS_LOST, 0u, re_on_focus_lost, NULL, NULL));
+    LNV_CHECK_OK(lnv_node_on(ui, *grand, LNV_UI_EVENT_FOCUS_GAINED, 0u, re_on_focus_gained, NULL, NULL));
+    re_step(ui, 10 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_node_focus(ui, *child, LNV_FOCUS_PROGRAM));
+    LNV_CHECK(lnv_node_eq(lnv_ui_focused(ui), *child));
+}
+
+/* [10#3] Destroying a subtree moves focus out of it; the FOCUS_LOST handler destroys the same subtree
+   again. The outer lnv_node_destroy must not keep working on the record it no longer owns: before the
+   fix it marked the node created by the FOCUS_GAINED handler (same slot) as being destroyed. */
+static void test_reentry_destroy_focus_lost(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvWidgetClassId re_id = 0u;
+    LnvNode grand = {0u}, parent = {0u}, child = {0u};
+
+    re_reset_globals();
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(re_register(ui, &re_id) == LNV_OK);
+    re_build_focus_tree(ui, re_id, &grand, &parent, &child);
+
+    g_re_destroy_on_focus_lost = parent;
+    lnv_node_destroy(ui, parent);
+    LNV_CHECK(!lnv_node_is_valid(ui, parent));
+    LNV_CHECK(!lnv_node_is_valid(ui, child));
+    LNV_CHECK_EQ_U64(g_re_fini_calls, 2u);
+    LNV_CHECK(lnv_node_eq(lnv_ui_focused(ui), grand));
+    LNV_CHECK(g_re_spawned.id != 0u);
+    LNV_CHECK(lnv_node_is_valid(ui, g_re_spawned));
+    LNV_CHECK_EQ_U64(lnv_node_child_count(ui, grand), 0u);
+    re_step(ui, 20 * LNV_NS_PER_MS);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+/* [10#3] Moving a subtree to a new parent moves focus out of it; the FOCUS_LOST handler destroys the
+   moved node. lnv_node_insert_before must not link the destroyed node into its new parent. */
+static void test_reentry_move_focus_lost(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvWidgetClassId re_id = 0u;
+    LnvNode grand = {0u}, parent = {0u}, child = {0u}, root;
+    LnvResult r;
+
+    re_reset_globals();
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(re_register(ui, &re_id) == LNV_OK);
+    root = lnv_ui_root(ui);
+    re_build_focus_tree(ui, re_id, &grand, &parent, &child);
+
+    /* Detach parent under a node that is not attached, so focus must leave the subtree. */
+    {
+        LnvNode holder = {0u};
+        LNV_REQUIRE(lnv_node_create(ui, re_id, &holder) == LNV_OK);
+        g_re_destroy_on_focus_lost = parent;
+        r = lnv_node_append(ui, holder, parent);
+        LNV_CHECK(r == LNV_OK || r == LNV_ERR_STALE_HANDLE);
+        LNV_CHECK(!lnv_node_is_valid(ui, parent));
+        LNV_CHECK_EQ_U64(lnv_node_child_count(ui, holder), re_walk_children(ui, holder));
+        LNV_CHECK_EQ_U64(lnv_node_child_count(ui, holder), 0u);
+        LNV_CHECK_EQ_U64(lnv_node_child_count(ui, grand), 0u);
+        lnv_node_destroy(ui, holder);
+    }
+    LNV_CHECK(lnv_node_is_valid(ui, g_re_spawned));
+    LNV_CHECK_EQ_U64(lnv_node_child_count(ui, root), re_walk_children(ui, root));
+    re_step(ui, 20 * LNV_NS_PER_MS);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+/* [10#3] lnv_node_detach: same as above without a new parent. */
+static void test_reentry_detach_focus_lost(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvWidgetClassId re_id = 0u;
+    LnvNode grand = {0u}, parent = {0u}, child = {0u};
+    LnvResult r;
+
+    re_reset_globals();
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(re_register(ui, &re_id) == LNV_OK);
+    re_build_focus_tree(ui, re_id, &grand, &parent, &child);
+
+    g_re_destroy_on_focus_lost = parent;
+    r = lnv_node_detach(ui, parent);
+    LNV_CHECK(r == LNV_OK || r == LNV_ERR_STALE_HANDLE);
+    LNV_CHECK(!lnv_node_is_valid(ui, parent));
+    LNV_CHECK(!lnv_node_is_valid(ui, child));
+    LNV_CHECK_EQ_U64(g_re_fini_calls, 2u);
+    LNV_CHECK(lnv_node_is_valid(ui, g_re_spawned));
+    LNV_CHECK_EQ_U64(lnv_node_child_count(ui, grand), 0u);
+    re_step(ui, 20 * LNV_NS_PER_MS);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_core) = {
     {"ui.core.lifecycle_and_threads", test_lifecycle_and_threads},
     {"ui.core.registry_and_callbacks", test_registry_and_callbacks},
@@ -1186,5 +1343,8 @@ LNV_TEST_SUITE(ui_core) = {
     {"ui.core.compact_storage_10k_nodes", test_compact_storage_10k_nodes},
     {"ui.core.reentry_style_prop_changed_destroy", test_reentry_style_prop_changed_destroy},
     {"ui.core.reentry_set_prop_changed_destroy", test_reentry_set_prop_changed_destroy},
+    {"ui.core.reentry_destroy_focus_lost", test_reentry_destroy_focus_lost},
+    {"ui.core.reentry_move_focus_lost", test_reentry_move_focus_lost},
+    {"ui.core.reentry_detach_focus_lost", test_reentry_detach_focus_lost},
 };
 LNV_TEST_SUITE_COUNT(ui_core);
