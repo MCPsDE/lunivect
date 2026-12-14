@@ -59,7 +59,9 @@ static const GUID K_IID_IUNKNOWN_          = { 0x00000000, 0x0000, 0x0000, { 0xc
 static const GUID K_IID_IMFBYTESTREAM_     = { 0xad4c1b00, 0x4bf7, 0x422f, { 0x91, 0x75, 0x75, 0x66, 0x93, 0xd9, 0x13, 0x0d } };
 static const GUID K_IID_IMFATTRIBUTES_     = { 0x2cd2d921, 0xc447, 0x44a7, { 0xa1, 0x3c, 0x4a, 0xda, 0xbf, 0xc2, 0x47, 0xe3 } };
 static const GUID K_IID_IMFDXGIBUFFER_     = { 0xe7174cfa, 0x1c9e, 0x48b1, { 0x88, 0x66, 0x62, 0x62, 0x26, 0xbf, 0xc2, 0x58 } };
-static const GUID K_IID_IMF2DBUFFER_       = { 0x7dc9d5f9, 0x9ed9, 0x44ec, { 0x9b, 0xbf, 0x06, 0x00, 0xbb, 0x58, 0x9f, 0xbb } };
+#ifdef IMF2DBuffer2_Lock2DSize
+static const GUID K_IID_IMF2DBUFFER2_      = { 0x33ae5ea6, 0x4316, 0x436f, { 0x8d, 0xdd, 0xd7, 0x3d, 0x22, 0xf8, 0x29, 0xec } };
+#endif
 static const GUID K_IID_ID3D11TEX2D_       = { 0x6f15aaf2, 0xd208, 0x4e89, { 0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c } };
 static const GUID K_GUID_NULL_             = { 0, 0, 0, { 0, 0, 0, 0, 0, 0, 0, 0 } };
 
@@ -841,6 +843,8 @@ static LnvResult win_mf_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFram
                 }
                 if (SUCCEEDED(IMFMediaType_GetUINT32(mt, &K_MF_MT_DEFAULT_STRIDE, &st))) {
                     im->default_stride = (int32_t)st;
+                } else {
+                    im->default_stride = 0;
                 }
                 IMFMediaType_Release(mt);
             }
@@ -868,8 +872,20 @@ static LnvResult win_mf_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFram
                 UINT subidx = 0u;
                 if (SUCCEEDED(IMFDXGIBuffer_GetResource(dxgi_buf, &K_IID_ID3D11TEX2D_, (void **)&tex)) && tex != NULL &&
                     SUCCEEDED(IMFDXGIBuffer_GetSubresourceIndex(dxgi_buf, &subidx))) {
-                    LnvMediaVideoFrame *f = (LnvMediaVideoFrame *)lnv_alloc(dec->alloc, sizeof(*f), LNV_ALIGNOF(LnvMediaVideoFrame));
-                    WinMfGpuSurface_ *surf = (WinMfGpuSurface_ *)lnv_alloc(dec->alloc, sizeof(*surf), LNV_ALIGNOF(WinMfGpuSurface_));
+                    uint32_t gw = 0u, gh = 0u;
+                    LnvMediaVideoFrame *f;
+                    WinMfGpuSurface_ *surf;
+                    if (!lnv_media_nv12_clamp_dims_(dec->track.width, dec->track.height,
+                                                    im->coded_w, im->coded_h, &gw, &gh)) {
+                        ID3D11Texture2D_Release(tex);
+                        IMFDXGIBuffer_Release(dxgi_buf);
+                        IMFMediaBuffer_Release(buf);
+                        IMFSample_Release(sample);
+                        res = LNV_ERR_INVALID_DATA;
+                        break;
+                    }
+                    f = (LnvMediaVideoFrame *)lnv_alloc(dec->alloc, sizeof(*f), LNV_ALIGNOF(LnvMediaVideoFrame));
+                    surf = (WinMfGpuSurface_ *)lnv_alloc(dec->alloc, sizeof(*surf), LNV_ALIGNOF(WinMfGpuSurface_));
                     if (f == NULL || surf == NULL) {
                         if (f != NULL) lnv_free(dec->alloc, f, sizeof(*f), LNV_ALIGNOF(LnvMediaVideoFrame));
                         if (surf != NULL) lnv_free(dec->alloc, surf, sizeof(*surf), LNV_ALIGNOF(WinMfGpuSurface_));
@@ -885,10 +901,10 @@ static LnvResult win_mf_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFram
                     f->alloc = dec->alloc;
                     f->info.pts_ns = ts_100ns > 0 ? (int64_t)ts_100ns * 100LL : 0;
                     f->info.duration_ns = dur_100ns > 0 ? (int64_t)dur_100ns * 100LL : 0;
-                    f->info.width = dec->track.width;
-                    f->info.height = dec->track.height;
-                    f->info.display_width = dec->track.display_width;
-                    f->info.display_height = dec->track.display_height;
+                    f->info.width = gw;
+                    f->info.height = gh;
+                    f->info.display_width = (dec->track.display_width == dec->track.width) ? gw : dec->track.display_width;
+                    f->info.display_height = (dec->track.display_height == dec->track.height) ? gh : dec->track.display_height;
                     f->info.layout = LNV_YUV_LAYOUT_NV12;
                     f->info.color_space = dec->track.color_space;
                     f->info.is_gpu_backed = true;
@@ -911,80 +927,114 @@ static LnvResult win_mf_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFram
             }
         }
 
-        /* 2. CPU NV12 buffer path (IMF2DBuffer::Lock2D or flat IMFMediaBuffer::Lock). */
+        /* 2. CPU NV12 buffer path (IMF2DBuffer2::Lock2DSize or flat IMFMediaBuffer::Lock, KI-109). */
         {
-            uint32_t w = dec->track.width;
-            uint32_t h = dec->track.height;
-            uint32_t cw = (w + 1u) / 2u;
-            uint32_t ch = (h + 1u) / 2u;
-            uint32_t pw[3] = { w, cw, 0u };
-            uint32_t ph[3] = { h, ch, 0u };
+            uint32_t w = 0u, h = 0u;
+            uint32_t cw, ch;
+            uint32_t pw[3];
+            uint32_t ph[3];
             uint32_t pbpp[3] = { 1u, 2u, 0u };
             uint8_t *dst_p[3] = { NULL, NULL, NULL };
             uint32_t dst_pitch[3] = { 0u, 0u, 0u };
             LnvMediaVideoFrameInfo fi;
             LnvMediaVideoFrame *f;
-            IMF2DBuffer *buf2d = NULL;
+#ifdef IMF2DBuffer2_Lock2DSize
+            IMF2DBuffer2 *buf2d2 = NULL;
+            bool locked_2d2 = false;
+#endif
+            bool locked_flat = false;
+            bool have_span = false;
             BYTE *scan0 = NULL;
             LONG pitch = 0;
-            DWORD cur_len = 0u;
-            bool locked_2d = false;
-            uint32_t row;
+            size_t src_len = 0u;
+
+            if (!lnv_media_nv12_clamp_dims_(dec->track.width, dec->track.height,
+                                            im->coded_w, im->coded_h, &w, &h)) {
+                IMFMediaBuffer_Release(buf);
+                IMFSample_Release(sample);
+                res = LNV_ERR_INVALID_DATA;
+                break;
+            }
+            cw = (w + 1u) / 2u;
+            ch = (h + 1u) / 2u;
+            pw[0] = w;  pw[1] = cw; pw[2] = 0u;
+            ph[0] = h;  ph[1] = ch; ph[2] = 0u;
 
             memset(&fi, 0, sizeof(fi));
             fi.pts_ns = ts_100ns > 0 ? (int64_t)ts_100ns * 100LL : 0;
             fi.duration_ns = dur_100ns > 0 ? (int64_t)dur_100ns * 100LL : 0;
             fi.width = w;
             fi.height = h;
-            fi.display_width = dec->track.display_width;
-            fi.display_height = dec->track.display_height;
+            fi.display_width = (dec->track.display_width == dec->track.width) ? w : dec->track.display_width;
+            fi.display_height = (dec->track.display_height == dec->track.height) ? h : dec->track.display_height;
             fi.layout = LNV_YUV_LAYOUT_NV12;
             fi.color_space = dec->track.color_space;
             fi.is_gpu_backed = false;
             fi.gpu_generation = 0u;
 
-            if (SUCCEEDED(IMFMediaBuffer_QueryInterface(buf, &K_IID_IMF2DBUFFER_, (void **)&buf2d)) && buf2d != NULL) {
-                if (SUCCEEDED(IMF2DBuffer_Lock2D(buf2d, &scan0, &pitch))) {
-                    locked_2d = true;
+#ifdef IMF2DBuffer2_Lock2DSize
+            if (SUCCEEDED(IMFMediaBuffer_QueryInterface(buf, &K_IID_IMF2DBUFFER2_, (void **)&buf2d2)) && buf2d2 != NULL) {
+                BYTE *buf_start = NULL;
+                DWORD buf_len = 0u;
+                if (SUCCEEDED(IMF2DBuffer2_Lock2DSize(buf2d2, MF2DBuffer_LockFlags_Read,
+                                                      &scan0, &pitch, &buf_start, &buf_len))) {
+                    locked_2d2 = true;
+                    if (scan0 != NULL && buf_start != NULL &&
+                        lnv_media_nv12_subspan_((const uint8_t *)buf_start, (size_t)buf_len,
+                                                (const uint8_t *)scan0, &src_len)) {
+                        have_span = true;
+                    }
                 } else {
-                    IMF2DBuffer_Release(buf2d);
-                    buf2d = NULL;
+                    IMF2DBuffer2_Release(buf2d2);
+                    buf2d2 = NULL;
                 }
             }
-            if (!locked_2d) {
+            if (!locked_2d2)
+#endif
+            {
                 DWORD max_len = 0u;
+                DWORD cur_len = 0u;
                 hr = IMFMediaBuffer_Lock(buf, &scan0, &max_len, &cur_len);
-                if (FAILED(hr) || scan0 == NULL) {
-                    IMFMediaBuffer_Release(buf);
-                    IMFSample_Release(sample);
+                if (SUCCEEDED(hr) && scan0 != NULL) {
+                    locked_flat = true;
+                    src_len = (size_t)cur_len;
+                    if (im->default_stride != 0) {
+                        pitch = (LONG)im->default_stride;
+                        have_span = true;
+                    } else if (im->coded_w <= (uint32_t)INT32_MAX) {
+                        pitch = (LONG)im->coded_w;
+                        have_span = true;
+                    }
+                }
+            }
+
+            if (!have_span ||
+                !lnv_media_nv12_validate_src_((const uint8_t *)scan0, src_len,
+                                              (int32_t)pitch, im->coded_h, w, h, NULL)) {
+                res = LNV_ERR_INVALID_DATA;
+            } else {
+                f = lnv_media_video_frame_alloc_cpu_(dec->alloc, &fi, pw, ph, pbpp, 2u, dst_p, dst_pitch);
+                if (f == NULL) {
+                    res = LNV_ERR_OUT_OF_MEMORY;
+                } else if (!lnv_media_nv12_copy_checked_((const uint8_t *)scan0, src_len,
+                                                         (int32_t)pitch, im->coded_h, w, h,
+                                                         dst_p[0], dst_pitch[0],
+                                                         dst_p[1], dst_pitch[1])) {
+                    lnv_media_video_frame_release(f);
                     res = LNV_ERR_INVALID_DATA;
-                    break;
+                } else {
+                    *out_frame = f;
+                    res = LNV_OK;
                 }
-                pitch = (im->default_stride > 0) ? (LONG)im->default_stride : (LONG)im->coded_w;
-                if ((uint32_t)pitch < w) pitch = (LONG)w;
             }
 
-            f = lnv_media_video_frame_alloc_cpu_(dec->alloc, &fi, pw, ph, pbpp, 2u, dst_p, dst_pitch);
-            if (f == NULL) {
-                res = LNV_ERR_OUT_OF_MEMORY;
-            } else {
-                uint32_t src_h = im->coded_h >= h ? im->coded_h : h;
-                const uint8_t *y_src = (const uint8_t *)scan0;
-                const uint8_t *uv_src = y_src + (size_t)src_h * (size_t)pitch;
-                for (row = 0u; row < h; ++row) {
-                    memcpy(dst_p[0] + (size_t)row * dst_pitch[0], y_src + (size_t)row * (size_t)pitch, w);
-                }
-                for (row = 0u; row < ch; ++row) {
-                    memcpy(dst_p[1] + (size_t)row * dst_pitch[1], uv_src + (size_t)row * (size_t)pitch, cw * 2u);
-                }
-                *out_frame = f;
-                res = LNV_OK;
-            }
-
-            if (locked_2d) {
-                (void)IMF2DBuffer_Unlock2D(buf2d);
-                IMF2DBuffer_Release(buf2d);
-            } else {
+#ifdef IMF2DBuffer2_Lock2DSize
+            if (locked_2d2) {
+                (void)IMF2DBuffer2_Unlock2D(buf2d2);
+                IMF2DBuffer2_Release(buf2d2);
+            } else
+#endif
+            if (locked_flat) {
                 (void)IMFMediaBuffer_Unlock(buf);
             }
             IMFMediaBuffer_Release(buf);
