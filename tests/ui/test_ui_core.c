@@ -990,6 +990,192 @@ static void test_compact_storage_10k_nodes(void)
     lnv_context_destroy(ctx);
 }
 
+/* ==== 8. Re-entrancy Regressions (T5-QA-01) ================================================= */
+
+/* A widget whose callbacks destroy nodes, create nodes, or start animations while the UI is still
+   working on the node that triggered them. `state_size > 0` puts the widget state on the heap, so a
+   write through a stale state pointer is visible to AddressSanitizer. */
+typedef struct ReState {
+    uint32_t magic;
+} ReState;
+
+static LnvNode g_re_destroy_on_prop; /* destroyed from its own property_changed */
+static void (*g_re_prop_hook)(const LnvWidgetSelf *self, LnvPropId prop);
+static uint32_t g_re_fini_calls;
+
+static LnvResult re_init(const LnvWidgetSelf *self)
+{
+    ((ReState *)self->state)->magic = 0x5EE7u;
+    return LNV_OK;
+}
+
+static void re_fini(const LnvWidgetSelf *self)
+{
+    ReState *st = (ReState *)self->state;
+    LNV_CHECK_EQ_U64(st->magic, 0x5EE7u);
+    st->magic = 0u;
+    g_re_fini_calls++;
+}
+
+static void re_prop_changed(const LnvWidgetSelf *self, LnvPropId prop)
+{
+    if (g_re_destroy_on_prop.id != 0u && self->node.id == g_re_destroy_on_prop.id) {
+        g_re_destroy_on_prop.id = 0u;
+        lnv_node_destroy(self->ui, self->node);
+        LNV_CHECK(!lnv_node_is_valid(self->ui, self->node));
+    }
+    if (g_re_prop_hook != NULL) g_re_prop_hook(self, prop);
+}
+
+static LnvResult re_register(LnvUi *ui, LnvWidgetClassId *out_cls)
+{
+    LnvWidgetCallbacks cb;
+    LnvWidgetClassDesc d;
+    memset(&cb, 0, sizeof(cb));
+    cb.size = (uint32_t)sizeof(cb);
+    cb.init = re_init;
+    cb.fini = re_fini;
+    cb.property_changed = re_prop_changed;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    d.name = "ReBox";
+    d.base = "Control";
+    d.content = LNV_CONTENT_MULTIPLE;
+    d.semantic_role = LNV_ROLE_GROUP;
+    d.focusable = true;
+    d.callbacks = &cb;
+    d.state_size = sizeof(ReState);
+    d.state_align = LNV_ALIGNOF(ReState);
+    return lnv_ui_register_widget(ui, &d, out_cls);
+}
+
+static void re_reset_globals(void)
+{
+    memset(&g_re_destroy_on_prop, 0, sizeof(g_re_destroy_on_prop));
+    g_re_prop_hook = NULL;
+    g_re_fini_calls = 0u;
+}
+
+static void re_step(LnvUi *ui, int64_t time_ns)
+{
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    fi.width = 400.0f;
+    fi.height = 300.0f;
+    fi.content_scale = 1.0f;
+    fi.time_ns = time_ns;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+}
+
+/* [10#4] A style change notifies property_changed; the widget destroys itself there. The style pass
+   must stop touching the node and still style the node's later siblings. */
+static void test_reentry_style_prop_changed_destroy(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvTheme *th = NULL;
+    LnvWidgetClassId re_id = 0u;
+    LnvNode victim = {0u}, sibling = {0u};
+    LnvUiDesc ud = lnv_ui_desc_default();
+
+    re_reset_globals();
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    {
+        LnvStyleSetter setters[2];
+        LnvStyleRule rule;
+        LnvThemeDesc td = lnv_theme_desc_default();
+        memset(setters, 0, sizeof(setters));
+        setters[0].property = "opacity";
+        setters[0].value.type = LNV_VALUE_FLOAT;
+        setters[0].value.u.f = 0.5f;
+        setters[0].transition_easing = lnv_easing_preset(LNV_EASE_LINEAR);
+        setters[1].property = "background";
+        setters[1].value.type = LNV_VALUE_COLOR;
+        setters[1].value.u.color = lnv_color8(10u, 20u, 30u, 255u);
+        setters[1].transition_easing = lnv_easing_preset(LNV_EASE_LINEAR);
+        memset(&rule, 0, sizeof(rule));
+        rule.widget = "ReBox";
+        rule.setters = setters;
+        rule.setter_count = 2u;
+        td.rules = &rule;
+        td.rule_count = 1u;
+        LNV_REQUIRE(lnv_theme_create(ctx, &td, &th) == LNV_OK);
+    }
+    ud.theme = th;
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(re_register(ui, &re_id) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, re_id, &victim) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, re_id, &sibling) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), victim) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), sibling) == LNV_OK);
+
+    g_re_destroy_on_prop = victim;
+    re_step(ui, 10 * LNV_NS_PER_MS);
+    LNV_CHECK(!lnv_node_is_valid(ui, victim));
+    LNV_CHECK_EQ_U64(g_re_fini_calls, 1u);
+    LNV_CHECK(lnv_node_is_valid(ui, sibling));
+    LNV_CHECK_EQ_U64(lnv_node_child_count(ui, lnv_ui_root(ui)), 1u);
+    LNV_CHECK_NEAR(lnv_node_get_float(ui, sibling, LNV_PROP_OPACITY), 0.5f, 1e-5f);
+
+    lnv_ui_destroy(ui);
+    lnv_theme_release(th);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+typedef struct ReSemLog {
+    uint32_t count;
+    uint32_t foreign; /* events naming a node handle this test never created */
+    LnvNode known[2];
+} ReSemLog;
+
+static void re_sem_observer(LnvUi *ui, const LnvSemanticEvent *events, uint32_t count, void *user)
+{
+    ReSemLog *log = (ReSemLog *)user;
+    uint32_t i;
+    LNV_UNUSED(ui);
+    for (i = 0u; i < count; ++i) {
+        uint64_t id = events[i].id.node.id;
+        log->count++;
+        if (id != 0u && id != log->known[0].id && id != log->known[1].id) log->foreign++;
+    }
+}
+
+/* [10#4] lnv_node_set: property_changed destroys the node; the setter must not go on to report the
+   change of a node that no longer exists (it used to read the released record). */
+static void test_reentry_set_prop_changed_destroy(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvWidgetClassId re_id = 0u;
+    LnvNode victim = {0u};
+    ReSemLog log;
+
+    re_reset_globals();
+    memset(&log, 0, sizeof(log));
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(re_register(ui, &re_id) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, re_id, &victim) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), victim) == LNV_OK);
+    log.known[0] = lnv_ui_root(ui);
+    log.known[1] = victim;
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(ui, re_sem_observer, &log));
+    re_step(ui, 10 * LNV_NS_PER_MS);
+
+    g_re_destroy_on_prop = victim;
+    LNV_CHECK_OK(lnv_node_set_string(ui, victim, LNV_PROP_ACCESSIBLE_NAME, "gone"));
+    LNV_CHECK(!lnv_node_is_valid(ui, victim));
+    LNV_CHECK_EQ_U64(g_re_fini_calls, 1u);
+    re_step(ui, 20 * LNV_NS_PER_MS);
+    LNV_CHECK(log.count > 0u);
+    LNV_CHECK_EQ_U64(log.foreign, 0u);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_core) = {
     {"ui.core.lifecycle_and_threads", test_lifecycle_and_threads},
     {"ui.core.registry_and_callbacks", test_registry_and_callbacks},
@@ -998,5 +1184,7 @@ LNV_TEST_SUITE(ui_core) = {
     {"ui.core.animation_and_zero_alloc", test_animation_layer_and_zero_alloc},
     {"ui.core.randomized_tree_ops", test_randomized_tree_ops},
     {"ui.core.compact_storage_10k_nodes", test_compact_storage_10k_nodes},
+    {"ui.core.reentry_style_prop_changed_destroy", test_reentry_style_prop_changed_destroy},
+    {"ui.core.reentry_set_prop_changed_destroy", test_reentry_set_prop_changed_destroy},
 };
 LNV_TEST_SUITE_COUNT(ui_core);
