@@ -147,6 +147,7 @@ struct LnvTextEngine {
     uint32_t fb_node_used;
     uint32_t fb_lru_head;    /* most recently used */
     uint32_t fb_lru_tail;    /* least recently used */
+    uint32_t fb_free_head;   /* purged nodes below fb_node_used, linked through `next` */
 
     /* Deferred FT_Face cleanup queue (populated on any thread, drained on owner_thread) */
     void **retired_ft_faces;

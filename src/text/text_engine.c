@@ -712,42 +712,46 @@ static LnvResult engine_init_fallback_cache(LnvTextEngine *e, uint32_t max_entri
     e->fb_node_used = 0u;
     e->fb_lru_head = UINT32_MAX;
     e->fb_lru_tail = UINT32_MAX;
+    e->fb_free_head = UINT32_MAX;
     return LNV_OK;
 }
 
+/* Drop every fallback entry of a released collection. Purged nodes are unlinked from the LRU list
+ * (keeping the order of the survivors) and pushed onto the free list that fb_cache_put reuses
+ * first, so a purge returns its slots to the cache instead of shrinking it for good. */
 static void engine_purge_fallback_for_collection(LnvTextEngine *e, uint64_t col_id)
 {
-    uint32_t i, idx;
+    uint32_t i;
     bool removed = false;
     if (e == NULL || e->fb_nodes == NULL) return;
     lnv_mutex_lock(&e->lock);
     for (i = 0u; i < e->fb_node_used; ++i) {
-        if (e->fb_nodes[i].occupied && e->fb_nodes[i].key.collection_id == col_id) {
-            e->fb_nodes[i].occupied = false;
-            e->fb_nodes[i].face = NULL;
-            removed = true;
-        }
+        LnvTextFallbackNode_ *n = &e->fb_nodes[i];
+        if (!n->occupied || n->key.collection_id != col_id) continue;
+        if (n->prev != UINT32_MAX) e->fb_nodes[n->prev].next = n->next;
+        else e->fb_lru_head = n->next;
+        if (n->next != UINT32_MAX) e->fb_nodes[n->next].prev = n->prev;
+        else e->fb_lru_tail = n->prev;
+        n->occupied = false;
+        n->face = NULL;
+        n->prev = UINT32_MAX;
+        n->next = e->fb_free_head; /* the free list is threaded through `next` */
+        e->fb_free_head = i;
+        removed = true;
     }
     if (removed) {
         uint32_t mask = e->fb_bucket_cap - 1u;
         for (i = 0u; i < e->fb_bucket_cap; ++i) e->fb_buckets[i] = UINT32_MAX;
-        e->fb_lru_head = UINT32_MAX;
-        e->fb_lru_tail = UINT32_MAX;
-        for (idx = 0u; idx < e->fb_node_used; ++idx) {
-            LnvTextFallbackNode_ *n = &e->fb_nodes[idx];
+        for (i = 0u; i < e->fb_node_used; ++i) {
+            const LnvTextFallbackNode_ *n = &e->fb_nodes[i];
+            uint64_t h;
+            uint32_t s;
             if (!n->occupied) continue;
-            {
-                uint64_t h = lnv_hash_u64(n->key.collection_id ^ n->key.cluster_hash ^ n->key.query_hash ^
-                                          ((uint64_t)n->key.presentation * 0x9E3779B97F4A7C15ull));
-                uint32_t s = (uint32_t)h & mask;
-                while (e->fb_buckets[s] != UINT32_MAX) s = (s + 1u) & mask;
-                e->fb_buckets[s] = idx;
-            }
-            n->prev = UINT32_MAX;
-            n->next = e->fb_lru_head;
-            if (e->fb_lru_head != UINT32_MAX) e->fb_nodes[e->fb_lru_head].prev = idx;
-            else e->fb_lru_tail = idx;
-            e->fb_lru_head = idx;
+            h = lnv_hash_u64(n->key.collection_id ^ n->key.cluster_hash ^ n->key.query_hash ^
+                             ((uint64_t)n->key.presentation * 0x9E3779B97F4A7C15ull));
+            s = (uint32_t)h & mask;
+            while (e->fb_buckets[s] != UINT32_MAX) s = (s + 1u) & mask;
+            e->fb_buckets[s] = i;
         }
     }
     lnv_mutex_unlock(&e->lock);

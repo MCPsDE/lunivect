@@ -3879,6 +3879,91 @@ static void test_engine_create_oom_sweep(void)
     lnv_tracking_allocator_destroy(&tracker);
 }
 
+/* 09#4: releasing a collection purges its fallback entries; the freed slots must be reused.
+ * Before the fix purged nodes stayed counted in fb_node_used but were unreachable from the LRU
+ * list, so a full purge left a cache that could hold exactly one entry. */
+static uint32_t qa_count_fallback_nodes(LnvTextEngine *eng, uint64_t collection_id)
+{
+    uint32_t i, n = 0u;
+    lnv_mutex_lock(&eng->lock);
+    for (i = 0u; i < eng->fb_node_used; ++i) {
+        if (eng->fb_nodes[i].occupied && eng->fb_nodes[i].key.collection_id == collection_id) ++n;
+    }
+    lnv_mutex_unlock(&eng->lock);
+    return n;
+}
+
+static void test_fallback_cache_purge_reuses_slots(void)
+{
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvTextEngineDesc ed;
+    LnvFontCollection *col_a = NULL, *col_b = NULL, *col_c = NULL;
+    LnvFontCollectionDesc fcd;
+    LnvFontSource src;
+    LnvFontQuery q;
+    size_t sz = 0u;
+    uint32_t i;
+    TestFontSpec sp = {"PurgeSans", 400, 5, false, false, false, 800, -200, 0, 0, 0, 0, 'A', 'Z'};
+    uint8_t *ttf = build_test_ttf(&sp, &sz);
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    memset(&ed, 0, sizeof(ed));
+    ed.size = (uint32_t)sizeof(ed);
+    ed.fallback_cache_entries = 16u;
+    LNV_REQUIRE(lnv_text_engine_create(ctx, &ed, &eng) == LNV_OK);
+
+    memset(&src, 0, sizeof(src));
+    src.data = ttf;
+    src.data_size = sz;
+    memset(&fcd, 0, sizeof(fcd));
+    fcd.size = (uint32_t)sizeof(fcd);
+    fcd.sources = &src;
+    fcd.source_count = 1u;
+    fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    memset(&q, 0, sizeof(q));
+    q.family = "PurgeSans";
+
+    /* A and B fill the cache 8 + 8; releasing A purges half of it. */
+    LNV_REQUIRE(lnv_font_collection_create(eng, &fcd, &col_a) == LNV_OK);
+    LNV_REQUIRE(lnv_font_collection_create(eng, &fcd, &col_b) == LNV_OK);
+    for (i = 0u; i < 8u; ++i) {
+        uint32_t cp = (uint32_t)('A' + i);
+        LNV_CHECK(lnv_text_resolve_cluster_font_(col_a, &q, "en", 16.0f, &cp, 1u).face != NULL);
+        LNV_CHECK(lnv_text_resolve_cluster_font_(col_b, &q, "en", 16.0f, &cp, 1u).face != NULL);
+    }
+    LNV_CHECK_EQ_INT(qa_count_fallback_nodes(eng, col_b->collection_id), 8u);
+    lnv_font_collection_release(col_a);
+    LNV_CHECK_EQ_INT(qa_count_fallback_nodes(eng, col_b->collection_id), 8u);
+
+    /* The 8 purged slots are reused: B grows to 16 entries without evicting anything. */
+    for (i = 8u; i < 16u; ++i) {
+        uint32_t cp = (uint32_t)('A' + i);
+        LNV_CHECK(lnv_text_resolve_cluster_font_(col_b, &q, "en", 16.0f, &cp, 1u).face != NULL);
+    }
+    LNV_CHECK_EQ_INT(qa_count_fallback_nodes(eng, col_b->collection_id), 16u);
+
+    /* Full purge, then a new collection gets the whole capacity back. */
+    lnv_font_collection_release(col_b);
+    LNV_REQUIRE(lnv_font_collection_create(eng, &fcd, &col_c) == LNV_OK);
+    for (i = 0u; i < 16u; ++i) {
+        uint32_t cp = (uint32_t)('A' + i);
+        LNV_CHECK(lnv_text_resolve_cluster_font_(col_c, &q, "en", 16.0f, &cp, 1u).face != NULL);
+    }
+    LNV_CHECK_EQ_INT(qa_count_fallback_nodes(eng, col_c->collection_id), 16u);
+    /* LRU still evicts the least recently used entry once full ('A' is the oldest). */
+    {
+        uint32_t cp = (uint32_t)'Q';
+        LNV_CHECK(lnv_text_resolve_cluster_font_(col_c, &q, "en", 16.0f, &cp, 1u).face != NULL);
+        LNV_CHECK_EQ_INT(qa_count_fallback_nodes(eng, col_c->collection_id), 16u);
+    }
+
+    lnv_font_collection_release(col_c);
+    lnv_text_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    free(ttf);
+}
+
 LNV_TEST_SUITE(text_core) = {
     {"text.engine_validate", test_engine_validate},
     {"text.app_fonts_matching_metrics", test_app_fonts_matching_metrics},
@@ -3904,6 +3989,7 @@ LNV_TEST_SUITE(text_core) = {
     {"text.rfc0021_glyph_raster_desc_versioning", test_rfc0021_glyph_raster_desc_versioning},
     {"text.fallback_cache_entries_bounds", test_fallback_cache_entries_bounds},
     {"text.engine_create_oom_sweep", test_engine_create_oom_sweep},
+    {"text.fallback_cache_purge_reuses_slots", test_fallback_cache_purge_reuses_slots},
 #if defined(_WIN32)
     {"text.win_seguiemj_51_glyphs", test_win_seguiemj_51_glyphs},
 #endif

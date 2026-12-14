@@ -560,7 +560,13 @@ static void fb_cache_put(LnvTextEngine *e, const LnvTextFallbackKey_ *key, LnvTe
         s = (s + 1u) & mask;
     }
 
-    if (e->fb_node_used < e->fb_node_cap) {
+    if (e->fb_free_head != UINT32_MAX) {
+        /* Reuse a slot freed by engine_purge_fallback_for_collection. */
+        idx = e->fb_free_head;
+        e->fb_free_head = e->fb_nodes[idx].next;
+        e->fb_nodes[idx].prev = UINT32_MAX;
+        e->fb_nodes[idx].next = UINT32_MAX;
+    } else if (e->fb_node_used < e->fb_node_cap) {
         idx = e->fb_node_used++;
         e->fb_nodes[idx].prev = UINT32_MAX;
         e->fb_nodes[idx].next = UINT32_MAX;
