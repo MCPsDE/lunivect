@@ -1,6 +1,6 @@
 # 任务书 · Phase 5–7 与 Phase R（专业控件、3D 与 D3D12、移动端与 OpenGL ES 3.0 后端、1.0 正式发布）
 
-> 版本：v0.1 **草案（待 Claude 审查，2026-12-14）** · 起草：Neon · 审定：待 Claude 审查（首席架构师）· 执行：Neon · 审查：Claude 或 GPT/Codex（`AGENTS.md` §3）
+> 版本：v0.2（2026-12-14；v0.1 经 Claude 审定于 PR #217 合并，v0.2 经 `T5-PLAN-02` 纳入 `17-gaps.md` 全部 27 项查漏核对）· 起草：Neon · 审定：Claude（首席架构师）· 执行：Neon · 审查：Claude 或 GPT/Codex（`AGENTS.md` §3）
 > 输入：`ROADMAP.md` 与 `DECISIONS.md`（2026-12-14 负责人两条决定：① 1.0 范围扩大至 Phase 5–7 经 Phase R 统一发布、取消 3 MB 体积目标；② 法律终审完成、版权人改 `cux-rn`、商标检索完成保留 "Lunivect"、安全审查改用免费工具组合）、`docs/tasks/phase4s-taskbook.md`、`docs/rendering/03-renderer3d-scene3d.md`、`docs/rendering/04-backend-fit-d3d12-gles3.md`（`T4S-GPU-01`，PR #216 及 B-01–B-10 定案）、`docs/ui/01-ui-object-model.md`、`docs/validation/01-reference-apps.md`、`docs/architecture/00-requirements-review.md`（R-12、R-13、R-15、R-22）、`docs/architecture/04-modules.md`、`docs/architecture/10-platform.md`、`docs/architecture/11-cross-platform.md`、`docs/architecture/14-dependencies.md`、`docs/performance/01-budget.md`、`docs/release/1.0-checklist.md`。
 > 使用方式与 Phase 1–4S 任务书相同：审定后同步状态至 `TASKS.md`，按编号领取，开始前改为 `in progress (<名字>, 日期)`；完成后附 PR、验收结果与独立交接文件 `docs/handoff/<YYYY-MM-DD>-<task-id>.md`。**所有前置 RFC/ADR 在状态转为 `Accepted` 之前不得写破坏性或公共 API 代码；本任务书不提前预设任何未审定的公共 API 签名或枚举值。**
 
@@ -49,16 +49,17 @@
 
 | 序号 | 任务 ID | 文档编号（拟） | 标题 | 必须决定的事 | 依赖 | 尺寸 | 状态 |
 |---:|---|---|---|---|---|---|---|
-| 0 | `T4S-GPU-01` | `docs/rendering/04-backend-fit-d3d12-gles3.md` | GPU API 后端适配审查（D3D12 / GLES 3.0） | 识别 `gpu.h` 1.0 冻结前对 D3D12 与 GLES 3.0 的全部阻塞项（B-01 至 B-07）及澄清/待实测项（B-08 至 B-10）；B-01 至 B-10 定案已写入 PR #216 评论 | — | S | `in progress`（PR #216 复核中，B-01–B-10 已定案） |
-| 1 | `T6-RFC-01` | `RFC-0022` | GPU 扩展与 1.0 冻结前适配修订 | 以 `T4S-GPU-01`（B-01 至 B-10 定案）为输入：① 落地 B-01–B-09（`@thread any-thread` `lnv_gpu_device_format_features`、设备首选交换链格式与 `lnv_gpu_swapchain_format`、`*_COUNT` 移入内部头且暂不预留 GLES3 枚举、独立混合/槽位上限/`base_vertex` 能力位、内置着色器 UBO/采样器清单核对，以及 **B-07 方案 C**：`LnvGpuCaps` 改为以 `size` 字段开头并补齐 `features`、`max_uniform_block_size`、`max_uniform_blocks_per_stage`、`max_sampled_textures_per_stage`、`max_anisotropy`）；② 落地 **B-10**：先在 D3D11/Vulkan/Metal 实测 `SV_VertexID`/`SV_InstanceID` 非零偏移语义，再核对 DXC 1.9.2609 与 SPIRV-Cross 参数对齐并写入 `draw` 注释；③ 新增 3D 所需 RHI 能力：深度/模板格式与附件（含反向 Z 语义）、MSAA（采样数与 resolve 附件）、立方体贴图（`CUBE`/`CUBE_ARRAY`）、`2D_ARRAY` 渲染目标（供 CSM 阴影）、计算着色器/管线/dispatch、`STORAGE` 缓冲/纹理与 `INDIRECT` 绘制缓冲；④ 明确全部能力在 GLES 3.0 缺失时的能力位与错误返回；⑤ 明确测试计划与 `specs/abi-1.0.json` 更新方式 | `T4S-GPU-01`（定案） | M | `not started` |
-| 2 | `T6-ADR-01` | `ADR-0019` | D3D12 后端选型、D3D11/D3D12 选择规则与嵌入契约（R-13） | ① 明确 Windows 上 `LNV_GPU_BACKEND_AUTO` 与 D3D11/D3D12 选择规则（D3D11 默认用于 UI/嵌入，D3D12 用于 3D/计算或显式请求，及 WARP/特性级别回退）；② 决定显存分配采用 `D3D12 Memory Allocator`（MIT，回答 `14-dependencies.md` 全列）还是自研子分配器；③ 确定屏障基线（传统 `ResourceBarrier` vs 可选 Enhanced Barriers）、描述符堆（含 Sampler 2048 上限去重）与根签名推导策略；④ `tools/shaderc` 增加 DXC DXIL（SM 6.0+）输出方案；⑤ 制定 `gpu_d3d12.h` 嵌入宿主状态契约（R-13：命令列表交接、描述符堆共享切片 vs 宿主自恢复、外部纹理与 NV12/P010 平面状态交接） | `T4S-GPU-01`、`T6-RFC-01` | S | `not started` |
+| 0 | `T4S-GPU-01` | `docs/rendering/04-backend-fit-d3d12-gles3.md` | GPU API 后端适配审查（D3D12 / GLES 3.0） | 识别 `gpu.h` 1.0 冻结前对 D3D12 与 GLES 3.0 的全部阻塞项（B-01 至 B-07）及澄清/待实测项（B-08 至 B-10）；B-01 至 B-10 定案已写入 PR #216 评论 | — | S | `done (CI)`（PR #216） |
+| 1 | `T6-RFC-01` | `RFC-0022` | GPU 扩展与 1.0 冻结前适配修订 | 以 `T4S-GPU-01`（B-01 至 B-10 定案）为输入：① 落地 B-01–B-09（`@thread any-thread` `lnv_gpu_device_format_features`、设备首选交换链格式与 `lnv_gpu_swapchain_format`、`*_COUNT` 移入内部头且暂不预留 GLES3 枚举、独立混合/槽位上限/`base_vertex` 能力位、内置着色器 UBO/采样器清单核对，以及 **B-07 方案 C**：`LnvGpuCaps` 改为以 `size` 字段开头并补齐 `features`、`max_uniform_block_size`、`max_uniform_blocks_per_stage`、`max_sampled_textures_per_stage`、`max_anisotropy`）；② 落地 **B-10**：先在 D3D11/Vulkan/Metal 实测 `SV_VertexID`/`SV_InstanceID` 非零偏移语义，再核对 DXC 1.9.2609 与 SPIRV-Cross 参数对齐并写入 `draw` 注释；③ 新增 3D 所需 RHI 能力：深度/模板格式与附件（含反向 Z 语义）、MSAA（采样数与 resolve 附件）、立方体贴图（`CUBE`/`CUBE_ARRAY`）、`2D_ARRAY` 渲染目标（供 CSM 阴影）、计算着色器/管线/dispatch、`STORAGE` 缓冲/纹理与 `INDIRECT` 绘制缓冲；④ 明确全部能力在 GLES 3.0 缺失时的能力位与错误返回；⑤ 明确测试计划与 `specs/abi-1.0.json` 更新方式 | `T4S-GPU-01`（定案） | M | `done (CI)`（PR #218，定为 Accepted） |
+| 2 | `T6-ADR-01` | `ADR-0019` | D3D12 后端选型、D3D11/D3D12 选择规则与嵌入契约（R-13） | ① 明确 Windows 上 `LNV_GPU_BACKEND_AUTO` 与 D3D11/D3D12 选择规则（D3D11 默认用于 UI/嵌入，D3D12 用于 3D/计算或显式请求，及 WARP/特性级别回退）；② 决定显存分配采用 `D3D12 Memory Allocator`（MIT，回答 `14-dependencies.md` 全列）还是自研子分配器；③ 确定屏障基线（传统 `ResourceBarrier` vs 可选 Enhanced Barriers）、描述符堆（含 Sampler 2048 上限去重）与根签名推导策略；④ `tools/shaderc` 增加 DXC DXIL（SM 6.0+）输出方案；⑤ 制定 `gpu_d3d12.h` 嵌入宿主状态契约（R-13：命令列表交接、描述符堆共享切片 vs 宿主自恢复、外部纹理与 NV12/P010 平面状态交接） | `T4S-GPU-01`、`T6-RFC-01` | S | `done (CI)`（PR #219，定为 Accepted） |
 | 3 | `T7-ADR-01` | `ADR-0020` | OpenGL ES 3.0 / 桌面 OpenGL 3.3 共用兼容后端 | ① 确定 GLES 3.0 与桌面 GL 3.3 共用实现的代码边界、加载器策略与不支持版本拒绝规则（macOS 禁用 GL）；② 确定 Android 上 Vulkan 不可靠驱动回退至 GLES 3.0 的选择/黑名单策略；③ 确定 `tools/shaderc` 经 SPIRV-Cross 生成 GLSL ES 300 / GLSL 330 core 的离线产物格式、合并图像采样器命名映射与默认帧缓冲/FBO 二态 Y 翻转策略；④ 逐项列出缺少的功能（计算、间接绘制、深度 `[0,1]`、部分格式/浮点渲染目标、独立混合、`base_vertex`、各向异性、时间戳）分别通过哪些能力位报告，严禁伪装支持；⑤ 制定 `gpu_gles3.h` 嵌入宿主 GL 状态保存/恢复契约 | `T4S-GPU-01`、`T6-RFC-01` | S | `not started` |
-| 4 | `T5-RFC-01` | `RFC-0023` | Phase 5 专业控件公共 API、元数据与 UIA 富文本补齐 | ① 划分内置控件扩展与 `Lunivect::Ext::<Name>` 模块边界（`TextArea`、`ComboBox`、`Toast`、`TreeView`、`TableView`、`PropertyGrid`、`DockSpace`、`CodeEditor`、`HexView`、`DisassemblyView`、`MemoryView`、`GraphView`、`NodeEditor`、`Timeline`、`WaveformView`、`SpectrumView`）；② 定义树/表虚拟化模型（支持后台线程列排序）、大文件只读分块数据源（4 GB 内存映射）、图/节点数据模型及 `DockSpace` 布局序列化格式（含解析器尺寸上限与 fuzz 契约）；③ 明确 Phase 5 UIA 富文本补齐范围（关闭 `#156` 遗留 `Line`/`Paragraph`/`GetBoundingRectangles`/`RangeFromPoint`） | — | M | `not started` |
+| 4 | `T5-RFC-01` | `RFC-0023` | Phase 5 专业控件公共 API、元数据与 UIA 富文本补齐 | ① 划分内置控件扩展与 `Lunivect::Ext::<Name>` 模块边界（`TextArea`、`ComboBox`、`Toast`、`TreeView`、`TableView`、`PropertyGrid`、`DockSpace`、`CodeEditor`、`HexView`、`DisassemblyView`、`MemoryView`、`GraphView`、`NodeEditor`、`Timeline`、`WaveformView`、`SpectrumView`）；② 定义树/表虚拟化模型（支持后台线程列排序）、大文件只读分块数据源（4 GB 内存映射）、图/节点数据模型及 `DockSpace` 布局序列化格式（含解析器尺寸上限与 fuzz 契约）；③ 明确 Phase 5 UIA 富文本补齐范围（关闭 `#156` 遗留 `Line`/`Paragraph`/`GetBoundingRectangles`/`RangeFromPoint`） | — | M | `done (CI)`（PR #221，定为 Accepted） |
 | 5 | `T5-ADR-01` | `ADR-0021` | Binary Viewer 反汇编库依赖选型 | 评估 `Capstone`（BSD-3-Clause）等轻量反汇编库（回答 `14-dependencies.md` 全列），确认静态链接、严格隔离在 `apps/binary-viewer` 或独立扩展目标（不进入核心/UI 运行时）、x86-64/ARM64 目标裁剪与不可信二进制输入安全上限 | `T5-RFC-01` | S | `not started` |
 | 6 | `T6-ADR-02` | `ADR-0022` | 3D 模型导入依赖选型（`cgltf` 与 OBJ） | 评估 `cgltf`（MIT，见 `04-modules.md` 与 `14-dependencies.md`）作为 glTF 2.0 解析器，回答 `14-dependencies.md` 全部列；明确导入器归属可选扩展 `Lunivect::Ext::GltfImport`（不强耦合进 `Render3D` 核心）；规定 OBJ 轻量解析器范围；制定节点数、顶点数、纹理尺寸、外部 URI 路径穿越拒载等安全硬上限与 `fuzz_gltf`/`fuzz_obj` 目标方案 | — | S | `not started` |
 | 7 | `T6-RFC-02` | `RFC-0024` | Render3D、Scene3D 与 Viewport3D 公共 API | 定义 `Lunivect::Render3D`（网格、材质/PBR 金属度-粗糙度、相机、光源、IBL、CSM 阴影、骨骼蒙皮/变形目标、HDR 色调映射与后处理、3D 实例化/粒子、3D 自定义着色器）、`Lunivect::Scene3D`（句柄池节点树、层次变换、Animation 驱动骨骼/属性、glTF/OBJ 实例化）、`Lunivect::Ext::Viewport3D`（离屏 HDR 合成与 `direct` 模式、轨道/第一人称/平移缩放相机控制器）的公共 API、线程/生命周期模型与错误返回 | `T6-RFC-01`、`T6-ADR-02` | M | `not started` |
-| 8 | `T7-RFC-01` | `RFC-0025` | 移动端平台层（Android / iOS）与原生扩展 API | 定义 Android（`GameActivity`、`GameTextInput` IME、多点触控/手势、安全区 insets、生命周期事件 `WILL_ENTER_BACKGROUND`/`SURFACE_DESTROYED`/`LOW_MEMORY`、`platform_android.h`、`AFontMatcher`/NDK ICU4C 断行）与 iOS（`UIKit` 宿主、`CAMetalLayer`、触控/IME、安全区、生命周期、`AVAudioSession`、`platform_ios.h`）的平台契约、移动端弹出层覆盖模式与默认舒适密度策略 | — | M | `not started` |
-| 9 | `TR-ADR-01` | `ADR-0023` | 1.0 最终稳定范围扩展与应用打包工具定案 | ① 修订 `specs/1.0-stable-scope.md`，逐模块定案 Phase 5–7 新模块（及原 Phase 4 `experimental` 模块中拟转正项）的 1.0 `@stability` 分级；② 定案应用打包工具 `tools/pack/`（或 `lunivect pack`）五平台打包输出形态与自动合规律（`THIRD_PARTY_NOTICES.txt` + LGPL 静态链接拦截）；③ 定案 Lunivect 自身发布制品使用 GitHub Artifact Attestations | Phase 5–7 核心设计定型 | S | `not started` |
+| 8 | `T7-RFC-01` | `RFC-0025` | 移动端平台层（Android / iOS）、手势与非 Windows 无障碍 API | 定义 Android（`GameActivity`、`GameTextInput` IME、多点触控与高级手势、安全区 insets、软键盘高度与输入类型提示、屏幕方向与触觉反馈、生命周期事件 `WILL_ENTER_BACKGROUND`/`SURFACE_DESTROYED`/`LOW_MEMORY`、`platform_android.h`、`AFontMatcher`/NDK ICU4C 断行、TalkBack 桥接）与 iOS（`UIKit` 宿主、`CAMetalLayer`、触控/手势、IME/软键盘、安全区、生命周期、`AVAudioSession`、`platform_ios.h`、`PrivacyInfo.xcprivacy`、VoiceOver 桥接）以及 macOS `NSAccessibility` 桥接契约、移动端弹出层覆盖模式与默认舒适密度策略 | — | M | `not started` |
+| 9 | `T5-RFC-02` | `RFC-0026` | 桌面平台集成补齐与运行时检查器公共 API（`17-gaps.md` 归口） | 定义 `T5-PLAT-01` 与 `T5-DEV-01` 所需公共 API：① 多窗口管理元数据（位置读写、最小/最大尺寸、窗口图标、置顶、父子/模态所有权）；② 多格式剪贴板（通用 MIME 字节读写与图片便捷封装）；③ 对外 OS 级拖放（文本/文件与跨原生窗口载荷）；④ 可选系统托盘（封装 SDL3 `SDL_CreateTray`）；⑤ 系统偏好自动跟随（高对比度、强调色、减少动画）与系统 Locale/默认文字方向查询；⑥ 运行时 UI 检查器 / Debug Overlay（`Lunivect::Inspect`，可编译期裁剪零链接） | `T5-PLAN-02` | S | `not started` |
+| 10 | `TR-ADR-01` | `ADR-0023` | 1.0 最终稳定范围扩展与应用打包工具定案 | ① 修订 `specs/1.0-stable-scope.md`，逐模块定案 Phase 5–7 新模块（及原 Phase 4 `experimental` 模块中拟转正项）的 1.0 `@stability` 分级；② 定案应用打包工具 `tools/pack/`（或 `lunivect pack`）五平台打包输出形态与自动合规律（`THIRD_PARTY_NOTICES.txt` + LGPL 静态链接拦截）；③ 定案 Lunivect 自身发布制品使用 GitHub Artifact Attestations | Phase 5–7 核心设计定型 | S | `not started` |
 
 ---
 
@@ -72,18 +73,22 @@ T4S-GPU-01 (#216) ──> T6-RFC-01 (RFC-0022) ──┬──> T6-ADR-01 (D3D12
                                              │                               │                             ├──> T6-R3D-01 ──> T6-R3D-02 ──┐
                                              │                               └──> T6-ADR-02 + T6-RFC-02 ───┴──> T6-S3D-01 ────────────────┴──> T6-VAL-01
                                              │
-【关键路径 B：GLES 3.0 + 移动端 + Win ARM64（Phase 7）】
+【关键路径 B：GLES 3.0 + 移动端 + 非 Windows 无障碍 + 触控手势 + Win ARM64（Phase 7）】
                                              └──> T7-ADR-01 (GLES3/GL3.3) ──> T7-GPU-01 (GLES3/GL3.3后端) ──┐
-T7-RFC-01 (移动端平台 RFC) ──┬──> T7-AND-01 (Android完整适配) ───────────────────────────────────────────────┼──> T7-COMPAT-01 (低端设备兼容)
-                            ├──> T7-IOS-01 (iOS完整适配) ───────────────────────────────────────────────────┤
-                            └──> T7-WIN-01 (Windows ARM64) ─────────────────────────────────────────────────┘
+T7-RFC-01 (移动/手势/无障碍 RFC) ──┬──> T7-TOUCH-01 (多点触控手势与惯性滚动) ──────────────────────────────────┼──┐
+                                  ├──> T7-AND-01 (Android完整适配 + Prefab AAR) ──────────────────────────────┼──┼──> T7-A11Y-01 (macOS/iOS/Android 无障碍桥)
+                                  ├──> T7-IOS-01 (iOS完整适配 + XCFramework/SPM + PrivacyInfo) ───────────────┼──┤
+                                  └──> T7-WIN-01 (Windows ARM64) ─────────────────────────────────────────────┴──┴──> T7-COMPAT-01 (低端设备兼容 + soak)
 
-【并行路径 C：安全扫描先行 + 专业控件与 Binary Viewer（Phase 5）】
-T5-PLAN-01 ──┬──> T5-SEC-01 (CodeQL + OpenSSF Scorecard 早期接入)
-             └──> T5-RFC-01 ──┬──> T5-UI-05 (TextArea/ComboBox/Toast + UIA富文本) ──┐
-                              ├──> T5-UI-06 (TreeView/TableView/PropertyGrid) ──────┼──> T5-UI-07 (DockSpace) ──┐
-                              ├──> T5-EXT-01 (CodeEditor/Terminal/Timeline/音视) ───┤                           ├──> T5-VAL-01 (Binary Viewer)
-                              └──> T5-ADR-01 (反汇编依赖) ──> T5-EXT-02 (Hex/Disasm/Graph/Node) ────────────────┘
+【并行路径 C：安全扫描与静态分析 + 桌面平台/检查器 + 专业控件与 Binary Viewer（Phase 5）】
+T5-PLAN-01 ──┬──> T5-PLAN-02 (17-gaps.md 查漏归口) ──> T5-RFC-02 (RFC-0026) ──┬──> T5-PLAT-01 (多窗口/MIME剪贴板/对外拖放/系统偏好)
+             │                                                                └──> T5-DEV-01 (运行时 Debug Overlay / Inspect)
+             ├──> T5-SEC-01 (CodeQL + Scorecard) ──> T5-SEC-02 (OSV + clang-tidy + MSVC /analyze + .clang-format + DCO)
+             ├──> T5-QA-01 (Gemini 分批缺陷核实与修复)
+             └──> T5-RFC-01 ──┬──> T5-UI-05 (TextArea/ComboBox/Toast/SpinBox/只读RichText + 右键菜单 + UIA富文本) ──┐
+                              ├──> T5-UI-06 (TreeView/TableView/PropertyGrid) ──────────────────────────────────────┼──> T5-UI-07 (DockSpace) ──┐
+                              ├──> T5-EXT-01 (CodeEditor/Terminal/Timeline/音视) ───────────────────────────────────┤                           ├──> T5-VAL-01 (Binary Viewer)
+                              └──> T5-ADR-01 (反汇编依赖) ──> T5-EXT-02 (Hex/Disasm/Graph/Node) ────────────────────┘
 
 【统一发布阶段（Phase R，等待 Phase 5–7 全部达成 DoD）】
 Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/多平台SDK) ──> TR-DOC-01 (全量文档) ──┐
@@ -119,7 +124,27 @@ Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/�
 - **DoD**：经 Claude 审查通过并合并至 `main`，`check_repo.py` 全绿。
 - **测试要求**：自动化（CI）：`tools/checks/check_repo.py`（UTF-8/LF/链接检查）全绿。
 - **需负责人亲自做的部分**：无。
+- **尺寸**：S · **状态**：`done (CI)`（PR #217）
+
+#### T5-PLAN-02 纳入 `17-gaps.md` 全部 27 项查漏条目并逐项归口
+- **范围**：`docs/tasks/phase5-7-taskbook.md`、`TASKS.md`、`docs/handoff/2026-12-14-T5-PLAN-02.md`
+- **依赖**：`T5-PLAN-01`
+- **动工前必须通过的 RFC/ADR**：无（纯规划文档修订）
+- **交付**：逐条核对 `17-gaps.md`（27 项）与扩大后 1.0 任务书的差异，给出明确归口表（§8），并在 Phase 5 / Phase 7 / Phase R 中补入 1.0 必做缺口任务（`T5-SEC-02`、`T5-RFC-02`、`T5-PLAT-01`、`T5-DEV-01`、`T7-TOUCH-01`、`T7-A11Y-01`）及既有任务补充交付项（Prefab AAR、`XCFramework`/SPM、`pkg-config`、iOS `PrivacyInfo.xcprivacy`、`CONTRIBUTING.md` DCO、`.clang-format`、`SUPPORT.md`、`tests/soak/`），对延后 1.x 条目逐一写明理由。
+- **DoD**：27 项逐条落地可查，`check_repo.py` 全绿，经 Claude 审查合并。
+- **测试要求**：自动化（CI）：`tools/checks/check_repo.py` 全绿。
+- **需负责人亲自做的部分**：无（`CONTRIBUTING.md` DCO 措辞与 `SUPPORT.md` 维护周期在对应实现 PR 中请负责人确认）。
 - **尺寸**：S · **状态**：`in progress`（Neon, 2026-12-14）
+
+#### T5-QA-01 Gemini 按模块缺陷审查逐批核实与修复
+- **范围**：按批次覆盖工具脚本（`tools/`）、核心与平台（`src/core/`、`src/platform/`）、渲染/文本（`src/gpu/`、`src/render2d/`、`src/text/`）、UI/Layout/Audio/Media/Game2D（`src/ui/`、`src/layout/`、`src/audio/`、`src/media/`、`src/game2d/`）、`KNOWN_ISSUES.md`、`docs/security/2026-12-14-gemini-review-triage.md`
+- **依赖**：`T5-PLAN-01`
+- **动工前必须通过的 RFC/ADR**：无（每批仅修复实现缺陷；如涉及公共 API 变更则先立 RFC）
+- **交付**：按批次对 Gemini 分模块审查报告逐条核实（真问题 / 误报 / 已有保护），所有确认问题先写失败回归测试再修复，中/高危项登记 `KNOWN_ISSUES.md` 并归档逐条核实表至 `docs/security/2026-12-14-gemini-review-triage.md`（批次 A：`15-tools.md` 全部 18 项，PR `#224`）。
+- **DoD**：全部批次核实完毕、全部确认中高危问题修复并带回归单测过 CI。
+- **测试要求**：每项修复均配先复现后验证的单元/集成回归测试，全平台 CI + ASan/UBSan/TSan 全绿。
+- **需负责人亲自做的部分**：无。
+- **尺寸**：M · **状态**：`in progress`（Neon, 2026-12-14；批次 A PR #224 待审查）
 
 #### T5-SEC-01 早期接入 GitHub CodeQL 与 OpenSSF Scorecard（批次 0–1）
 - **范围**：`.github/workflows/codeql.yml`（新增）、`.github/workflows/scorecard.yml`（新增）、`KNOWN_ISSUES.md`、`docs/security/`
@@ -129,7 +154,56 @@ Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/�
 - **DoD**：CodeQL 与 OpenSSF Scorecard 两个工作流在默认分支稳定绿灯运行并输出 SARIF/评估结果；首轮发现的真实高危告警全部建单或修复。
 - **测试要求**：自动化（CI）：两个工作流在 PR 与定时触发下均绿灯通过；每项由扫描发现并修复的真实缺陷均配先复现后验证的单元测试。
 - **需负责人亲自做的部分**：无（仅当需要开启仓库级别 GitHub Code Scanning / Security Advisories 设置时由负责人点选开启）。
+- **尺寸**：S · **状态**：`in progress`（PR #220 审查通过，待 CI 合并）
+
+#### T5-SEC-02 静态分析（`clang-tidy` / MSVC `/analyze`）、OSV 依赖漏洞扫描、`.clang-format` 与 `CONTRIBUTING.md` DCO（`17-gaps.md` #19/#26/#27）
+- **范围**：`.github/workflows/ci.yml`（或独立 `.github/workflows/static-analysis.yml` 与 `.github/workflows/osv.yml`）、`.clang-tidy`（新增）、`.clang-format`（新增）、`CONTRIBUTING.md`、`KNOWN_ISSUES.md`、`docs/security/`
+- **依赖**：`T5-SEC-01`、`T5-PLAN-02`
+- **动工前必须通过的 RFC/ADR**：无（落实 `docs/security/01-threat-model.md:70-73` 与 `CONTRIBUTING.md:36`）
+- **交付**：
+  1. **OSV 依赖漏洞扫描**：接入官方 `google/osv-scanner-action`（固定完整 SHA、最小只读权限），基于 `third_party/MANIFEST.json` / SPDX SBOM 执行 PR 与夜间定时漏洞扫描；
+  2. **`clang-tidy` 与 `.clang-format`**：新增根目录 `.clang-tidy`（覆盖安全/未定义行为/内存/并发核心检查组）与 `.clang-format`（与 `CONTRIBUTING.md` 既有 C17 风格一致，不批量重排旧代码），在 Linux CI 接入 `clang-tidy` 增量/核心目标检查；
+  3. **MSVC `/analyze`**：在 Windows CI 新增独立静态分析作业启用 `/analyze`，首轮真实高危告警全部登记 `KI-*` 并逐项修复或注明误报依据；
+  4. **`CONTRIBUTING.md` 贡献者许可条款（DCO）**：补充 Developer Certificate of Origin（`Signed-off-by`）及“向本仓库提交贡献即同意按 MIT 许可授权”条款（措辞提交负责人确认）。
+- **DoD**：OSV-Scanner、`clang-tidy`、MSVC `/analyze` 均在 CI 稳定绿灯，首轮真实高危告警全部建单或修复，`.clang-format` 与 `CONTRIBUTING.md` DCO 入库。
+- **测试要求**：自动化（CI）：全部扫描/静态分析工作流绿灯，修复的真实缺陷均配回归测试；工作流 PR 经 CI 全绿后由 Claude 手动合并。
+- **需负责人亲自做的部分**：确认 `CONTRIBUTING.md` 中的 DCO / MIT 入站授权条款措辞。
 - **尺寸**：S · **状态**：`not started`
+
+#### T5-RFC-02 桌面平台集成补齐与运行时检查器公共 API（`RFC-0026`，`17-gaps.md` #5/#6/#7/#8/#12/#14/#17）
+- **范围**：`docs/rfc/0026-...md`、`DECISIONS.md`
+- **依赖**：`T5-PLAN-02`
+- **动工前必须通过的 RFC/ADR**：无（本任务产出 `RFC-0026`）
+- **交付**：详见 §2 第 9 项，审定多窗口管理元数据、多格式剪贴板（MIME/图片）、对外系统拖放、可选系统托盘、系统偏好自动跟随（高对比度/强调色/减少动画）、系统 Locale/默认方向查询，以及运行时检查器 `Lunivect::Inspect`（含 `LNV_ENABLE_INSPECT` 裁剪边界）的公共 API 与 `@stability` 分级。
+- **DoD**：`RFC-0026` 转 `Accepted` 并记入 `DECISIONS.md`。
+- **测试要求**：`check_repo.py` 全绿。
+- **需负责人亲自做的部分**：无（由 Claude 审定）。
+- **尺寸**：S · **状态**：`not started`
+
+#### T5-PLAT-01 桌面平台集成补齐（多窗口元数据、多格式剪贴板、对外拖放、托盘、系统偏好与 Locale）
+- **范围**：`include/lunivect/platform.h`、`src/platform/`、`src/app/`、`tests/platform/`、`tests/app/`、`docs/status/feature-matrix.md`、`KNOWN_ISSUES.md`
+- **依赖**：`T5-RFC-02`
+- **动工前必须通过的 RFC/ADR**：`RFC-0026`
+- **交付**：
+  1. **多窗口管理元数据（`17-gaps.md` #8）**：实现窗口位置读写（`get/set_position`）、最小/最大尺寸约束（`set_min_size`/`set_max_size`）、窗口图标（`set_icon`）、置顶（always-on-top）与父子/模态所有权（`LnvPlatformWindowDesc` 尾部向后兼容追加 `parent` 字段及模态行为）；记录 macOS 全局 `NSMenu` 与多窗口独立渲染线程（`KI-026`）的 1.0/1.1 边界（按 `RFC-0026` 定案）；
+  2. **多格式剪贴板（`17-gaps.md` #5）**：基于 SDL3 `SDL_SetClipboardData`/`SDL_GetClipboardData` 提供通用 MIME 字节读写与图片（RGBA/PNG）便捷封装，并对外部不可信剪贴板数据设尺寸上限与边界检查；
+  3. **对外 OS 级拖放（`17-gaps.md` #6）**：实现从应用发起系统级文本/文件/跨原生窗口拖放（与 `T5-UI-07` `DockSpace` 跨窗拖放协作）；
+  4. **可选系统托盘（`17-gaps.md` #7）**：按 `RFC-0026` 封装 SDL3 `SDL_CreateTray` 提供托盘图标与菜单；系统原生通知明确延后 1.x；
+  5. **系统偏好跟随与 Locale（`17-gaps.md` #12/#14/#16）**：实现 OS 高对比度、系统强调色、减少动画、系统 BCP-47 Locale 与默认文字方向（LTR/RTL）查询与变更事件，并在 `App` 中自动联动 `LNV_BUILTIN_THEME_HIGH_CONTRAST` 与 `lnv_anim_driver_set_reduced_motion`。
+- **DoD**：三桌面 CI 上全部新增平台能力（含无头/模拟测试后端与真实 Win32/Linux/macOS 路径）单测与 ASan/UBSan 全绿，ABI 门禁增量通过。
+- **测试要求**：`tests/platform/` 与 `tests/app/` 覆盖窗口位置/约束/父子模态、多格式 MIME 剪贴板往返与大载荷拒绝、对外拖放状态机、高对比度/减少动画联动与 Locale→RTL 推导。
+- **需负责人亲自做的部分**：跨显示器拖拽浮动窗口、系统托盘与多格式剪贴板与外部应用互操作体验验收（并入 `TR-VAL-01`）。
+- **尺寸**：M · **状态**：`not started`
+
+#### T5-DEV-01 运行时 UI 检查器与调试叠加层（`Lunivect::Inspect`，`17-gaps.md` #17）
+- **范围**：`include/lunivect/inspect.h`（新增）、`src/inspect/`（新增）、`src/app/`、`tests/inspect/`、`apps/gallery/`、`CMakeLists.txt`、`tools/checks/modules.json`、`docs/status/feature-matrix.md`
+- **依赖**：`T5-RFC-02`
+- **动工前必须通过的 RFC/ADR**：`RFC-0026`
+- **交付**：实现可选调试模块 `Lunivect::Inspect`（`LNV_ENABLE_INSPECT` 编译开关，默认开发期可启用，关闭时零链接、零体积与零运行时开销）：① 实时布局盒/外边距/内边距/裁剪区/脏区与焦点链高亮叠加层；② 实时 FPS / 帧时间分布 / 活跃节点数 / 内存计数器叠加层；③ 控件树与已计算样式属性只读快照导出（JSON，同时支撑 `docs/ai/01-ai-native.md` 自动验收闭环）；④ Gallery 接入一键开关快捷键演示。完整 `lunivect new/doctor` 统一 CLI 留待 1.x。
+- **DoD**：`LNV_ENABLE_INSPECT=ON` 下检查器快照、高亮叠加层与三后端 Golden 通过；`LNV_ENABLE_INSPECT=OFF` 零链接守卫正反证通过；开启检查器不篡改业务布局结果。
+- **测试要求**：`tests/inspect/` 单元测试（快照 JSON 结构、脏区/布局盒几何、不修改 UI 状态）、零链接正反证测试、ASan/UBSan 全绿。
+- **需负责人亲自做的部分**：无。
+- **尺寸**：M · **状态**：`not started`
 
 #### T5-RFC-01 专业控件与 UIA 富文本补齐公共 API（`RFC-0023`）
 - **范围**：`docs/rfc/0023-...md`、`DECISIONS.md`
@@ -139,7 +213,7 @@ Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/�
 - **DoD**：`RFC-0023` 转 `Accepted` 并记入 `DECISIONS.md`。
 - **测试要求**：文档检查 `check_repo.py` 全绿。
 - **需负责人亲自做的部分**：无。
-- **尺寸**：M · **状态**：`not started`
+- **尺寸**：M · **状态**：`done (CI)`（PR #221，定为 Accepted；状态行随 `T5-UI-05` 首个提交更新）
 
 #### T5-ADR-01 Binary Viewer 反汇编库依赖选型（`ADR-0021`）
 - **范围**：`docs/adr/0021-...md`、`docs/architecture/14-dependencies.md`、`DECISIONS.md`
@@ -155,7 +229,7 @@ Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/�
 - **范围**：`include/lunivect/ui.h`、`include/lunivect/ui_widgets.h`、`metadata/widgets/`、`src/ui/`、`src/app/a11y_win32.c`、`tests/ui/`、`tests/app/`、`tests/fuzz/`、`apps/gallery/`、`docs/status/feature-matrix.md`
 - **依赖**：`T5-RFC-01`
 - **动工前必须通过的 RFC/ADR**：`RFC-0023`
-- **交付**：实现 `TextArea`（多行编辑、软换行、选区、撤销/重做、IME 组合与大文本虚拟行）、`ComboBox`（键盘筛选与弹出列表）、`Toast`（定时自动消失与无障碍 live region）；补齐 `src/app/a11y_win32.c` 中 `#156` 遗留的 UIA `ITextRangeProvider` 富文本能力（`Line`/`Paragraph` 单位、`GetBoundingRectangles`、`RangeFromPoint`）；接入 `metagen` 元数据与 Gallery 演示页。
+- **交付**：实现 `TextArea`（多行编辑、软换行、选区、撤销/重做、IME 组合与大文本虚拟行）、`ComboBox`（键盘筛选与弹出列表）、`Toast`（定时自动消失与无障碍 live region）；同步补齐 `17-gaps.md` 归入本任务的常规表单与编辑缺口：① `TextField` / `TextArea` 内置右键上下文菜单（剪切/复制/粘贴/全选，#13）；② 数值微调框 `SpinBox` 与只读 `RichText`（内联多样式 span + 可点击超链接，#1/#2，所需公共签名以 `RFC-0023` 增量修订先过审）；③ 内置 UI 字符串覆写表（消除右键菜单/对话框/无障碍默认英文硬编码，#14）；④ 全控件（含 `TextField`/`TabView`/`SplitView`/方向图标）RTL 镜像 Golden 回归（#16）；补齐 `src/app/a11y_win32.c` 中 `#156` 遗留的 UIA `ITextRangeProvider` 富文本能力（`Line`/`Paragraph` 单位、`GetBoundingRectangles`、`RangeFromPoint`）；接入 `metagen` 元数据与 Gallery 演示页。
 - **DoD**：三控件功能、状态样式、UIA 客户端自动化与多后端 Golden 全绿；`TextArea` 编辑状态机配 libFuzzer 目标并通过 60 s CI 冒烟。
 - **测试要求**：单元 + 键盘/IME 注入测试 + Windows CI `IUIAutomation` 客户端测试（覆盖 `Line`/`Paragraph`/`GetBoundingRectangles`/`RangeFromPoint`）+ 三后端 Golden + `fuzz_text_area`（纳入 `ci.yml`）+ ASan/UBSan。
 - **需负责人亲自做的部分**：真机中/日/韩 IME 多行输入与 Narrator/NVDA 听读验证（并入 `TR-VAL-01`）。
@@ -223,7 +297,7 @@ Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/�
 - **DoD**：`RFC-0022` 转 `Accepted` 并记入 `DECISIONS.md`。
 - **测试要求**：`check_repo.py` 全绿。
 - **需负责人亲自做的部分**：无（由 Claude 审定）。
-- **尺寸**：M · **状态**：`not started`
+- **尺寸**：M · **状态**：`done (CI)`（PR #218，定为 Accepted；状态行与 `DECISIONS.md` 随 `T6-GPU-01` 首个提交更新）
 
 #### T6-ADR-01 D3D12 后端选型、选择规则与嵌入契约（`ADR-0019`）
 - **范围**：`docs/adr/0019-...md`、`DECISIONS.md`
@@ -233,7 +307,7 @@ Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/�
 - **DoD**：`ADR-0019` 转 `Accepted` 并记入 `DECISIONS.md`。
 - **测试要求**：`check_repo.py` 全绿。
 - **需负责人亲自做的部分**：无。
-- **尺寸**：S · **状态**：`not started`
+- **尺寸**：S · **状态**：`done (CI)`（PR #219，定为 Accepted）
 
 #### T6-ADR-02 3D 模型导入依赖选型（`ADR-0022`）
 - **范围**：`docs/adr/0022-...md`、`docs/architecture/14-dependencies.md`、`DECISIONS.md`
@@ -372,31 +446,58 @@ Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/�
 - **需负责人亲自做的部分**：Android 真机（含低端 Mali/Adreno）验证 GLES 3.0 渲染与 Vulkan 自动回退（归 `T7-COMPAT-01` / `TR-VAL-01`）。
 - **尺寸**：L · **状态**：`not started`
 
-#### T7-AND-01 Android 完整平台适配（GameActivity、IME、字体、音频、媒体）
-- **范围**：`include/lunivect/platform_android.h`（新增）、`src/platform/android/`、`src/text/platform_android.c`、`src/audio/`、`src/media/`、`third_party/`（按需入库 `GameActivity` Apache-2.0，依 `14-dependencies.md` 核验）、`android/`（Gradle 示范工程模板）、`tests/`、`.github/workflows/ci.yml`、`KNOWN_ISSUES.md`、`docs/status/feature-matrix.md`
+#### T7-TOUCH-01 多点触控手势与 `ScrollView`/`ListView` 触控惯性滚动（`17-gaps.md` #10）
+- **范围**：`include/lunivect/ui.h`、`src/ui/ui_events.c`、`src/ui/ui_layout.c`、`src/ui/widgets/widget_list_view.c`、`src/ext/viewport3d/`、`tests/ui/`、`docs/status/feature-matrix.md`
+- **依赖**：`T7-RFC-01`
+- **动工前必须通过的 RFC/ADR**：`RFC-0025`
+- **交付**：
+  1. 在 UI 事件管线实现多点触控高级手势识别器：**双指缩放（Pinch）**、**双指旋转（Rotate）**、**轻扫（Swipe）**，统一承接 Android/iOS 触屏与桌面精密触控板输入，并接入 `Viewport3D` 双指轨道/缩放交互；
+  2. 为 `ScrollView` 与 `ListView` 实现触摸直接拖拽滚动、速度采样与**惯性滑行（kinetic/momentum scrolling）**及边界阻尼回弹（遵循 `reduced_motion` 偏好且保持稳态零分配）。
+- **DoD**：手势识别器与惯性滚动物理曲线在确定性注入时间戳单测下全部通过，`ListView` 触摸滑行保持零堆分配增长，ASan/UBSan 全绿。
+- **测试要求**：合成多点触控事件序列单测（Pinch/Rotate/Swipe、取消与中断、惯性衰减与速度上限、`ListView` 虚拟化触摸滑行零分配测试）。
+- **需负责人亲自做的部分**：Android 真机触摸滑行与缩放手感验收（并入 `TR-VAL-01`）。
+- **尺寸**：M · **状态**：`not started`
+
+#### T7-AND-01 Android 完整平台适配（GameActivity、IME、字体、音频、媒体、Prefab AAR）
+- **范围**：`include/lunivect/platform_android.h`（新增）、`src/platform/android/`、`src/text/platform_android.c`、`src/audio/`、`src/media/`、`third_party/`（按需入库 `GameActivity` Apache-2.0，依 `14-dependencies.md` 核验）、`android/`（Gradle / Prefab AAR 工程模板）、`tests/`、`.github/workflows/ci.yml`、`KNOWN_ISSUES.md`、`docs/status/feature-matrix.md`
 - **依赖**：`T7-RFC-01`、`T7-GPU-01`
 - **动工前必须通过的 RFC/ADR**：`RFC-0025`、`ADR-0020`
 - **交付**：
-  - 实现基于 `GameActivity` 的 Android Platform 后端（窗口、高 DPI、`GameTextInput` IME、多点触控与手势、安全区 insets、生命周期 `WILL_ENTER_BACKGROUND`/`SURFACE_DESTROYED`/`LOW_MEMORY`、覆盖层弹出窗与舒适密度默认主题）；
+  - 实现基于 `GameActivity` 的 Android Platform 后端（窗口、高 DPI、`GameTextInput` IME、**软键盘弹出高度与输入类型提示**、**屏幕方向控制与触觉反馈**、多点触控与手势、安全区 insets、生命周期 `WILL_ENTER_BACKGROUND`/`SURFACE_DESTROYED`/`LOW_MEMORY`、覆盖层弹出窗与舒适密度默认主题）；
   - 实现 Android `AFontMatcher`（API 29+，API 26–28 回退 `/system/etc/fonts.xml`）系统字体发现与 NDK ICU4C SA 脚本断行（关闭 `KI-048` 与 `KI-034` 的 Android 部分）；
   - 核验 AAudio（OpenSL ES 兜底）音频路径与 `AMediaCodec` 在 Vulkan（`AHardwareBuffer`）及 GLES 3.0（`EGLImage` + `GL_TEXTURE_EXTERNAL_OES`）双图形路径上的视频解码；接入 Vulkan 不可靠驱动回退 GLES 3.0 策略；
-  - 完善 Android CI（NDK r30 arm64-v8a 全模块编译、`shared.exports`、APK/Gradle 模板构架校验）。
-- **DoD**：Android arm64-v8a 全模块（含 Render3D/Scene3D/GLES3/Platform）在 CI 交叉编译与 `shared.exports` 全绿；可脱离宿主模拟器直接构建演示 APK 并在真机运行 Gallery 与 3D 场景。
-- **测试要求**：CI（NDK r30 arm64-v8a 编译 + `shared.exports` + host/logic 路径单测 + Android 模板校验）；真机跑 Gallery、中/英文输入法、10 次前后台/旋转切换、Vulkan 与 GLES 3.0 切换、音频与视频硬解。
+  - 输出可直接被 Gradle CMake 消费的 **Android Prefab AAR** 包结构与打包脚本（`17-gaps.md` #18）；完善 Android CI（NDK r30 arm64-v8a 全模块编译、`shared.exports`、Prefab AAR 结构与 Gradle 模板校验）。
+- **DoD**：Android arm64-v8a 全模块（含 Render3D/Scene3D/GLES3/Platform）在 CI 交叉编译、`shared.exports` 与 Prefab AAR 结构校验全绿；可脱离宿主模拟器直接构建演示 APK 并在真机运行 Gallery 与 3D 场景。
+- **测试要求**：CI（NDK r30 arm64-v8a 编译 + `shared.exports` + host/logic 路径单测 + Prefab AAR / Android 模板校验）；真机跑 Gallery、中/英文输入法、软键盘避让、10 次前后台/旋转切换、Vulkan 与 GLES 3.0 切换、音频与视频硬解。
 - **需负责人亲自做的部分**：Android 真机（见 §5.3 设备清单）实测输入法、生命周期、音视频与 Vulkan/GLES3 双路径（并入 `T7-COMPAT-01` / `TR-VAL-01`）。
 - **尺寸**：L · **状态**：`not started`
 
-#### T7-IOS-01 iOS 完整平台适配（UIKit、Metal、文本、音频、媒体）
-- **范围**：`include/lunivect/platform_ios.h`（新增）、`src/platform/ios/`、`src/gpu/metal/`、`src/text/`、`src/audio/`、`src/media/`、`cmake/`（iOS toolchain / XCFramework 打包）、`.github/workflows/ci.yml`、`docs/status/feature-matrix.md`
+#### T7-IOS-01 iOS 完整平台适配（UIKit、Metal、文本、音频、媒体、XCFramework/SPM 与 `PrivacyInfo.xcprivacy`）
+- **范围**：`include/lunivect/platform_ios.h`（新增）、`src/platform/ios/`、`src/gpu/metal/`、`src/text/`、`src/audio/`、`src/media/`、`cmake/`（iOS toolchain / XCFramework / `Package.swift` / `PrivacyInfo.xcprivacy`）、`.github/workflows/ci.yml`、`docs/status/feature-matrix.md`
 - **依赖**：`T7-RFC-01`、`T6-GPU-01`
 - **动工前必须通过的 RFC/ADR**：`RFC-0025`
 - **交付**：
-  - 实现 iOS `UIKit` Platform 后端（`UIView` + `CAMetalLayer`、触控/手势、`UITextInput` IME、安全区 insets、`UIApplication` 前后台与内存告警生命周期、覆盖层弹出窗）；
+  - 实现 iOS `UIKit` Platform 后端（`UIView` + `CAMetalLayer`、触控/手势、`UITextInput` IME 与**软键盘高度/输入类型提示**、**屏幕方向控制与触觉反馈**、安全区 insets、`UIApplication` 前后台与内存告警生命周期、覆盖层弹出窗）；
   - 适配 Metal 后端 iOS 差异（`MTLStorageModeShared`/Private 内存模型、无独立显存、帧率/ProMotion 适配）、复用 `Core Text` + `CFStringTokenizer`、`AVAudioSession` + Core Audio 与 `AVFoundation`/`VideoToolbox` 零拷贝；
-  - 在 macOS CI 上新增 iOS arm64 交叉编译（静态库 + XCFramework 打包）与 iOS Simulator 冒烟测试。
-- **DoD**：macOS CI 上 iOS arm64 交叉编译与 Simulator 核心/文本/布局冒烟通过，`shared.exports` 无系统符号泄露；文档诚实标注 `implemented (untested on iOS hardware)` 直至真机验证完成。
-- **测试要求**：macOS CI（iOS arm64 编译 + XCFramework 校验 + iOS Simulator 单元测试）；真机验证 Metal 渲染、IME、安全区、旋转、前后台与音视频。
+  - 交付 **`PrivacyInfo.xcprivacy`**（按 Apple App Store 隐私清单规范逐项核对 Lunivect 与内置依赖调用的 Required Reason API：文件时间戳、系统启动时间、磁盘空间等并随 XCFramework 一起打包，`17-gaps.md` #27），并交付 **iOS `XCFramework` + SwiftPM `Package.swift`**（`17-gaps.md` #18）；
+  - 在 macOS CI 上新增 iOS arm64 交叉编译（静态库 + XCFramework + `PrivacyInfo.xcprivacy` 校验 + `Package.swift` 清单校验）与 iOS Simulator 冒烟测试。
+- **DoD**：macOS CI 上 iOS arm64 交叉编译、XCFramework + `PrivacyInfo.xcprivacy` + `Package.swift` 校验与 Simulator 核心/文本/布局冒烟通过，`shared.exports` 无系统符号泄露；文档诚实标注 `implemented (untested on iOS hardware)` 直至真机验证完成。
+- **测试要求**：macOS CI（iOS arm64 编译 + XCFramework/PrivacyInfo/SPM 校验 + iOS Simulator 单元测试）；真机验证 Metal 渲染、IME、安全区、旋转、前后台与音视频。
 - **需负责人亲自做的部分**：可选——若负责人具备 iOS 真机与 Apple Developer 账号则纳入 `TR-VAL-01` 实测；若无真机则 iOS 按 Tier 2 发布，以 CI Simulator 为准，并在 Release Notes 写明“未在 iOS 真机测试”（见 §5.3 B）。
+- **尺寸**：L · **状态**：`not started`
+
+#### T7-A11Y-01 非 Windows 平台无障碍桥接（macOS `NSAccessibility`、iOS `VoiceOver`、Android `TalkBack`，`17-gaps.md` #11）
+- **范围**：`include/lunivect/app.h`、`src/app/a11y_macos.m`（新增）、`src/app/a11y_ios.m`（新增）、`src/app/a11y_android.c`（新增）、`tests/app/`、`docs/status/feature-matrix.md`
+- **依赖**：`T7-RFC-01`、`T7-AND-01`、`T7-IOS-01`
+- **动工前必须通过的 RFC/ADR**：`RFC-0025`（及既有 `RFC-0017` 语义树契约）
+- **交付**：复用既有平台无关语义树与增量事件队列，补齐 1.0 全部非 Windows 移动与 Tier 1 桌面平台的原生无障碍桥：
+  1. **macOS `NSAccessibility`**（Tier 1 平台必需）：实现角色/名称/值/状态/边界映射、动作回调（`performPress` 等）、焦点与值变更通知（`NSAccessibilityPostNotification`），并在 macOS CI 上通过 `NSAccessibilityElement` 协议单元测试；
+  2. **Android `AccessibilityNodeProvider`（TalkBack）**：通过 JNI 桥接节点树、角色、内容描述、动作与虚拟子节点聚焦事件，在 Android CI 交叉编译并通过宿主侧节点映射单测；
+  3. **iOS `UIAccessibility`（VoiceOver）**：实现 `UIAccessibilityElement` / `UIAccessibilityContainer` 桥接，在 macOS CI iOS Simulator 跑节点映射与动态通知单测；
+  4. **明确范围边界**：**Linux `AT-SPI2` 延后至 1.1**（需 D-Bus/AT-SPI 运行时依赖评估与无头 CI 守护进程，避免在 1.0 引入不稳定外部守护进程依赖；在 `feature-matrix.md` 与 1.0 Release Notes 中诚实标注）。
+- **DoD**：macOS CI 上 `NSAccessibility` 单测与增量事件测试全绿；iOS Simulator `UIAccessibility` 单测与 Android JNI 交叉编译全绿；`feature-matrix.md` 诚实标注各平台实测范围。
+- **测试要求**：macOS CI `NSAccessibility` 自动化单测 + iOS Simulator `UIAccessibility` 单测 + Android 宿主侧 JNI 语义映射单测与交叉编译；VoiceOver / TalkBack 真机朗读并入 `TR-VAL-01`。
+- **需负责人亲自做的部分**：VoiceOver（macOS/iOS，若具备设备）与 TalkBack（Android）真机听读核验（并入 `TR-VAL-01`）。
 - **尺寸**：L · **状态**：`not started`
 
 #### T7-WIN-01 Windows ARM64 适配与 CI 接入
@@ -409,13 +510,13 @@ Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/�
 - **需负责人亲自做的部分**：若无托管 ARM64 runner 或需验证 Snapdragon X 硬件 GPU，需负责人提供 Windows ARM64 真机验证（见 §5.3）。
 - **尺寸**：M · **状态**：`not started`
 
-#### T7-COMPAT-01 低端设备兼容性测试与报告归档
-- **范围**：`tests/compat/`（新增自动化兼容探针脚本）、`reports/`、`KNOWN_ISSUES.md`、`docs/status/feature-matrix.md`
+#### T7-COMPAT-01 低端设备兼容性测试、长稳测试（`tests/soak/`）与报告归档
+- **范围**：`tests/compat/`（新增自动化兼容探针脚本）、`tests/soak/`（新增内存/句柄/显存长稳测试套，含短时 CI 冒烟与手动 8–24 h 档位，`17-gaps.md` #25）、`reports/`、`KNOWN_ISSUES.md`、`docs/status/feature-matrix.md`
 - **依赖**：`T7-GPU-01`、`T7-AND-01`、`T7-IOS-01`、`T7-WIN-01`、`T6-VAL-01`
 - **动工前必须通过的 RFC/ADR**：`ADR-0020`、`RFC-0025`
-- **交付**：建立一键化兼容性探针（自动采集设备/驱动/GL 扩展/Vulkan 能力/关键 Golden 像素差异/方块世界与 Gallery 60 s 帧时间与内存峰值/10 次前后台恢复测试）；按 §5.3 定义的低端设备清单执行测试并归档匿名化报告至 `reports/`；发现的驱动怪癖全部修复或登记入 `KNOWN_ISSUES.md`。
-- **DoD**：探针工具通过 CI 自测；§5.3 设备清单中已到位设备全部达标并归档报告，暂缺设备由负责人书面确认例外。
-- **测试要求**：探针脚本在 CI 软件渲染环境（WARP/lavapipe/llvmpipe）全量自测通过 + 真机运行归档。
+- **交付**：建立一键化兼容性探针（自动采集设备/驱动/GL 扩展/Vulkan 能力/关键 Golden 像素差异/方块世界与 Gallery 60 s 帧时间与内存峰值/10 次前后台恢复测试）；新增 `tests/soak/` 长稳测试（覆盖 UI 反复开关/列表滚动/3D 帧循环/音视频启停的计数分配器与句柄池零泄漏验证，提供 CI 短时冒烟与本机/真机 8–24 h 档位）；按 §5.3 定义的低端设备清单执行测试并归档匿名化报告至 `reports/`；发现的驱动怪癖全部修复或登记入 `KNOWN_ISSUES.md`。
+- **DoD**：探针工具与 `tests/soak/` 冒烟通过 CI 自测；§5.3 设备清单中已到位设备全部达标并归档报告，暂缺设备由负责人书面确认例外。
+- **测试要求**：探针脚本在 CI 软件渲染环境（WARP/lavapipe/llvmpipe）全量自测通过 + `tests/soak/` 短时 CI 冒烟（ASan/UBSan）+ 真机运行归档。
 - **需负责人亲自做的部分**：按 §5.3 清单准备低端桌面/Android/iOS/Windows ARM64 真机并执行兼容探针与体验核查。
 - **尺寸**：M · **状态**：`not started`
 
@@ -435,24 +536,24 @@ Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/�
 - **需负责人亲自做的部分**：最终确认 Phase 5–7 各模块 `stable`/`experimental` 边界。
 - **尺寸**：S · **状态**：`not started`
 
-#### TR-ABI-01 全范围 API 冻结、ABI 基线刷新与全平台 SDK / 合并发行版
-- **范围**：`include/lunivect/`、`schemas/api.schema.json`、`specs/abi-1.0.json`、`tests/abi/`、`tools/sdk/`、`tools/amalgamate/`、`.github/workflows/ci.yml`
+#### TR-ABI-01 全范围 API 冻结、ABI 基线刷新、CI 矩阵补齐与全平台 SDK / `pkg-config` / 合并发行版
+- **范围**：`include/lunivect/`、`schemas/api.schema.json`、`specs/abi-1.0.json`、`tests/abi/`、`cmake/`（`.pc.in`）、`tools/sdk/`、`tools/amalgamate/`、`.github/workflows/ci.yml`
 - **依赖**：`TR-ADR-01`、`T5-VAL-01`、`T6-VAL-01`、`T7-COMPAT-01`
 - **动工前必须通过的 RFC/ADR**：`ADR-0023`
-- **交付**：按更新后的 `specs/1.0-stable-scope.md` 完成全部 Phase 5–7 新增稳定头文件的 `@stability` 标注与 C17/C++17 审查；刷新 `specs/abi-1.0.json` 与 `test_abi_layout.c`；扩展 SDK 打包与可复现构建覆盖 Windows x64/ARM64、Linux x64、macOS arm64、Android AAR/NDK、iOS XCFramework，以及更新合并发行版配置档。
-- **DoD**：`check_abi.py --check`、全部平台 `shared.exports`、外部 `find_package` 消费测试与可复现构建校验在 CI 全绿。
-- **测试要求**：全平台 CI 构建 + ABI 门禁 + 违规自测 + 外部安装消费冒烟 + 双次构建可复现 SHA-256 比对。
+- **交付**：按更新后的 `specs/1.0-stable-scope.md` 完成全部 Phase 5–7 新增稳定头文件的 `@stability` 标注与 C17/C++17 审查；刷新 `specs/abi-1.0.json` 与 `test_abi_layout.c`；按 `17-gaps.md` #18/#23 补齐：① 安装期生成 **`pkg-config`（`.pc`）** 文件并在 Linux/macOS CI 做外部 `pkg-config --cflags --libs` 消费冒烟；② 扩展 SDK 打包与可复现构建覆盖 Windows x64/ARM64、Linux x64、macOS arm64、**Android Prefab AAR**、**iOS `XCFramework` + SwiftPM `Package.swift`**，并补齐 **macOS Release CI 作业**与 **Linux/macOS 编译产物可复现性校验**；③ 更新合并发行版配置档；④ 补充定时/手动非墙钟性能/分配回归工作流（正式墙钟门槛仍以 `TR-VAL-01` 参考机为准）。
+- **DoD**：`check_abi.py --check`、全部平台 `shared.exports`、外部 `find_package` 与 `pkg-config` 消费测试、Prefab AAR / XCFramework+SPM 校验与三桌面可复现构建校验在 CI 全绿。
+- **测试要求**：全平台 CI 构建（含 macOS Release）+ ABI 门禁 + 违规自测 + 外部 `find_package`/`pkg-config` 消费冒烟 + 三桌面双次构建可复现 SHA-256 比对。
 - **需负责人亲自做的部分**：无。
 - **尺寸**：M · **状态**：`not started`
 
-#### TR-DOC-01 1.0 全量文档刷新（API 参考、教程、`SKILL.md`、迁移指南）
-- **范围**：`docs/api/reference/`、`docs/guides/`、`docs/migration/0.x-to-1.0.md`、`SKILL.md`、`llms.txt`、`llms-full.txt`、`docs/status/feature-matrix.md`、`tools/metagen/`
+#### TR-DOC-01 1.0 全量文档刷新（API 参考、教程、排障手册、`SUPPORT.md`、`SKILL.md`、迁移指南）
+- **范围**：`docs/api/reference/`、`docs/guides/`、`docs/migration/0.x-to-1.0.md`、`SUPPORT.md`（新增）、`SKILL.md`、`llms.txt`、`llms-full.txt`、`docs/status/feature-matrix.md`、`tools/metagen/`
 - **依赖**：`TR-ABI-01`
 - **动工前必须通过的 RFC/ADR**：`ADR-0023`
-- **交付**：全量刷新所有模块 API 参考；补齐专业控件、D3D12/GLES 3.0 嵌入、Render3D/Scene3D/Viewport3D、Android/iOS 移动端开发教程（全部示例代码纳入 CI C17/C++17 编译校验）；更新 `SKILL.md`/`llms.txt`/`llms-full.txt` 与 AI 评测集；完成 `0.x-to-1.0.md` 与 `feature-matrix.md` 全量收敛。
-- **DoD**：`check_repo.py`（含文档 API 标识符校验与 Markdown 链接校验）及教程编译检查全绿。
+- **交付**：全量刷新所有模块 API 参考；补齐专业控件、多窗口与自定义控件、D3D12/GLES 3.0 嵌入、Render3D/Scene3D/Viewport3D、Android/iOS 移动端开发教程与**排障手册**（`17-gaps.md` #19，全部示例代码纳入 CI C17/C++17 编译校验）；新增 **`SUPPORT.md`** 定稿 1.0 维护周期、安全补丁窗口与最低 OS/编译器淘汰通知期（`17-gaps.md` #22）；更新 `SKILL.md`/`llms.txt`/`llms-full.txt` 与 AI 评测集；完成 `0.x-to-1.0.md` 与 `feature-matrix.md` 全量收敛。
+- **DoD**：`check_repo.py`（含文档 API 标识符校验与 Markdown 链接校验）及教程编译检查全绿，`SUPPORT.md` 经负责人确认。
 - **测试要求**：自动化（CI）：生成物一致性检查、文档 API 标识符校验、全部教程 C17/C++17 编译测试。
-- **需负责人亲自做的部分**：无。
+- **需负责人亲自做的部分**：确认 `SUPPORT.md` 中的 1.0.x 支持周期与最低 OS/工具链淘汰通知期。
 - **尺寸**：M · **状态**：`not started`
 
 #### TR-SEC-01 全范围解析器加固与全量 G-07 长时 Fuzz 门禁
@@ -466,14 +567,14 @@ Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/�
 - **尺寸**：M · **状态**：`not started`
 
 #### TR-SEC-02 1.0 免费安全工具组合闭环与高危问题清零（原 `T4S-SEC-02` 移入；按 `DECISIONS.md` 2026-12-14 定案）
-- **范围**：全仓库安全相关模块、`SECURITY.md`（新增）、`.github/workflows/codeql.yml`、`.github/workflows/scorecard.yml`、`docs/security/03-security-audit.md`（闭环记录）、`KNOWN_ISSUES.md`
-- **依赖**：`T5-SEC-01`、`TR-SEC-01`
+- **范围**：全仓库安全相关模块、`SECURITY.md`（已于 PR `#222` 生效）、`.github/workflows/codeql.yml`、`.github/workflows/scorecard.yml`、`.github/workflows/osv.yml`、`docs/security/03-security-audit.md`（闭环记录）、`KNOWN_ISSUES.md`
+- **依赖**：`T5-SEC-01`、`T5-SEC-02`、`T5-QA-01`、`TR-SEC-01`
 - **动工前必须通过的 RFC/ADR**：无（`DECISIONS.md` 2026-12-14 已定案，不再要求付费第三方安全审计）
 - **交付**：按 `DECISIONS.md` 2026-12-14 定案完成 1.0 安全门槛闭环并实现高危问题清零：
   1. 汇总并确认 **G-07 全目标长时 fuzz**（含 Phase 5–7 新增解析器）全部判定 `PASS`、**CI ASan/UBSan/TSan** 零未修复缺陷；
-  2. 复核自 `T5-SEC-01` 启用的 **GitHub CodeQL**（C/C++ 与 Python）与 **OpenSSF Scorecard**，清零全部高危告警并落实可行的仓库供应链加固项；
-  3. 发布根目录 **`SECURITY.md`**（支持版本范围、私密漏洞报告渠道、响应 SLA 与致谢机制）；
-  4. 收口 **Gemini 按模块反复审查** 产出的全部缺陷单（每条成立问题均有先复现后验证的失败回归测试与 KI 闭环记录，无法复现的写明原因关闭）；
+  2. 复核自 `T5-SEC-01` / `T5-SEC-02` 启用的 **GitHub CodeQL**（C/C++ 与 Python）、**OpenSSF Scorecard**、**OSV-Scanner**、**`clang-tidy`** 与 **MSVC `/analyze`**，清零全部高危告警并落实可行的仓库供应链加固项；
+  3. 复核已于 PR `#222` 发布的根目录 **`SECURITY.md`**（私密漏洞报告渠道与支持版本范围，确保与 `SUPPORT.md` 对齐）；
+  4. 收口 **`T5-QA-01` Gemini 按模块反复审查**产出的全部缺陷单（每条成立问题均有先复现后验证的失败回归测试与 KI 闭环记录，无法复现的写明原因关闭）；
   5. 在 `docs/security/03-security-audit.md` 归档完整扫描、fuzz、审查与闭环记录；注明 **OSS-Fuzz / OSTIF** 等免费第三方审计项目留待 1.0 发布并有真实用户后申请，不作为 1.0 发布门槛。
 - **DoD**：全部安全门禁（G-07、Sanitizer、CodeQL、OpenSSF Scorecard、Gemini 审查闭环）高危问题清零，每项修复均配回归测试通过 CI，`SECURITY.md` 与闭环文档入库。
 - **测试要求**：全部安全缺陷回归单测在 ASan/UBSan/TSan CI 全绿；CodeQL 与 OpenSSF Scorecard 工作流全绿且零未处置高危告警。
@@ -614,18 +715,20 @@ Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/�
 |---|---|---|
 | **关键决策** | `TR-ADR-01` | 审定扩大后的 1.0 稳定模块最终边界（含 Phase 5–7 新模块与原 `experimental` 模块去留） |
 | **关键决策** | `TR-VAL-01` / R-18 | 决定外部 Opus 仓库位置与迁移时机，及 `01-budget.md` §5 3D 性能预算从草案转正式定稿 |
-| **品牌与渠道** | `TR-BRAND-01` / `TR-SEC-02` | 选定反向域名 `app-id`（用于打包工具与清单）；确认 `SECURITY.md` 公布的漏洞报告渠道（商标检索 `KI-001` 与既有法律终审已于 2026-12-14 完成，不再重复） |
+| **规则与政策** | `T5-SEC-02` / `TR-DOC-01` | 确认 `CONTRIBUTING.md` 中的 DCO（`Signed-off-by`）/ MIT 入站授权条款措辞；确认 `SUPPORT.md` 中的 1.0.x 支持周期与最低 OS/编译器淘汰通知期 |
+| **品牌与渠道** | `TR-BRAND-01` / `TR-SEC-02` | 选定反向域名 `app-id`（用于打包工具与清单）；复核已于 PR `#222` 发布的 `SECURITY.md` 私密漏洞报告渠道（商标检索 `KI-001` 与既有法律终审已于 2026-12-14 完成，不再重复） |
 | **硬件筹备** | `T7-COMPAT-01` / `TR-VAL-01` | **必选仅 1 台**：M1-Low 低端 Android 二手真机（或结合云真机补充）；R2/R3 PC 为“建议”、iOS 真机/Mac/Win ARM64 为“可选”（缺失按规则 25 签例外并在 Release Notes 明示） |
-| **实机验收与签字** | `TR-VAL-01` / `TR-REL-01` | 执行（或签字确认例外）全部 15 项实机/硬件验收清单；审阅 `check_release.py` 报告与 `CHANGELOG.md`，授权打出 `v1.0.0` Tag 与公开 Release |
+| **实机验收与签字** | `TR-VAL-01` / `TR-REL-01` | 执行（或签字确认例外）全部 15 项实机/硬件验收清单（含非 Windows 无障碍朗读与触控手势手感）；审阅 `check_release.py` 报告与 `CHANGELOG.md`，授权打出 `v1.0.0` Tag 与公开 Release |
 
 ---
 
 ## 7. 分阶段完成定义（DoD）
 
 ### Phase 5 DoD（`0.5`）
-- [ ] `T5-SEC-01`（GitHub CodeQL 与 OpenSSF Scorecard）已在默认分支稳定运行，首轮真实高危告警全部登记 KI 并清零；
-- [ ] `RFC-0023` 与 `ADR-0021` 均为 `Accepted`；
-- [ ] 专业控件清单（`TextArea`、`ComboBox`、`Toast`、`TreeView`、`TableView`、`PropertyGrid`、`DockSpace`、`CodeEditor`、`TerminalView`、`Timeline`、`WaveformView`、`SpectrumView`、`HexView`、`MemoryView`、`DisassemblyView`、`GraphView`、`NodeEditor`）全部交付、有元数据与 Gallery 演示页、跨后端 Golden 通过；
+- [ ] `T5-SEC-01`（GitHub CodeQL 与 OpenSSF Scorecard）与 `T5-SEC-02`（OSV-Scanner、`clang-tidy`、MSVC `/analyze`、`.clang-format`、`CONTRIBUTING.md` DCO）在默认分支稳定运行，首轮真实高危告警全部登记 KI 并清零；
+- [ ] `RFC-0023`、`RFC-0026` 与 `ADR-0021` 均为 `Accepted`；
+- [ ] `T5-PLAT-01`（多窗口元数据、多格式 MIME/图片剪贴板、对外系统拖放、可选托盘、高对比度/强调色/减少动画自动跟随与系统 Locale/RTL 推导）与 `T5-DEV-01`（`Lunivect::Inspect` 运行时检查器，关闭零链接）交付并通过三桌面 CI；
+- [ ] 专业控件清单（`TextArea`、`ComboBox`、`Toast`、`SpinBox`、只读 `RichText`、`TextField`/`TextArea` 右键菜单、内置字符串覆写表、全控件 RTL Golden、`TreeView`、`TableView`、`PropertyGrid`、`DockSpace`、`CodeEditor`、`TerminalView`、`Timeline`、`WaveformView`、`SpectrumView`、`HexView`、`MemoryView`、`DisassemblyView`、`GraphView`、`NodeEditor`）全部交付、有元数据与 Gallery 演示页、跨后端 Golden 通过；
 - [ ] Windows UIA 富文本补齐（关闭 `#156` 遗留）通过 Windows CI `IUIAutomation` 客户端测试；
 - [ ] 新增解析器（`text_area`、`dock_layout`、`terminal_vt` 等）均配 libFuzzer 目标并通过 CI 冒烟；
 - [ ] `apps/binary-viewer` 达成 `01-reference-apps.md` §4 全部自动化指标（4 GB 映射跳转 ≤ 16 ms、100 万行后台排序不阻塞 UI、反汇编与交叉引用、1000 块 CFG 60 Hz、DockSpace 多窗保存恢复）。
@@ -640,16 +743,54 @@ Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/�
 ### Phase 7 DoD（`0.7`）
 - [ ] `ADR-0020` 与 `RFC-0025` 均为 `Accepted`；
 - [ ] OpenGL ES 3.0 / 桌面 GL 3.3 共用后端交付（含 `shaderc` GLSL ES 300 / GLSL 330 输出、能力位诚实上报、`gpu_gles3.h` 嵌入契约），Linux CI（Mesa llvmpipe）全量测试与 2D/3D 子集 Golden 通过，关闭开关时零链接；
-- [ ] Android 完整平台适配（`GameActivity`、IME、多点触控、安全区、生命周期、`AFontMatcher`/ICU4C 断行、AAudio、`AMediaCodec` Vulkan/GLES 双路径与驱动回退）CI 交叉编译与 `shared.exports` 全绿；
-- [ ] iOS 完整平台适配（`UIKit`、Metal、IME、安全区、生命周期、`AVAudioSession`/`VideoToolbox`）在 macOS CI 交叉编译、XCFramework 打包与 Simulator 冒烟通过（若无真机按 Tier 2 在 Release Notes 明示）；
+- [ ] 多点触控手势（Pinch/Rotate/Swipe）与 `ScrollView`/`ListView` 触摸拖拽惯性滚动（`T7-TOUCH-01`）交付并通过单测与零分配检查；
+- [ ] Android 完整平台适配（`GameActivity`、IME、软键盘高度/类型、方向/触觉、多点触控、安全区、生命周期、`AFontMatcher`/ICU4C 断行、AAudio、`AMediaCodec` Vulkan/GLES 双路径与驱动回退、**Prefab AAR**）CI 交叉编译与 `shared.exports` 全绿；
+- [ ] iOS 完整平台适配（`UIKit`、Metal、IME、软键盘高度/类型、方向/触觉、安全区、生命周期、`AVAudioSession`/`VideoToolbox`、**`PrivacyInfo.xcprivacy`**、**`XCFramework` + SwiftPM `Package.swift`**）在 macOS CI 交叉编译与 Simulator 冒烟通过（若无真机按 Tier 2 在 Release Notes 明示）；
+- [ ] 非 Windows 平台无障碍桥接（`T7-A11Y-01`：macOS `NSAccessibility`、iOS `VoiceOver`、Android `TalkBack`）在 CI 通过自动化单测与交叉编译（Linux `AT-SPI2` 延后 1.1 并明示）；
 - [ ] Windows ARM64 构建、NEON 路径、测试与 SDK 打包在 CI 通过；
-- [ ] 低端设备兼容性探针通过 CI 自测，并在必选 M1-Low 低端 Android 真机完成验证与报告归档（其余建议/可选硬件未到位时签署例外或按范围明示）。
+- [ ] 低端设备兼容性探针与 `tests/soak/` 长稳冒烟通过 CI 自测，并在必选 M1-Low 低端 Android 真机完成验证与报告归档（其余建议/可选硬件未到位时签署例外或按范围明示）。
 
 ### Phase R（`1.0.0` 发布）DoD（对齐 `ROADMAP.md`）
-- [ ] 1.0 扩大后全部稳定模块标注 `@stability stable`，`specs/abi-1.0.json` 与 CI ABI 门禁全绿，全平台 SDK（Win x64/ARM64、Linux x64、macOS arm64、Android、iOS）与合并发行版通过可复现构建校验；
+- [ ] 1.0 扩大后全部稳定模块标注 `@stability stable`，`specs/abi-1.0.json` 与 CI ABI 门禁全绿，全平台 SDK（Win x64/ARM64、Linux x64、macOS arm64 含 Release CI、Android Prefab AAR、iOS `XCFramework`/SPM）、`pkg-config`（`.pc`）与合并发行版通过外部消费与三桌面可复现构建校验；
 - [ ] 全量 fuzz 目标（原 27 目标 + Phase 5–7 新增目标）满足 G-07 四项标准，合并报告判定 `PASS`；
-- [ ] 免费安全工具组合（G-07 长时 fuzz + Sanitizer + CodeQL + OpenSSF Scorecard + `SECURITY.md` + Gemini 审查闭环）完成且高危问题清零；
-- [ ] 全量 `THIRD_PARTY_NOTICES.txt`/SBOM（含 Phase 5–7 新依赖，版权人 `cux-rn`）、品牌资产收尾（`KI-006`/`KI-007`）与反向域名 `app-id` 完成（既有法律终审与 `KI-001` 已于 2026-12-14 完成）；
-- [ ] 四平台应用上架指南（全部规则带核验日期与官方出处）、跨平台打包工具（含自测与 LGPL 拦截）与 Lunivect 发布制品 GitHub Artifact Attestations 全部交付验真；
-- [ ] 全量文档（API 参考、教程、`SKILL.md`/`llms.txt`/`llms-full.txt`、迁移指南、`feature-matrix.md`）齐备且 CI 编译/链接/标识符校验全绿；
+- [ ] 免费安全工具组合（G-07 长时 fuzz + Sanitizer + CodeQL + OpenSSF Scorecard + OSV-Scanner + `clang-tidy` + MSVC `/analyze` + `SECURITY.md` + `T5-QA-01` Gemini 审查闭环）完成且高危问题清零；
+- [ ] 全量 `THIRD_PARTY_NOTICES.txt`/SBOM（含 Phase 5–7 新依赖，版权人 `cux-rn`）、品牌资产收尾（`KI-006`/`KI-007`）、`CONTRIBUTING.md` DCO 与反向域名 `app-id` 完成（既有法律终审与 `KI-001` 已于 2026-12-14 完成）；
+- [ ] 四平台应用上架指南（全部规则带核验日期与官方出处，含 iOS `PrivacyInfo.xcprivacy`）、跨平台打包工具（含自测与 LGPL 拦截）与 Lunivect 发布制品 GitHub Artifact Attestations 全部交付验真；
+- [ ] 全量文档（API 参考、教程、排障手册、`SUPPORT.md`、`SKILL.md`/`llms.txt`/`llms-full.txt`、迁移指南、`feature-matrix.md`）齐备且 CI 编译/链接/标识符校验全绿；
 - [ ] 负责人完成 15 项实机/硬件验收（或签署明示例外）并最终签字，`v1.0.0` 正式发布。
+
+---
+
+## 8. 查漏核对与任务归口（`17-gaps.md` 全量 27 项，`T5-PLAN-02`）
+
+> 外部查漏报告 `17-gaps.md` 基于 1.0 扩大范围前的 Phase 4S 快照撰写。下表逐条核对全部 27 项在扩大后任务书中的处置状态：**已覆盖**、**已补入既有任务**、**新增 1.0 任务**或**延后 1.0 之后（附理由）**，确保无遗漏、无悬空。
+
+| # | `17-gaps.md` 条目 | 归口处置 | 对应任务 / 阶段 | 说明与延后理由 |
+|---:|---|---|---|---|
+| 1 | 常用基础表单控件（`ComboBox`/`TextArea`/`Toast`/`SpinBox`/`DatePicker`/`ColorPicker`） | **部分已覆盖 + 补充 + 部分延后** | `T5-UI-05`（1.0）；`DatePicker`/`ColorPicker`（1.x） | `TextArea`/`ComboBox`/`Toast` 已由 `RFC-0023` 与 `T5-UI-05` 覆盖；`SpinBox` 补入 `T5-UI-05`（附 `RFC-0023` 增量修订）；`DatePicker` 依赖本地化日期格式、`ColorPicker` 为非阻塞复合控件，留 1.x |
+| 2 | 富文本展示与编辑（`RichText`） | **拆分为 1.0 补入 + 1.x 延后** | `T5-UI-05`（只读 `RichText`）；1.x（富文本编辑） | 只读 `RichText`（内联样式 span + 可点击链接）补入 `T5-UI-05`；可编辑富文本复杂度高，1.0 以 `TextArea`/`CodeEditor` 满足编辑需求，编辑态富文本留 1.x |
+| 3 | 数据可视化 / 图表控件 | **延后 1.x** | 1.x（独立扩展 `Lunivect::Ext::Charts`） | 1.0 已有 `Canvas` 与音视频专用 `WaveformView`/`SpectrumView`；通用图表样式分化大，放 1.x 独立扩展避免膨胀核心库 |
+| 4 | 3D、D3D12 与 OpenGL ES 3 RHI 前置能力与规范 | **已覆盖** | `T4S-GPU-01`（#216）、`RFC-0022`（#218）、`ADR-0019`（#219）、`T6-*`、`T7-ADR-01`、`T7-GPU-01`、`TR-ADR-01` | 全部 RHI 前置阻塞与 3D/D3D12/GLES3 路线已立项并进入实现；1.0 最终 `stable`/`experimental` 边界由 `TR-ADR-01` 裁定 |
+| 5 | **多格式剪贴板（图片、HTML、文件列表、自定义 MIME）** | **新增 1.0 任务** | `T5-RFC-02` → `T5-PLAT-01` | 基于 SDL3 `SDL_SetClipboardData`/`SDL_GetClipboardData` 提供通用 MIME 字节与图片便捷接口，设输入尺寸上限 |
+| 6 | **对外系统级拖放（Outgoing Drag & Drop）** | **新增 1.0 任务** | `T5-RFC-02` → `T5-PLAT-01` | 支持发起 OS 级文本/文件与跨原生窗口拖放，与 `T5-UI-07` `DockSpace` 跨窗拖放协作 |
+| 7 | 系统托盘（Tray）与系统原生通知 | **拆分为 1.0 补入 + 1.x 延后** | `T5-PLAT-01`（可选托盘）；1.x（原生通知） | 托盘可直接封装 SDL3 `SDL_CreateTray`；系统原生通知强耦合各平台权限与打包身份，留 1.x |
+| 8 | **多窗口管理元数据、跨屏行为与 macOS 原生菜单栏** | **新增 1.0 任务（核心元数据）+ 边界评估** | `T5-RFC-02` → `T5-PLAT-01`；1.x（独立渲染线程） | 窗口位置、最小/最大尺寸、窗口图标、置顶、父子/模态所有权在 `T5-PLAT-01` 必做；macOS 全局 `NSMenu` 由 `RFC-0026` 定 1.0/1.1 边界；多窗口独立渲染线程（`KI-026`）留 1.x 防破坏现有单线程渲染不变量 |
+| 9 | 移动端平台后端与移动特有集成（Android/iOS、安全区、软键盘、方向、触觉、`AFontMatcher`） | **已覆盖并补细项** | `T7-RFC-01`、`T7-AND-01`、`T7-IOS-01` | 原任务书已覆盖 `GameActivity`/`UIKit`/安全区/IME/`AFontMatcher`；本 PR 显式补充软键盘弹出高度与输入类型提示、屏幕方向控制与触觉反馈 |
+| 10 | **多点触控高级手势与触控惯性滚动** | **新增 1.0 任务** | `T7-RFC-01` → `T7-TOUCH-01` | 补齐 Pinch/Rotate/Swipe 手势识别（接入 `Viewport3D`）与 `ScrollView`/`ListView` 触摸拖拽+惯性滑行/回弹，满足移动端与精密触控板基线 |
+| 11 | **非 Windows 平台无障碍桥接（macOS / iOS / Android / Linux）** | **新增 1.0 任务 + Linux 延后** | `T7-RFC-01` → `T7-A11Y-01`（macOS/iOS/Android）；1.1（Linux `AT-SPI2`） | macOS `NSAccessibility`（Tier 1 必需）、iOS `VoiceOver`、Android `TalkBack` 在 1.0 交付并配 CI 自动化单测；Linux `AT-SPI2` 需 D-Bus 外部守护进程与无头 CI 评估，延后 1.1 并在 Release Notes 诚实说明 |
+| 12 | 系统偏好自动跟随（高对比度、强调色、减少动画） | **新增 1.0 任务** | `T5-RFC-02` → `T5-PLAT-01` | UI 与 Animation 承接接口已就绪，由 `T5-PLAT-01` 补齐 OS 查询与变更事件并在 `App` 自动联动 |
+| 13 | `TextField` 内置右键上下文菜单、IME Reconversion 与真实 IME 验收 | **拆分为 1.0 补入 + 已覆盖 + 1.x 延后** | `T5-UI-05`（右键菜单）；`TR-VAL-01`（真实 IME）；1.x（Reconversion） | `TextField`/`TextArea` 右键菜单补入 `T5-UI-05`；多平台真实 IME 验收已在 `TR-VAL-01`；Reconversion 依赖平台私有输入法协议细节，延后 1.x |
+| 14 | 内置字符串本地化与翻译资源机制 | **拆分为 1.0 补入 + 1.x 延后** | `T5-PLAT-01`（OS Locale 查询）+ `T5-UI-05`（内置字符串覆写表）；1.x（`.ftl`/`.po` 与复数） | 1.0 解决系统 Locale 查询与内置 UI/无障碍文案硬编码覆写；完整翻译格式与 ICU 复数引擎沿用 `RFC-0015` OQ-4 决定留 1.x |
+| 15 | 本地化日期、时间、数字与货币格式化 | **延后 1.x** | 1.x（轻量 OS 桥接扩展） | 避免将庞大 ICU 区域数据引入 `Lunivect::Core`，1.0 保持 C-locale `lnv_parse_f64`/`lnv_format_f64` |
+| 16 | RTL 自动方向推导与全控件 RTL Golden | **补入 1.0 任务** | `T5-PLAT-01`（系统默认方向）+ `T5-UI-05`（全控件 RTL Golden） | 补齐系统默认文字方向推导及 `TextField`/`TabView`/`SplitView`/方向图标的独立 RTL Golden 回归 |
+| 17 | **运行时 UI 调试工具（`Lunivect::Inspect`）与统一 CLI（`lunivect`）** | **拆分为新增 1.0 任务 + 1.x 延后** | `T5-RFC-02` → `T5-DEV-01`（`Inspect`）；`TR-DIST-01`（`pack`）；1.x（统一 CLI） | 1.0 交付可编译期裁剪零链接的 `Lunivect::Inspect` 叠加层与快照；`lunivect new/doctor` 统一脚手架 CLI 留 1.x |
+| 18 | **包管理与移动端分发格式（`pkg-config`、Prefab AAR、XCFramework/SPM、vcpkg/Conan、`LNV_DEPS_PROVIDER`）** | **补入 1.0 任务 + 发布后跟进** | `T7-AND-01`（Prefab AAR）、`T7-IOS-01`（`XCFramework`/SPM）、`TR-ABI-01`（`pkg-config` `.pc`）；1.0.x（vcpkg/Conan）；1.x（`LNV_DEPS_PROVIDER`） | `.pc`、Prefab AAR、`XCFramework` + `Package.swift` 在 1.0 必交并过 CI 消费验真；vcpkg/Conan 官方源提交须依赖已发布的 `v1.0.0` Tag 与归档哈希，紧随 1.0.x 提交；`LNV_DEPS_PROVIDER` 留 1.x |
+| 19 | 扩展范围文档/示例缺口与 `.clang-format` | **补入 1.0 任务** | `T5-SEC-02`（`.clang-format`）+ `TR-DOC-01`（教程、示例与排障手册） | `.clang-format` 在 Phase 5 早期入库；新模块教程、最小示例与排障手册在 `TR-DOC-01` 全部过 CI 编译检查 |
+| 20 | `SECURITY.md` 占位缺漏洞报告渠道 | **已关闭** | PR `#222`（已合入 `main`）；`TR-SEC-02` 复核 | `SECURITY.md` 已正式发布 GitHub Private Vulnerability Reporting 渠道，不再阻塞 |
+| 21 | 二进制/制品签名、macOS 公证与自动化 `release.yml` | **已覆盖（不强制付费证书）** | `TR-DIST-01` + `TR-REL-01` | 1.0 交付 `release.yml` 与免费 GitHub Artifact Attestations（`gh attestation verify`）及四平台上架指南；付费 Authenticode/Apple Developer ID 证书不作为个人开发者 1.0 门槛，在 Release Notes 明示 |
+| 22 | 长期支持（LTS）与版本维护周期策略 | **补入 1.0 任务** | `TR-DOC-01` / `TR-REL-01`（新增 `SUPPORT.md`） | 1.0 发布前定稿 `SUPPORT.md`（1.0.x 维护窗口、安全补丁回移规则与最低 OS/编译器淘汰通知期）并请负责人确认 |
+| 23 | CI 平台与构型覆盖缺口（macOS Release、Linux/macOS 可复现、iOS、D3D12、GLES3、Win ARM64、Linux arm64） | **部分已覆盖 + 补入 1.0 任务 + 可选延后** | `T6-GPU-02`、`T7-GPU-01`、`T7-IOS-01`、`T7-WIN-01`、`TR-ABI-01`（补 macOS Release 与 Linux/macOS 可复现）；1.1（Linux arm64 可选） | D3D12/GLES3/iOS/Win ARM64 已在各对应任务入 CI；`TR-ABI-01` 显式补齐 macOS Release 与三桌面可复现校验；Linux arm64 视免费 runner 可用性留 1.0 可选或 1.1 |
+| 24 | 真机与多厂商 GPU 硬件覆盖不足 | **已覆盖（分级与例外机制）** | §5.3 + `T7-COMPAT-01` + `TR-VAL-01` | 按个人开发者现实条件维持 §5.3 B 三档分级（必选仅 1 台 M1-Low Android，R2/R3 建议，iOS/Mac/Win ARM64 可选），暂缺硬件签书面例外并在 Release Notes 诚实标注 |
+| 25 | 自动化性能回归与长稳测试（`tests/soak/`） | **补入 1.0 任务** | `T7-COMPAT-01`（`tests/soak/`）+ `TR-ABI-01`（定时非墙钟回归工作流） | 新增 `tests/soak/`（CI 短时冒烟 + 8–24 h 手动长稳）；因托管 CI 墙钟易抖动，定时工作流侧重零分配/零泄漏断言，墙钟性能门槛以 `TR-VAL-01` 参考机为准 |
+| 26 | **静态分析与依赖漏洞自动扫描（CodeQL、Scorecard、OSV、`clang-tidy`、MSVC `/analyze`）** | **部分已覆盖 + 新增 1.0 任务** | `T5-SEC-01`（PR `#220`，CodeQL + Scorecard）+ **`T5-SEC-02`**（OSV-Scanner + `clang-tidy` + MSVC `/analyze`） | 在 `#220` 基础上由 `T5-SEC-02` 补齐 `docs/security/01-threat-model.md` 承诺的全部三项静态/依赖扫描门禁 |
+| 27 | **外部法律/合规阻塞项 + `CONTRIBUTING.md` DCO + iOS `PrivacyInfo.xcprivacy`** | **已有阻塞已闭环 + 补入 1.0 任务** | PR `#215`（商标/法律终审已完成）；**`T5-SEC-02`**（`CONTRIBUTING.md` DCO）；**`T7-IOS-01` + `TR-DIST-01`**（iOS `PrivacyInfo.xcprivacy`） | `KI-001` 与既有法律终审已于 2026-12-14 闭环；`CONTRIBUTING.md` DCO/MIT 入站授权条款归 `T5-SEC-02`（请负责人确认措辞）；iOS `PrivacyInfo.xcprivacy`（含 Required Reason API 实查清单）随 `T7-IOS-01` XCFramework 与 `TR-DIST-01` 打包模板一并交付 |
