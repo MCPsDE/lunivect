@@ -24,6 +24,11 @@ HRESULT lnv_a11y_win32_get_root_provider_for_test_(LnvA11yWin32Bridge *bridge,
 void lnv_a11y_win32_set_scale_override_for_test_(LnvA11yWin32Bridge *bridge, float scale);
 /* Number of live provider COM objects currently tracked by this bridge. */
 uint32_t lnv_a11y_win32_live_provider_count_for_test_(const LnvA11yWin32Bridge *bridge);
+/* Call `fn` on the releasing thread whenever a node provider's count reaches zero, before the provider
+ * is destroyed (NULL clears). `fn` may call into the bridge but must not use `dying` afterwards. */
+void lnv_a11y_win32_set_release_hook_for_test_(LnvA11yWin32Bridge *bridge,
+                                               void (*fn)(void *user, IRawElementProviderFragment *dying),
+                                               void *user);
 
 LNV_EXTERN_C_END
 #endif

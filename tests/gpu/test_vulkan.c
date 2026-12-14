@@ -36,9 +36,20 @@ static void test_vulkan_device(void)
     LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
     if (render_skip(LNV_GPU_BACKEND_VULKAN)) return;
     LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_VULKAN));
-    lnv_gpu_device_caps(f.dev, &caps);
+    caps = lnv_gpu_caps_init();
+    LNV_CHECK_OK(lnv_gpu_device_caps(f.dev, &caps));
     printf("  test device: '%s' driver %s (%s)\n", caps.device_name, caps.driver_version, caps.software ? "software" : "hardware");
     LNV_CHECK(caps.backend == LNV_GPU_BACKEND_VULKAN && caps.shader_format == LNV_GPU_SHADER_SPIRV);
+    LNV_CHECK((caps.features & LNV_GPU_FEATURE_DRAW_BASE_VERTEX) != 0u);
+    LNV_CHECK((caps.features & LNV_GPU_FEATURE_DEPTH_CLIP_ZERO_TO_ONE) != 0u);
+    LNV_CHECK(caps.max_uniform_block_size >= 16384u && caps.max_uniform_blocks_per_stage >= 12u);
+    LNV_CHECK(caps.max_sampled_textures_per_stage >= 16u && caps.max_samplers_per_stage >= 16u);
+    LNV_CHECK((lnv_gpu_device_format_features(f.dev, LNV_GPU_FORMAT_RGBA8_UNORM) &
+               (LNV_GPU_FORMAT_FEATURE_SAMPLED | LNV_GPU_FORMAT_FEATURE_FILTERABLE |
+                LNV_GPU_FORMAT_FEATURE_RENDER_TARGET | LNV_GPU_FORMAT_FEATURE_BLENDABLE)) ==
+              (LNV_GPU_FORMAT_FEATURE_SAMPLED | LNV_GPU_FORMAT_FEATURE_FILTERABLE |
+               LNV_GPU_FORMAT_FEATURE_RENDER_TARGET | LNV_GPU_FORMAT_FEATURE_BLENDABLE));
+    LNV_CHECK((lnv_gpu_device_format_features(f.dev, LNV_GPU_FORMAT_R32_UINT) & LNV_GPU_FORMAT_FEATURE_BLENDABLE) == 0u);
     LNV_CHECK(caps.device_name[0] != '\0');
     LNV_CHECK(caps.max_texture_2d >= 4096 && caps.max_texture_2d <= LNV_GPU_TEXTURE_SIZE_LIMIT);
     LNV_CHECK(caps.uniform_offset_alignment >= 1 && caps.uniform_offset_alignment <= 256);
@@ -48,7 +59,8 @@ static void test_vulkan_device(void)
     LNV_CHECK(lnv_gpu_vulkan_physical_device(f.dev) != VK_NULL_HANDLE && lnv_gpu_vulkan_queue_family(f.dev) != UINT32_MAX);
     /* AUTO: D3D11 where it is compiled in (Windows), Vulkan elsewhere */
     if (lnv_gpu_device_create(f.ctx, &dd, &any) == LNV_OK) {
-        lnv_gpu_device_caps(any, &caps);
+        caps = lnv_gpu_caps_init();
+        LNV_CHECK_OK(lnv_gpu_device_caps(any, &caps));
         printf("  AUTO: %s '%s'\n", lnv_gpu_backend_name(caps.backend), caps.device_name);
 #if defined(LNV_TEST_D3D11)
         LNV_CHECK(caps.backend == LNV_GPU_BACKEND_D3D11);
@@ -458,7 +470,8 @@ static void test_vulkan_embed(void)
     LNV_REQUIRE(lnv_gpu_device_import_vulkan(f.ctx, &imp, NULL, &f.dev) == LNV_OK);
     LNV_CHECK(lnv_gpu_vulkan_device(f.dev) == h.device);
     LNV_REQUIRE(render_fx_setup(&f));
-    lnv_gpu_device_caps(f.dev, &caps);
+    caps = lnv_gpu_caps_init();
+    LNV_CHECK_OK(lnv_gpu_device_caps(f.dev, &caps));
     if (caps.timestamp_queries) {
         LNV_CHECK_OK(lnv_gpu_set_timing(f.dev, true));
     } else {

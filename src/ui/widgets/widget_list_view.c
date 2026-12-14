@@ -46,6 +46,7 @@ typedef struct LnvUiListViewState_ {
 
     LnvListViewDelegate delegate;
     bool has_delegate;
+    uint32_t delegate_depth; /* > 0 while a delegate callback runs: set_model/set_delegate refuse (rows in flux) */
 
     /* Realized active rows (sorted ascending by index) & per-view-type recycle pools. */
     LnvVec active;     /* LnvUiListActive_ */
@@ -543,7 +544,9 @@ static void lnv_wlv_recycle_node_(LnvUi *ui, LnvUiListViewState_ *st, uint32_t v
     if (st->has_delegate && st->delegate.unbind_item != NULL) {
         ui->in_layout_depth = 0u;
         ui->callback_depth++;
+        st->delegate_depth++;
         st->delegate.unbind_item(ui, node, st->delegate.user);
+        st->delegate_depth--;
         ui->callback_depth--;
         ui->in_layout_depth = saved_lay;
     }
@@ -565,7 +568,9 @@ static void lnv_wlv_recycle_all_active_(LnvUi *ui, LnvUiListViewState_ *st, bool
         if (destroy_nodes) {
             if (st->has_delegate && st->delegate.unbind_item != NULL) {
                 ui->callback_depth++;
+                st->delegate_depth++;
                 st->delegate.unbind_item(ui, a->node, st->delegate.user);
+                st->delegate_depth--;
                 ui->callback_depth--;
             }
             lnv_uitree_detach_internal_(ui, a->node);
@@ -815,14 +820,17 @@ static void lnv_wlv_apply_change_state_(LnvUi *ui, LnvUiNode_ *n, LnvUiListViewS
         uint32_t idx = c->index;
         uint32_t cnt = c->count;
         uint32_t new_count;
-        if (cnt == 0u || idx > old_count) {
+        /* A change that does not fit the rows we know, or that would pass LNV_LIST_MAX_ITEMS, is resynchronised
+           from model->count() like a RESET: clamping it would break new_count == old_count + cnt, which the
+           row shifts below rely on. old_count <= LNV_LIST_MAX_ITEMS, so the subtraction cannot wrap. */
+        if (cnt == 0u || idx > old_count || cnt > LNV_LIST_MAX_ITEMS - old_count) {
             lnv_wlv_apply_reset_state_(ui, n, st);
             return;
         }
-        new_count = (old_count <= LNV_LIST_MAX_ITEMS - cnt) ? (old_count + cnt) : LNV_LIST_MAX_ITEMS;
+        new_count = old_count + cnt;
         if (st->fenwick_delta != NULL) {
             if (lnv_wlv_fenwick_ensure_(ui, st, new_count) == LNV_OK && idx < old_count) {
-                uint32_t move_n = (old_count - idx <= new_count - idx - cnt) ? (old_count - idx) : (new_count - idx - cnt);
+                uint32_t move_n = old_count - idx;
                 if (move_n > 0u) {
                     memmove(st->fenwick_delta + idx + cnt, st->fenwick_delta + idx, (size_t)move_n * sizeof(float));
                 }
@@ -1197,8 +1205,9 @@ static void lnv_wlv_flush_one_(LnvUi *ui, LnvNode handle)
 
     /* 2. Recycle active rows marked removed/reset & rebind rows marked updated. */
     if (st->pending_work) {
+        /* Compact in place (no allocation that could fail and drop a kept row). */
+        size_t w = 0u;
         st->pending_work = false;
-        st->active_tmp.count = 0u;
         for (i = 0u; i < st->active.count; ++i) {
             LnvUiListActive_ a = *LNV_VEC_AT(&st->active, LnvUiListActive_, i);
             if (a.pending_recycle) {
@@ -1208,17 +1217,15 @@ static void lnv_wlv_flush_one_(LnvUi *ui, LnvNode handle)
                     a.index < st->cached_count) {
                     a.pending_rebind = false;
                     ui->callback_depth++;
+                    st->delegate_depth++;
                     st->delegate.bind_item(ui, a.node, st->model, a.index, st->delegate.user);
+                    st->delegate_depth--;
                     ui->callback_depth--;
                 }
-                (void)lnv_vec_push(&st->active_tmp, &a);
+                *LNV_VEC_AT(&st->active, LnvUiListActive_, w++) = a;
             }
         }
-        {
-            LnvVec tmp = st->active;
-            st->active = st->active_tmp;
-            st->active_tmp = tmp;
-        }
+        st->active.count = w;
         lnv_wlv_sort_active_by_index_(st);
     }
 
@@ -1347,6 +1354,17 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
     /* Pass 2: build sorted active_tmp for [first_idx, last_idx], reusing kept or pooled nodes (0 allocs when warm). */
     st->active_tmp.count = 0u;
     if (lnv_vec_reserve(&st->active_tmp, (size_t)(last_idx - first_idx + 1u)) != LNV_OK) {
+        /* Pass 1 already recycled the entries it did not keep: drop them, or the next frame recycles their
+           nodes again and the pool holds them twice. The kept entries stay in index order. */
+        size_t w = 0u;
+        for (i = 0u; i < st->active.count; ++i) {
+            LnvUiListActive_ *a = LNV_VEC_AT(&st->active, LnvUiListActive_, i);
+            if (a->keep) {
+                a->keep = false;
+                *LNV_VEC_AT(&st->active, LnvUiListActive_, w++) = *a;
+            }
+        }
+        st->active.count = w;
         st->in_sync_or_flush = false;
         ui->layout_error = LNV_ERR_OUT_OF_MEMORY;
         return;
@@ -1376,7 +1394,9 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
                 uint32_t saved_lay = ui->in_layout_depth;
                 ui->in_layout_depth = 0u;
                 ui->callback_depth++;
+                st->delegate_depth++;
                 cr = st->delegate.create_item(ui, vt, st->delegate.user, &node);
+                st->delegate_depth--;
                 ui->callback_depth--;
                 ui->in_layout_depth = saved_lay;
                 if (cr != LNV_OK || node.id == 0u) {
@@ -1406,7 +1426,9 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
             uint32_t saved_lay = ui->in_layout_depth;
             ui->in_layout_depth = 0u;
             ui->callback_depth++;
+            st->delegate_depth++;
             st->delegate.bind_item(ui, entry.node, st->model, idx, st->delegate.user);
+            st->delegate_depth--;
             ui->callback_depth--;
             ui->in_layout_depth = saved_lay;
         }
@@ -2243,10 +2265,15 @@ LnvResult lnv_list_view_set_model(LnvUi *ui, LnvNode list_view, LnvListModel *mo
     LnvUiNode_ *n = NULL;
     LnvUiListViewState_ *st = NULL;
     LnvResult r;
+    LNV_VERIFY_ARG(ui != NULL);
     r = lnv_ui_check_mutable_(ui, "lnv_list_view_set_model");
     if (r != LNV_OK) return r;
     r = lnv_wlv_get_state_(ui, list_view, "lnv_list_view_set_model", &n, &st);
     if (r != LNV_OK || n == NULL || st == NULL) return r != LNV_OK ? r : LNV_ERR_INVALID_ARGUMENT;
+    if (st->delegate_depth > 0u) {
+        /* The list view is walking its rows around this callback; recycling them all here corrupted the walk. */
+        return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "lnv_list_view_set_model: called from a delegate callback of the same list view");
+    }
     if (model != NULL && (model->vtbl == NULL || model->vtbl->size < sizeof(LnvListModelVtbl) ||
                           model->vtbl->count == NULL || model->vtbl->subscribe == NULL ||
                           model->vtbl->unsubscribe == NULL)) {
@@ -2296,10 +2323,15 @@ LnvResult lnv_list_view_set_delegate(LnvUi *ui, LnvNode list_view, const LnvList
     LnvUiNode_ *n = NULL;
     LnvUiListViewState_ *st = NULL;
     LnvResult r;
+    LNV_VERIFY_ARG(ui != NULL);
     r = lnv_ui_check_mutable_(ui, "lnv_list_view_set_delegate");
     if (r != LNV_OK) return r;
     r = lnv_wlv_get_state_(ui, list_view, "lnv_list_view_set_delegate", &n, &st);
     if (r != LNV_OK || n == NULL || st == NULL) return r != LNV_OK ? r : LNV_ERR_INVALID_ARGUMENT;
+    if (st->delegate_depth > 0u) {
+        /* The list view is walking its rows around this callback; recycling them all here corrupted the walk. */
+        return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "lnv_list_view_set_delegate: called from a delegate callback of the same list view");
+    }
     if (delegate != NULL &&
         (delegate->size < sizeof(LnvListViewDelegate) || delegate->create_item == NULL || delegate->bind_item == NULL)) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_list_view_set_delegate: invalid delegate");
@@ -2328,6 +2360,7 @@ LnvResult lnv_list_view_scroll_to_index(LnvUi *ui, LnvNode list_view, uint32_t i
     LnvResult r;
     double fixed_ext, est, gap, row_top, row_ext, vp, target, total, max_s;
 
+    LNV_VERIFY_ARG(ui != NULL);
     r = lnv_ui_check_mutable_(ui, "lnv_list_view_scroll_to_index");
     if (r != LNV_OK) return r;
     r = lnv_wlv_get_state_(ui, list_view, "lnv_list_view_scroll_to_index", &n, &st);
@@ -2380,6 +2413,7 @@ LnvResult lnv_list_view_set_selection(LnvUi *ui, LnvNode list_view, const uint32
     uint32_t mode, i;
     LnvResult r;
 
+    LNV_VERIFY_ARG(ui != NULL);
     r = lnv_ui_check_mutable_(ui, "lnv_list_view_set_selection");
     if (r != LNV_OK) return r;
     r = lnv_wlv_get_state_(ui, list_view, "lnv_list_view_set_selection", &n, &st);
@@ -2442,6 +2476,7 @@ LnvResult lnv_list_view_clear_selection(LnvUi *ui, LnvNode list_view)
     LnvUiListViewState_ *st = NULL;
     LnvResult r;
     bool had;
+    LNV_VERIFY_ARG(ui != NULL);
     r = lnv_ui_check_mutable_(ui, "lnv_list_view_clear_selection");
     if (r != LNV_OK) return r;
     r = lnv_wlv_get_state_(ui, list_view, "lnv_list_view_clear_selection", NULL, &st);

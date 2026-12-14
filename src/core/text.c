@@ -79,6 +79,7 @@ void lnv_strbuf_init(LnvStrBuf *b, const LnvAllocator *allocator)
 
 void lnv_strbuf_destroy(LnvStrBuf *b)
 {
+    if (b == NULL) return;
     if (b->data != NULL) lnv_free(b->allocator, b->data, b->capacity, 1u);
     b->data = NULL;
     b->len = b->capacity = 0;
@@ -421,6 +422,7 @@ void lnv_str_intern_init(LnvStrIntern *in, const LnvAllocator *allocator, uint64
 
 void lnv_str_intern_destroy(LnvStrIntern *in)
 {
+    if (in == NULL) return;
     lnv_vec_destroy(&in->entries_);
     lnv_hashmap_u64_destroy(&in->map_);
     lnv_arena_destroy(&in->arena_);
@@ -483,25 +485,19 @@ uint32_t lnv_str_intern_count(const LnvStrIntern *in)
 
 /* ==== Locale-independent floating-point parsing & formatting (OQ-7) ================ */
 
+/*
+ * The C locale is created once and kept for the life of the process, on purpose. It used to be
+ * freed by an atexit handler, but exit() runs those handlers while other threads (and later
+ * atexit handlers) may still be parsing or formatting with it: a use after free.
+ */
 #if defined(_WIN32)
 static LnvOnce   lnv_numfmt_c_locale_once_ = LNV_ONCE_INIT;
 static _locale_t lnv_numfmt_c_locale_      = NULL;
-
-static void lnv_numfmt_c_locale_atexit_(void)
-{
-    if (lnv_numfmt_c_locale_ != NULL) {
-        _free_locale(lnv_numfmt_c_locale_);
-        lnv_numfmt_c_locale_ = NULL;
-    }
-}
 
 static void lnv_numfmt_c_locale_init_(void *user)
 {
     (void)user;
     lnv_numfmt_c_locale_ = _create_locale(LC_NUMERIC, "C");
-    if (lnv_numfmt_c_locale_ != NULL) {
-        (void)atexit(lnv_numfmt_c_locale_atexit_);
-    }
 }
 
 static _locale_t lnv_numfmt_get_c_locale_(void)
@@ -513,21 +509,10 @@ static _locale_t lnv_numfmt_get_c_locale_(void)
 static LnvOnce  lnv_numfmt_c_locale_once_ = LNV_ONCE_INIT;
 static locale_t lnv_numfmt_c_locale_      = (locale_t)0;
 
-static void lnv_numfmt_c_locale_atexit_(void)
-{
-    if (lnv_numfmt_c_locale_ != (locale_t)0) {
-        freelocale(lnv_numfmt_c_locale_);
-        lnv_numfmt_c_locale_ = (locale_t)0;
-    }
-}
-
 static void lnv_numfmt_c_locale_init_(void *user)
 {
     (void)user;
     lnv_numfmt_c_locale_ = newlocale(LC_NUMERIC_MASK, "C", (locale_t)0);
-    if (lnv_numfmt_c_locale_ != (locale_t)0) {
-        (void)atexit(lnv_numfmt_c_locale_atexit_);
-    }
 }
 
 static locale_t lnv_numfmt_get_c_locale_(void)

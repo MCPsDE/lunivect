@@ -373,15 +373,19 @@ class Main(unittest.TestCase):
     def test_synchronize_unlabels_even_when_commit_predates_label(self):
         # 16-ci.md 6.1 (commit-before-label, push-after-label):
         # 10:00 commit SHA authored locally; 10:05 reviewer labels older head; 10:10 SHA is pushed.
-        # 1) Verify merge-on-green.yml has an unlabel-on-push job on pull_request_target: [synchronize]
+        # 1) Verify merge-on-green.yml has an unlabel-on-push job on pull_request: [synchronize]
         #    with ONLY pull-requests: write, same-repo filter, and NO checkout of PR code.
+        #    Never pull_request_target: GitHub refuses it on public repositories, so neither job
+        #    would ever run (startup_failure; KI-036, KI-118).
         repo_root = pathlib.Path(__file__).resolve().parents[2]
         wf = (repo_root / ".github" / "workflows" / "merge-on-green.yml").read_text(encoding="utf-8")
-        self.assertIn("pull_request_target:", wf)
-        self.assertIn("types: [labeled, synchronize]", wf)
+        on_block = wf.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+        self.assertNotIn("pull_request_target", on_block)
+        self.assertNotIn("'pull_request_target'", wf)
+        self.assertIn("  pull_request:\n    types: [labeled, synchronize]", on_block)
         self.assertIn("unlabel-on-push:", wf)
         unlabel_block = wf.split("unlabel-on-push:", 1)[1].split("\n  merge:", 1)[0]
-        self.assertIn("github.event_name == 'pull_request_target'", unlabel_block)
+        self.assertIn("github.event_name == 'pull_request'", unlabel_block)
         self.assertIn("github.event.action == 'synchronize'", unlabel_block)
         self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", unlabel_block)
         self.assertIn("contains(github.event.pull_request.labels.*.name, 'merge-on-green')", unlabel_block)

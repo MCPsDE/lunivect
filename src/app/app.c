@@ -846,6 +846,7 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
         if (app->stats != NULL) {
             lnv_free(app->allocator, app->stats, (size_t)app->stats_cap * sizeof(LnvFrameStats), LNV_ALIGNOF(LnvFrameStats));
         }
+        lnv_theme_release(app->user_theme);
         lnv_free(app->allocator, app, sizeof(LnvApp), LNV_ALIGNOF(LnvApp));
         return lnv_context_fail(ctx, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory (%u frame statistics)", fn,
                                 (unsigned)desc->frame_stats_capacity);
@@ -883,11 +884,10 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
     }
     if (r == LNV_OK) r = lnv_gpu_device_create(ctx, desc->gpu, &app->device);
     if (r == LNV_OK) {
-        LnvGpuCaps gcaps;
+        LnvGpuCaps gcaps = lnv_gpu_caps_init();
         lnv_context_log(ctx, LNV_LOG_TRACE, "app.startup", __FILE__, __LINE__, "gpu_device_created");
-        memset(&gcaps, 0, sizeof(gcaps));
-        lnv_gpu_device_caps(app->device, &gcaps);
-        if (gcaps.timestamp_queries && lnv_gpu_set_timing(app->device, true) == LNV_OK) {
+        if (lnv_gpu_device_caps(app->device, &gcaps) == LNV_OK && gcaps.timestamp_queries &&
+            lnv_gpu_set_timing(app->device, true) == LNV_OK) {
             app->timing_enabled = true;
         }
     }
@@ -964,10 +964,11 @@ LnvResult lnv_app_set_theme(LnvApp *app, LnvTheme *theme)
         lnv_theme_release(app->user_theme);
         app->user_theme = theme;
     } else {
-        lnv_theme_release(app->user_theme);
-        app->user_theme = NULL;
+        /* Build the system theme first so that a failure leaves the user theme in place. */
         r = lnv_app_refresh_sys_theme_(app);
         if (r != LNV_OK) return r;
+        lnv_theme_release(app->user_theme);
+        app->user_theme = NULL;
     }
     return lnv_app_apply_theme_to_windows_(app);
 }
@@ -1176,19 +1177,27 @@ LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **
 #endif
     }
     if (r != LNV_OK) {
-        if (w->has_a11y_hook && w->pw != NULL) (void)lnv_platform_window_set_a11y_get_object(w->pw, NULL, NULL);
-        if (w->a11y != NULL) lnv_a11y_win32_destroy(w->a11y);
-        if (w->has_hit_test && w->pw != NULL) (void)lnv_platform_window_set_hit_test(w->pw, NULL, NULL);
-        if (w->ui != NULL) lnv_ui_destroy(w->ui);
-        if (w->sc != NULL) lnv_gpu_swapchain_destroy(w->sc);
-        lnv_platform_window_destroy(w->pw);
-        lnv_free(app->allocator, w, sizeof(LnvWindow), LNV_ALIGNOF(LnvWindow));
+        /* Tear down in lnv_window_free_'s order, which retires the swapchain before the platform
+         * window goes away (a Vulkan surface must not outlive its native window); it balances this
+         * count. Inside a callback the swapchain cannot be retired yet (the GPU frame may be open),
+         * so the window is freed with the dead ones at the end of the iteration, as in
+         * lnv_window_destroy. */
+        lnv_context_object_created(app->ctx);
+        if (w->sc != NULL && app->depth != 0) {
+            w->dead = true;
+            w->next = app->windows;
+            app->windows = w;
+        } else {
+            lnv_window_free_(w);
+        }
         return r;
     }
     w->app = app;
     w->id = lnv_platform_window_id(w->pw);
     w->mode = desc->frame_mode;
-    w->format = desc->format != LNV_GPU_FORMAT_UNDEFINED ? desc->format : LNV_GPU_FORMAT_BGRA8_UNORM;
+    w->format = w->sc != NULL
+                    ? lnv_gpu_swapchain_format(w->sc)
+                    : (desc->format != LNV_GPU_FORMAT_UNDEFINED ? desc->format : LNV_GPU_FORMAT_BGRA8_UNORM);
     w->user = desc->user;
     w->visible = (desc->flags & LNV_PLATFORM_WINDOW_HIDDEN) == 0;
     w->dirty = true;

@@ -414,6 +414,216 @@ static void test_registry_and_callbacks(void)
 
 /* ==== 3. Node Tree Operations, Content Rules, Cycles, Depth Limit, Find ====================== */
 
+/* [10#6] Fail every allocation of lnv_ui_register_widget in turn. A failed registration must free what it
+   allocated exactly once with the size it allocated (the tracking allocator panics otherwise) and leave no
+   property or event behind, so that registering the class again works and owns its properties. */
+static const char *const g_oom_reg_modes[] = {"off", "on", "auto"};
+
+static void oom_reg_desc(LnvWidgetClassDesc *d, LnvPropertyDesc props[3], LnvEventDesc *ev)
+{
+    memset(props, 0, 3u * sizeof(LnvPropertyDesc));
+    props[0].name = "OomBox.mode"; /* new; ENUM with value names; inherited */
+    props[0].type = LNV_VALUE_ENUM;
+    props[0].flags = LNV_PROP_AFFECTS_RENDER | LNV_PROP_INHERITS;
+    props[0].default_value.type = LNV_VALUE_ENUM;
+    props[0].default_value.u.bits = 1u;
+    props[0].value_names = g_oom_reg_modes;
+    props[0].value_name_count = 3u;
+    props[0].min_value = -INFINITY;
+    props[0].max_value = INFINITY;
+    props[1].name = "opacity"; /* built-in: a class default */
+    props[1].type = LNV_VALUE_FLOAT;
+    props[1].flags = LNV_PROP_AFFECTS_RENDER;
+    props[1].default_value.type = LNV_VALUE_FLOAT;
+    props[1].default_value.u.f = 0.5f;
+    props[1].min_value = 0.0f;
+    props[1].max_value = 1.0f;
+    props[2].name = "OomBox.label"; /* new; string default */
+    props[2].type = LNV_VALUE_STRING;
+    props[2].flags = LNV_PROP_AFFECTS_MEASURE | LNV_PROP_INHERITS;
+    props[2].default_value.type = LNV_VALUE_STRING;
+    props[2].default_value.u.str.ptr = "oom";
+    props[2].default_value.u.str.len = 3u;
+    props[2].min_value = -INFINITY;
+    props[2].max_value = INFINITY;
+    ev->name = "onOomPing";
+    ev->routing = LNV_ROUTING_BUBBLE;
+    memset(d, 0, sizeof(*d));
+    d->size = (uint32_t)sizeof(*d);
+    d->name = "OomBox";
+    d->base = "Control";
+    d->content = LNV_CONTENT_MULTIPLE;
+    d->properties = props;
+    d->property_count = 3u;
+    d->events = ev;
+    d->event_count = 1u;
+}
+
+static void test_register_widget_oom_sweep(void)
+{
+    LnvPropertyDesc props[3];
+    LnvEventDesc ev;
+    LnvWidgetClassDesc d;
+    int64_t step;
+    bool registered = false;
+
+    oom_reg_desc(&d, props, &ev);
+    for (step = 0; step < 256 && !registered; ++step) {
+        LnvTrackingAllocator tracker;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvContext *ctx = NULL;
+        LnvUi *ui = NULL;
+        LnvWidgetClassId cls = 0u;
+        LnvResult r;
+
+        lnv_tracking_allocator_init(&tracker, NULL);
+        cd.allocator = &tracker.iface;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        lnv_tracking_allocator_fail_after(&tracker, step);
+        r = lnv_ui_register_widget(ui, &d, &cls);
+        lnv_tracking_allocator_fail_after(&tracker, -1);
+        if (r == LNV_OK) {
+            registered = true;
+        } else {
+            LnvPropId pid = 0u;
+            LnvUiEventType et = 0u;
+            LnvPropertyInfo info;
+            LNV_CHECK_EQ_INT(r, LNV_ERR_OUT_OF_MEMORY);
+            LNV_CHECK_EQ_INT(lnv_ui_find_widget(ui, "OomBox", &cls), LNV_ERR_NOT_FOUND);
+            LNV_CHECK_EQ_INT(lnv_ui_find_property(ui, "OomBox.mode", &pid), LNV_ERR_NOT_FOUND);
+            LNV_CHECK_EQ_INT(lnv_ui_find_property(ui, "OomBox.label", &pid), LNV_ERR_NOT_FOUND);
+            LNV_CHECK_EQ_INT(lnv_ui_find_event(ui, "onOomPing", &et), LNV_ERR_NOT_FOUND);
+            LNV_CHECK_OK(lnv_ui_register_widget(ui, &d, &cls));
+            LNV_CHECK_OK(lnv_ui_find_property(ui, "OomBox.mode", &pid));
+            LNV_CHECK_OK(lnv_ui_property_info(ui, pid, &info));
+            LNV_CHECK_EQ_U64(info.owner, cls);
+        }
+        {
+            LnvNode node = {0u};
+            LNV_CHECK_OK(lnv_node_create(ui, cls, &node));
+            LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), node));
+            LNV_CHECK_OK(lnv_ui_update(ui));
+        }
+        lnv_ui_destroy(ui);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+        {
+            LnvAllocStats stats;
+            lnv_tracking_allocator_stats(&tracker, &stats);
+            LNV_CHECK_EQ_U64(stats.live_count, 0u);
+        }
+        lnv_tracking_allocator_destroy(&tracker);
+    }
+    LNV_CHECK(registered);
+}
+
+/* Gemini review [28#28]: a widget init that fails must leave nothing behind. Init attaches the new node to the root,
+   gives it a child, a name and a handler, then fails; fini must not run for a node that was never created. */
+typedef struct InitProbe {
+    int mode; /* 0: succeed, 1: fail, 2: destroy self then fail */
+    LnvNode child;
+    uint32_t fini_calls;
+} InitProbe;
+static InitProbe g_init_probe;
+
+static void init_probe_handler(LnvUi *ui, LnvUiEvent *event, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(event);
+    LNV_UNUSED(user);
+}
+
+static LnvResult init_probe_init(const LnvWidgetSelf *self)
+{
+    LnvWidgetClassId col = 0u;
+    LnvNode child = {0u};
+    LnvResult r = lnv_ui_find_widget(self->ui, "Column", &col);
+    if (r == LNV_OK) r = lnv_node_create(self->ui, col, &child);
+    if (r == LNV_OK) r = lnv_node_append(self->ui, self->node, child);
+    if (r == LNV_OK) r = lnv_node_append(self->ui, lnv_ui_root(self->ui), self->node);
+    if (r == LNV_OK) r = lnv_node_set_name(self->ui, self->node, "init-probe");
+    if (r == LNV_OK) r = lnv_node_on(self->ui, self->node, LNV_UI_EVENT_POINTER_DOWN, 0u, init_probe_handler, NULL, NULL);
+    g_init_probe.child = child;
+    if (r != LNV_OK) return r;
+    if (g_init_probe.mode == 2) lnv_node_destroy(self->ui, self->node);
+    return g_init_probe.mode == 0 ? LNV_OK : LNV_ERR_INVALID_DATA;
+}
+
+static void init_probe_fini(const LnvWidgetSelf *self)
+{
+    LNV_UNUSED(self);
+    g_init_probe.fini_calls++;
+}
+
+static LnvWidgetCallbacks g_init_probe_cb = {
+    (uint32_t)sizeof(LnvWidgetCallbacks),
+    init_probe_init, init_probe_fini, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+    NULL, NULL, NULL, NULL, NULL
+};
+
+static void test_widget_init_failure_undoes_init(void)
+{
+    LnvTrackingAllocator tracker;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvWidgetClassDesc d;
+    LnvWidgetClassId cls = 0u;
+    LnvNode node = {0u};
+    LnvAllocStats first, after;
+    int mode;
+
+    memset(&first, 0, sizeof(first));
+    memset(&after, 0, sizeof(after));
+    lnv_tracking_allocator_init(&tracker, NULL);
+    cd.allocator = &tracker.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT) == LNV_OK);
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    d.name = "InitProbe";
+    d.base = "Control";
+    d.content = LNV_CONTENT_MULTIPLE;
+    d.callbacks = &g_init_probe_cb;
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &d, &cls) == LNV_OK);
+
+    memset(&g_init_probe, 0, sizeof(g_init_probe));
+    LNV_REQUIRE(lnv_node_create(ui, cls, &node) == LNV_OK);
+    LNV_CHECK_EQ_U64(lnv_node_child_count(ui, lnv_ui_root(ui)), 1u);
+    lnv_node_destroy(ui, node);
+    LNV_CHECK_EQ_U64(g_init_probe.fini_calls, 1u);
+
+    /* Each failing mode runs twice: the first run may grow containers for good, the second must not allocate. */
+    for (mode = 1; mode <= 2; ++mode) {
+        int run;
+        for (run = 0; run < 2; ++run) {
+            memset(&g_init_probe, 0, sizeof(g_init_probe));
+            g_init_probe.mode = mode;
+            node.id = 0u;
+            LNV_CHECK_EQ_INT(lnv_node_create(ui, cls, &node), LNV_ERR_INVALID_DATA);
+            LNV_CHECK_EQ_U64(node.id, 0u);
+            LNV_CHECK_EQ_U64(g_init_probe.fini_calls, 0u);
+            /* Not left in the root's child list, and the child it created is gone too. */
+            LNV_CHECK_EQ_U64(lnv_node_child_count(ui, lnv_ui_root(ui)), 0u);
+            LNV_CHECK_EQ_U64(lnv_node_first_child(ui, lnv_ui_root(ui)).id, 0u);
+            LNV_CHECK(g_init_probe.child.id != 0u);
+            LNV_CHECK_EQ_INT(lnv_node_set_name(ui, g_init_probe.child, "orphan"), LNV_ERR_STALE_HANDLE);
+            LNV_CHECK_OK(lnv_ui_update(ui));
+            lnv_tracking_allocator_stats(&tracker, run == 0 ? &first : &after);
+        }
+        LNV_CHECK_EQ_U64(after.live_count, first.live_count);
+    }
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tracker, &after);
+    LNV_CHECK_EQ_U64(after.live_count, 0u);
+    lnv_tracking_allocator_destroy(&tracker);
+}
+
 static void test_node_tree(void)
 {
     LnvContext *ctx = NULL;
@@ -990,13 +1200,494 @@ static void test_compact_storage_10k_nodes(void)
     lnv_context_destroy(ctx);
 }
 
+/* ==== 8. Re-entrancy Regressions (T5-QA-01) ================================================= */
+
+/* A widget whose callbacks destroy nodes, create nodes, or start animations while the UI is still
+   working on the node that triggered them. `state_size > 0` puts the widget state on the heap, so a
+   write through a stale state pointer is visible to AddressSanitizer. */
+typedef struct ReState {
+    uint32_t magic;
+} ReState;
+
+static LnvNode g_re_destroy_on_prop; /* destroyed from its own property_changed */
+static void (*g_re_prop_hook)(const LnvWidgetSelf *self, LnvPropId prop);
+static uint32_t g_re_fini_calls;
+
+static LnvResult re_init(const LnvWidgetSelf *self)
+{
+    ((ReState *)self->state)->magic = 0x5EE7u;
+    return LNV_OK;
+}
+
+static void re_fini(const LnvWidgetSelf *self)
+{
+    ReState *st = (ReState *)self->state;
+    LNV_CHECK_EQ_U64(st->magic, 0x5EE7u);
+    st->magic = 0u;
+    g_re_fini_calls++;
+}
+
+static void re_prop_changed(const LnvWidgetSelf *self, LnvPropId prop)
+{
+    if (g_re_destroy_on_prop.id != 0u && self->node.id == g_re_destroy_on_prop.id) {
+        g_re_destroy_on_prop.id = 0u;
+        lnv_node_destroy(self->ui, self->node);
+        LNV_CHECK(!lnv_node_is_valid(self->ui, self->node));
+    }
+    if (g_re_prop_hook != NULL) g_re_prop_hook(self, prop);
+}
+
+static LnvResult re_register(LnvUi *ui, LnvWidgetClassId *out_cls)
+{
+    LnvWidgetCallbacks cb;
+    LnvWidgetClassDesc d;
+    memset(&cb, 0, sizeof(cb));
+    cb.size = (uint32_t)sizeof(cb);
+    cb.init = re_init;
+    cb.fini = re_fini;
+    cb.property_changed = re_prop_changed;
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    d.name = "ReBox";
+    d.base = "Control";
+    d.content = LNV_CONTENT_MULTIPLE;
+    d.semantic_role = LNV_ROLE_GROUP;
+    d.focusable = true;
+    d.callbacks = &cb;
+    d.state_size = sizeof(ReState);
+    d.state_align = LNV_ALIGNOF(ReState);
+    return lnv_ui_register_widget(ui, &d, out_cls);
+}
+
+static void re_reset_globals(void)
+{
+    memset(&g_re_destroy_on_prop, 0, sizeof(g_re_destroy_on_prop));
+    g_re_prop_hook = NULL;
+    g_re_fini_calls = 0u;
+}
+
+static void re_step(LnvUi *ui, int64_t time_ns)
+{
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    fi.width = 400.0f;
+    fi.height = 300.0f;
+    fi.content_scale = 1.0f;
+    fi.time_ns = time_ns;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+}
+
+/* [10#4] A style change notifies property_changed; the widget destroys itself there. The style pass
+   must stop touching the node and still style the node's later siblings. */
+static void test_reentry_style_prop_changed_destroy(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvTheme *th = NULL;
+    LnvWidgetClassId re_id = 0u;
+    LnvNode victim = {0u}, sibling = {0u};
+    LnvUiDesc ud = lnv_ui_desc_default();
+
+    re_reset_globals();
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    {
+        LnvStyleSetter setters[2];
+        LnvStyleRule rule;
+        LnvThemeDesc td = lnv_theme_desc_default();
+        memset(setters, 0, sizeof(setters));
+        setters[0].property = "opacity";
+        setters[0].value.type = LNV_VALUE_FLOAT;
+        setters[0].value.u.f = 0.5f;
+        setters[0].transition_easing = lnv_easing_preset(LNV_EASE_LINEAR);
+        setters[1].property = "background";
+        setters[1].value.type = LNV_VALUE_COLOR;
+        setters[1].value.u.color = lnv_color8(10u, 20u, 30u, 255u);
+        setters[1].transition_easing = lnv_easing_preset(LNV_EASE_LINEAR);
+        memset(&rule, 0, sizeof(rule));
+        rule.widget = "ReBox";
+        rule.setters = setters;
+        rule.setter_count = 2u;
+        td.rules = &rule;
+        td.rule_count = 1u;
+        LNV_REQUIRE(lnv_theme_create(ctx, &td, &th) == LNV_OK);
+    }
+    ud.theme = th;
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(re_register(ui, &re_id) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, re_id, &victim) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, re_id, &sibling) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), victim) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), sibling) == LNV_OK);
+
+    g_re_destroy_on_prop = victim;
+    re_step(ui, 10 * LNV_NS_PER_MS);
+    LNV_CHECK(!lnv_node_is_valid(ui, victim));
+    LNV_CHECK_EQ_U64(g_re_fini_calls, 1u);
+    LNV_CHECK(lnv_node_is_valid(ui, sibling));
+    LNV_CHECK_EQ_U64(lnv_node_child_count(ui, lnv_ui_root(ui)), 1u);
+    LNV_CHECK_NEAR(lnv_node_get_float(ui, sibling, LNV_PROP_OPACITY), 0.5f, 1e-5f);
+
+    lnv_ui_destroy(ui);
+    lnv_theme_release(th);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+typedef struct ReSemLog {
+    uint32_t count;
+    uint32_t foreign; /* events naming a node handle this test never created */
+    LnvNode known[2];
+} ReSemLog;
+
+static void re_sem_observer(LnvUi *ui, const LnvSemanticEvent *events, uint32_t count, void *user)
+{
+    ReSemLog *log = (ReSemLog *)user;
+    uint32_t i;
+    LNV_UNUSED(ui);
+    for (i = 0u; i < count; ++i) {
+        uint64_t id = events[i].id.node.id;
+        log->count++;
+        if (id != 0u && id != log->known[0].id && id != log->known[1].id) log->foreign++;
+    }
+}
+
+/* [10#4] lnv_node_set: property_changed destroys the node; the setter must not go on to report the
+   change of a node that no longer exists (it used to read the released record). */
+static void test_reentry_set_prop_changed_destroy(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvWidgetClassId re_id = 0u;
+    LnvNode victim = {0u};
+    ReSemLog log;
+
+    re_reset_globals();
+    memset(&log, 0, sizeof(log));
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(re_register(ui, &re_id) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, re_id, &victim) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), victim) == LNV_OK);
+    log.known[0] = lnv_ui_root(ui);
+    log.known[1] = victim;
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(ui, re_sem_observer, &log));
+    re_step(ui, 10 * LNV_NS_PER_MS);
+
+    g_re_destroy_on_prop = victim;
+    LNV_CHECK_OK(lnv_node_set_string(ui, victim, LNV_PROP_ACCESSIBLE_NAME, "gone"));
+    LNV_CHECK(!lnv_node_is_valid(ui, victim));
+    LNV_CHECK_EQ_U64(g_re_fini_calls, 1u);
+    re_step(ui, 20 * LNV_NS_PER_MS);
+    LNV_CHECK(log.count > 0u);
+    LNV_CHECK_EQ_U64(log.foreign, 0u);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+static LnvNode g_re_destroy_on_focus_lost; /* destroyed from a FOCUS_LOST handler */
+static LnvNode g_re_spawned;              /* created from a FOCUS_GAINED handler */
+
+static void re_on_focus_lost(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LNV_UNUSED(ev);
+    LNV_UNUSED(user);
+    if (g_re_destroy_on_focus_lost.id != 0u) {
+        LnvNode victim = g_re_destroy_on_focus_lost;
+        g_re_destroy_on_focus_lost.id = 0u;
+        lnv_node_destroy(ui, victim);
+    }
+}
+
+static void re_on_focus_gained(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LNV_UNUSED(user);
+    if (g_re_spawned.id == 0u) {
+        LNV_CHECK_OK(lnv_node_create(ui, lnv_node_widget(ui, ev->current), &g_re_spawned));
+    }
+}
+
+/* Counts the children reachable through the sibling links, so a dangling link shows up as a mismatch
+   with lnv_node_child_count. */
+static uint32_t re_walk_children(const LnvUi *ui, LnvNode parent)
+{
+    uint32_t count = 0u;
+    LnvNode c = lnv_node_first_child(ui, parent);
+    while (c.id != 0u && count < 1000u) {
+        if (!lnv_node_is_valid(ui, c)) break;
+        count++;
+        c = lnv_node_next_sibling(ui, c);
+    }
+    return count;
+}
+
+/* Builds root -> grand (focusable) -> parent -> child (focused). FOCUS_LOST on child destroys
+   `parent`; FOCUS_GAINED on grand creates a new node, which reuses the most recently freed slot. */
+static void re_build_focus_tree(LnvUi *ui, LnvWidgetClassId re_id, LnvNode *grand, LnvNode *parent, LnvNode *child)
+{
+    memset(&g_re_destroy_on_focus_lost, 0, sizeof(g_re_destroy_on_focus_lost));
+    memset(&g_re_spawned, 0, sizeof(g_re_spawned));
+    LNV_REQUIRE(lnv_node_create(ui, re_id, grand) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, re_id, parent) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, re_id, child) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), *grand) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, *grand, *parent) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, *parent, *child) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_bool(ui, *parent, LNV_PROP_FOCUSABLE, false));
+    LNV_CHECK_OK(lnv_node_on(ui, *child, LNV_UI_EVENT_FOCUS_LOST, 0u, re_on_focus_lost, NULL, NULL));
+    LNV_CHECK_OK(lnv_node_on(ui, *grand, LNV_UI_EVENT_FOCUS_GAINED, 0u, re_on_focus_gained, NULL, NULL));
+    re_step(ui, 10 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_node_focus(ui, *child, LNV_FOCUS_PROGRAM));
+    LNV_CHECK(lnv_node_eq(lnv_ui_focused(ui), *child));
+}
+
+/* [10#3] Destroying a subtree moves focus out of it; the FOCUS_LOST handler destroys the same subtree
+   again. The outer lnv_node_destroy must not keep working on the record it no longer owns: before the
+   fix it marked the node created by the FOCUS_GAINED handler (same slot) as being destroyed. */
+static void test_reentry_destroy_focus_lost(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvWidgetClassId re_id = 0u;
+    LnvNode grand = {0u}, parent = {0u}, child = {0u};
+
+    re_reset_globals();
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(re_register(ui, &re_id) == LNV_OK);
+    re_build_focus_tree(ui, re_id, &grand, &parent, &child);
+
+    g_re_destroy_on_focus_lost = parent;
+    lnv_node_destroy(ui, parent);
+    LNV_CHECK(!lnv_node_is_valid(ui, parent));
+    LNV_CHECK(!lnv_node_is_valid(ui, child));
+    LNV_CHECK_EQ_U64(g_re_fini_calls, 2u);
+    LNV_CHECK(lnv_node_eq(lnv_ui_focused(ui), grand));
+    LNV_CHECK(g_re_spawned.id != 0u);
+    LNV_CHECK(lnv_node_is_valid(ui, g_re_spawned));
+    LNV_CHECK_EQ_U64(lnv_node_child_count(ui, grand), 0u);
+    re_step(ui, 20 * LNV_NS_PER_MS);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+/* [10#3] Moving a subtree to a new parent moves focus out of it; the FOCUS_LOST handler destroys the
+   moved node. lnv_node_insert_before must not link the destroyed node into its new parent. */
+static void test_reentry_move_focus_lost(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvWidgetClassId re_id = 0u;
+    LnvNode grand = {0u}, parent = {0u}, child = {0u}, root;
+    LnvResult r;
+
+    re_reset_globals();
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(re_register(ui, &re_id) == LNV_OK);
+    root = lnv_ui_root(ui);
+    re_build_focus_tree(ui, re_id, &grand, &parent, &child);
+
+    /* Detach parent under a node that is not attached, so focus must leave the subtree. */
+    {
+        LnvNode holder = {0u};
+        LNV_REQUIRE(lnv_node_create(ui, re_id, &holder) == LNV_OK);
+        g_re_destroy_on_focus_lost = parent;
+        r = lnv_node_append(ui, holder, parent);
+        LNV_CHECK(r == LNV_OK || r == LNV_ERR_STALE_HANDLE);
+        LNV_CHECK(!lnv_node_is_valid(ui, parent));
+        LNV_CHECK_EQ_U64(lnv_node_child_count(ui, holder), re_walk_children(ui, holder));
+        LNV_CHECK_EQ_U64(lnv_node_child_count(ui, holder), 0u);
+        LNV_CHECK_EQ_U64(lnv_node_child_count(ui, grand), 0u);
+        lnv_node_destroy(ui, holder);
+    }
+    LNV_CHECK(lnv_node_is_valid(ui, g_re_spawned));
+    LNV_CHECK_EQ_U64(lnv_node_child_count(ui, root), re_walk_children(ui, root));
+    re_step(ui, 20 * LNV_NS_PER_MS);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+/* [10#3] lnv_node_detach: same as above without a new parent. */
+static void test_reentry_detach_focus_lost(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvWidgetClassId re_id = 0u;
+    LnvNode grand = {0u}, parent = {0u}, child = {0u};
+    LnvResult r;
+
+    re_reset_globals();
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(re_register(ui, &re_id) == LNV_OK);
+    re_build_focus_tree(ui, re_id, &grand, &parent, &child);
+
+    g_re_destroy_on_focus_lost = parent;
+    r = lnv_node_detach(ui, parent);
+    LNV_CHECK(r == LNV_OK || r == LNV_ERR_STALE_HANDLE);
+    LNV_CHECK(!lnv_node_is_valid(ui, parent));
+    LNV_CHECK(!lnv_node_is_valid(ui, child));
+    LNV_CHECK_EQ_U64(g_re_fini_calls, 2u);
+    LNV_CHECK(lnv_node_is_valid(ui, g_re_spawned));
+    LNV_CHECK_EQ_U64(lnv_node_child_count(ui, grand), 0u);
+    re_step(ui, 20 * LNV_NS_PER_MS);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+static LnvNode g_re_anim_trigger; /* its property_changed starts the animations below */
+static LnvNode g_re_anim_targets[64];
+
+static void re_anim_hook(const LnvWidgetSelf *self, LnvPropId prop)
+{
+    LNV_UNUSED(prop);
+    if (g_re_anim_trigger.id != 0u && self->node.id == g_re_anim_trigger.id) {
+        /* Start enough animations to force the UI's animation slot array to grow. */
+        LnvValue to;
+        uint32_t i;
+        g_re_anim_trigger.id = 0u;
+        memset(&to, 0, sizeof(to));
+        to.type = LNV_VALUE_FLOAT;
+        to.u.f = 0.25f;
+        for (i = 0u; i < 64u; ++i) {
+            LNV_CHECK_OK(lnv_node_animate_to(self->ui, g_re_anim_targets[i], LNV_PROP_OPACITY, &to,
+                                             1000 * LNV_NS_PER_MS, lnv_easing_preset(LNV_EASE_LINEAR), NULL));
+        }
+    }
+}
+
+/* [28#3] A FILL_FORWARDS animation completes; the property_changed it triggers starts many new
+   animations, which grows the animation slot array. The completion handler must not write through
+   its old slot pointer afterwards. */
+static void test_reentry_anim_complete_grows_slots(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvWidgetClassId re_id = 0u;
+    LnvNode trigger = {0u};
+    LnvAnimDesc ad;
+    uint32_t i;
+
+    re_reset_globals();
+    memset(&g_re_anim_trigger, 0, sizeof(g_re_anim_trigger));
+    memset(g_re_anim_targets, 0, sizeof(g_re_anim_targets));
+    g_re_prop_hook = re_anim_hook;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(re_register(ui, &re_id) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, re_id, &trigger) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), trigger) == LNV_OK);
+    for (i = 0u; i < 64u; ++i) {
+        LNV_REQUIRE(lnv_node_create(ui, re_id, &g_re_anim_targets[i]) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), g_re_anim_targets[i]) == LNV_OK);
+    }
+    re_step(ui, 10 * LNV_NS_PER_MS);
+
+    /* from == to: the final frame reports only the completion, not another update. */
+    memset(&ad, 0, sizeof(ad));
+    ad.size = (uint32_t)sizeof(ad);
+    ad.from = lnv_anim_value_f32(0.5f);
+    ad.to = lnv_anim_value_f32(0.5f);
+    ad.duration_ns = 50 * LNV_NS_PER_MS;
+    ad.easing = lnv_easing_preset(LNV_EASE_LINEAR);
+    ad.fill_mode = LNV_ANIM_FILL_FORWARDS;
+    LNV_CHECK_OK(lnv_node_animate(ui, trigger, LNV_PROP_OPACITY, &ad, NULL));
+    re_step(ui, 20 * LNV_NS_PER_MS);
+
+    g_re_anim_trigger = trigger;
+    re_step(ui, 100 * LNV_NS_PER_MS);
+    LNV_CHECK(g_re_anim_trigger.id == 0u);
+    LNV_CHECK_EQ_U64(lnv_node_value_source(ui, trigger, LNV_PROP_OPACITY), LNV_SOURCE_ANIMATION);
+    LNV_CHECK_NEAR(lnv_node_get_float(ui, trigger, LNV_PROP_OPACITY), 0.5f, 1e-5f);
+    re_step(ui, 2000 * LNV_NS_PER_MS);
+    LNV_CHECK_NEAR(lnv_node_get_float(ui, g_re_anim_targets[0], LNV_PROP_OPACITY), 1.0f, 1e-5f);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+typedef struct ReOomDestroy {
+    LnvTrackingAllocator *tracker;
+    LnvNode victim;
+    bool ran;
+} ReOomDestroy;
+
+static void re_oom_destroy_task(LnvUi *ui, void *user)
+{
+    ReOomDestroy *d = (ReOomDestroy *)user;
+    /* Runs inside lnv_ui_update (a callback), so the destroy is deferred; the queue cannot grow. */
+    lnv_tracking_allocator_fail_after(d->tracker, 0);
+    lnv_node_destroy(ui, d->victim);
+    lnv_tracking_allocator_fail_after(d->tracker, -1);
+    d->ran = true;
+}
+
+/* [28#26] A deferred destroy whose queue entry cannot be allocated must still be reclaimed at the end of
+   the dispatch, not only when the UI is destroyed. */
+static void test_reentry_deferred_destroy_oom(void)
+{
+    LnvTrackingAllocator tracker;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvWidgetClassId re_id = 0u;
+    ReOomDestroy d;
+
+    re_reset_globals();
+    lnv_tracking_allocator_init(&tracker, NULL);
+    cd.allocator = &tracker.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(re_register(ui, &re_id) == LNV_OK);
+    memset(&d, 0, sizeof(d));
+    d.tracker = &tracker;
+    LNV_REQUIRE(lnv_node_create(ui, re_id, &d.victim) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), d.victim) == LNV_OK);
+    re_step(ui, 10 * LNV_NS_PER_MS);
+
+    LNV_CHECK_OK(lnv_ui_post(ui, re_oom_destroy_task, &d));
+    re_step(ui, 20 * LNV_NS_PER_MS);
+    LNV_CHECK(d.ran);
+    LNV_CHECK(!lnv_node_is_valid(ui, d.victim));
+    LNV_CHECK_EQ_U64(lnv_node_child_count(ui, lnv_ui_root(ui)), 0u);
+    LNV_CHECK_EQ_U64(g_re_fini_calls, 1u); /* reclaimed by the update, not by lnv_ui_destroy */
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+    {
+        LnvAllocStats stats;
+        lnv_tracking_allocator_stats(&tracker, &stats);
+        LNV_CHECK_EQ_U64(stats.live_count, 0u);
+    }
+    lnv_tracking_allocator_destroy(&tracker);
+}
+
 LNV_TEST_SUITE(ui_core) = {
     {"ui.core.lifecycle_and_threads", test_lifecycle_and_threads},
     {"ui.core.registry_and_callbacks", test_registry_and_callbacks},
+    {"ui.core.register_widget_oom_sweep", test_register_widget_oom_sweep},
+    {"ui.core.widget_init_failure_undoes_init", test_widget_init_failure_undoes_init},
     {"ui.core.node_tree", test_node_tree},
     {"ui.core.property_system", test_property_system},
     {"ui.core.animation_and_zero_alloc", test_animation_layer_and_zero_alloc},
     {"ui.core.randomized_tree_ops", test_randomized_tree_ops},
     {"ui.core.compact_storage_10k_nodes", test_compact_storage_10k_nodes},
+    {"ui.core.reentry_style_prop_changed_destroy", test_reentry_style_prop_changed_destroy},
+    {"ui.core.reentry_set_prop_changed_destroy", test_reentry_set_prop_changed_destroy},
+    {"ui.core.reentry_destroy_focus_lost", test_reentry_destroy_focus_lost},
+    {"ui.core.reentry_move_focus_lost", test_reentry_move_focus_lost},
+    {"ui.core.reentry_detach_focus_lost", test_reentry_detach_focus_lost},
+    {"ui.core.reentry_anim_complete_grows_slots", test_reentry_anim_complete_grows_slots},
+    {"ui.core.reentry_deferred_destroy_oom", test_reentry_deferred_destroy_oom},
 };
 LNV_TEST_SUITE_COUNT(ui_core);

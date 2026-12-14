@@ -4,6 +4,8 @@
  */
 #include "lunivect/core/native.h"
 
+#define LNV_NATIVE_SURFACE_KIND_COUNT_ 8u
+
 bool lnv_native_surface_is_valid(const LnvNativeSurface *s)
 {
     if (s == NULL) return false;
@@ -21,7 +23,7 @@ bool lnv_native_surface_is_valid(const LnvNativeSurface *s)
 
 const char *lnv_native_surface_kind_name(LnvNativeSurfaceKind kind)
 {
-    static const char *const names[LNV_NATIVE_SURFACE_KIND_COUNT] = {"none", "win32", "cocoa", "uikit",
+    static const char *const names[LNV_NATIVE_SURFACE_KIND_COUNT_] = {"none", "win32", "cocoa", "uikit",
                                                                       "android", "wayland", "xlib", "xcb"};
-    return kind < LNV_NATIVE_SURFACE_KIND_COUNT ? names[kind] : "invalid";
+    return kind < LNV_NATIVE_SURFACE_KIND_COUNT_ ? names[kind] : "invalid";
 }
