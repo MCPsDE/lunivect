@@ -4232,6 +4232,43 @@ static void test_color_colrv1_unbounded_bbox(void)
     free(ttf);
 }
 
+/* 09#9: outlines below 1 px keep their requested scale. FreeType clamps char sizes below 1 px to
+ * 1 px, so the outline must be loaded at >= 1 px and scaled down (it came back at 1 px size). */
+static void test_glyph_outline_sub_pixel_size(void)
+{
+    static const float k_sizes[4] = {0.25f, 0.5f, 1.0f, 4.0f};
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvFontCollection *col = NULL;
+    const LnvFontFace *face;
+    LnvPathData path;
+    size_t sz = 0u;
+    uint32_t si, i;
+    uint8_t *ttf = build_square_contour_ttf(&sz);
+
+    LNV_REQUIRE(ttf != NULL);
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng) == LNV_OK);
+    face = load_single_face_from_ttf(eng, ttf, sz, &col);
+    LNV_REQUIRE(face != NULL);
+
+    for (si = 0u; si < 4u; ++si) {
+        float min_y = 1e30f;
+        LNV_REQUIRE(lnv_text_glyph_outline(eng, face, 34u, k_sizes[si], 0u, &path) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_path_validate(&path), LNV_OK);
+        for (i = 0u; i < path.point_count; ++i) {
+            if (path.points[i].y < min_y) min_y = path.points[i].y;
+        }
+        /* The contour top is y = 700 units at 1000 upem: -0.7 * size, y down. */
+        LNV_CHECK_NEAR(min_y, -0.7f * k_sizes[si], 0.02f * k_sizes[si] + 1e-4f);
+    }
+
+    lnv_font_collection_release(col);
+    lnv_text_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    free(ttf);
+}
+
 LNV_TEST_SUITE(text_core) = {
     {"text.engine_validate", test_engine_validate},
     {"text.app_fonts_matching_metrics", test_app_fonts_matching_metrics},
@@ -4261,6 +4298,7 @@ LNV_TEST_SUITE(text_core) = {
     {"text.layout_create_oom_sweep", test_layout_create_oom_sweep},
     {"text.layout_font_query_float_ranges", test_layout_font_query_float_ranges},
     {"text.color_colrv1_unbounded_bbox", test_color_colrv1_unbounded_bbox},
+    {"text.glyph_outline_sub_pixel_size", test_glyph_outline_sub_pixel_size},
 #if defined(_WIN32)
     {"text.win_seguiemj_51_glyphs", test_win_seguiemj_51_glyphs},
 #endif
