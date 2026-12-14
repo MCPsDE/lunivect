@@ -1035,6 +1035,50 @@ static void test_g2d_assets_refcounts(void)
     g2d_gpu_close_(&gpu);
 }
 
+/* T5-QA-01 (Gemini [28#7] lnv_g2d_atlas_create): when the name-length array could not be
+ * allocated, cleanup walked the not-yet-zeroed name array and freed garbage pointers. */
+static void test_g2d_atlas_oom(void)
+{
+    G2dGpu_ gpu;
+    LnvTrackingAllocator tr;
+    LnvContext *ctx = NULL;
+    LnvG2dWorld *world = NULL;
+    LnvG2dAtlas atlas = {0u};
+    LnvG2dAtlasRegion regions[3];
+    LnvRender2DImage img = {0u};
+    int64_t n;
+    LnvResult r;
+
+    if (!g2d_gpu_open_(&gpu, "game2d.atlas_oom")) return;
+    ctx = g2d_make_ctx_(&tr);
+    LNV_REQUIRE(ctx != NULL);
+    LNV_CHECK_OK(lnv_g2d_world_create(ctx, gpu.r2d, &world));
+    memset(regions, 0, sizeof(regions));
+    regions[0].name = "idle";
+    regions[0].rect_px = lnv_rect(0.0f, 0.0f, 8.0f, 8.0f);
+    regions[1].rect_px = lnv_rect(8.0f, 0.0f, 8.0f, 8.0f);
+    regions[2].name = "run";
+    regions[2].rect_px = lnv_rect(16.0f, 0.0f, 8.0f, 8.0f);
+    /* Warm the handle table so that the sweep below fails each of the atlas's own allocations
+     * in turn (rects, names, name_lens, then each name copy). */
+    LNV_CHECK_OK(lnv_g2d_atlas_create(world, img, regions, 3u, &atlas));
+    lnv_g2d_atlas_destroy(world, atlas);
+    for (n = 0; n < 32; ++n) {
+        lnv_tracking_allocator_fail_after(&tr, n);
+        r = lnv_g2d_atlas_create(world, img, regions, 3u, &atlas);
+        lnv_tracking_allocator_fail_after(&tr, -1);
+        if (r == LNV_OK) break;
+        LNV_CHECK_EQ_INT(r, LNV_ERR_OUT_OF_MEMORY);
+        LNV_CHECK_EQ_U64(atlas.id, 0u);
+    }
+    LNV_CHECK(n < 32);
+    lnv_g2d_atlas_destroy(world, atlas);
+
+    lnv_g2d_world_destroy(world);
+    g2d_destroy_ctx_(ctx, &tr);
+    g2d_gpu_close_(&gpu);
+}
+
 /* ==== 7. LnvG2dAssets + lnv_pak_as_file_system Integration (map & seek paths) =========== */
 
 typedef struct G2dPakSpy_ {
@@ -1546,6 +1590,7 @@ LNV_TEST_SUITE(game2d) = {
     {"game2d.render_and_zero_alloc", test_g2d_render_and_zero_alloc},
     {"game2d.assets", test_g2d_assets},
     {"game2d.assets_refcounts", test_g2d_assets_refcounts},
+    {"game2d.atlas_oom", test_g2d_atlas_oom},
     {"game2d.assets_pak", test_g2d_assets_pak_integration},
     {"game2d.sfx_pool", test_g2d_sfx_pool},
 };
