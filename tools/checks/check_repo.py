@@ -81,6 +81,8 @@ RFC0021_SIZE_TYPES = (
     "LnvLogSink",
     "LnvPlatformHostServices",
     "LnvGlyphRasterDesc",
+    "LnvPlatformRawInputCaps",
+    "LnvGpuCaps",
 )
 _RFC0021_TYPE_ALT = "|".join(RFC0021_SIZE_TYPES)
 C_COMMENT_OR_STRING = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*.*?\*/|//[^\n]*', re.S)
