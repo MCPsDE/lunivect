@@ -19,14 +19,21 @@ SHA = "a" * 40
 REPO = "owner/repo"
 
 
-def run(name, status="completed", conclusion="success", run_id=1, workflow_id=1, path=None):
-    return {"id": run_id, "workflow_id": workflow_id, "name": name,
-            "path": path or f".github/workflows/{name.lower().split()[0]}.yml",
-            "status": status, "conclusion": conclusion}
+def run(name, status="completed", conclusion="success", run_id=1, workflow_id=1, path=None,
+        event="pull_request"):
+    default_paths = {
+        "CI": ".github/workflows/ci.yml",
+        "Shaders (macOS)": ".github/workflows/shaders-macos.yml",
+        "CodeQL": ".github/workflows/codeql.yml",
+        mog.SELF_NAME: ".github/workflows/merge-on-green.yml",
+    }
+    resolved_path = path or default_paths.get(name, f".github/workflows/{name.lower().split()[0]}.yml")
+    return {"id": run_id, "workflow_id": workflow_id, "name": name, "path": resolved_path,
+            "event": event, "status": status, "conclusion": conclusion}
 
 
-def check(name, status="completed", conclusion="success"):
-    return {"name": name, "status": status, "conclusion": conclusion}
+def check(name, status="completed", conclusion="success", app="github-actions"):
+    return {"name": name, "status": status, "conclusion": conclusion, "app": app}
 
 
 def pr(**overrides):
@@ -37,8 +44,26 @@ def pr(**overrides):
     return base
 
 
+def ev_commit(sha=SHA, date="2026-12-14T04:00:00Z"):
+    return {"event": "committed", "sha": sha, "created_at": None, "label": None, "committer_date": date}
+
+
+def ev_label(label=mog.LABEL, created_at="2026-12-14T04:05:00Z"):
+    return {"event": "labeled", "sha": None, "created_at": created_at, "label": label, "committer_date": None}
+
+
+def ev_unlabel(label=mog.LABEL, created_at="2026-12-14T04:04:00Z"):
+    return {"event": "unlabeled", "sha": None, "created_at": created_at, "label": label, "committer_date": None}
+
+
+def ev_force_push(created_at="2026-12-14T04:06:00Z"):
+    return {"event": "head_ref_force_pushed", "sha": None, "created_at": created_at,
+            "label": None, "committer_date": None}
+
+
 GREEN_RUNS = [run("CI", run_id=10, workflow_id=1)]
 GREEN_CHECKS = [check("Linux linux-gcc-release"), check("Windows win-msvc-debug")]
+CLEAN_TIMELINE = [ev_commit(SHA, "2026-12-14T04:00:00Z"), ev_label(mog.LABEL, "2026-12-14T04:05:00Z")]
 
 
 class Decide(unittest.TestCase):
@@ -50,7 +75,7 @@ class Decide(unittest.TestCase):
     def test_no_ci_run_waits(self):
         ready, reason = mog.decide([run("Shaders (macOS)", workflow_id=2)], GREEN_CHECKS)
         self.assertFalse(ready)
-        self.assertIn("no CI run", reason)
+        self.assertIn("ci.yml", reason)
 
     def test_running_workflow_waits(self):
         runs = GREEN_RUNS + [run("Shaders (macOS)", status="in_progress", conclusion=None, workflow_id=2)]
@@ -95,6 +120,47 @@ class Decide(unittest.TestCase):
                              run("CI", conclusion="failure", run_id=9, workflow_id=1)]
         self.assertFalse(mog.decide(green_then_failed, GREEN_CHECKS)[0])
 
+    def test_spoofed_ci_name_or_non_pr_event_blocks(self):
+        # 16-ci.md 6.4: matching only by workflow name or ignoring event allows bypass.
+        fake_path = [run("CI", path=".github/workflows/fake.yml", workflow_id=9)]
+        self.assertFalse(mog.decide(fake_path, GREEN_CHECKS)[0])
+        push_event = [run("CI", event="push", workflow_id=1)]
+        self.assertFalse(mog.decide(push_event, GREEN_CHECKS)[0])
+
+    def test_required_workflow_skipped_or_neutral_blocks(self):
+        # 16-ci.md 6.4: required workflows must conclude strictly 'success'.
+        for concl in ("skipped", "neutral"):
+            with self.subTest(conclusion=concl):
+                ready, reason = mog.decide([run("CI", conclusion=concl, workflow_id=1)], GREEN_CHECKS)
+                self.assertFalse(ready, reason)
+
+    def test_external_app_check_named_merge_on_green_is_not_ignored(self):
+        # 16-ci.md 6.4: only github-actions' own Merge on green check is ignored.
+        bad = check(mog.SELF_NAME, conclusion="failure", app="external-security-app")
+        ready, reason = mog.decide(GREEN_RUNS, GREEN_CHECKS + [bad])
+        self.assertFalse(ready, reason)
+
+    def test_spoofed_self_workflow_name_with_different_path_is_not_ignored(self):
+        # 16-ci.md 6.4: ignore self by exact workflow path, not display name.
+        bad = run(mog.SELF_NAME, path=".github/workflows/other.yml", conclusion="failure", workflow_id=99)
+        ready, reason = mog.decide(GREEN_RUNS + [bad], GREEN_CHECKS)
+        self.assertFalse(ready, reason)
+
+    def test_required_shaders_workflow_missing_blocks(self):
+        # 16-ci.md 6.3: shader changes require Shaders (macOS) workflow.
+        req = mog.required_workflow_paths(["src/render2d/shaders/render2d.hlsl"])
+        self.assertIn(".github/workflows/shaders-macos.yml", req)
+        ready, reason = mog.decide(GREEN_RUNS, GREEN_CHECKS, required_paths=req)
+        self.assertFalse(ready)
+        self.assertIn("shaders-macos.yml", reason)
+
+    def test_requires_shaders_workflow_path_matching(self):
+        self.assertTrue(mog.requires_shaders_workflow(["src/gpu/shaders/foo.hlsl"]))
+        self.assertTrue(mog.requires_shaders_workflow(["shaders/top.hlsl"]))
+        self.assertTrue(mog.requires_shaders_workflow(["tools/shaderc/shaderc.py"]))
+        self.assertTrue(mog.requires_shaders_workflow([".github/workflows/shaders-macos.yml"]))
+        self.assertFalse(mog.requires_shaders_workflow(["src/core/arena.c", "docs/README.md"]))
+
 
 class SkipReason(unittest.TestCase):
     def test_mergeable(self):
@@ -112,16 +178,68 @@ class SkipReason(unittest.TestCase):
                 self.assertIn(expected, mog.skip_reason(p, SHA, REPO))
 
 
+class LabelFreshness(unittest.TestCase):
+    def test_label_after_head_commit_passes(self):
+        self.assertIsNone(mog.label_freshness_error(CLEAN_TIMELINE, SHA))
+
+    def test_commit_pushed_after_label_blocks(self):
+        # 16-ci.md 6.1: new commit after merge-on-green label must block merge.
+        tl = [
+            ev_commit("1" * 40, "2026-12-14T04:00:00Z"),
+            ev_label(mog.LABEL, "2026-12-14T04:05:00Z"),
+            ev_commit(SHA, "2026-12-14T04:10:00Z"),
+        ]
+        err = mog.label_freshness_error(tl, SHA)
+        self.assertIsNotNone(err)
+        self.assertIn("after", err)
+
+    def test_force_push_after_label_blocks(self):
+        tl = [
+            ev_commit(SHA, "2026-12-14T04:00:00Z"),
+            ev_label(mog.LABEL, "2026-12-14T04:05:00Z"),
+            ev_force_push("2026-12-14T04:06:00Z"),
+        ]
+        err = mog.label_freshness_error(tl, SHA)
+        self.assertIsNotNone(err)
+        self.assertIn("force-push", err)
+
+    def test_reapplied_label_after_new_commit_passes(self):
+        tl = [
+            ev_commit("1" * 40, "2026-12-14T04:00:00Z"),
+            ev_label(mog.LABEL, "2026-12-14T04:02:00Z"),
+            ev_unlabel(mog.LABEL, "2026-12-14T04:03:00Z"),
+            ev_commit(SHA, "2026-12-14T04:04:00Z"),
+            ev_label(mog.LABEL, "2026-12-14T04:05:00Z"),
+        ]
+        self.assertIsNone(mog.label_freshness_error(tl, SHA))
+
+    def test_committer_date_after_label_blocks(self):
+        tl = [
+            ev_commit(SHA, "2026-12-14T04:10:00Z"),
+            ev_label(mog.LABEL, "2026-12-14T04:05:00Z"),
+        ]
+        err = mog.label_freshness_error(tl, SHA)
+        self.assertIsNotNone(err)
+        self.assertIn("timestamp", err)
+
+    def test_missing_label_event_blocks(self):
+        err = mog.label_freshness_error([ev_commit(SHA)], SHA)
+        self.assertIsNotNone(err)
+        self.assertIn("no merge-on-green label event", err)
+
+
 class FakeGh:
     """Answers the API paths merge_on_green.py reads and records every call."""
 
     def __init__(self, prs, runs, checks, fail_merge=False, stacked=(), direct=None,
-                 merge_error=None, comments=()):
+                 merge_error=None, comments=(), timeline=None, files=None):
         self.prs, self.runs, self.checks, self.fail_merge = prs, runs, checks, fail_merge
         self.merge_error = merge_error
         self.comments = list(comments)
         self.stacked = list(stacked)   # open pull requests whose base is the merged branch
         self.direct = direct or {}     # run id -> the run as `actions/runs/{id}` returns it
+        self.timeline = list(CLEAN_TIMELINE if timeline is None else timeline)
+        self.files = [{"filename": f} for f in (files or ["src/core/arena.c"])]
         self.calls = []
 
     def __call__(self, *args):
@@ -130,6 +248,10 @@ class FakeGh:
             path = args[2]
             if "/issues/" in path and "/comments" in path:
                 items = self.comments
+            elif "/issues/" in path and "/timeline" in path:
+                items = self.timeline
+            elif "/pulls/" in path and "/files" in path:
+                items = self.files
             elif "/pulls?" in path:
                 items = self.stacked
             elif path.endswith(f"commits/{SHA}/pulls") or "/pulls/" in path:
@@ -200,6 +322,31 @@ class Main(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(fake.merged(), [])
         self.assertIn("would merge", out)
+
+    def test_push_after_label_skips_merge_in_main(self):
+        tl = [
+            ev_commit("1" * 40, "2026-12-14T04:00:00Z"),
+            ev_label(mog.LABEL, "2026-12-14T04:05:00Z"),
+            ev_commit(SHA, "2026-12-14T04:08:00Z"),
+        ]
+        fake = FakeGh([pr()], GREEN_RUNS, GREEN_CHECKS, timeline=tl)
+        code, out = self.run_main(fake, "--sha", SHA)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(fake.merged(), [])
+        self.assertIn("skipped", out)
+
+    def test_shader_pr_waits_until_shaders_workflow_passes(self):
+        fake = FakeGh([pr()], GREEN_RUNS, GREEN_CHECKS, files=["src/render2d/shaders/render2d.hlsl"])
+        code, out = self.run_main(fake, "--sha", SHA)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(fake.merged(), [])
+        self.assertIn("shaders-macos.yml", out)
+
+        runs = GREEN_RUNS + [run("Shaders (macOS)", run_id=11, workflow_id=2)]
+        fake2 = FakeGh([pr()], runs, GREEN_CHECKS, files=["src/render2d/shaders/render2d.hlsl"])
+        code2, out2 = self.run_main(fake2, "--sha", SHA)
+        self.assertEqual(code2, 0, out2)
+        self.assertEqual(len(fake2.merged()), 1)
 
     def test_stacked_prs_move_to_the_base_before_the_branch_is_deleted(self):
         # Deleting a branch through the API closes the pull requests based on it (PR #26 was closed

@@ -1,28 +1,24 @@
 # Merges a pull request labeled merge-on-green once every check on its head commit has passed
 # (tools/ci/merge_on_green.py). GitHub's own auto-merge cannot do this here: it waits only for
 # required checks, which a private repository on the free plan cannot set (DECISIONS.md 2026-12-03).
-# Two triggers: a CI workflow finishing (workflow_run, which runs the default branch's copy of this
-# file), and the label being added (pull_request). The label trigger used to be pull_request_target,
-# but GitHub restricts that event on public repositories by default (KI-036). A pull_request run
-# takes this file from the pull request itself; that gives nothing away: a pull request from a
-# branch of this repository comes from someone who can already push and merge, and one from a fork
-# gets a read-only token, needs approval to run, and is skipped by the script. Either way the job
-# checks out only the default branch, so the script that runs is the reviewed one.
+# Two triggers: a CI/Shaders/CodeQL workflow finishing (workflow_run, which runs the default
+# branch's copy of this file), and the label being added (pull_request_target, which also runs the
+# default branch's copy so PR branches cannot tamper with this write-privileged workflow; see
+# 16-ci.md 6.2). The job strictly filters to same-repository PRs and ONLY checks out the default
+# branch with persist-credentials: false — it NEVER checks out or executes PR code.
+# Note (KI-036): if GitHub restricts pull_request_target on a public repo, workflow_run still
+# drives merges automatically when checks finish, and maintainers can run merge_on_green.py --pr N.
 # SPDX-License-Identifier: MIT
 name: Merge on green
 
 on:
   workflow_run:
-    workflows: [CI, "Shaders (macOS)"]
+    workflows: [CI, "Shaders (macOS)", CodeQL]
     types: [completed]
-  pull_request:
+  pull_request_target:
     types: [labeled]
 
-permissions:
-  actions: write        # start the pull request's workflows on the base branch after a merge
-  checks: read
-  contents: write       # merge, delete the branch
-  pull-requests: write
+permissions: {}
 
 # One evaluation per commit at a time; a newer pending one replaces an older one for the same commit.
 concurrency:
@@ -32,11 +28,21 @@ jobs:
   merge:
     name: Merge on green
     if: >-
-      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request') ||
-      (github.event_name == 'pull_request' && github.event.label.name == 'merge-on-green')
+      (github.event_name == 'workflow_run' &&
+       github.event.workflow_run.event == 'pull_request' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.full_name == github.repository) ||
+      (github.event_name == 'pull_request_target' &&
+       github.event.label.name == 'merge-on-green' &&
+       github.event.pull_request.head.repo.full_name == github.repository)
+    permissions:
+      actions: write        # start the pull request's workflows on the base branch after a merge
+      checks: read
+      contents: write       # merge, delete the branch
+      pull-requests: write
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false

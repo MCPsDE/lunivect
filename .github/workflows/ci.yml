@@ -12,15 +12,18 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   checks:
     name: Repository checks
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - name: Self-test the checks (each one must catch a deliberate violation)
         run: python3 tools/checks/test_check_repo.py
       - name: Self-test shaderc (reflection rules on synthetic DXBC and SPIR-V)
@@ -52,13 +55,17 @@ jobs:
 
   windows:
     name: Windows ${{ matrix.preset }}
+    permissions:
+      contents: read
     runs-on: windows-latest
     strategy:
       fail-fast: false
       matrix:
         preset: [win-msvc-debug, win-msvc-release, win-msvc-asan, win-clang-debug]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - name: Set up MSVC developer environment
         shell: pwsh
         run: |
@@ -100,7 +107,7 @@ jobs:
       # They need the Vulkan loader, which Windows installs with GPU drivers; a runner without it
       # skips them explicitly (LNV_TEST_VK_OPTIONAL, tests/gpu/render_fx.h). Linux CI always runs them.
       - name: Cache lavapipe
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ${{ runner.temp }}/mesa
           key: mesa-dist-win-26.3.1-64e84cf1
@@ -138,7 +145,7 @@ jobs:
         run: ctest --preset win-clang-debug -R '^a11y\.win32$' -V
       - name: Upload Golden images on failure
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: golden-${{ matrix.preset }}
           path: build/${{ matrix.preset }}/golden-out/
@@ -147,7 +154,7 @@ jobs:
       # and SPIRV-Cross) are re-generated and compared here.
       - name: Cache the shader toolchain (DXC, SPIRV-Cross)
         if: matrix.preset == 'win-msvc-debug'
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ${{ runner.temp }}/shaderc-toolchain
           key: shaderc-toolchain-${{ runner.os }}-${{ hashFiles('tools/shaderc/toolchain.json', 'tools/shaderc/fetch_toolchain.py') }}
@@ -205,7 +212,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Upload the icons
         if: ${{ !cancelled() && matrix.preset == 'win-msvc-release' }}
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: icons
           path: icons
@@ -213,13 +220,17 @@ jobs:
 
   linux:
     name: Linux ${{ matrix.preset }}
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
         preset: [linux-gcc-release, linux-clang-debug, linux-clang-asan, linux-clang-tsan]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       # Vulkan tests: the loader, lavapipe (Mesa's software Vulkan) and the Khronos validation layer.
       - name: Install tools
         run: |
@@ -322,7 +333,7 @@ jobs:
         run: python3 tools/checks/check_install_smoke.py --build-dir build/linux-gcc-release --require-shared
       - name: Upload Golden images on failure
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: golden-${{ matrix.preset }}
           path: build/${{ matrix.preset }}/golden-out/
@@ -331,9 +342,13 @@ jobs:
   # macOS build, tests, and Metal probe (T2-MTL-01; DECISIONS.md 2026-12-04: runs on every PR).
   macos:
     name: macOS macos-clang-debug
+    permissions:
+      contents: read
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install tools
         run: |
           if ! command -v ninja >/dev/null 2>&1; then
@@ -381,7 +396,7 @@ jobs:
         run: python3 tools/checks/check_install_smoke.py --build-dir build/macos-clang-debug --require-shared
       - name: Upload Golden images on failure
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: golden-macos-clang-debug
           path: build/macos-clang-debug/golden-out/
@@ -389,11 +404,15 @@ jobs:
 
   android:
     name: Android arm64 cross-build (NDK r30)
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     env:
       NDK_VERSION: 30.0.16248370   # r30 LTS, docs/architecture/12-build-test-release.md
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install tools and NDK
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build
@@ -416,9 +435,13 @@ jobs:
 
   fuzz:
     name: Fuzz smoke (libFuzzer, 60 s per target)
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install tools
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build clang libclang-rt-18-dev libfontconfig-dev
       - run: sudo sysctl vm.mmap_rnd_bits=28
@@ -435,7 +458,7 @@ jobs:
           done
       - name: Upload crashing inputs
         if: failure()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: fuzz-crashes
           path: |
