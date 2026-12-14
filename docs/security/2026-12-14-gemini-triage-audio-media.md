@@ -2,7 +2,7 @@
 
 > 规则（`T5-QA-01`）：
 > - 范围：`src/audio`、`src/animation`、`src/media`，以及 `include/lunivect/audio.h`、`animation.h`、`media.h`、`media_ui.h`；
-> - 以核实时的 `main` 为准（音频、动画部分基于 `55c3e069`），行号与 Gemini 报告可能不同；
+> - 以核实时的 `main` 为准（音频、动画、media 部分基于 `55c3e069`），行号与 Gemini 报告可能不同；
 > - 结论只用：`确认` / `误报` / `已知 KI` / `重复`；严重程度以核实后为准，Gemini 的评级只作参考；
 > - `确认` 的条目先写出修复前失败的测试（放进现有 CTest 目标），再修复；中危及以上登记 `KI-100`–`KI-109`；
 > - Gemini 原始报告不入库；"来源报告"一列写报告编号与条目号（例如 `13#1` 是第 13 份报告第 1 条）。
@@ -51,6 +51,16 @@
 
 ---
 
-## 3. media
+## 3. media（PR 3，分支 `claude/T5-QA-01-audio-media-3`）
 
-状态：not started（由 `T5-QA-01` 的第 3 个 PR 补充）。
+状态：`in progress`。额度用完，只核实并修复了下表前 4 条；12#3、12#5 只读代码核实、未修复；其余条目 `not started`（列在交接文件里）。
+
+| 编号 | 来源报告 | 结论 | 核实后级别 | 证据 | 处理方式 |
+|---|---|---|---|---|---|
+| M-01 | 12#1 | 确认 | 高 | `src/media/media_dec_xiph.c` `vorbis_dec_read_frames_`：输出声道数取自第一条逻辑流，`ov_read_float` 返回的是当前链节的声道数；后一链节声道更少时按旧声道数读 `pcm[c]`，修复前 ASan 报 heap-buffer-overflow（`media_dec_xiph.c:739`） | 每次 `ov_read_float` 后用 `ov_info(-1)` 核对声道数和采样率，不一致时停在链节边界并返回 `LNV_ERR_INVALID_DATA`；测试 `media.decode.qa_chained_vorbis_channel_change`；夹具 `tests/media/fixtures/ogg_vorbis_chained_2ch_then_1ch.ogg`；fuzz 种子 `tests/fuzz/corpus/media_ogg_vorbis/a149eeb8…`；KI-105 |
+| M-02 | 12#2、27#1 | 确认 | 高 | `src/media/media_player.c` `mp_worker_exec_seek_`：线程模式下在 media-worker 线程调用 owner-thread 函数 `lnv_audio_stream_seek_reset`，返回 `LNV_ERR_WRONG_THREAD` 被 `(void)` 丢弃；音频解码器 seek 的结果也被丢弃。seek/循环后继续播放旧位置的音频 | worker 记录待执行的 reset（位置+序号），由 owner 线程在 `position`/`poll_event`/`acquire_frame`/`step_manual` 中执行，`BUSY` 时下次重试，其他错误进入 ERROR 状态；手动模式仍同步执行；测试 `media.player.qa_threaded_seek_resets_audio`（修复前 5/5 失败）；KI-106 |
+| M-03 | 12#4 | 确认 | 中 | `src/media/media_source.c`：不可 seek 来源的 `prefix_buf` 按容量分配，按已读长度释放；默认分配器忽略 size，自定义分配器会被破坏（跟踪分配器直接 panic） | `LnvMediaReader_` 增加 `prefix_cap`，按分配容量释放；测试 `media.decode.qa_unseekable_prefix_free_size`；KI-107 |
+| M-04 | 27#2 | 确认（未在 Windows 上测试） | 中 | `src/media/media_video_mf.c`：视频用的 `IMFByteStream` 保存 `rt = &im->rt` 与读取器指针，没有 KI-066 的 `closed`/detach 防护；MF 在解码器销毁后仍可能从工作队列调用它，`BeginRead` 访问已释放的 `im` | 字节流自带两个 MF 函数指针副本，销毁、DXVA 回退和 `Close` 前先 detach，之后的调用返回 `MF_E_SHUTDOWN`；`MFInvokeCallback` 改为必需，`BeginRead` 一律异步完成。MinGW `-fsyntax-only -Wall -Wextra` 通过；Linux 上无法复现，Windows CI 没有 MF 能解的 H.264/HEVC 夹具，未加测试；KI-108 |
+| M-05 | 12#3 | 确认（未在 Windows 上测试） | 高 | `src/media/media_video_mf.c` `win_mf_read_frame_` CPU NV12 路径：拷贝尺寸取容器里的 `dec->track.width/height`，不是解码输出的 `coded_w/coded_h`，容器声称的尺寸大于码流时越界读；平面 `Lock` 得到的 `cur_len` 从未检查；`Lock2D` 的负 pitch 被转成 `size_t`；奇数宽度时 UV 行按 `2*ceil(w/2)` 读，pitch 等于 w 时多读 1 字节 | 未修复（额度不足）。建议：拷贝尺寸取 track 与 coded 的较小值；用 `IMF2DBuffer2::Lock2DSize` 拿到缓冲长度（拿不到就退回平面 `Lock`），拒绝负 pitch 和 `pitch < 2*ceil(w/2)`；把边界计算做成跨平台的辅助函数以便在 Linux 上测试，Android 的 12#17 可复用；KI-109（open） |
+| M-06 | 12#5 | 确认 | 中 | `src/media/media_video_ffmpeg.c` `lnv_media_ffmpeg_video_create_` 从不设置 extradata，`src/media/media_video_demux.c` `mp4_parse_stsd_` 也不保存 `avcC`/`hvcC`；MP4 样本是长度前缀格式，没有 extradata 时 FFmpeg 按 Annex B 找起始码，H.264/HEVC 解不出帧。`ff_vid_read_frame_` 把 `receive_frame` 的所有非 0 返回值都当成“需要更多输入”，冲刷后的错误被当成 EOF | 未修复。只影响默认关闭的 `LNV_MEDIA_FFMPEG=ON`，是功能缺陷而非内存安全问题。修复需要解封装器保存 `avcC`/`hvcC`，并通过 `avcodec_parameters_alloc`/`avcodec_parameters_to_context` 传入（`AVCodecParameters` 前 5 个字段的布局在 avcodec 59–61 相同），mock 库要导出这些符号；KI 编号已用完，请架构师分配 |
+
