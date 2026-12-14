@@ -39,6 +39,12 @@ ctest --preset macos-clang-release --output-on-failure
 cmake --install build/win-msvc-release --prefix dist
 ```
 
+安装到 `dist/` 这类非系统前缀后，CMake 默认找不到它：配置你的工程时用 `CMAKE_PREFIX_PATH` 指向安装前缀（也可以设 `Lunivect_DIR` 指向其中的包配置目录，通常是 `<前缀>/lib/cmake/Lunivect`）：
+
+```sh
+cmake -S my_app -B my_app/build -DCMAKE_PREFIX_PATH=/path/to/dist
+```
+
 在你的外部 CMake 工程中二选一：
 
 1. **推荐（共享库单一目标，涵盖 1.0 全部稳定模块）**：
