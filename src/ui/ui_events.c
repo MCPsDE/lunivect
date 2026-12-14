@@ -1461,10 +1461,15 @@ void lnv_uiev_fire_timers_(LnvUi *ui)
     if (!ui->has_frame) return;
     now_ns = ui->frame.time_ns;
 
-    /* 1. Fire widget timers whose deadline <= now_ns. */
-    i = 0u;
-    while (i < ui->timers.count) {
-        LnvUiTimerEntry_ te = *LNV_VEC_AT(&ui->timers, LnvUiTimerEntry_, i);
+    /* 1. Fire widget timers whose deadline <= now_ns. Walk down from the entries present now: `i` only decreases,
+       so the pass ends after at most that many steps. A timer requested by a handler is appended past `i` and, even
+       if already due, waits for the next frame instead of firing again and again in this one. */
+    i = ui->timers.count;
+    while (i > 0u) {
+        LnvUiTimerEntry_ te;
+        i--;
+        if (i >= ui->timers.count) continue; /* handlers removed timers (destroyed nodes) */
+        te = *LNV_VEC_AT(&ui->timers, LnvUiTimerEntry_, i);
         if (te.deadline_ns <= now_ns) {
             *LNV_VEC_AT(&ui->timers, LnvUiTimerEntry_, i) =
                 *LNV_VEC_AT(&ui->timers, LnvUiTimerEntry_, ui->timers.count - 1u);
@@ -1473,8 +1478,6 @@ void lnv_uiev_fire_timers_(LnvUi *ui)
                 (void)lnv_uiev_dispatch_internal_(ui, te.node, LNV_UI_EVENT_TIMER, LNV_ROUTING_DIRECT, now_ns, false,
                                                   lnv_vec2(0.0f, 0.0f), NULL, NULL);
             }
-        } else {
-            i++;
         }
     }
 
