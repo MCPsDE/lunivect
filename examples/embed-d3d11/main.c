@@ -244,7 +244,8 @@ static bool lnv_draw(Lnv *l, uint32_t width, uint32_t height, double seconds)
     LnvResult r = lnv_gpu_begin_frame(l->dev, NULL);
     if (r != LNV_OK) return lnv_failed(l, "lnv_gpu_begin_frame", r);
     r = lnv_gpu_acquire_command_buffer(l->dev, &cmd);
-    if (r == LNV_OK) r = lnv_gpu_frame_alloc(l->dev, sizeof(g_quad), 16, &vt);
+    if (r != LNV_OK) goto fail;
+    r = lnv_gpu_frame_alloc(l->dev, sizeof(g_quad), 16, &vt);
     if (r != LNV_OK) goto fail;
     memcpy(vt.data, g_quad, sizeof(g_quad));
     p.xform[0] = (float)cos(turns * 6.283185307179586);

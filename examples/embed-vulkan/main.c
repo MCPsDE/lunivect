@@ -351,7 +351,8 @@ static bool lnv_draw(Lnv *l, Host *h, uint32_t frame_index, uint64_t *out_frame)
     *out_frame = info.frame;
     r = lnv_gpu_vulkan_set_command_buffer(l->dev, h->cb);   /* after begin_frame, before the first submit */
     if (r == LNV_OK) r = lnv_gpu_acquire_command_buffer(l->dev, &cmd);
-    if (r == LNV_OK) r = lnv_gpu_frame_alloc(l->dev, sizeof(g_quad), 16, &vt);
+    if (r != LNV_OK) goto fail;
+    r = lnv_gpu_frame_alloc(l->dev, sizeof(g_quad), 16, &vt);
     if (r != LNV_OK) goto fail;
     memcpy(vt.data, g_quad, sizeof(g_quad));
     p.xform[0] = (float)cos(angle);
