@@ -922,6 +922,14 @@ static LnvResult lnv_uistyle_parse_classes_(LnvUi *ui, const char *spec, uint32_
     return LNV_OK;
 }
 
+/* Frees a theme whose compilation failed while building rule `building`: that rule may already own class names
+   (interned references) and setters, so it is freed with the finished rules before it. */
+static void lnv_uistyle_free_compiling_(LnvUi *ui, LnvUiCompiledTheme_ *ct, uint32_t building)
+{
+    ct->rule_count = building + 1u;
+    lnv_uistyle_free_compiled_(ui, ct);
+}
+
 static const LnvUiCompiledTheme_ *lnv_uistyle_compile_theme_(LnvUi *ui, const LnvTheme *theme)
 {
     size_t i;
@@ -994,7 +1002,7 @@ static const LnvUiCompiledTheme_ *lnv_uistyle_compile_theme_(LnvUi *ui, const Ln
                 if (sr->style_class != NULL) {
                     if (lnv_uistyle_parse_classes_(ui, sr->style_class, &dr->class_str_ids, &dr->class_str_count) !=
                         LNV_OK) {
-                        lnv_uistyle_free_compiled_(ui, ct);
+                        lnv_uistyle_free_compiling_(ui, ct, out_rule_idx);
                         return NULL;
                     }
                 }
@@ -1006,12 +1014,12 @@ static const LnvUiCompiledTheme_ *lnv_uistyle_compile_theme_(LnvUi *ui, const Ln
                 if (sr->setter_count > 0u) {
                     size_t sbytes;
                     if (lnv_mul_overflow_size((size_t)sr->setter_count, sizeof(LnvUiCompiledSetter_), &sbytes)) {
-                        lnv_uistyle_free_compiled_(ui, ct);
+                        lnv_uistyle_free_compiling_(ui, ct, out_rule_idx);
                         return NULL;
                     }
                     dr->setters = (LnvUiCompiledSetter_ *)lnv_alloc(ui->alloc, sbytes, LNV_ALIGNOF(LnvUiCompiledSetter_));
                     if (dr->setters == NULL) {
-                        lnv_uistyle_free_compiled_(ui, ct);
+                        lnv_uistyle_free_compiling_(ui, ct, out_rule_idx);
                         return NULL;
                     }
                     memset(dr->setters, 0, sbytes);
@@ -1051,8 +1059,7 @@ static const LnvUiCompiledTheme_ *lnv_uistyle_compile_theme_(LnvUi *ui, const Ln
                         ds->prop_id = pe->id;
                         if (lnv_uival_copy_in_(ui, &raw, &ds->value) != LNV_OK) {
                             dr->setter_count = valid_setters;
-                            ct->rule_count = out_rule_idx + 1u;
-                            lnv_uistyle_free_compiled_(ui, ct);
+                            lnv_uistyle_free_compiling_(ui, ct, out_rule_idx);
                             return NULL;
                         }
                         ds->transition_ns = ss->transition_ns;

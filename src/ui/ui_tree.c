@@ -164,7 +164,7 @@ static void lnv_uitree_reclaim_rec_(LnvUi *ui, LnvNode handle)
         child = next;
     }
     cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
-    if (cls != NULL && cls->resolved_cb.fini != NULL) {
+    if (cls != NULL && cls->resolved_cb.fini != NULL && (n->flags & LNV_UI_NODE_FLAG_INIT_FAILED) == 0u) {
         LnvWidgetSelf self;
         self.ui = ui;
         self.node = handle;
@@ -252,11 +252,11 @@ static LnvResult lnv_uitree_create_node_(LnvUi *ui, const LnvUiClassEntry_ *cls,
         r = cls->resolved_cb.init(&self);
         ui->callback_depth--;
         if (r != LNV_OK) {
-            if (n->widget_state != NULL) {
-                lnv_free(ui->alloc, n->widget_state, cls->state_size, cls->state_align);
-            }
-            lnv_uiprop_node_destroy_(ui, n);
-            (void)lnv_handle_table_release(&ui->nodes, raw);
+            /* The node was never created, but init may have linked it, given it children, a name, handlers or
+               bindings. Undo all of that through the normal destroy path, without fini. Nothing is reclaimed while
+               init runs (callback_depth > 0), so `n` is still valid; it is DESTROYING if init destroyed it. */
+            n->flags = (uint16_t)((n->flags & (0xFFFFu ^ LNV_UI_NODE_FLAG_ROOT)) | LNV_UI_NODE_FLAG_INIT_FAILED);
+            if ((n->flags & LNV_UI_NODE_FLAG_DESTROYING) == 0u) lnv_node_destroy(ui, n->self_handle);
             lnv_ui_flush_deferred_destroys_(ui);
             return r;
         }
