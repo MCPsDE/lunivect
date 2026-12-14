@@ -79,6 +79,7 @@ void lnv_strbuf_init(LnvStrBuf *b, const LnvAllocator *allocator)
 
 void lnv_strbuf_destroy(LnvStrBuf *b)
 {
+    if (b == NULL) return;
     if (b->data != NULL) lnv_free(b->allocator, b->data, b->capacity, 1u);
     b->data = NULL;
     b->len = b->capacity = 0;
@@ -421,6 +422,7 @@ void lnv_str_intern_init(LnvStrIntern *in, const LnvAllocator *allocator, uint64
 
 void lnv_str_intern_destroy(LnvStrIntern *in)
 {
+    if (in == NULL) return;
     lnv_vec_destroy(&in->entries_);
     lnv_hashmap_u64_destroy(&in->map_);
     lnv_arena_destroy(&in->arena_);

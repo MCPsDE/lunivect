@@ -19,6 +19,7 @@ void lnv_vec_init(LnvVec *v, const LnvAllocator *allocator, size_t elem_size, si
 
 void lnv_vec_destroy(LnvVec *v)
 {
+    if (v == NULL) return;
     if (v->data != NULL) lnv_free(v->allocator, v->data, v->capacity * v->elem_size, v->elem_align);
     v->data = NULL;
     v->count = v->capacity = 0;
@@ -152,6 +153,7 @@ void lnv_hashmap_u64_init(LnvHashMapU64 *m, const LnvAllocator *allocator)
 
 void lnv_hashmap_u64_destroy(LnvHashMapU64 *m)
 {
+    if (m == NULL) return;
     lnv_hm_free_arrays_(m->allocator, m->keys_, m->values_, m->dist_, m->capacity_);
     m->keys_ = m->values_ = NULL;
     m->dist_ = NULL;
@@ -329,6 +331,7 @@ LnvResult lnv_spsc_ring_init(LnvSpscRing *r, const LnvAllocator *allocator, size
 
 void lnv_spsc_ring_destroy(LnvSpscRing *r)
 {
+    if (r == NULL) return;
     if (r->buffer_ != NULL) lnv_free(r->allocator, r->buffer_, (r->mask_ + 1u) * r->elem_size_, LNV_DEFAULT_ALIGN);
     r->buffer_ = NULL;
 }
@@ -401,6 +404,7 @@ LnvResult lnv_mpmc_queue_init(LnvMpmcQueue *q, const LnvAllocator *allocator, si
 
 void lnv_mpmc_queue_destroy(LnvMpmcQueue *q)
 {
+    if (q == NULL) return;
     if (q->cells_ != NULL) lnv_free(q->allocator, q->cells_, (q->mask_ + 1u) * q->cell_stride_, LNV_DEFAULT_ALIGN);
     q->cells_ = NULL;
 }

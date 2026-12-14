@@ -83,8 +83,27 @@ static void test_event_shared_types(void)
     LNV_CHECK_EQ_U64(LNV_WINDOW_HIT_CLOSE, 4u);
 }
 
+/* 07-memory-and-lifetime §1: every destroy accepts NULL and returns, like free(NULL). */
+static void test_destroy_accepts_null(void)
+{
+    lnv_vec_destroy(NULL);
+    lnv_hashmap_u64_destroy(NULL);
+    lnv_spsc_ring_destroy(NULL);
+    lnv_mpmc_queue_destroy(NULL);
+    lnv_arena_destroy(NULL);
+    lnv_pool_destroy(NULL);
+    lnv_handle_table_destroy(NULL);
+    lnv_strbuf_destroy(NULL);
+    lnv_str_intern_destroy(NULL);
+    lnv_mutex_destroy(NULL);
+    lnv_cond_destroy(NULL);
+    lnv_semaphore_destroy(NULL);
+    LNV_CHECK(true);
+}
+
 LNV_TEST_SUITE(base) = {
     {"base.result_names", test_result_names},
+    {"base.destroy_accepts_null", test_destroy_accepts_null},
     {"base.version", test_version},
     {"base.overflow", test_overflow},
     {"base.desc_has", test_desc_has},
