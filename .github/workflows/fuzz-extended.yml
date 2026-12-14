@@ -33,17 +33,20 @@ on:
         required: false
         default: "2097152"
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   build:
     name: Build 27 Linux ASan+UBSan fuzzers
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     outputs:
       matrix: ${{ steps.select.outputs.matrix }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - name: Select target matrix
         id: select
         env:
@@ -65,7 +68,9 @@ jobs:
               f.write("matrix=" + json.dumps(chosen) + "\n")
           PY
       - name: Install tools
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build clang libclang-rt-18-dev libfontconfig-dev
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build clang libclang-rt-18-dev libfontconfig-dev
       - name: Configure and build (ASan + UBSan + SanitizerCoverage)
         run: |
           cmake --preset linux-clang-fuzz \
@@ -73,7 +78,7 @@ jobs:
             -DLNV_WARNINGS_AS_ERRORS=ON
           cmake --build --preset linux-clang-fuzz
       - name: Upload built fuzz binaries
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: g07-fuzz-binaries
           path: |
@@ -84,6 +89,8 @@ jobs:
   fuzz:
     name: "Fuzz ${{ matrix.target }}"
     needs: build
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     strategy:
@@ -92,9 +99,11 @@ jobs:
       matrix:
         target: ${{ fromJson(needs.build.outputs.matrix) }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - name: Download fuzz binary
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7.0.0
         with:
           name: g07-fuzz-binaries
           path: fuzz-bin
@@ -131,7 +140,7 @@ jobs:
             --targets "${{ matrix.target }}"
       - name: Upload per-target report, minimized corpus, logs, and any crashes
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: g07-result-${{ matrix.target }}
           path: |
@@ -147,11 +156,15 @@ jobs:
     name: Aggregate G-07 report
     needs: fuzz
     if: always()
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - name: Download all per-target results
-        uses: actions/download-artifact@v7
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131  # v7.0.0
         with:
           pattern: g07-result-*
           path: collected
@@ -169,7 +182,7 @@ jobs:
           cat g07-merged/g07-fuzz-campaign.md >> "$GITHUB_STEP_SUMMARY"
       - name: Upload merged G-07 report
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: g07-merged-report
           path: |
