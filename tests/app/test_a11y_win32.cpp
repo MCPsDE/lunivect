@@ -2188,6 +2188,54 @@ static void test_a11y_text_range_extreme_counts(void)
     OleUninitialize();
 }
 
+/* ---- lnv_a11y_win32_create from a thread that does not own the UI -------------------------------- */
+
+struct WrongThreadCreateArgs {
+    LnvUi *ui;
+    HWND hwnd;
+    LnvResult result;
+    bool got_bridge;
+};
+
+static DWORD WINAPI wrong_thread_create_proc(LPVOID param)
+{
+    WrongThreadCreateArgs *a = static_cast<WrongThreadCreateArgs *>(param);
+    LnvA11yWin32Bridge *bridge = nullptr;
+    a->result = lnv_a11y_win32_create(a->ui, a->hwnd, &bridge);
+    a->got_bridge = bridge != nullptr;
+    if (bridge != nullptr) lnv_a11y_win32_destroy(bridge);
+    return 0u;
+}
+
+static void test_a11y_create_wrong_thread(void)
+{
+    HRESULT co_hr = OleInitialize(nullptr);
+    LNV_REQUIRE(co_hr == S_OK || co_hr == S_FALSE);
+    LnvContext *ctx = nullptr;
+    LnvGpuDevice *dev = nullptr;
+    LnvRender2D *r2d = nullptr;
+    LnvUi *ui = nullptr;
+    LNV_REQUIRE(create_headless_ui(&ctx, &dev, &r2d, &ui) == LNV_OK);
+    HWND hwnd = create_test_hwnd(20, 20, 200, 120, false);
+    LNV_REQUIRE(hwnd != nullptr);
+
+    WrongThreadCreateArgs a = {ui, hwnd, LNV_OK, false};
+    HANDLE th = CreateThread(nullptr, 0, wrong_thread_create_proc, &a, 0, nullptr);
+    LNV_REQUIRE(th != nullptr);
+    LNV_CHECK(WaitForSingleObject(th, 10000u) == WAIT_OBJECT_0);
+    CloseHandle(th);
+    LNV_CHECK_EQ_INT(a.result, LNV_ERR_WRONG_THREAD);
+    LNV_CHECK(!a.got_bridge);
+
+    /* On the owner thread the bridge is created as usual. */
+    LnvA11yWin32Bridge *bridge = nullptr;
+    LNV_CHECK_OK(lnv_a11y_win32_create(ui, hwnd, &bridge));
+    lnv_a11y_win32_destroy(bridge);
+    destroy_headless_ui(ctx, dev, r2d, ui);
+    DestroyWindow(hwnd);
+    OleUninitialize();
+}
+
 } /* anonymous namespace */
 
 extern "C" {
@@ -2202,6 +2250,7 @@ LNV_TEST_SUITE(a11y_win32) = {
     {"a11y.win32.provider_release_lookup", test_a11y_provider_release_lookup},
     {"a11y.win32.text_range_foreign_arguments", test_a11y_text_range_foreign_arguments},
     {"a11y.win32.text_range_extreme_counts", test_a11y_text_range_extreme_counts},
+    {"a11y.win32.create_wrong_thread", test_a11y_create_wrong_thread},
 };
 LNV_TEST_SUITE_COUNT(a11y_win32);
 

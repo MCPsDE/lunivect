@@ -2342,8 +2342,18 @@ LnvResult lnv_a11y_win32_create(LnvUi *ui, void *hwnd, LnvA11yWin32Bridge **out_
     core->detached = false;
     core->client_active = false;
 
+    /* Subscribe to incremental semantic delta events (RFC-0017 §3). This is the first call into the
+     * UI, and it fails with LNV_ERR_WRONG_THREAD off the UI's owner thread. */
+    LnvResult r = lnv_ui_set_semantic_observer(ui, a11y_semantic_observer_cb, core);
+    if (r != LNV_OK) {
+        core->release();
+        if (owns_sta) CoUninitialize();
+        return r;
+    }
+
     A11yNodeProvider *root = new (std::nothrow) A11yNodeProvider(core, lnv_ui_semantic_root(ui), true);
     if (root == nullptr) {
+        (void)lnv_ui_set_semantic_observer(ui, NULL, NULL);
         core->release();
         if (owns_sta) CoUninitialize();
         return LNV_ERR_OUT_OF_MEMORY;
@@ -2351,6 +2361,7 @@ LnvResult lnv_a11y_win32_create(LnvUi *ui, void *hwnd, LnvA11yWin32Bridge **out_
 
     LnvA11yWin32Bridge *bridge = new (std::nothrow) LnvA11yWin32Bridge();
     if (bridge == nullptr) {
+        (void)lnv_ui_set_semantic_observer(ui, NULL, NULL);
         root->disconnected_ = true;
         root->Release();
         core->release();
@@ -2361,9 +2372,6 @@ LnvResult lnv_a11y_win32_create(LnvUi *ui, void *hwnd, LnvA11yWin32Bridge **out_
     bridge->root_provider = root;
     bridge->ui = ui;
     bridge->owns_com_sta = owns_sta;
-
-    /* Subscribe to incremental semantic delta events (RFC-0017 §3). */
-    (void)lnv_ui_set_semantic_observer(ui, a11y_semantic_observer_cb, core);
 
     *out_bridge = bridge;
     return LNV_OK;
