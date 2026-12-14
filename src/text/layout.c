@@ -891,6 +891,16 @@ static LnvResult ly_validate_desc(LnvTextEngine *engine, const LnvTextLayoutDesc
             return lnv_text_fail_(engine, LNV_ERR_INVALID_ARGUMENT,
                                   "lnv_text_layout_create: styles[%u].font.variations is NULL", (unsigned)i);
         }
+        {
+            uint32_t vi;
+            for (vi = 0u; vi < st->font.variation_count; ++vi) {
+                if (ly_is_bad_float(st->font.variations[vi].value)) {
+                    return lnv_text_fail_(engine, LNV_ERR_INVALID_ARGUMENT,
+                                          "lnv_text_layout_create: styles[%u].font.variations[%u] is NaN/Inf",
+                                          (unsigned)i, (unsigned)vi);
+                }
+            }
+        }
         if (st->feature_count > 0u && st->features == NULL) {
             return lnv_text_fail_(engine, LNV_ERR_INVALID_ARGUMENT,
                                   "lnv_text_layout_create: styles[%u].features is NULL", (unsigned)i);

@@ -4053,6 +4053,73 @@ static void test_layout_create_oom_sweep(void)
     lnv_tracking_allocator_destroy(&tracker);
 }
 
+/* 09#6: font query values that are out of range must not reach float -> integer conversions
+ * (UBSan float-cast-overflow): NaN/Inf variation values are rejected, and a huge but finite
+ * stretch is matched with a saturated distance. */
+static void test_layout_font_query_float_ranges(void)
+{
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvFontCollection *col = NULL;
+    const LnvFontFace *face;
+    LnvTextStyle st;
+    LnvTextLayoutDesc ld;
+    LnvTextLayout *ly = NULL;
+    LnvFontVariation var;
+    size_t sz = 0u;
+    uint8_t *ttf = lnv_build_synth_colrv1_var_ttf("QaVarFont", &sz);
+
+    LNV_REQUIRE(ttf != NULL);
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng) == LNV_OK);
+    face = load_single_face_from_ttf(eng, ttf, sz, &col);
+    LNV_REQUIRE(face != NULL);
+
+    memset(&st, 0, sizeof(st));
+    st.font.family = "QaVarFont";
+    st.size = 20.0f;
+    memset(&ld, 0, sizeof(ld));
+    ld.size = (uint32_t)sizeof(ld);
+    ld.fonts = col;
+    ld.text = "S";
+    ld.text_len = 1u;
+    ld.styles = &st;
+    ld.style_count = 1u;
+
+    var.tag = LNV_FONT_TAG('w', 'g', 'h', 't');
+    var.value = NAN;
+    st.font.variations = &var;
+    st.font.variation_count = 1u;
+    LNV_CHECK_EQ_INT(lnv_text_layout_create(eng, &ld, &ly), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(ly == NULL);
+    var.value = INFINITY;
+    LNV_CHECK_EQ_INT(lnv_text_layout_create(eng, &ld, &ly), LNV_ERR_INVALID_ARGUMENT);
+    var.value = -INFINITY;
+    LNV_CHECK_EQ_INT(lnv_text_layout_create(eng, &ld, &ly), LNV_ERR_INVALID_ARGUMENT);
+
+    /* Finite out-of-axis values are clamped to the axis range. */
+    var.value = 3.0e38f;
+    LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+    lnv_text_layout_destroy(ly);
+    ly = NULL;
+    var.tag = LNV_FONT_TAG('w', 'd', 't', 'h');
+    LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+    lnv_text_layout_destroy(ly);
+    ly = NULL;
+
+    /* Huge finite stretch: CSS distance saturates instead of overflowing uint32_t. */
+    st.font.variations = NULL;
+    st.font.variation_count = 0u;
+    st.font.stretch = 3.0e38f;
+    LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+    lnv_text_layout_destroy(ly);
+
+    lnv_font_collection_release(col);
+    lnv_text_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    free(ttf);
+}
+
 LNV_TEST_SUITE(text_core) = {
     {"text.engine_validate", test_engine_validate},
     {"text.app_fonts_matching_metrics", test_app_fonts_matching_metrics},
@@ -4080,6 +4147,7 @@ LNV_TEST_SUITE(text_core) = {
     {"text.engine_create_oom_sweep", test_engine_create_oom_sweep},
     {"text.fallback_cache_purge_reuses_slots", test_fallback_cache_purge_reuses_slots},
     {"text.layout_create_oom_sweep", test_layout_create_oom_sweep},
+    {"text.layout_font_query_float_ranges", test_layout_font_query_float_ranges},
 #if defined(_WIN32)
     {"text.win_seguiemj_51_glyphs", test_win_seguiemj_51_glyphs},
 #endif

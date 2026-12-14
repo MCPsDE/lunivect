@@ -567,7 +567,7 @@ LnvResult lnv_text_face_create_(LnvTextEngine *engine, LnvTextBlob_ *blob, uint3
         for (i = 0u; i < var_count; ++i) {
             if (vars[i].tag == LNV_FONT_TAG('w', 'g', 'h', 't')) {
                 float w = vars[i].value;
-                if (w < 1.0f) w = 1.0f;
+                if (!(w >= 1.0f)) w = 1.0f; /* also NaN: never convert it to uint16_t */
                 if (w > 1000.0f) w = 1000.0f;
                 face->weight = (uint16_t)(w + 0.5f);
             } else if (vars[i].tag == LNV_FONT_TAG('w', 'd', 't', 'h')) {
