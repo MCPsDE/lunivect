@@ -1178,13 +1178,19 @@ LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **
 #endif
     }
     if (r != LNV_OK) {
-        if (w->has_a11y_hook && w->pw != NULL) (void)lnv_platform_window_set_a11y_get_object(w->pw, NULL, NULL);
-        if (w->a11y != NULL) lnv_a11y_win32_destroy(w->a11y);
-        if (w->has_hit_test && w->pw != NULL) (void)lnv_platform_window_set_hit_test(w->pw, NULL, NULL);
-        if (w->ui != NULL) lnv_ui_destroy(w->ui);
-        if (w->sc != NULL) lnv_gpu_swapchain_destroy(w->sc);
-        lnv_platform_window_destroy(w->pw);
-        lnv_free(app->allocator, w, sizeof(LnvWindow), LNV_ALIGNOF(LnvWindow));
+        /* Tear down in lnv_window_free_'s order, which retires the swapchain before the platform
+         * window goes away (a Vulkan surface must not outlive its native window); it balances this
+         * count. Inside a callback the swapchain cannot be retired yet (the GPU frame may be open),
+         * so the window is freed with the dead ones at the end of the iteration, as in
+         * lnv_window_destroy. */
+        lnv_context_object_created(app->ctx);
+        if (w->sc != NULL && app->depth != 0) {
+            w->dead = true;
+            w->next = app->windows;
+            app->windows = w;
+        } else {
+            lnv_window_free_(w);
+        }
         return r;
     }
     w->app = app;
