@@ -5,6 +5,7 @@
 #include "lnv_test.h"
 #include "lunivect/core.h"
 
+#include <setjmp.h>
 #include <string.h>
 
 /* ---- base ---------------------------------------------------------------------- */
@@ -101,8 +102,65 @@ static void test_destroy_accepts_null(void)
     LNV_CHECK(true);
 }
 
+/* lnv_panic must hand each handler the user pointer installed with it, even while another thread
+ * replaces the pair. The handlers jump back into the test instead of letting lnv_panic abort. */
+static jmp_buf g_panic_jump;
+static int g_panic_user_a;
+static int g_panic_user_b;
+static uint32_t g_panic_mismatches;
+static LnvAtomicU32 g_panic_stop;
+
+static void panic_handler_a(const char *file, int line, const char *message, void *user)
+{
+    LNV_UNUSED(file);
+    LNV_UNUSED(line);
+    LNV_UNUSED(message);
+    if (user != &g_panic_user_a) g_panic_mismatches++;
+    longjmp(g_panic_jump, 1);
+}
+
+static void panic_handler_b(const char *file, int line, const char *message, void *user)
+{
+    LNV_UNUSED(file);
+    LNV_UNUSED(line);
+    LNV_UNUSED(message);
+    if (user != &g_panic_user_b) g_panic_mismatches++;
+    longjmp(g_panic_jump, 1);
+}
+
+static void panic_handler_swapper(void *user)
+{
+    LNV_UNUSED(user);
+    while (lnv_atomic_load_u32(&g_panic_stop, LNV_ORDER_ACQUIRE) == 0u) {
+        lnv_set_panic_handler(panic_handler_a, &g_panic_user_a);
+        lnv_set_panic_handler(panic_handler_b, &g_panic_user_b);
+    }
+}
+
+static void test_panic_handler_pair(void)
+{
+    LnvThread *swapper = NULL;
+    volatile uint32_t rounds = 0;
+    int64_t deadline;
+    g_panic_mismatches = 0;
+    lnv_atomic_store_u32(&g_panic_stop, 0, LNV_ORDER_RELAXED);
+    lnv_set_panic_handler(panic_handler_a, &g_panic_user_a);
+    LNV_REQUIRE(lnv_thread_create(NULL, panic_handler_swapper, NULL, "panic-swap", &swapper) == LNV_OK);
+    deadline = lnv_time_now_ns() + 200 * LNV_NS_PER_MS;
+    while (lnv_time_now_ns() < deadline && g_panic_mismatches == 0) {
+        if (setjmp(g_panic_jump) == 0) lnv_panic(__FILE__, __LINE__, "test panic");
+        rounds = rounds + 1u;
+    }
+    lnv_atomic_store_u32(&g_panic_stop, 1, LNV_ORDER_RELEASE);
+    lnv_thread_join(swapper);
+    lnv_set_panic_handler(NULL, NULL);
+    LNV_CHECK(rounds > 0u);
+    LNV_CHECK_EQ_U64(g_panic_mismatches, 0);
+}
+
 LNV_TEST_SUITE(base) = {
     {"base.result_names", test_result_names},
+    {"base.panic_handler_pair", test_panic_handler_pair},
     {"base.destroy_accepts_null", test_destroy_accepts_null},
     {"base.version", test_version},
     {"base.overflow", test_overflow},
