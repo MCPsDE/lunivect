@@ -649,6 +649,7 @@ static void lnv_store_collect_path_subs_(LnvStore *st, const char *prefix, size_
         const LnvStoreSub_ *s = LNV_VEC_AT(&st->subs, LnvStoreSub_, idx);
         if (s->alive && s->path_hash == h && s->path_len == prefix_len && memcmp(s->path, prefix, prefix_len) == 0) {
             uint64_t tok = s->token;
+            /* Cannot fail: lnv_store_set reserved one entry per live subscription. */
             (void)lnv_vec_push(&st->notify_scratch, &tok);
         }
         idx = s->next_path;
@@ -667,6 +668,12 @@ LnvResult lnv_store_set(LnvStore *store, const char *path, const LnvValue *value
     if (r != LNV_OK) return r;
     r = lnv_uibind_validate_path_(path, &plen);
     if (r != LNV_OK) return r;
+    /* Room for every notification before anything changes: a subscription matches at most one prefix, so the
+       collection below cannot fail and drop notifications for a value that was already stored. */
+    if (store->sub_alive_count > 0u) {
+        r = lnv_vec_reserve(&store->notify_scratch, store->notify_scratch.count + (size_t)store->sub_alive_count);
+        if (r != LNV_OK) return r;
+    }
 
     memset(&copy, 0, sizeof(copy));
     r = lnv_store_val_copy_(store->alloc, value, &copy);

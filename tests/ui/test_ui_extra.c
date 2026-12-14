@@ -346,6 +346,52 @@ static void test_binding_queue_oom(void)
     lnv_tracking_allocator_destroy(&tracker);
 }
 
+/* [28#27] lnv_store_set must not report success while dropping change notifications: when the notification list
+   cannot grow it fails before changing anything. */
+static void test_store_set_notify_oom(void)
+{
+    LnvTrackingAllocator tracker;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvStore *st = NULL;
+    LnvModel *m;
+    LnvValue v, out;
+    uint64_t tok = 0u;
+    uint32_t changes = 0u;
+
+    lnv_tracking_allocator_init(&tracker, NULL);
+    cd.allocator = &tracker.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &st) == LNV_OK);
+    m = lnv_store_model(st);
+    v = p5_val_f32(1.0f);
+    LNV_CHECK_OK(lnv_store_set(st, "a.b", &v));
+    LNV_CHECK_OK(m->vtbl->subscribe(m, "a", qa_count_change, &changes, &tok));
+
+    v = p5_val_f32(2.0f);
+    lnv_tracking_allocator_fail_after(&tracker, 0);
+    LNV_CHECK_EQ_INT(lnv_store_set(st, "a.b", &v), LNV_ERR_OUT_OF_MEMORY);
+    lnv_tracking_allocator_fail_after(&tracker, -1);
+    LNV_CHECK_EQ_U64(changes, 0u);
+    LNV_CHECK_OK(lnv_store_get(st, "a.b", &out));
+    LNV_CHECK_NEAR(out.u.f, 1.0f, 1e-6f);
+
+    LNV_CHECK_OK(lnv_store_set(st, "a.b", &v));
+    LNV_CHECK_EQ_U64(changes, 1u);
+    LNV_CHECK_OK(lnv_store_get(st, "a.b", &out));
+    LNV_CHECK_NEAR(out.u.f, 2.0f, 1e-6f);
+
+    m->vtbl->unsubscribe(m, tok);
+    lnv_store_destroy(st);
+    lnv_context_destroy(ctx);
+    {
+        LnvAllocStats stats;
+        lnv_tracking_allocator_stats(&tracker, &stats);
+        LNV_CHECK_EQ_U64(stats.live_count, 0u);
+    }
+    lnv_tracking_allocator_destroy(&tracker);
+}
+
 static void test_binding_batching_two_way_converter_and_clear(void)
 {
     LnvContext *ctx = NULL;
@@ -1435,6 +1481,7 @@ LNV_TEST_SUITE(ui_binding) = {
     {"ui.binding.store_paths_prefix_and_limits", test_store_paths_prefix_and_limits},
     {"ui.binding.store_string_with_nul_bytes", test_store_string_with_nul_bytes},
     {"ui.binding.binding_queue_oom", test_binding_queue_oom},
+    {"ui.binding.store_set_notify_oom", test_store_set_notify_oom},
     {"ui.binding.one_way_batching_two_way_converter_and_clear", test_binding_batching_two_way_converter_and_clear},
     {"ui.binding.rfc0015_paths_handlers_and_array_store", test_rfc0015_paths_handlers_and_array_store},
 };
