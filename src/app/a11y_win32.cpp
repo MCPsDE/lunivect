@@ -74,7 +74,8 @@ static UiaApi    g_uia = {};
 
 static BOOL CALLBACK uia_init_once_cb(PINIT_ONCE, PVOID, PVOID *)
 {
-    HMODULE mod = LoadLibraryW(L"UIAutomationCore.dll");
+    /* System32 only: a plain LoadLibraryW searches the application directory first (DLL planting). */
+    HMODULE mod = LoadLibraryExW(L"UIAutomationCore.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (mod == nullptr) return TRUE;
     g_uia.dll = mod;
     g_uia.ReturnRawElementProvider =
