@@ -570,6 +570,17 @@ static LnvResult lnv_audio_swap_graph_(LnvAudioOutput *output, bool allow_heap)
     return LNV_OK;
 }
 
+/* Recompute chain_info.dsp_active / dsp_latency_ns from the current owner-side graph state. */
+static void lnv_audio_refresh_chain_dsp_metrics_(LnvAudioOutput *output)
+{
+    bool dsp_active = false;
+    int64_t max_lat = 0;
+    lnv_audio_compute_chain_dsp_metrics_(output, &dsp_active, &max_lat);
+    output->chain_info.dsp_active = dsp_active;
+    output->chain_info.dsp_latency_ns = max_lat;
+    lnv_audio_rebuild_chain_summary_(output);
+}
+
 /* ==== Clock Snapshot Sync (Owner Thread, Single-Writer Seqlock Reader) ======================= */
 
 static void lnv_audio_sync_clock_map_(LnvAudioOutput *output)
@@ -1585,10 +1596,7 @@ LnvResult lnv_audio_stream_set_gain(LnvAudioOutput *output, LnvAudioStream strea
     if (r == LNV_OK) {
         rt = lnv_audio_lookup_stream_owner_(output, stream);
         if (rt != NULL) rt->owner_gain_target = linear_gain;
-        if (output->desc.mode != LNV_AUDIO_MODE_BITPERFECT && linear_gain != 1.0f) {
-            output->chain_info.dsp_active = true;
-            lnv_audio_rebuild_chain_summary_(output);
-        }
+        lnv_audio_refresh_chain_dsp_metrics_(output);
     }
     return r;
 }
@@ -1608,10 +1616,7 @@ LnvResult lnv_audio_stream_set_pan(LnvAudioOutput *output, LnvAudioStream stream
     if (r == LNV_OK) {
         rt = lnv_audio_lookup_stream_owner_(output, stream);
         if (rt != NULL) rt->owner_pan = pan;
-        if (output->desc.mode != LNV_AUDIO_MODE_BITPERFECT && pan != 0.0f) {
-            output->chain_info.dsp_active = true;
-            lnv_audio_rebuild_chain_summary_(output);
-        }
+        lnv_audio_refresh_chain_dsp_metrics_(output);
     }
     return r;
 }
@@ -2067,10 +2072,7 @@ LnvResult lnv_audio_bus_set_gain(LnvAudioOutput *output, LnvAudioBus bus, float 
     cmd.f32_arg = linear_gain;
     if (!lnv_spsc_ring_push(&output->cmd_ring, &cmd)) return LNV_ERR_BUSY;
     rt->owner_gain_target = linear_gain;
-    if (output->desc.mode != LNV_AUDIO_MODE_BITPERFECT && linear_gain != 1.0f) {
-        output->chain_info.dsp_active = true;
-        lnv_audio_rebuild_chain_summary_(output);
-    }
+    lnv_audio_refresh_chain_dsp_metrics_(output);
     return LNV_OK;
 }
 
@@ -2328,16 +2330,6 @@ static void lnv_audio_retire_dsp_blob_(LnvAudioOutput *output,
     node->ptr = ptr;
     node->next = output->retire_dsp_blobs;
     output->retire_dsp_blobs = node;
-}
-
-static void lnv_audio_refresh_chain_dsp_metrics_(LnvAudioOutput *output)
-{
-    bool dsp_active = false;
-    int64_t max_lat = 0;
-    lnv_audio_compute_chain_dsp_metrics_(output, &dsp_active, &max_lat);
-    output->chain_info.dsp_active = dsp_active;
-    output->chain_info.dsp_latency_ns = max_lat;
-    lnv_audio_rebuild_chain_summary_(output);
 }
 
 LnvResult lnv_audio_dsp_create(LnvAudioOutput *output, const LnvAudioDspDesc *desc,

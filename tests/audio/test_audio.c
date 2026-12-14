@@ -659,6 +659,58 @@ static void test_core_qa_seek_reset_busy_keeps_eos(void)
     LNV_CHECK_EQ_U64(lnv_atomic_load_u64(&ast.live_bytes, LNV_ORDER_RELAXED), 0u);
 }
 
+/* [13#15] chain_info.dsp_active must drop back to false when gain returns to 1.0 and pan to 0.0. */
+static void test_core_qa_dsp_active_clears(void)
+{
+    TestAllocState_ ast;
+    LnvAllocator alloc;
+    LnvContext *ctx = make_test_ctx_(&ast, &alloc);
+    LnvAudioEngineDesc ed = lnv_audio_engine_desc_default();
+    LnvAudioEngine *eng = NULL;
+    LnvAudioOutputDesc od = lnv_audio_output_desc_default();
+    LnvAudioOutput *out;
+    LnvAudioStream s;
+    LnvAudioBus sub = { 0u };
+    LnvAudioChainInfo ci;
+
+    LNV_CHECK(ctx != NULL);
+    ed.flags = LNV_AUDIO_ENGINE_OFFLINE;
+    LNV_CHECK_EQ_INT(lnv_audio_engine_create(ctx, &ed, &eng), LNV_OK);
+    out = qa_open_offline_(eng, &od);
+    s = qa_stream_f32_(out, 48000u, 2u);
+    LNV_CHECK_EQ_INT(lnv_audio_bus_create(out, NULL, &sub), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_output_chain_info(out, &ci), LNV_OK);
+    LNV_CHECK(!ci.dsp_active);
+
+    LNV_CHECK_EQ_INT(lnv_audio_stream_set_gain(out, s, 0.5f), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_output_chain_info(out, &ci), LNV_OK);
+    LNV_CHECK(ci.dsp_active);
+    LNV_CHECK(strstr(ci.summary, "+DSP") != NULL);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_set_gain(out, s, 1.0f), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_output_chain_info(out, &ci), LNV_OK);
+    LNV_CHECK(!ci.dsp_active);
+    LNV_CHECK(strstr(ci.summary, "+DSP") == NULL);
+
+    LNV_CHECK_EQ_INT(lnv_audio_stream_set_pan(out, s, -0.5f), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_output_chain_info(out, &ci), LNV_OK);
+    LNV_CHECK(ci.dsp_active);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_set_pan(out, s, 0.0f), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_output_chain_info(out, &ci), LNV_OK);
+    LNV_CHECK(!ci.dsp_active);
+
+    LNV_CHECK_EQ_INT(lnv_audio_bus_set_gain(out, sub, 0.25f), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_output_chain_info(out, &ci), LNV_OK);
+    LNV_CHECK(ci.dsp_active);
+    LNV_CHECK_EQ_INT(lnv_audio_bus_set_gain(out, sub, 1.0f), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_output_chain_info(out, &ci), LNV_OK);
+    LNV_CHECK(!ci.dsp_active);
+
+    lnv_audio_output_close(out);
+    lnv_audio_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    LNV_CHECK_EQ_U64(lnv_atomic_load_u64(&ast.live_bytes, LNV_ORDER_RELAXED), 0u);
+}
+
 LNV_TEST_SUITE(audio_core) = {
     { "audio.core.lifecycle_and_modes", test_core_lifecycle_and_modes },
     { "audio.core.real_backend_smoke", test_core_real_backend_smoke },
@@ -668,6 +720,7 @@ LNV_TEST_SUITE(audio_core) = {
     { "audio.core.qa_nan_to_integer_pcm", test_core_qa_nan_to_integer_pcm },
     { "audio.core.qa_bus_destroy_releases_taps", test_core_qa_bus_destroy_releases_taps },
     { "audio.core.qa_seek_reset_busy_keeps_eos", test_core_qa_seek_reset_busy_keeps_eos },
+    { "audio.core.qa_dsp_active_clears", test_core_qa_dsp_active_clears },
 };
 LNV_TEST_SUITE_COUNT(audio_core);
 
