@@ -1880,8 +1880,56 @@ static void test_media_qa_unseekable_prefix_free_size(void)
     free(flac);
 }
 
+#ifndef LNV_MEDIA_FIXTURES_DIR
+#  define LNV_MEDIA_FIXTURES_DIR "tests/media/fixtures"
+#endif
+
+/* [12#1] Chained Ogg Vorbis whose second logical stream has fewer channels (2 -> 1): the decoder's
+   output layout is fixed by the first stream, so it must stop with INVALID_DATA at the new stream
+   instead of reading channel pointers the new stream does not have (heap out-of-bounds read). */
+static void test_media_qa_chained_vorbis_channel_change(void)
+{
+    LnvContext *ctx = tmed_ctx_create_();
+    LnvMediaSource *src = NULL;
+    LnvMediaAudioDecoder *dec = NULL;
+    LnvMediaAudioDecoderDesc dd;
+    LnvAudioSpec spec;
+    char path[512];
+    LnvResult r;
+    float pcm[1024 * 2];
+    uint64_t total = 0u;
+    uint32_t i;
+
+    snprintf(path, sizeof(path), "%s/%s", LNV_MEDIA_FIXTURES_DIR, "ogg_vorbis_chained_2ch_then_1ch.ogg");
+    r = lnv_media_source_open_fs(ctx, NULL, path, NULL, &src);
+    if (r == LNV_ERR_UNSUPPORTED) { /* LNV_MEDIA_CODEC_VORBIS=OFF */
+        lnv_context_destroy(ctx);
+        return;
+    }
+    LNV_CHECK_EQ_INT(r, LNV_OK);
+    memset(&dd, 0, sizeof(dd));
+    dd.size = (uint32_t)sizeof(dd);
+    dd.output_format = LNV_AUDIO_FMT_F32;
+    LNV_CHECK_EQ_INT(lnv_media_audio_decoder_create(src, &dd, &dec), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_media_audio_decoder_spec(dec, &spec), LNV_OK);
+    LNV_CHECK_EQ_INT(spec.channels, 2u);
+    r = LNV_OK;
+    for (i = 0u; i < 64u; ++i) {
+        uint32_t got = 0u;
+        r = lnv_media_audio_decoder_read_frames(dec, pcm, 1024u, &got);
+        if (r != LNV_OK || got == 0u) break;
+        total += got;
+    }
+    LNV_CHECK_EQ_INT(r, LNV_ERR_INVALID_DATA);
+    LNV_CHECK_EQ_INT(total, 24000u); /* all of the first (stereo) stream: 0.5 s at 48 kHz */
+    lnv_media_audio_decoder_destroy(dec);
+    lnv_media_source_destroy(src);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(media) = {
     { "media.decode.core_and_limits", test_media_decode_core },
+    { "media.decode.qa_chained_vorbis_channel_change", test_media_qa_chained_vorbis_channel_change },
     { "media.decode.qa_unseekable_prefix_free_size", test_media_qa_unseekable_prefix_free_size },
 #if defined(LNV_TEST_MEDIA_DAV1D)
     { "media.decode.dav1d_smoke", test_media_dav1d_smoke },
