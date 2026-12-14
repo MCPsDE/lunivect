@@ -241,10 +241,86 @@ static void test_tracking_report_reentrant(void)
     lnv_tracking_allocator_destroy(&t);
 }
 
+/* Parent allocator that holds the first caller until a second caller arrives (or 300 ms pass), so two
+ * allocations through the tracking allocator overlap deterministically. */
+static LnvAtomicU32 g_gate_armed;
+static LnvAtomicU32 g_gate_entered;
+
+static void *gate_alloc(void *user, size_t size, size_t align)
+{
+    int64_t deadline = lnv_time_now_ns() + 300 * LNV_NS_PER_MS;
+    LNV_UNUSED(user);
+    if (lnv_atomic_load_u32(&g_gate_armed, LNV_ORDER_ACQUIRE) == 0u) {
+        return lnv_default_allocator()->alloc(lnv_default_allocator()->user, size, align);
+    }
+    (void)lnv_atomic_fetch_add_u32(&g_gate_entered, 1, LNV_ORDER_ACQ_REL);
+    while (lnv_atomic_load_u32(&g_gate_entered, LNV_ORDER_ACQUIRE) < 2u && lnv_time_now_ns() < deadline) {
+        lnv_thread_yield();
+    }
+    return lnv_default_allocator()->alloc(lnv_default_allocator()->user, size, align);
+}
+
+static void gate_free(void *user, void *ptr, size_t size, size_t align)
+{
+    LNV_UNUSED(user);
+    lnv_default_allocator()->free(lnv_default_allocator()->user, ptr, size, align);
+}
+
+static void *gate_realloc(void *user, void *ptr, size_t old_size, size_t new_size, size_t align)
+{
+    LNV_UNUSED(user);
+    return lnv_default_allocator()->realloc(lnv_default_allocator()->user, ptr, old_size, new_size, align);
+}
+
+typedef struct GateAllocJob {
+    LnvTrackingAllocator *t;
+    void *result;
+} GateAllocJob;
+
+static void gate_alloc_thread(void *user)
+{
+    GateAllocJob *job = (GateAllocJob *)user;
+    job->result = lnv_alloc(&job->t->iface, 16, 8);
+}
+
+/* fail_after(1) lets exactly one allocation succeed, also when two threads allocate at the same time. */
+static void test_tracking_fail_after_concurrent(void)
+{
+    LnvAllocator parent = lnv_allocator_init();
+    LnvTrackingAllocator t;
+    GateAllocJob jobs[2];
+    LnvThread *threads[2];
+    int i, succeeded = 0;
+    parent.alloc = gate_alloc;
+    parent.realloc = gate_realloc;
+    parent.free = gate_free;
+    lnv_atomic_store_u32(&g_gate_armed, 0, LNV_ORDER_RELAXED);
+    lnv_atomic_store_u32(&g_gate_entered, 0, LNV_ORDER_RELAXED);
+    LNV_REQUIRE(lnv_tracking_allocator_init(&t, &parent) == LNV_OK);
+    lnv_tracking_allocator_fail_after(&t, 1);
+    lnv_atomic_store_u32(&g_gate_armed, 1, LNV_ORDER_RELEASE);
+    for (i = 0; i < 2; ++i) {
+        jobs[i].t = &t;
+        jobs[i].result = NULL;
+        LNV_REQUIRE(lnv_thread_create(NULL, gate_alloc_thread, &jobs[i], "alloc-gate", &threads[i]) == LNV_OK);
+    }
+    for (i = 0; i < 2; ++i) lnv_thread_join(threads[i]);
+    lnv_atomic_store_u32(&g_gate_armed, 0, LNV_ORDER_RELEASE);
+    for (i = 0; i < 2; ++i) {
+        if (jobs[i].result != NULL) {
+            succeeded++;
+            lnv_free(&t.iface, jobs[i].result, 16, 8);
+        }
+    }
+    LNV_CHECK_EQ_INT(succeeded, 1);
+    lnv_tracking_allocator_destroy(&t);
+}
+
 LNV_TEST_SUITE(alloc) = {
     {"alloc.default_alignment", test_default_alignment},
     {"alloc.tracking", test_tracking},
     {"alloc.tracking_fail_injection", test_tracking_fail_injection},
+    {"alloc.tracking_fail_after_concurrent", test_tracking_fail_after_concurrent},
     {"alloc.tracking_report_reentrant", test_tracking_report_reentrant},
 };
 LNV_TEST_SUITE_COUNT(alloc);

@@ -121,30 +121,34 @@ static void *lnv_tracking_alloc_(void *user, size_t size, size_t align)
     size_t total;
     unsigned char *block;
     LnvTrackingHeader_ *h;
+    bool reserved = false;
 
+    /* Take one successful allocation from fail_after_ under the same lock as the check, so concurrent
+     * callers cannot both pass a budget of one; give it back if the allocation fails after all. */
     lnv_tracking_lock_(t);
     if (t->fail_after_ == 0) {
         t->stats_.failed_count++;
         lnv_tracking_unlock_(t);
         return NULL;
     }
+    if (t->fail_after_ > 0) {
+        t->fail_after_--;
+        reserved = true;
+    }
     lnv_tracking_unlock_(t);
 
-    if (lnv_add_overflow_size(size, offset, &total)) {
-        lnv_tracking_lock_(t);
-        t->stats_.failed_count++;
-        lnv_tracking_unlock_(t);
-        return NULL;
+    block = NULL;
+    if (!lnv_add_overflow_size(size, offset, &total)) {
+        block = (unsigned char *)t->parent->alloc(t->parent->user, total, block_align);
     }
-    block = (unsigned char *)t->parent->alloc(t->parent->user, total, block_align);
 
     lnv_tracking_lock_(t);
     if (block == NULL) {
+        if (reserved && t->fail_after_ >= 0) t->fail_after_++;
         t->stats_.failed_count++;
         lnv_tracking_unlock_(t);
         return NULL;
     }
-    if (t->fail_after_ > 0) t->fail_after_--;
     h = lnv_tracking_header_(block + offset);
     h->sequence = t->next_seq_++;
     h->size = size;
