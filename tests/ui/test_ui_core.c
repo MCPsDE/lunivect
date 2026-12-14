@@ -414,6 +414,110 @@ static void test_registry_and_callbacks(void)
 
 /* ==== 3. Node Tree Operations, Content Rules, Cycles, Depth Limit, Find ====================== */
 
+/* [10#6] Fail every allocation of lnv_ui_register_widget in turn. A failed registration must free what it
+   allocated exactly once with the size it allocated (the tracking allocator panics otherwise) and leave no
+   property or event behind, so that registering the class again works and owns its properties. */
+static const char *const g_oom_reg_modes[] = {"off", "on", "auto"};
+
+static void oom_reg_desc(LnvWidgetClassDesc *d, LnvPropertyDesc props[3], LnvEventDesc *ev)
+{
+    memset(props, 0, 3u * sizeof(LnvPropertyDesc));
+    props[0].name = "OomBox.mode"; /* new; ENUM with value names; inherited */
+    props[0].type = LNV_VALUE_ENUM;
+    props[0].flags = LNV_PROP_AFFECTS_RENDER | LNV_PROP_INHERITS;
+    props[0].default_value.type = LNV_VALUE_ENUM;
+    props[0].default_value.u.bits = 1u;
+    props[0].value_names = g_oom_reg_modes;
+    props[0].value_name_count = 3u;
+    props[0].min_value = -INFINITY;
+    props[0].max_value = INFINITY;
+    props[1].name = "opacity"; /* built-in: a class default */
+    props[1].type = LNV_VALUE_FLOAT;
+    props[1].flags = LNV_PROP_AFFECTS_RENDER;
+    props[1].default_value.type = LNV_VALUE_FLOAT;
+    props[1].default_value.u.f = 0.5f;
+    props[1].min_value = 0.0f;
+    props[1].max_value = 1.0f;
+    props[2].name = "OomBox.label"; /* new; string default */
+    props[2].type = LNV_VALUE_STRING;
+    props[2].flags = LNV_PROP_AFFECTS_MEASURE | LNV_PROP_INHERITS;
+    props[2].default_value.type = LNV_VALUE_STRING;
+    props[2].default_value.u.str.ptr = "oom";
+    props[2].default_value.u.str.len = 3u;
+    props[2].min_value = -INFINITY;
+    props[2].max_value = INFINITY;
+    ev->name = "onOomPing";
+    ev->routing = LNV_ROUTING_BUBBLE;
+    memset(d, 0, sizeof(*d));
+    d->size = (uint32_t)sizeof(*d);
+    d->name = "OomBox";
+    d->base = "Control";
+    d->content = LNV_CONTENT_MULTIPLE;
+    d->properties = props;
+    d->property_count = 3u;
+    d->events = ev;
+    d->event_count = 1u;
+}
+
+static void test_register_widget_oom_sweep(void)
+{
+    LnvPropertyDesc props[3];
+    LnvEventDesc ev;
+    LnvWidgetClassDesc d;
+    int64_t step;
+    bool registered = false;
+
+    oom_reg_desc(&d, props, &ev);
+    for (step = 0; step < 256 && !registered; ++step) {
+        LnvTrackingAllocator tracker;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvContext *ctx = NULL;
+        LnvUi *ui = NULL;
+        LnvWidgetClassId cls = 0u;
+        LnvResult r;
+
+        lnv_tracking_allocator_init(&tracker, NULL);
+        cd.allocator = &tracker.iface;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        lnv_tracking_allocator_fail_after(&tracker, step);
+        r = lnv_ui_register_widget(ui, &d, &cls);
+        lnv_tracking_allocator_fail_after(&tracker, -1);
+        if (r == LNV_OK) {
+            registered = true;
+        } else {
+            LnvPropId pid = 0u;
+            LnvUiEventType et = 0u;
+            LnvPropertyInfo info;
+            LNV_CHECK_EQ_INT(r, LNV_ERR_OUT_OF_MEMORY);
+            LNV_CHECK_EQ_INT(lnv_ui_find_widget(ui, "OomBox", &cls), LNV_ERR_NOT_FOUND);
+            LNV_CHECK_EQ_INT(lnv_ui_find_property(ui, "OomBox.mode", &pid), LNV_ERR_NOT_FOUND);
+            LNV_CHECK_EQ_INT(lnv_ui_find_property(ui, "OomBox.label", &pid), LNV_ERR_NOT_FOUND);
+            LNV_CHECK_EQ_INT(lnv_ui_find_event(ui, "onOomPing", &et), LNV_ERR_NOT_FOUND);
+            LNV_CHECK_OK(lnv_ui_register_widget(ui, &d, &cls));
+            LNV_CHECK_OK(lnv_ui_find_property(ui, "OomBox.mode", &pid));
+            LNV_CHECK_OK(lnv_ui_property_info(ui, pid, &info));
+            LNV_CHECK_EQ_U64(info.owner, cls);
+        }
+        {
+            LnvNode node = {0u};
+            LNV_CHECK_OK(lnv_node_create(ui, cls, &node));
+            LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), node));
+            LNV_CHECK_OK(lnv_ui_update(ui));
+        }
+        lnv_ui_destroy(ui);
+        LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+        lnv_context_destroy(ctx);
+        {
+            LnvAllocStats stats;
+            lnv_tracking_allocator_stats(&tracker, &stats);
+            LNV_CHECK_EQ_U64(stats.live_count, 0u);
+        }
+        lnv_tracking_allocator_destroy(&tracker);
+    }
+    LNV_CHECK(registered);
+}
+
 static void test_node_tree(void)
 {
     LnvContext *ctx = NULL;
@@ -993,6 +1097,7 @@ static void test_compact_storage_10k_nodes(void)
 LNV_TEST_SUITE(ui_core) = {
     {"ui.core.lifecycle_and_threads", test_lifecycle_and_threads},
     {"ui.core.registry_and_callbacks", test_registry_and_callbacks},
+    {"ui.core.register_widget_oom_sweep", test_register_widget_oom_sweep},
     {"ui.core.node_tree", test_node_tree},
     {"ui.core.property_system", test_property_system},
     {"ui.core.animation_and_zero_alloc", test_animation_layer_and_zero_alloc},
