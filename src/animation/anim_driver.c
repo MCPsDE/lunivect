@@ -861,6 +861,14 @@ LnvResult lnv_anim_set_speed(LnvAnimDriver *driver, LnvAnim anim, float speed)
     AnimRec_ *rec = anim_get_checked(driver, anim, &err);
     if (rec == NULL) return err;
     if (!isfinite(speed) || speed <= 0.0f) return LNV_ERR_INVALID_ARGUMENT;
+    /* Absolute-clock local time is (clock - start_time_ns) * speed: keep it unchanged at the current
+     * clock time by moving start_time_ns, as lnv_timeline_set_speed does. */
+    if ((rec->flags & LNV_ANIM_ABSOLUTE_CLOCK) != 0u && driver->clocks[rec->clock].has_time) {
+        int64_t t_now = driver->clocks[rec->clock].last_time_ns;
+        double old_scaled = (double)lnv_anim_sub_sat_i64_(t_now, rec->start_time_ns) * (double)rec->speed;
+        int64_t new_offset = lnv_anim_llround_sat_(old_scaled / (double)speed);
+        rec->start_time_ns = lnv_anim_sub_sat_i64_(t_now, new_offset);
+    }
     rec->speed = speed;
     return LNV_OK;
 }
@@ -914,6 +922,13 @@ LnvResult lnv_anim_retarget(LnvAnimDriver *driver, LnvAnim anim, const LnvAnimVa
         rec->delay_ns = 0;
         rec->local_ns = 0.0;
         rec->progress = 0.0f;
+    }
+
+    /* Absolute-clock local time is (clock - start_time_ns) * speed: restart it at 0 from the current
+     * clock time, otherwise the next step would jump straight to the elapsed time since the original start. */
+    if ((rec->flags & LNV_ANIM_ABSOLUTE_CLOCK) != 0u && driver->clocks[rec->clock].has_time) {
+        rec->start_time_ns = driver->clocks[rec->clock].last_time_ns;
+        rec->last_sample_time_ns = rec->start_time_ns;
     }
 
     if (rec->state != LNV_ANIM_STATE_PAUSED && rec->state != LNV_ANIM_STATE_IDLE) {

@@ -1366,6 +1366,70 @@ static void test_qa_reentrant_mutation_aborts_stale_callbacks(void)
     anim_fx_destroy(&f);
 }
 
+static float qa_value_f32_(AnimFx *f, LnvAnim a)
+{
+    LnvAnimValue v;
+    memset(&v, 0, sizeof(v));
+    LNV_CHECK_EQ_INT(lnv_anim_get_value(f->drv, a, &v), LNV_OK);
+    return v.v.f32;
+}
+
+/* [13#13] An LNV_ANIM_ABSOLUTE_CLOCK animation evaluates local = (clock - start_time_ns) * speed, so
+   set_speed and retarget must move start_time_ns: set_speed keeps the current value (no jump) and
+   retarget restarts local time at 0 from the current clock time. */
+static void test_qa_absolute_clock_speed_retarget_reanchor(void)
+{
+    AnimFx f;
+    LnvAnimDesc d;
+    LnvAnim a = {0};
+    LnvAnimValue to2 = lnv_anim_value_f32(2.0f);
+    float v0, from;
+    LNV_CHECK(anim_fx_init(&f, 0u));
+
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    d.from = lnv_anim_value_f32(0.0f);
+    d.to = lnv_anim_value_f32(1.0f);
+    d.duration_ns = 1000000000;
+    d.flags = LNV_ANIM_ABSOLUTE_CLOCK;
+    d.start_time_ns = 0;
+
+    /* set_speed at 500 ms: local stays 500 ms, then advances twice as fast. */
+    LNV_CHECK_EQ_INT(lnv_anim_create(f.drv, &d, &a), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, 0), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, 500000000), LNV_OK);
+    v0 = qa_value_f32_(&f, a);
+    LNV_CHECK(v0 > 0.0f && v0 < 1.0f);
+    LNV_CHECK_EQ_INT(lnv_anim_set_speed(f.drv, a, 2.0f), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, 500000000), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_anim_state(f.drv, a), LNV_ANIM_STATE_RUNNING);
+    LNV_CHECK(qa_value_f32_(&f, a) == v0);
+    LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, 700000000), LNV_OK); /* local 900 ms */
+    LNV_CHECK_EQ_INT(lnv_anim_state(f.drv, a), LNV_ANIM_STATE_RUNNING);
+    LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, 750000000), LNV_OK); /* local 1000 ms */
+    LNV_CHECK_EQ_INT(lnv_anim_state(f.drv, a), LNV_ANIM_STATE_FINISHED);
+    lnv_anim_destroy(f.drv, a);
+
+    /* retarget at 1000 ms (start 500 ms): restarts from the current value at local 0. */
+    d.start_time_ns = 500000000;
+    LNV_CHECK_EQ_INT(lnv_anim_create(f.drv, &d, &a), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, 1000000000), LNV_OK);
+    from = qa_value_f32_(&f, a);
+    LNV_CHECK(from > 0.0f && from < 1.0f);
+    LNV_CHECK_EQ_INT(lnv_anim_retarget(f.drv, a, &to2, 1000000000), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, 1000000000), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_anim_state(f.drv, a), LNV_ANIM_STATE_RUNNING);
+    LNV_CHECK(qa_value_f32_(&f, a) == from);
+    LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, 1900000000), LNV_OK); /* local 900 ms */
+    LNV_CHECK_EQ_INT(lnv_anim_state(f.drv, a), LNV_ANIM_STATE_RUNNING);
+    LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, 2000000000), LNV_OK); /* local 1000 ms */
+    LNV_CHECK_EQ_INT(lnv_anim_state(f.drv, a), LNV_ANIM_STATE_FINISHED);
+    LNV_CHECK(qa_value_f32_(&f, a) == 2.0f);
+    lnv_anim_destroy(f.drv, a);
+
+    anim_fx_destroy(&f);
+}
+
 LNV_TEST_SUITE(anim_core) = {
     {"anim.easing", test_easing},
     {"anim.springs", test_springs},
@@ -1376,5 +1440,6 @@ LNV_TEST_SUITE(anim_core) = {
     {"anim.steady_state_zero_alloc", test_steady_state_zero_alloc},
     {"anim.lifecycle_and_safety", test_lifecycle_and_safety},
     {"anim.qa_reentrant_mutation_aborts_stale_callbacks", test_qa_reentrant_mutation_aborts_stale_callbacks},
+    {"anim.qa_absolute_clock_speed_retarget_reanchor", test_qa_absolute_clock_speed_retarget_reanchor},
 };
 LNV_TEST_SUITE_COUNT(anim_core);
