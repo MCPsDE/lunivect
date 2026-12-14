@@ -3964,6 +3964,95 @@ static void test_fallback_cache_purge_reuses_slots(void)
     free(ttf);
 }
 
+/* 09#5: every allocation failure inside lnv_text_layout_create unwinds without leaking (the four
+ * glyph arrays were freed only when total_glyphs > 0, which was set after all four succeeded). */
+static void test_layout_create_oom_sweep(void)
+{
+    LnvTrackingAllocator tracker;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvFontCollection *col = NULL;
+    LnvFontCollectionDesc fcd;
+    LnvFontSource src;
+    LnvTextStyle st[2];
+    LnvTextStyleRun runs[2];
+    LnvTextLayoutDesc ld;
+    LnvAllocStats ast;
+    bool succeeded = false;
+    int64_t k;
+    size_t sz = 0u;
+    static const char k_text[] = "hello world, wrapped text with an underline";
+    TestFontSpec sp = {"OomFont", 400u, 5u, false, false, false, 800, -200, 0, 0, 0, 0, 0x20u, 0x7Au};
+    uint8_t *ttf = build_test_ttf(&sp, &sz);
+
+    lnv_tracking_allocator_init(&tracker, lnv_default_allocator());
+    cd.allocator = &tracker.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng) == LNV_OK);
+    memset(&src, 0, sizeof(src));
+    src.data = ttf;
+    src.data_size = sz;
+    memset(&fcd, 0, sizeof(fcd));
+    fcd.size = (uint32_t)sizeof(fcd);
+    fcd.sources = &src;
+    fcd.source_count = 1u;
+    fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    LNV_REQUIRE(lnv_font_collection_create(eng, &fcd, &col) == LNV_OK);
+
+    memset(st, 0, sizeof(st));
+    st[0].font.family = "OomFont";
+    st[0].size = 20.0f;
+    st[1] = st[0];
+    st[1].decoration = LNV_TEXT_UNDERLINE;
+    runs[0].start = 0u;
+    runs[0].end = 12u;
+    runs[0].style = 0u;
+    runs[1].start = 12u;
+    runs[1].end = sizeof(k_text) - 1u;
+    runs[1].style = 1u;
+    memset(&ld, 0, sizeof(ld));
+    ld.size = (uint32_t)sizeof(ld);
+    ld.fonts = col;
+    ld.text = k_text;
+    ld.text_len = sizeof(k_text) - 1u;
+    ld.styles = st;
+    ld.style_count = 2u;
+    ld.runs = runs;
+    ld.run_count = 2u;
+    ld.max_width = 150.0f;
+    ld.wrap = LNV_TEXT_WRAP_WORD;
+
+    for (k = 0; k < 4096 && !succeeded; ++k) {
+        LnvTextLayout *ly = (LnvTextLayout *)(uintptr_t)1u;
+        LnvResult r;
+        lnv_tracking_allocator_fail_after(&tracker, k);
+        r = lnv_text_layout_create(eng, &ld, &ly);
+        lnv_tracking_allocator_fail_after(&tracker, -1);
+        if (r == LNV_OK) {
+            LnvTextMetrics tm;
+            lnv_text_layout_metrics(ly, &tm);
+            LNV_CHECK(tm.line_count > 1u);
+            LNV_CHECK(lnv_text_layout_decoration_count(ly) > 0u);
+            lnv_text_layout_destroy(ly);
+            succeeded = true;
+        } else {
+            LNV_CHECK(ly == NULL);
+            LNV_CHECK(r == LNV_ERR_OUT_OF_MEMORY);
+        }
+    }
+    LNV_CHECK(succeeded);
+
+    lnv_font_collection_release(col);
+    lnv_text_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    free(ttf);
+    lnv_tracking_allocator_stats(&tracker, &ast);
+    LNV_CHECK_EQ_U64(ast.live_bytes, (uint64_t)0);
+    LNV_CHECK_EQ_U64(ast.live_count, (uint64_t)0);
+    lnv_tracking_allocator_destroy(&tracker);
+}
+
 LNV_TEST_SUITE(text_core) = {
     {"text.engine_validate", test_engine_validate},
     {"text.app_fonts_matching_metrics", test_app_fonts_matching_metrics},
@@ -3990,6 +4079,7 @@ LNV_TEST_SUITE(text_core) = {
     {"text.fallback_cache_entries_bounds", test_fallback_cache_entries_bounds},
     {"text.engine_create_oom_sweep", test_engine_create_oom_sweep},
     {"text.fallback_cache_purge_reuses_slots", test_fallback_cache_purge_reuses_slots},
+    {"text.layout_create_oom_sweep", test_layout_create_oom_sweep},
 #if defined(_WIN32)
     {"text.win_seguiemj_51_glyphs", test_win_seguiemj_51_glyphs},
 #endif
