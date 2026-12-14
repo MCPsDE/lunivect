@@ -1,0 +1,545 @@
+# RFC-0023：Phase 5 专业控件公共 API、元数据与 Windows UIA 富文本补齐
+
+> 状态：**Proposed（待 Claude 审查，2026-12-14）** · 起草：Neon · 审查：Claude（首席架构师）
+> 关联任务：`T5-RFC-01`（`docs/tasks/phase5-7-taskbook.md` §2 第 4 项、§4.1）
+> 上游规范：`RFC-0011`（UI 核心与控件模型）、`RFC-0014`（Phase 3 控件与 `LnvListModel`）、`RFC-0016`（Animation 时间线）、`RFC-0017`（无障碍与语义树）、`RFC-0021`（C ABI 与结构体演进）、`docs/ui/01-ui-object-model.md`、`docs/validation/01-reference-apps.md` §4（`Binary Viewer`）、`docs/architecture/04-modules.md`
+
+---
+
+## 1. 目标、非目标与模块边界
+
+### 1.1 目标
+
+1. 定义 Phase 5 新增 **17 个专业控件** 的模块归属、CMake 目标、注册入口、核心数据模型与公共 C17/C++17 API：
+   - **7 个通用桌面内置控件**（归属 `Lunivect::UI`，新增分组位 `LNV_WIDGETS_PRO = 0x8u`）：`TextArea`、`ComboBox`、`Toast`、`TreeView`、`TableView`、`PropertyGrid`、`DockSpace`；
+   - **10 个专业工具扩展控件**（归属可选目标 `Lunivect::Ext`，由 `LNV_ENABLE_EXT` 控制，独立头文件目录 `include/lunivect/ext/`）：
+     - 第一批（`T5-EXT-01`）：`CodeEditor`、`TerminalView`、`Timeline`、`WaveformView`、`SpectrumView`；
+     - 第二批（`T5-EXT-02`）：`HexView`、`MemoryView`、`DisassemblyView`、`GraphView`、`NodeEditor`。
+2. 定义关键公共数据模型与契约：
+   - `LnvTreeModel`（扁平化可见行虚拟化树模型，兼容 10 万+ 节点展开/折叠）；
+   - `LnvTableColumnDesc` 与 **后台线程列排序契约**（排序在应用工作线程执行，UI 帧全程不阻塞）；
+   - `LnvPropertySource`（基于 `metadata` / 描述符表的属性网格数据源）；
+   - `LnvByteSource`（64 位偏移只读分块数据源，支持 4 GB+ 文件映射与 ≤ 16 ms 随机跳转）；
+   - `LnvGraphModel` / `LnvNodeGraphModel`（有向控制流图与可连线节点图数据源）；
+   - `DockSpace` 布局序列化格式（带版本头、硬上限与 `fuzz_dock_layout`）。
+3. 补齐 `src/app/a11y_win32.cpp` 中 `#156` 遗留的 Windows UIA `ITextRangeProvider` 富文本能力（`TextUnit_Line`、`TextUnit_Paragraph`、`GetBoundingRectangles`、`RangeFromPoint`），同时严格守住密码字段不泄露明文边界的安全不变量。
+
+### 1.2 非目标
+
+- **不选型反汇编第三方库**：Capstone 等反汇编库的许可、裁剪与隔离归 `ADR-0021`（`T5-ADR-01`）；本 RFC 中 `DisassemblyView` 通过只读提供者回调与具体反汇编库解耦。
+- **不引入硬依赖边**：`Lunivect::Ext` 中的 `WaveformView` / `SpectrumView` / `Timeline` 只消费普通数组或只读视图回调，不强制链接 `Lunivect::Audio` 或 `Lunivect::Animation`（仅提供可选适配辅助或由调用方把采样数据喂给控件）。
+- **不定义最终 1.0 `@stability` 分级**：本 RFC 阶段所有 Phase 5 新增 API 暂标 `@stability experimental`（或按 §1.4 预设分类），在 Phase R `TR-ADR-01` 修订 `specs/1.0-stable-scope.md` 时统一转正冻结。
+- **不包含多显示器跨进程拖拽**：`DockSpace` 浮动窗口仅限同一进程内的 `App` / `HostServices` 多窗口协调。
+
+### 1.3 模块分层与零链接边界
+
+| 层级 | CMake 目标 | CMake 开关 | 头文件位置 | 控件列表 | 依赖边界 |
+|---|---|---|---|---|---|
+| UI 内置专业组 | `Lunivect::UI` | 随 `UI`（可按单控件注册函数由链接器裁剪） | `include/lunivect/ui.h`、`include/lunivect/ui_widgets.h`、`include/lunivect/ui_pro.h`（见 OQ-1） | `TextArea`、`ComboBox`、`Toast`、`TreeView`、`TableView`、`PropertyGrid`、`DockSpace` | 仅依赖既有 `Core` / `Text` / `Render2D` / `Animation` |
+| 专业工具扩展 | `Lunivect::Ext`（按批可拆子目标或合并单库，见 OQ-2） | `LNV_ENABLE_EXT`（默认 `ON`，`OFF` 时不编入且触发零链接守卫） | `include/lunivect/ext/*.h` | `CodeEditor`、`TerminalView`、`Timeline`、`WaveformView`、`SpectrumView`、`HexView`、`MemoryView`、`DisassemblyView`、`GraphView`、`NodeEditor` | 依赖 `Lunivect::UI`；反向零依赖（`UI`/`Core` 不得引用 `ext/`） |
+
+**注册分组位（`include/lunivect/ui.h`）**：
+```c
+#define LNV_WIDGETS_PRO 0x8u /* TextArea, ComboBox, Toast, TreeView, TableView, PropertyGrid, DockSpace */
+```
+每个内置专业控件继续由 `tools/metagen/metagen.py` 生成独立注册函数 `lnv_ui_register_widget_<snake>(LnvUi *ui)`，允许静态链接应用按需注册、由链接器剥离未使用控件。`Lunivect::Ext` 中每个扩展控件提供独立注册函数 `lnv_ext_register_<snake>(LnvUi *ui)` 以及批量注册 `lnv_ext_register_widgets(LnvUi *ui, uint32_t mask)`，在 `UI` 的动态类 ID 段分配类名，不占用 `ui_widgets.h` 固定内置 ID。
+
+### 1.4 语义角色与语义信息增补（`include/lunivect/ui.h`）
+
+现有 `LnvSemanticRole` 占用 `0u..25u`（末项 `LNV_ROLE_TAB_PANEL = 25u`）。新增如下角色常量：
+
+```c
+#define LNV_ROLE_TEXT_AREA    26u /* 多行文本编辑器（UIA EditControlType + TextPattern + ValuePattern） */
+#define LNV_ROLE_COMBO_BOX    27u /* 下拉选择框（UIA ComboBoxControlType + ExpandCollapse + Value/Selection） */
+#define LNV_ROLE_TOAST        28u /* 轻提示通知（UIA StatusBar/Text + LiveSetting） */
+#define LNV_ROLE_TREE         29u /* 树视图容器（UIA TreeControlType + Selection + Scroll） */
+#define LNV_ROLE_TREE_ITEM    30u /* 树节点（UIA TreeItemControlType + ExpandCollapse + SelectionItem） */
+#define LNV_ROLE_TABLE        31u /* 数据表容器（UIA DataGridControlType + Grid + Table + Selection + Scroll） */
+#define LNV_ROLE_TABLE_ROW    32u /* 数据表行（UIA DataItemControlType + SelectionItem） */
+#define LNV_ROLE_TABLE_CELL   33u /* 数据表单元格（UIA DataItem/Text + GridItem + TableItem） */
+#define LNV_ROLE_TABLE_HEADER 34u /* 列标题（UIA HeaderItemControlType + Invoke 排序） */
+#define LNV_ROLE_DOCK_SPACE   35u /* 工作区停靠容器（UIA PaneControlType） */
+#define LNV_ROLE_GRAPH        36u /* 交互式图形/节点画布（UIA Pane/Image + 键盘导航焦点子项） */
+```
+
+在 `LnvSemanticInfo`（已带首字段 `uint32_t size`）末尾按 `RFC-0021` 规则追加树/表语义字段（旧调用方传入较小 `size` 时通过 `LNV_DESC_HAS` 忽略）：
+
+```c
+    /* 树/表层次与网格坐标（RFC-0023 §1.4；0 表示不适用或未知） */
+    uint32_t level;      /* 1-based 树深度（TreeItem 使用，对应 UIA LevelPropertyId） */
+    uint32_t row_index;  /* 0-based 行号（TableRow / TableCell 使用） */
+    uint32_t col_index;  /* 0-based 列号（TableCell / TableHeader 使用） */
+    uint32_t row_count;  /* 逻辑总行数（Table 使用） */
+    uint32_t col_count;  /* 逻辑总列数（Table 使用） */
+```
+
+---
+
+## 2. 通用专业内置控件（`LNV_WIDGETS_PRO`，归属 `Lunivect::UI`）
+
+以下 7 个控件在 `metadata/widgets/` 声明元数据，接入 `metagen` 与 `Layout v1` 语法/LSP 补全。所有控件遵循 `RFC-0011`：创建与变更限于 `ui-thread`，可能失败的函数返回 `LnvResult`，句柄失效返回 `LNV_ERR_STALE_HANDLE`，参数非法返回 `LNV_ERR_INVALID_ARGUMENT`。
+
+### 2.1 `TextArea`（`T5-UI-05`）
+
+- **定位**：多行富文本基础编辑控件（纯 UTF-8 文本，支持软换行、选区、撤销/重做、IME 组合、剪贴板、虚拟行滚动），同时为 `CodeEditor` 提供底层行存储与编辑状态机复用基础。
+- **元数据属性**（`metadata/widgets/text_area.json`）：
+  - 复用 `value`（UTF-8 字符串）、`placeholder`、`readOnly`、`maxLength`、`fontFamily`/`fontSize`/`lineHeight`、`padding`；
+  - 新增：`wordWrap`（`bool`，默认 `true`）、`tabSize`（`int32`，`1..16`，默认 `4`）、`acceptTab`（`bool`，默认 `false`，`false` 时 `Tab` 走焦点导航）、`minLines`/`maxVisibleLines`（`int32`）。
+- **核心事件**：复用 `LNV_UI_EVENT_VALUE_CHANGED`、`LNV_UI_EVENT_SELECTION_CHANGE`、`LNV_UI_EVENT_SCROLL`。
+- **内部数据结构与硬上限**：
+  - 使用分段行表（piece table 或按行分块 gap/rope），视口内仅对可见行做 `Text` 排版（虚拟行渲染），避免每次按键重排全文；
+  - **不可信输入硬上限**（同步用于 `fuzz_text_area`）：单文档默认上限 **64 MiB**（可通过 `maxLength` 收紧）、单文档上限 **1,000,000 行**、单行软换行段上限 **65,536**、撤销栈上限 **1,024 步 / 16 MiB**；
+  - UTF-8 清理规则沿用 `#94` 既定契约：粘贴/插入非法字节序列替换为 `U+FFFD`，超长截断严格落在 Unicode 码点边界；分配失败或 `set_string` 失败时完整回滚撤销记录与光标，不发变更事件。
+- **关键辅助函数**：
+  ```c
+  typedef struct LnvTextRange {
+      uint32_t start_byte; /* UTF-8 字节偏移，严格位于码点边界 */
+      uint32_t end_byte;   /* 允许 start_byte == end_byte 表示无选区光标 */
+  } LnvTextRange;
+
+  LNV_API LnvResult lnv_text_area_get_selection(const LnvUi *ui, LnvNode node, LnvTextRange *out_range);
+  LNV_API LnvResult lnv_text_area_set_selection(LnvUi *ui, LnvNode node, LnvTextRange range);
+  LNV_API LnvResult lnv_text_area_replace_range(LnvUi *ui, LnvNode node, LnvTextRange range,
+                                                const char *utf8, size_t len);
+  LNV_API LnvResult lnv_text_area_scroll_to_line(LnvUi *ui, LnvNode node, uint32_t line_index);
+  LNV_API LnvResult lnv_text_area_undo(LnvUi *ui, LnvNode node);
+  LNV_API LnvResult lnv_text_area_redo(LnvUi *ui, LnvNode node);
+  ```
+
+### 2.2 `ComboBox`（`T5-UI-05`）
+
+- **定位**：单选下拉组合框，支持只读选择与可编辑/键盘前缀筛选两种模式；弹出列表复用 `Popup` + `ListView` 虚拟化与锚点继承机制（`RFC-0011` §10）。
+- **元数据属性**：`selectedIndex`（`int32`，`-1` 表示无选中）、`placeholder`、`editable`（`bool`，默认 `false`）、`filterable`（`bool`，默认 `false`）、`maxDropdownHeight`（`length`，默认 `280 DIP`）、`open`（`bool`）。
+- **数据源**：支持直接绑定 `LnvListModel`（适合成千上万选项），或便捷字符串数组辅助函数：
+  ```c
+  LNV_API LnvResult lnv_combo_box_set_model(LnvUi *ui, LnvNode node, LnvListModel *model,
+                                            LnvResult (*format_item)(void *user, const LnvListModel *model,
+                                                                     uint32_t index, LnvStrBuf *out),
+                                            void *user);
+  LNV_API LnvResult lnv_combo_box_set_items(LnvUi *ui, LnvNode node,
+                                            const char *const *utf8_items, uint32_t count);
+  LNV_API LnvResult lnv_combo_box_set_open(LnvUi *ui, LnvNode node, bool open);
+  ```
+- **键盘与无障碍**：关闭态 `Space`/`Enter`/`Alt+Down` 展开；展开态上下箭头/Home/End/PageUp/PageDown 导航，`Esc` 关闭并恢复原值；展开时向 `UIA` 上报 `ExpandCollapseState_Expanded` 与活动子项焦点。
+
+### 2.3 `Toast`（`T5-UI-05`）
+
+- **定位**：非抢占式定时自动消失轻提示容器/通知条目，不抢夺键盘焦点，通过 `lnv_ui_semantic_announce`（`LNV_LIVE_POLITE` 或 `LNV_LIVE_ASSERTIVE`）向屏幕阅读器播报。
+- **元数据属性**：`severity`（枚举：`info` / `success` / `warning` / `error`）、`durationMs`（`int32`，默认 `4000`，`0` 表示常驻直到手动关闭）、`dismissible`（`bool`，默认 `true`）、`placement`（枚举：`topRight`/`topCenter`/`bottomRight`/`bottomCenter`）、`maxVisible`（`int32`，默认 `5`，硬上限 `32`）。
+- **关键 API**：
+  ```c
+  typedef uint32_t LnvToastSeverity;
+  #define LNV_TOAST_INFO    0u
+  #define LNV_TOAST_SUCCESS 1u
+  #define LNV_TOAST_WARNING 2u
+  #define LNV_TOAST_ERROR   3u
+
+  typedef struct LnvToastDesc {
+      uint32_t size;
+      LnvToastSeverity severity;
+      const char *title_utf8;    /* 可选 */
+      const char *message_utf8;  /* 必填 */
+      const char *action_label;  /* 可选操作按钮文字 */
+      uint32_t duration_ms;      /* 0 = 常驻 */
+      bool dismissible;
+      LnvLiveRegion live_region; /* 0 = 按 severity 自动选（error -> ASSERTIVE，其余 -> POLITE） */
+  } LnvToastDesc;
+
+  LNV_API LnvResult lnv_toast_host_push(LnvUi *ui, LnvNode host, const LnvToastDesc *desc,
+                                        uint64_t *out_toast_id);
+  LNV_API LnvResult lnv_toast_host_dismiss(LnvUi *ui, LnvNode host, uint64_t toast_id);
+  LNV_API LnvResult lnv_toast_host_clear(LnvUi *ui, LnvNode host);
+  ```
+- **指针悬停暂停**：指针悬停在某条 Toast 上时暂停其倒计时，离开后恢复；队列超出 `maxVisible` 时按 FIFO 淘汰最早的非 error 条目（若全为 error 则淘汰最早条目）。
+
+### 2.4 `TreeView` 与 `LnvTreeModel`（`T5-UI-06`）
+
+- **定位**：支持 10 万+ 节点虚拟化滚动的层级树控件，内置可见行扁平化索引缓存，复用 `ListView` 行回收池思想实现稳态滚动零增长。
+- **模型 SPI（`LnvTreeModel`）**：采用与 `LnvListModel` 一致的零拷贝虚表模式（首字段 `uint32_t size` 遵循 `RFC-0021`）：
+  ```c
+  #define LNV_TREE_ROOT_ID 0ull
+  #define LNV_TREE_MAX_DEPTH 256u
+  #define LNV_TREE_MAX_VISIBLE_ROWS 10000000u
+
+  typedef struct LnvTreeModel LnvTreeModel;
+  typedef struct LnvTreeChange {
+      uint32_t kind;            /* RESET / CHILDREN_INSERT / CHILDREN_REMOVE / NODE_UPDATE */
+      uint64_t parent_id;       /* LNV_TREE_ROOT_ID 表示根级 */
+      uint32_t index;
+      uint32_t count;
+  } LnvTreeChange;
+
+  typedef void (*LnvTreeModelChangedFn)(void *user, const LnvTreeChange *change);
+
+  typedef struct LnvTreeModelVtbl {
+      uint32_t size;
+      uint32_t (*child_count)(const LnvTreeModel *model, uint64_t parent_id);
+      uint64_t (*child_id)(const LnvTreeModel *model, uint64_t parent_id, uint32_t child_index);
+      bool (*has_children)(const LnvTreeModel *model, uint64_t node_id); /* 可选：NULL -> child_count > 0 */
+      uint32_t (*item_view_type)(const LnvTreeModel *model, uint64_t node_id); /* 可选：NULL -> 0 */
+      LnvResult (*subscribe)(LnvTreeModel *model, LnvTreeModelChangedFn fn, void *user, uint64_t *out_token);
+      void (*unsubscribe)(LnvTreeModel *model, uint64_t token);
+  } LnvTreeModelVtbl;
+
+  struct LnvTreeModel {
+      const LnvTreeModelVtbl *vtbl;
+  };
+  ```
+- **防环与深度上限**：扁平化遍历时用显式迭代栈（禁止递归栈溢出），深度超过 `LNV_TREE_MAX_DEPTH`（256）或同一祖先路径中 `node_id` 重复时立即截断该分支并报告 `LNV_ERR_INVALID_DATA`（记日志，不崩溃）。
+- **展开状态与性能**：展开集合由 `TreeView` 内部以开放寻址哈希表保存 `expanded_set`；单节点展开/折叠只增量拼接或删减扁平化可见数组区间，不重扫整棵树（10 万节点展开单子树目标 O(展开可见子树大小)）。
+- **键盘与语义**：左箭头（已展开→折叠；已折叠→跳父节点）、右箭头（已折叠→展开；已展开→跳首子节点）、上下/Home/End/Shift/Ctrl 多选；每个可见节点上报 `LNV_ROLE_TREE_ITEM` 与 1-based `level`、`set_size`/`pos_in_set` 与 `LNV_SEM_STATE_EXPANDED`。
+
+### 2.5 `TableView` 与后台线程列排序契约（`T5-UI-06`）
+
+- **定位**：支持 **100 万行** 虚拟化滚动、固定表头、拖拽调整列宽、列重排/显隐、单/多行选择、键盘导航与 **非阻塞后台列排序** 的高性能数据表。
+- **列描述与数据源**：复用 `LnvListModel` 作为行源（每行由行索引 + 稳定 `uint64_t key` 标识），行委托扩展列单元格绑定回调：
+  ```c
+  typedef uint32_t LnvSortDirection;
+  #define LNV_SORT_NONE 0u
+  #define LNV_SORT_ASC  1u
+  #define LNV_SORT_DESC 2u
+
+  typedef struct LnvTableColumnDesc {
+      uint32_t size;
+      uint32_t column_id;       /* 稳定列 ID，不随显示顺序变化 */
+      const char *title_utf8;
+      float width_dip;
+      float min_width_dip;
+      float max_width_dip;      /* 0 或 INFINITY 表示不限 */
+      bool resizable;
+      bool sortable;
+      bool hidden;
+      uint32_t align;           /* 0=start, 1=center, 2=end */
+  } LnvTableColumnDesc;
+
+  typedef struct LnvTableCellDelegate {
+      uint32_t size;
+      void *user;
+      LnvResult (*create_cell)(void *user, uint32_t column_id, LnvNode *out_node);
+      void (*bind_cell)(void *user, const LnvListModel *model, uint32_t row_index,
+                        uint32_t column_id, LnvNode cell_node);
+      void (*recycle_cell)(void *user, uint32_t column_id, LnvNode cell_node); /* 可选 */
+  } LnvTableCellDelegate;
+  ```
+- **后台线程列排序契约（关键要求，满足 `T5-UI-06` 与 `apps/binary-viewer` 100 万符号表）**：
+  1. 用户点击可排序列标题（或调用 `lnv_table_view_request_sort(ui, node, column_id, dir)`）时，`TableView` **绝不在 UI 线程内同步排序**；
+  2. `TableView` 立即把表头显示为待排序态（支持可选指示器，递增单调 `uint64_t sort_epoch`），并派发事件 `LNV_UI_EVENT_SORT_REQUEST`（携带 `column_id`、`direction`、`sort_epoch`）；
+  3. 同步继续以**当前模型快照** 60 Hz 正常渲染与响应滚动/点击，UI 帧时间不受排序影响；
+  4. 应用在工作线程（推荐使用 `LnvJobExecutor`，`Core` 模块）上对只读副本或独立索引映射数组排序，完成后通过 `lnv_ui_post` 回到 `ui-thread`：
+     - 若 `sort_epoch` 已被更新的排序请求取代，直接丢弃旧结果（无竞态、无回退闪烁）；
+     - 否则原子切换模型索引映射，向 `TableView` 触发 `LNV_LIST_CHANGE_RESET` 并调用 `lnv_table_view_commit_sort(ui, node, sort_epoch, column_id, dir)`；
+  5. `TableView` 收到 `RESET` 后通过 `LnvListModelVtbl::index_of_key` 保持选中项与锚点行稳定。
+  6. **内置通用排序辅助（可选工具函数）**：另提供 `lnv_table_sort_index_async(...)` 纯 C 归并/基数索引排序辅助（在调用方提供的 `LnvJobExecutor` 上执行，支持取消标志 `atomic_uint32_t *cancel_epoch`），方便 `Binary Viewer` 与测试复用。
+
+### 2.6 `PropertyGrid`（`T5-UI-06`）
+
+- **定位**：面向工具/检查器场景的分分组、可搜索过滤、自动生成编辑器行（布尔开关、整数/浮点滑块或数字框、枚举下拉、颜色拾取触发、字符串输入、只读只显）的属性检视器。
+- **元数据驱动数据源（`LnvPropertySource`）**：
+  ```c
+  typedef struct LnvPropertyEntry {
+      uint32_t id;
+      const char *group_utf8;       /* NULL = 默认分组 */
+      const char *name_utf8;
+      const char *display_name_utf8;/* 可选，NULL 则用 name_utf8 */
+      const char *description_utf8; /* 可选，悬停提示与无障碍描述 */
+      LnvValueType type;            /* 复用 ui.h LNV_VALUE_* */
+      bool read_only;
+      float min_value, max_value, step;
+      const char *const *enum_names;
+      uint32_t enum_count;
+  } LnvPropertyEntry;
+
+  typedef struct LnvPropertySourceVtbl {
+      uint32_t size;
+      uint32_t (*count)(const LnvPropertySource *src);
+      LnvResult (*describe)(const LnvPropertySource *src, uint32_t index, LnvPropertyEntry *out_entry);
+      LnvResult (*get_value)(const LnvPropertySource *src, uint32_t prop_id, LnvValue *out_val);
+      LnvResult (*set_value)(LnvPropertySource *src, uint32_t prop_id, const LnvValue *val); /* read_only 可返回 UNSUPPORTED */
+  } LnvPropertySourceVtbl;
+  ```
+- **内置适配器**：提供 `lnv_property_source_from_ui_node(LnvUi *ui, LnvNode target, ...)`，可直接反射任意 `Lunivect::UI` 节点在 `metagen` 中登记的属性表，供 Gallery 与调试器使用。
+
+### 2.7 `DockSpace` 与布局序列化（`T5-UI-07`）
+
+- **定位**：完整 IDE/工具型工作区停靠系统：支持任意层级的水平/垂直切分、标签页合并/重排、拖拽引导（左/右/上/下/中心合并）、最小尺寸与比例保持、拖拽分离为浮动窗口、拖回主窗口停靠，以及跨会话布局保存/恢复。
+- **核心概念与 API**：
+  - 面板以调用方提供的稳定字符串 `panel_id`（UTF-8，1..128 字节，禁止 NUL 与控制字符）标识，面板内容为普通 `LnvNode` 子树；
+  - 布局树内部由 `SPLIT`（水平/垂直，含切分比例 `[0.05, 0.95]`）、`TABS`（面板 ID 列表 + 活动索引）、`FLOATING`（浮动窗口几何位置与内部子树）三类节点构成：
+  ```c
+  typedef uint32_t LnvDockDropZone;
+  #define LNV_DOCK_DROP_CENTER 0u
+  #define LNV_DOCK_DROP_LEFT   1u
+  #define LNV_DOCK_DROP_RIGHT  2u
+  #define LNV_DOCK_DROP_TOP    3u
+  #define LNV_DOCK_DROP_BOTTOM 4u
+
+  typedef struct LnvDockPanelDesc {
+      uint32_t size;
+      const char *panel_id;   /* 唯一稳定标识 */
+      const char *title_utf8;
+      LnvNode content;        /* 面板内容子树（所有权移交 DockSpace） */
+      float min_width_dip;
+      float min_height_dip;
+      bool closable;
+      bool floatable;
+  } LnvDockPanelDesc;
+
+  LNV_API LnvResult lnv_dock_space_add_panel(LnvUi *ui, LnvNode dock, const LnvDockPanelDesc *desc,
+                                             const char *anchor_panel_id, LnvDockDropZone zone,
+                                             float split_ratio);
+  LNV_API LnvResult lnv_dock_space_remove_panel(LnvUi *ui, LnvNode dock, const char *panel_id);
+  LNV_API LnvResult lnv_dock_space_activate_panel(LnvUi *ui, LnvNode dock, const char *panel_id);
+  LNV_API LnvResult lnv_dock_space_float_panel(LnvUi *ui, LnvNode dock, const char *panel_id, LnvRect screen_dip);
+  LNV_API LnvResult lnv_dock_space_save_layout(const LnvUi *ui, LnvNode dock, LnvStrBuf *out_json);
+  LNV_API LnvResult lnv_dock_space_load_layout(LnvUi *ui, LnvNode dock, const char *json, size_t len);
+  ```
+- **布局序列化格式与不可信输入契约（`fuzz_dock_layout`）**：
+  - 采用 **UTF-8 版本化 JSON**（`{"version":1,"root":{...},"floating":[...]}`），便于用户检视、版本控制与错误诊断；
+  - **严格解析上限**：输入字节 ≤ **256 KiB**、最大嵌套深度 ≤ **32**、最大布局节点数 ≤ **1,024**、最大面板数 ≤ **256**、最大浮动窗口数 ≤ **32**、`panel_id` ≤ 128 字节；
+  - **容错与原子性**：反序列化先在临时布局结构中完整解析并校验（含未知 `version` 拒绝、NaN/Inf 比例拒绝、重复 `panel_id` 去重或拒绝），校验全部通过后再原子替换当前布局；若布局中引用已不存在的面板则忽略，若当前已注册面板未出现在布局中则回落到默认中心组（绝不丢失或泄漏内容 `LnvNode`）；解析失败时当前布局原样保持不变并返回 `LNV_ERR_INVALID_DATA`。
+- **多窗口浮动宿主协调（`LnvUiHostServices` 扩展）**：
+  - 在 `LnvUiHostServices`（`include/lunivect/ui.h:89`，首字段 `uint32_t size`）末尾按 `RFC-0021` 追加两个可选回调（通过 `LNV_DESC_HAS` 判定，旧宿主或单窗口嵌入宿主传 `NULL` 时安全退化为“禁用浮动、仅限单窗口停靠”，符合 `RFC-0021` §4.2）：
+  ```c
+  LnvResult (*create_floating_window)(void *user, const char *title_utf8, LnvRect screen_dip,
+                                      LnvUi *sub_ui, uint64_t *out_host_win_id);
+  void (*destroy_floating_window)(void *user, uint64_t host_win_id);
+  ```
+  - `LnvApp` 实现这两个回调，负责维护辅助平台窗口与跨窗口指针命中/拖拽投递；辅助窗口关闭时通知 `DockSpace` 把面板收回到主工作区或触发面板关闭事件。
+
+---
+
+## 3. 专业工具扩展控件（`Lunivect::Ext`，`LNV_ENABLE_EXT`）
+
+扩展控件均通过 `Lunivect::UI` 公共控件注册机制注册，不侵入 `src/ui/` 内部私有头；关闭 `LNV_ENABLE_EXT=OFF` 时零编译、零符号进入目标产物（配零链接正反证守卫）。
+
+### 3.1 通用 64 位只读分块数据源 `LnvByteSource`（`include/lunivect/ext/byte_source.h`）
+
+服务于 `HexView`、`MemoryView`、`DisassemblyView` 与 `apps/binary-viewer` 的 4 GB+ 大文件访问（`01-reference-apps.md` §4：随机跳转 ≤ 16 ms、内存映射只读）：
+
+```c
+typedef struct LnvByteSource LnvByteSource;
+
+typedef struct LnvByteSourceVtbl {
+    uint32_t size;
+    uint64_t (*byte_size)(const LnvByteSource *src);
+    /**
+     * 从 64 位字节偏移 `offset` 最多读取 `len` 字节到 `dst`。
+     * 越界部分截断，实际读取字节数写入 `*out_read`（可为 0）。
+     * @thread ui-thread（实现可内部缓存页或使用只读内存映射）
+     */
+    LnvResult (*read)(const LnvByteSource *src, uint64_t offset,
+                      uint8_t *dst, size_t len, size_t *out_read);
+    /** 可选：读取基地址（如进程虚拟地址基址，用于地址列显示）；NULL 表示基址 0。 */
+    uint64_t (*base_address)(const LnvByteSource *src);
+} LnvByteSourceVtbl;
+
+struct LnvByteSource {
+    const LnvByteSourceVtbl *vtbl;
+};
+
+/* 内置适配器：基于 Core LnvFileSystem（优先 map，回退 seek+read + 固定大小 LRU 页缓存） */
+LNV_API LnvResult lnv_byte_source_open_file(LnvContext *ctx, LnvFileSystem *fs,
+                                            const char *path, uint32_t cache_pages,
+                                            LnvByteSource **out_source);
+LNV_API void lnv_byte_source_destroy(LnvByteSource *source);
+```
+
+- **4 GB+ 安全**：所有偏移与长度严格采用 `uint64_t`，严禁强转为 `uint32_t` 或 `float` 行像素偏移（滚动条采用归一化 `double` 进度 + `uint64_t top_row` 锚点，避免单精度 `float` 在 > 2^24 像素时精度丢失）。
+- **页缓存硬上限**：`cache_pages` 钳位在 `[4, 1024]`（每页 64 KiB，最高 64 MiB）；只读内存映射路径（Win32 `CreateFileMapping` / POSIX `mmap` via `LnvFileSystem::map` 或 64 位窗口分块映射，避免 32 位地址空间问题，并在 `T5-EXT-02` 中明确只映射可见窗口或 64 位整文件映射，见 OQ-3）。
+
+### 3.2 第一批扩展控件（`T5-EXT-01`）
+
+1. **`CodeEditor`**（`include/lunivect/ext/code_editor.h`）：
+   - 复用 `TextArea` 行存储与编辑内核，叠加：行号边栏（gutter）、当前行高亮、可折叠行区间、基于词法标记（token）回调的按可见行增量语法高亮：
+   ```c
+   typedef struct LnvCodeToken {
+       uint32_t start_byte; /* 行内 UTF-8 字节偏移 */
+       uint32_t len_bytes;
+       uint16_t style_id;   /* 映射到编辑器调色板（关键字/字符串/注释/数字/类型/指令/寄存器等） */
+       uint16_t flags;
+   } LnvCodeToken;
+
+   typedef struct LnvCodeHighlighterVtbl {
+       uint32_t size;
+       /** 为行 `line_index` 生成有序、不重叠的 token，返回写入条数；传入上一行末尾状态 `in_state`，输出本行末尾状态。 */
+       uint32_t (*tokenize_line)(void *user, uint32_t line_index, const char *line_utf8, size_t len,
+                                 uint64_t in_state, uint64_t *out_state,
+                                 LnvCodeToken *out_tokens, uint32_t max_tokens);
+   } LnvCodeHighlighterVtbl;
+   ```
+   - 折叠状态与行状态缓存支持 10 万行虚拟化编辑，滚屏仅对可见行窗口（+ 上下缓冲 32 行）词法着色。
+
+2. **`TerminalView`**（`include/lunivect/ext/terminal_view.h`）：
+   - 纯视图与 VT100/ANSI/CSI/SGR 子集屏幕缓冲控件（**不内置 PTY/子进程启动**，字节流由调用方经 `lnv_terminal_view_feed(ui, node, bytes, len)` 推入，键盘输入通过 `LNV_UI_EVENT_TERMINAL_INPUT` 回调发出，确保跨平台纯函数可测与安全隔离）。
+   - 支持能力：固定等宽字符网格、256 色与 24-bit 真彩 SGR、光标移动/清屏/滚动区、环形回滚缓冲（默认 4,000 行，硬上限 **100,000 行**）、网格列/行上限 **512 × 512**、鼠标选区与纯文本复制。
+   - **安全与 fuzz**：未知/畸形 CSI/OSC 序列按 ECMA-48 状态机静默丢弃（单序列参数上限 16 个、OSC 负载上限 4 KiB），单次 `feed` 上限校验，配独立 `fuzz_terminal_vt` 目标。
+
+3. **`Timeline`**（`include/lunivect/ext/timeline.h`）：
+   - 多轨道时间轴编辑控件：标尺缩放（毫秒/帧）、播放头（playhead）拖拽、轨道分组、关键帧/区间片段选中与拖拽。
+   - 数据经 `LnvTimelineModel` 回调（轨道列表、片段/关键帧读写与移动提交）提供，并可选桥接 `RFC-0016` `LnvTimeline` 播放进度（只读当前时间与标记点），不强绑定 `Animation` 内部实现。
+
+4. **`WaveformView` 与 `SpectrumView`**（`include/lunivect/ext/audio_views.h`）：
+   - 将 `apps/player-demo` 中的波形与频谱绘制沉淀为可复用控件；
+   - `WaveformView` 接收按峰值对 `(min_f32, max_f32)` 提供的多级 LOD 峰值数据、播放进度 `[0, 1]`、缩放与点击/拖拽跳转事件（`onSeek`）；
+   - `SpectrumView` 接收 `const float *bins_db`（长度 16..4096）与峰值保持衰减参数（`peakDecayPerSec`），支持线性/对数频率轴与柱状/曲线模式；
+   - 两控件零依赖 `Lunivect::Audio`，仅依赖 `Render2D` 与 `UI`。
+
+### 3.3 第二批扩展控件（`T5-EXT-02`）
+
+1. **`HexView`**（`include/lunivect/ext/hex_view.h`）：
+   - 绑定 `LnvByteSource`；支持 64 位地址列、可配每行字节数（8/16/32，默认 16）、十六进制区与 ASCII 区同步选区与光标、字节范围高亮标注（如节/段着色）、64 位偏移即时跳转 `lnv_hex_view_goto(ui, node, uint64_t offset)`。
+   - 仅按视口可见行数（通常 30–80 行，约 1–2 KiB）调用 `LnvByteSource::read`，保证 4 GB 文件任意跳转与滚屏稳定 ≤ 16 ms 且稳态零分配增长。
+
+2. **`MemoryView`**（`include/lunivect/ext/memory_view.h`）：
+   - 面向调试/内存检视：基于 `LnvByteSource` 按可配字宽（`u8`/`u16`/`u32`/`u64`/`f32`/`f64`）与端序（LE/BE）显示结构化内存列；支持保留上一快照对比字节差异高亮（`changed` 样式类）。
+
+3. **`DisassemblyView`**（`include/lunivect/ext/disassembly_view.h`）：
+   - 虚拟化指令行视图，底层与具体反汇编库（`ADR-0021`）完全解耦，通过 `LnvDisasmProvider` 回调按地址区间/行号提供结构化指令（地址、原始机器码字节、助记符、操作数 token、标签/符号名、交叉引用目标地址）：
+   ```c
+   typedef struct LnvDisasmLine {
+       uint64_t address;
+       uint8_t raw_bytes[16];
+       uint8_t raw_len;
+       uint8_t flags;             /* 分支/调用/函数入口/标签 */
+       uint64_t branch_target;    /* 0 表示无跳转目标 */
+       const char *label_utf8;    /* 可选符号/标签 */
+       const char *mnemonic_utf8;
+       const char *operands_utf8;
+       const char *comment_utf8;  /* 可选交叉引用/字符串注释 */
+   } LnvDisasmLine;
+   ```
+   - 支持语法高亮、双击/回车跟随 `branch_target`（维护内部跳转历史栈，支持后退/前进导航）以及派发 `LNV_UI_EVENT_XREF_NAVIGATE`。
+
+4. **`GraphView`**（`include/lunivect/ext/graph_view.h`）：
+   - 面向逆向控制流图（CFG）与依赖图：支持有向基本块节点（标题 + 多行文本/指令摘要 + 颜色标签）、有向边（条件真/假/无条件样式）、正交/贝塞尔边路由、鼠标平移与以指针为中心的缩放、小地图（minimap）与 LOD（缩放过小时自动省去块内文字只绘色块与主干边）。
+   - **空间索引与视口裁剪**：节点坐标由外部布局结果或内置 Sugiyama 分层有向图布局引擎提供（内置分层布局作为独立纯计算函数，支持在 `LnvJobExecutor` 工作线程计算后提交）；渲染与命中检测基于均匀网格/BVH 空间索引做严格视口裁剪，保证 **1,000 基本块 + 2,000 边** 平移缩放稳定 60 Hz。
+
+5. **`NodeEditor`**（`include/lunivect/ext/node_editor.h`）：
+   - 面向着色器/音频/逻辑管线的交互式节点图编辑器：复用 `GraphView` 的画布变换、平移缩放与空间裁剪内核，增加：输入/输出引脚（`pin_id` + 类型颜色）、拖拽连线与类型兼容性校验回调、框选多节点拖拽、撤销/重做钩子与只读预览模式。
+
+---
+
+## 4. Windows UIA 富文本补齐（关闭 `#156` 遗留）
+
+### 4.1 现状缺口（`src/app/a11y_win32.cpp`）
+
+`#156` 审查通过后，Windows UIA `ITextRangeProvider` 与 `ITextProvider` 仍有四处未补齐项：
+1. `src/app/a11y_win32.cpp:324–325`：`MoveEndpointByUnit` 对 `TextUnit_Line` / `TextUnit_Paragraph` 退化为 `TextUnit_Document`；
+2. `src/app/a11y_win32.cpp:342–343`：`ExpandToEnclosingUnit` 对 `TextUnit_Line` / `TextUnit_Paragraph` 退化为 `TextUnit_Document`；
+3. `src/app/a11y_win32.cpp:591–599`：`GetBoundingRectangles` 返回 `E_NOTIMPL`；
+4. `src/app/a11y_win32.cpp:863–871`：`RangeFromPoint` 返回 `E_NOTIMPL`。
+
+### 4.2 公共语义文本几何查询接口（`include/lunivect/ui.h`）
+
+在 `include/lunivect/ui.h` 新增三个跨平台只读语义查询函数（供 `a11y_win32.cpp` 及未来 macOS/Linux 无障碍桥复用，统一使用 UTF-8 字节偏移与窗口 DIP 坐标，由平台桥转换为屏幕物理像素与 UTF-16 码元偏移）：
+
+```c
+/**
+ * 查询语义节点文本在 `byte_offset` 处的视觉行或逻辑段落范围 [out_start, out_end)（UTF-8 字节偏移）。
+ * `unit`: 0 = 视觉行（软换行），1 = 逻辑段落（按 \n/\r\n 切分）。
+ * 密码字段（LNV_SEM_FLAG_IS_PASSWORD）必须返回整个文本范围 [0, total_len)，严禁暴露行/段边界。
+ * @thread ui-thread
+ */
+LNV_API LnvResult lnv_ui_semantic_text_unit_range(const LnvUi *ui, LnvSemanticId id,
+                                                  uint32_t unit, uint32_t byte_offset,
+                                                  uint32_t *out_start_byte, uint32_t *out_end_byte);
+
+/**
+ * 查询范围 [start_byte, end_byte) 的视觉包围矩形列表（窗口 DIP 坐标，按视觉行切分）。
+ * 写入实际矩形总数至 `*out_total`；`out_rects` 非空时最多写入 `max_rects` 个。
+ * 密码字段不得暴露逐字符位置，仅返回单个控件内容区整体矩形（或空选区时返回 0 个）。
+ * @thread ui-thread
+ */
+LNV_API LnvResult lnv_ui_semantic_text_rects(const LnvUi *ui, LnvSemanticId id,
+                                             uint32_t start_byte, uint32_t end_byte,
+                                             LnvRect *out_rects, uint32_t max_rects,
+                                             uint32_t *out_total);
+
+/**
+ * 将窗口 DIP 坐标 `point_dip` 命中测试为最近的文本 UTF-8 字节偏移（落在码点边界）。
+ * 密码字段始终返回 0，不得通过屏幕坐标反推出明文字符宽度。
+ * @thread ui-thread
+ */
+LNV_API LnvResult lnv_ui_semantic_text_hit_test(const LnvUi *ui, LnvSemanticId id,
+                                                LnvVec2 point_dip, uint32_t *out_byte_offset);
+```
+
+对应在 `LnvWidgetCallbacks`（`include/lunivect/ui.h:688`，首字段 `uint32_t size`）末尾按 `RFC-0021` 追加三个可选回调（经 `LNV_DESC_HAS` 判定，`NULL` 时回退默认实现）：
+- `semantic_text_unit_range`
+- `semantic_text_rects`
+- `semantic_text_hit_test`
+
+`Text`、`TextField`、`TextArea`、`CodeEditor` 实现上述回调；`src/app/a11y_win32.cpp` 借此完整实现：
+- `TextUnit_Line`（软换行视觉行）与 `TextUnit_Paragraph`（逻辑换行分段）的 `Move`、`MoveEndpointByUnit`、`ExpandToEnclosingUnit`；
+- `GetBoundingRectangles`：把窗口 DIP 矩形经窗口原点与 DPI 换算为 UIA 屏幕物理像素 `SAFEARRAY(VT_R8)`（`[left, top, width, height, ...]`），单次调用上限 256 个矩形（防超大选区 OOM）；
+- `RangeFromPoint`：把屏幕物理像素坐标换算为窗口 DIP，调用 `lnv_ui_semantic_text_hit_test` 构造零宽 `ITextRangeProvider`（脱敏密码字段返回起始偏移 `0`）。
+
+### 4.3 密码字段安全不变量（沿用并扩展 `#156` 审查要求）
+
+当 `LnvSemanticInfo::flags & LNV_SEM_FLAG_IS_PASSWORD` 置位时：
+1. `TextUnit_Word`、`TextUnit_Line`、`TextUnit_Paragraph` 一律等同于 `TextUnit_Document`；
+2. `FindText` 一律返回 `NULL`；
+3. `GetBoundingRectangles` 不得按字符/掩码宽度切分，仅返回掩码文本区外框或空数组；
+4. `RangeFromPoint` 固定返回偏移 `0`，不得暴露逐字符边界；
+5. 上述 4 条均在 Windows CI 的真实 `IUIAutomation` 客户端测试中逐条断言。
+
+---
+
+## 5. ABI 演进、`metagen` 与构建兼容
+
+1. **结构体向前兼容（`RFC-0021`）**：
+   - 本 RFC 扩展的所有既有结构体（`LnvUiHostServices`、`LnvWidgetCallbacks`、`LnvSemanticInfo`）均已带首字段 `uint32_t size`，新增字段/回调仅允许追加在末尾且必须通过 `LNV_DESC_HAS` 判定；
+   - 本 RFC 新增的所有描述/虚表结构体（`LnvToastDesc`、`LnvTreeModelVtbl`、`LnvTableColumnDesc`、`LnvTableCellDelegate`、`LnvPropertySourceVtbl`、`LnvDockPanelDesc`、`LnvByteSourceVtbl`、`LnvCodeHighlighterVtbl`）一律以 `uint32_t size` 开头。
+2. **ABI 基线更新**：
+   - `T5-UI-05/06/07` 均只向 `include/lunivect/ui.h` / `ui_widgets.h` **增量添加** 符号、角色常量与尾部字段，不修改或删除任何既有 `specs/abi-1.0.json` 冻结签名；
+   - 新增 API 初始标注 `@stability experimental`，不影响 `check_abi.py` 既有 `stable` 基线，待 Phase R `TR-ADR-01` / `TR-ABI-01` 统一决定转正并刷新 `specs/abi-1.0.json`。
+3. **单头文件合并与零链接守卫**：
+   - `LNV_ENABLE_EXT=OFF` 时，`Lunivect::Ext` 不构建，CI 新增 `ext` 零链接正反证守卫（验证 `hello-quad` / 纯 UI 应用不包含 `lnv_ext_*` 符号，`--expect-present` 反证确认 `ext` 开启时检测脚本能抓到）；
+   - `tools/metagen/metagen.py` 保持确定性排序：内置专业控件 `metadata/widgets/*.json` 生成进 `ui_widgets.h`，扩展控件元数据存放在 `metadata/ext/`（见 OQ-4），避免未启用 `LNV_ENABLE_EXT` 时在核心头文件暴露未链接的注册符号。
+
+---
+
+## 6. 安全边界、Fuzz 与测试计划
+
+### 6.1 新增 libFuzzer 目标（全部纳入 `.github/workflows/ci.yml` 60 s 冒烟与 Phase R G-07）
+
+| Fuzz 目标 | 所属任务 | 覆盖解析器/状态机 | 硬上限 |
+|---|---|---|---|
+| `fuzz_text_area` | `T5-UI-05` | `TextArea` UTF-8 插入/删除/换行/选区/撤销重做操作序列 | 文档 ≤ 64 MiB、≤ 1M 行、单步批操作 ≤ 256 次 |
+| `fuzz_dock_layout` | `T5-UI-07` | `DockSpace` JSON 布局解析器与原子重建 | 输入 ≤ 256 KiB、深度 ≤ 32、节点 ≤ 1,024、面板 ≤ 256 |
+| `fuzz_terminal_vt` | `T5-EXT-01` | `TerminalView` VT100/ANSI/CSI/OSC/SGR 状态机与滚屏缓冲 | 网格 ≤ 512×512、回滚 ≤ 100k 行、OSC ≤ 4 KiB |
+
+### 6.2 各任务核心验收矩阵
+
+- **`T5-UI-05`**：`TextArea` 多行编辑/软换行/非法 UTF-8 回滚/撤销栈测试、`ComboBox` 筛选与键盘导航、`Toast` 定时/悬停暂停/Live Region、Windows CI 真实 `IUIAutomation` 客户端测试（`Line`/`Paragraph`/`GetBoundingRectangles`/`RangeFromPoint` + 密码字段 4 条不变量）、三后端 Golden、`fuzz_text_area`。
+- **`T5-UI-06`**：`TreeView` 10 万节点展开/折叠与防环测试、`TableView` 100 万行虚拟化零增长测试 + **TSan 并发后台排序测试**（排序期间主线程持续驱动渲染帧验证无数据竞争且不阻塞）、`PropertyGrid` 元数据反射与过滤测试、三后端 Golden。
+- **`T5-UI-07`**：`DockSpace` 拆分/合并/浮动/拖回状态机测试、JSON 序列化往返与畸形输入原子回滚测试、`fuzz_dock_layout`、三后端 Golden。
+- **`T5-EXT-01` / `T5-EXT-02`**：10 万行 `CodeEditor`、`fuzz_terminal_vt`、4 GB 稀疏/映射文件 `LnvByteSource` + `HexView` 随机跳转（≤ 16 ms）、1,000 基本块 `GraphView` 视口裁剪与 60 Hz 帧时间测试、`NodeEditor` 连线与撤销测试、`LNV_ENABLE_EXT=OFF` 零链接正反证测试、三后端 Golden。
+
+---
+
+## 7. 待架构决定项（Open Questions，供 Claude 审定）
+
+### OQ-1：内置专业控件的专用 C API 头文件位置
+
+- **背景**：`include/lunivect/ui.h` 目前已有 2,176 行；7 个内置专业控件新增 `LnvTreeModel`、`LnvTableColumnDesc`、`LnvPropertySource`、`LnvDockPanelDesc`、`LnvToastDesc`、`LnvTextRange` 及约 35 个辅助函数。
+- **方案 A（推荐）**：新增独立公共头文件 `include/lunivect/ui_pro.h`（包含 `ui.h` 与 `ui_widgets.h`），承载 7 个专业内置控件的类型与辅助函数；仅把 `LNV_WIDGETS_PRO`、`LnvSemanticRole` 新值、`LnvSemanticInfo` 尾部字段、`LnvUiHostServices` / `LnvWidgetCallbacks` 尾部回调及三个 `lnv_ui_semantic_text_*` 放进 `ui.h`。理由：保持 `ui.h` 精简可读，不影响现有只用基础控件的编译时间，也便于按模块维护。
+- **方案 B**：全部继续追加进 `include/lunivect/ui.h`。缺点：`ui.h` 将膨胀到 3,000+ 行。
+
+### OQ-2：`Lunivect::Ext` CMake 目标粒度
+
+- **背景**：10 个专业工具扩展控件分为 `T5-EXT-01`（文本/终端/时间轴/音视）与 `T5-EXT-02`（十六进制/内存/反汇编/图/节点）两批，且 `DisassemblyView` 本身不直接链接反汇编库（反汇编桥接归 `ADR-0021`）。
+- **方案 A（推荐）**：提供统一可选库目标 `Lunivect::Ext`（由 `LNV_ENABLE_EXT` 控制），同时每个扩展控件保持独立翻译单元和独立注册函数 `lnv_ext_register_<name>`，静态链接时由链接器自动裁剪未注册控件；未来 `Lunivect::Ext::GltfImport`（`T6-S3D-01`）与反汇编适配器（`ADR-0021`）因含第三方依赖仍作为独立子目标，不污染 `Lunivect::Ext`。理由：减少 CMake 目标爆炸与 `LunivectConfig.cmake` 复杂度，同时保住二进制体积裁剪。
+- **方案 B**：10 个扩展控件拆成 10 个独立 CMake 目标 `Lunivect::Ext::<Name>`。缺点：维护与安装包导出配置成本高。
+
+### OQ-3：`LnvByteSource` 在 4 GB+ 文件上的映射策略
+
+- **背景**：`LnvFileSystem::map`（`RFC-0020`）一次映射整个文件，在 64 位平台上对 4 GB+ 文件通常可用，但在 32 位地址空间或虚拟内存受限环境下会失败，且部分文件系统不支持 `map`。
+- **方案 A（推荐）**：`lnv_byte_source_open_file` 采用 **两级透明策略**：64 位平台且文件可 `map` 时优先只读映射整文件（零拷贝、随机跳转微秒级）；`map` 返回 `LNV_ERR_UNSUPPORTED` / `OUT_OF_MEMORY` 或非 64 位平台时，自动退化为 `LnvFileSystem::seek` + `read` + 固定容量 LRU 页缓存（每页 64 KiB，默认 64 页 = 4 MiB），且在单测中显式覆盖两条路径。
+- **方案 B**：强制只用 `seek` + `read` + LRU 页缓存，不走 `map`。缺点：多一次内核态到用户态拷贝，且未验证 `01-reference-apps.md` §4 的内存映射路径。
+
+### OQ-4：扩展控件元数据目录与 `Layout v1` 集成方式
+
+- **背景**：`tools/metagen/metagen.py` 目前把 `metadata/widgets/` 全部生成进 `include/lunivect/ui_widgets.h` 与 `src/ui/widget_tables.c`。如果把 `Lunivect::Ext` 的 10 个控件元数据也放进 `metadata/widgets/`，会导致 `LNV_ENABLE_EXT=OFF` 时 `ui_widgets.h` 暴露未定义符号。
+- **方案 A（推荐）**：扩展控件元数据放独立目录 `metadata/ext/`；`metagen.py` 支持 `--ext-dir` 生成独立的 `include/lunivect/ext/ext_widgets.h` 与 `src/ext/ext_widget_tables.c`；`Layout v1` 编译器与 `lnvl-ls` 通过已有的外部元数据注册机制加载 `metadata/ext/`，不把扩展控件硬编码进 `Lunivect::UI`。
+- **方案 B**：全部放入 `metadata/widgets/`，通过 `#ifdef LNV_ENABLE_EXT` 条件包裹生成代码。缺点：生成的公共头文件依赖构建宏，破坏 ABI/头文件单一性。
