@@ -21,6 +21,7 @@ typedef struct DemoState {
     LnvStore *store;
     uint32_t  play_clicks;
     uint32_t  reset_clicks;
+    uint32_t  store_errors;   /* handlers cannot return an error: count failures, main checks them */
 } DemoState;
 
 static void on_play_clicked(LnvUi *ui, LnvUiEvent *ev, void *user)
@@ -33,7 +34,7 @@ static void on_play_clicked(LnvUi *ui, LnvUiEvent *ev, void *user)
     memset(&v, 0, sizeof(v));
     v.type = LNV_VALUE_INT32;
     v.u.i = (int32_t)(120 + (int)ds->play_clicks * 15);
-    (void)lnv_store_set(ds->store, "elapsed", &v);
+    if (lnv_store_set(ds->store, "elapsed", &v) != LNV_OK) ds->store_errors++;
 }
 
 static void on_reset_clicked(LnvUi *ui, LnvUiEvent *ev, void *user)
@@ -46,25 +47,41 @@ static void on_reset_clicked(LnvUi *ui, LnvUiEvent *ev, void *user)
     memset(&v, 0, sizeof(v));
     v.type = LNV_VALUE_INT32;
     v.u.i = 0;
-    (void)lnv_store_set(ds->store, "elapsed", &v);
+    if (lnv_store_set(ds->store, "elapsed", &v) != LNV_OK) ds->store_errors++;
 }
 
-static void step_ui(LnvUi *ui, int64_t t_ns)
+static LnvResult step_ui(LnvUi *ui, int64_t t_ns)
 {
     LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    LnvResult r;
     fi.time_ns = t_ns;
     fi.width = 480.0f;
     fi.height = 320.0f;
     fi.content_scale = 1.0f;
-    (void)lnv_ui_begin_frame(ui, &fi);
-    (void)lnv_ui_update(ui);
+    r = lnv_ui_begin_frame(ui, &fi);
+    if (r == LNV_OK) r = lnv_ui_update(ui);
+    return r;
+}
+
+/* Print every diagnostic of a failed load (file:line:column: code: message). */
+static void print_diags(const LnvLayoutDiagList *diags)
+{
+    uint32_t i;
+    for (i = 0; i < lnv_layout_diag_count(diags); ++i) {
+        LnvLayoutDiag d;
+        if (lnv_layout_diag_get(diags, i, &d) != LNV_OK) continue;
+        fprintf(stderr, "%s:%u:%u: %s: %s\n", d.file, (unsigned)d.line, (unsigned)d.column, d.code, d.message);
+    }
 }
 
 int main(int argc, char **argv)
 {
     const char *res_dir = NULL;
     const char *bin_uri = NULL;
+    const char *step = "";
     int i;
+    int exit_code = 1;
+    LnvResult r = LNV_OK;
     LnvContext *ctx = NULL;
     LnvContextDesc cd = lnv_context_desc_default();
     LnvDirFileSystem dfs;
@@ -91,82 +108,116 @@ int main(int argc, char **argv)
         }
     }
     if (res_dir == NULL) res_dir = ".";
+    memset(&ds, 0, sizeof(ds));
 
-    if (lnv_context_create(&cd, &ctx) != LNV_OK) return 1;
-    if (lnv_dir_file_system_init(&dfs, res_dir) != LNV_OK) { lnv_context_destroy(ctx); return 2; }
-    if (lnv_store_create(ctx, NULL, &store) != LNV_OK) { lnv_context_destroy(ctx); return 3; }
+    r = lnv_context_create(&cd, &ctx);
+    if (r != LNV_OK) {
+        fprintf(stderr, "layout-demo: lnv_context_create: %s\n", lnv_result_name(r));
+        return 1;   /* no context to ask for details */
+    }
+
+    step = "lnv_dir_file_system_init";
+    r = lnv_dir_file_system_init(&dfs, res_dir);
+    if (r != LNV_OK) goto fail;
+    step = "lnv_store_create";
+    r = lnv_store_create(ctx, NULL, &store);
+    if (r != LNV_OK) goto fail;
 
     memset(&val, 0, sizeof(val));
     val.type = LNV_VALUE_INT32;
     val.u.i = 42;
-    (void)lnv_store_set(store, "count", &val);
+    step = "lnv_store_set(count)";
+    r = lnv_store_set(store, "count", &val);
+    if (r != LNV_OK) goto fail;
     val.u.i = 125;
-    (void)lnv_store_set(store, "elapsed", &val);
+    step = "lnv_store_set(elapsed)";
+    r = lnv_store_set(store, "elapsed", &val);
+    if (r != LNV_OK) goto fail;
 
-    if (lnv_ui_create(ctx, NULL, &ui) != LNV_OK) {
-        lnv_store_destroy(store);
-        lnv_context_destroy(ctx);
-        return 4;
-    }
-    if (lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) != LNV_OK) return 5;
+    step = "lnv_ui_create";
+    r = lnv_ui_create(ctx, NULL, &ui);
+    if (r != LNV_OK) goto fail;
+    step = "lnv_ui_register_builtin_widgets";
+    r = lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC);
+    if (r != LNV_OK) goto fail;
 
-    memset(&ds, 0, sizeof(ds));
     ds.store = store;
-    if (lnv_ui_register_handler(ui, "onPlay", on_play_clicked, &ds) != LNV_OK) return 6;
-    if (lnv_ui_register_handler(ui, "onReset", on_reset_clicked, &ds) != LNV_OK) return 7;
+    step = "lnv_ui_register_handler(onPlay)";
+    r = lnv_ui_register_handler(ui, "onPlay", on_play_clicked, &ds);
+    if (r != LNV_OK) goto fail;
+    step = "lnv_ui_register_handler(onReset)";
+    r = lnv_ui_register_handler(ui, "onReset", on_reset_clicked, &ds);
+    if (r != LNV_OK) goto fail;
 
     /* 1. Load `.lnvl` text from res:// URI. */
     ld.fs = &dfs.iface;
-    if (lnv_layout_load_uri(ctx, "res://demo.lnvl", &ld, &doc_v1, &diags) != LNV_OK) {
-        fprintf(stderr, "layout-demo: failed to load res://demo.lnvl (%u diags)\n",
-                (unsigned)lnv_layout_diag_count(diags));
-        lnv_layout_diag_list_destroy(diags);
-        return 8;
-    }
+    step = "lnv_layout_load_uri(res://demo.lnvl)";
+    r = lnv_layout_load_uri(ctx, "res://demo.lnvl", &ld, &doc_v1, &diags);
+    if (r != LNV_OK) goto fail;
     lnv_layout_diag_list_destroy(diags);
     diags = NULL;
 
     /* Optional: verify compiled `.lnvlb` binary loads via the exact same URI entry point. */
     if (bin_uri != NULL) {
-        if (lnv_layout_load_uri(ctx, bin_uri, &ld, &doc_bin, &diags) != LNV_OK) {
-            fprintf(stderr, "layout-demo: failed to load binary %s\n", bin_uri);
-            lnv_layout_diag_list_destroy(diags);
-            return 9;
-        }
+        step = "lnv_layout_load_uri(--bin)";
+        r = lnv_layout_load_uri(ctx, bin_uri, &ld, &doc_bin, &diags);
+        if (r != LNV_OK) goto fail;
         lnv_layout_diag_list_destroy(diags);
         diags = NULL;
     }
 
     idesc.model = lnv_store_model(store);
-    if (lnv_layout_instantiate(ui, doc_bin != NULL ? doc_bin : doc_v1, &idesc, &inst) != LNV_OK) return 10;
-    step_ui(ui, 16 * LNV_NS_PER_MS);
+    step = "lnv_layout_instantiate";
+    r = lnv_layout_instantiate(ui, doc_bin != NULL ? doc_bin : doc_v1, &idesc, &inst);
+    if (r != LNV_OK) goto fail;
+    step = "first frame";
+    r = step_ui(ui, 16 * LNV_NS_PER_MS);
+    if (r != LNV_OK) goto fail;
 
     /* 2. Locate nodes by path, simulate user editing TextField & clicking Play. */
     search_box = lnv_ui_find(ui, (LnvNode){0}, "rootPanel/searchBox");
     play_btn = lnv_ui_find(ui, (LnvNode){0}, "rootPanel/controls/playBtn");
     headline = lnv_ui_find(ui, (LnvNode){0}, "rootPanel/headline");
-    if (lnv_node_is_null(search_box) || lnv_node_is_null(play_btn) || lnv_node_is_null(headline)) return 11;
+    if (lnv_node_is_null(search_box) || lnv_node_is_null(play_btn) || lnv_node_is_null(headline)) {
+        fprintf(stderr, "layout-demo: searchBox, playBtn or headline not found in demo.lnvl\n");
+        goto cleanup;
+    }
 
-    (void)lnv_node_focus(ui, search_box, LNV_FOCUS_PROGRAM);
-    (void)lnv_node_set_string(ui, search_box, LNV_PROP_TEXT, "Chopin");
-    (void)lnv_ui_dispatch(ui, play_btn, LNV_UI_EVENT_CLICK, NULL);
-    step_ui(ui, 32 * LNV_NS_PER_MS);
+    step = "lnv_node_focus(searchBox)";
+    r = lnv_node_focus(ui, search_box, LNV_FOCUS_PROGRAM);
+    if (r != LNV_OK) goto fail;
+    step = "lnv_node_set_string(searchBox)";
+    r = lnv_node_set_string(ui, search_box, LNV_PROP_TEXT, "Chopin");
+    if (r != LNV_OK) goto fail;
+    step = "lnv_ui_dispatch(playBtn, CLICK)";
+    r = lnv_ui_dispatch(ui, play_btn, LNV_UI_EVENT_CLICK, NULL);
+    if (r != LNV_OK) goto fail;
+    step = "second frame";
+    r = step_ui(ui, 32 * LNV_NS_PER_MS);
+    if (r != LNV_OK) goto fail;
 
     txt = lnv_node_get_string(ui, headline, LNV_PROP_TEXT, NULL);
     printf("v1 headline: %s (clicks=%u)\n", txt != NULL ? txt : "", (unsigned)ds.play_clicks);
-    if (ds.play_clicks != 1u || txt == NULL || strcmp(txt, "Tracks: 42 (2:15)") != 0) return 12;
+    if (ds.play_clicks != 1u || ds.store_errors != 0u || txt == NULL || strcmp(txt, "Tracks: 42 (2:15)") != 0) {
+        fprintf(stderr, "layout-demo: expected one click and headline 'Tracks: 42 (2:15)' (store errors: %u)\n",
+                (unsigned)ds.store_errors);
+        goto cleanup;
+    }
 
     /* 3. Differential hot reload to v2: verify TextField text & focus are preserved! */
-    if (lnv_layout_load_uri(ctx, "res://demo_v2.lnvl", &ld, &doc_v2, &diags) != LNV_OK) {
-        lnv_layout_diag_list_destroy(diags);
-        return 13;
-    }
+    step = "lnv_layout_load_uri(res://demo_v2.lnvl)";
+    r = lnv_layout_load_uri(ctx, "res://demo_v2.lnvl", &ld, &doc_v2, &diags);
+    if (r != LNV_OK) goto fail;
     lnv_layout_diag_list_destroy(diags);
     diags = NULL;
 
     memset(&stats, 0, sizeof(stats));
-    if (lnv_layout_apply_patch(inst, doc_v2, &stats) != LNV_OK) return 14;
-    step_ui(ui, 48 * LNV_NS_PER_MS);
+    step = "lnv_layout_apply_patch";
+    r = lnv_layout_apply_patch(inst, doc_v2, &stats);
+    if (r != LNV_OK) goto fail;
+    step = "third frame";
+    r = step_ui(ui, 48 * LNV_NS_PER_MS);
+    if (r != LNV_OK) goto fail;
 
     txt = lnv_node_get_string(ui, search_box, LNV_PROP_TEXT, NULL);
     badge = lnv_ui_find(ui, (LnvNode){0}, "rootPanel/controls/statusBadge");
@@ -174,17 +225,30 @@ int main(int argc, char **argv)
            (unsigned)stats.nodes_preserved, (unsigned)stats.nodes_created,
            (unsigned)stats.nodes_destroyed, (unsigned)stats.properties_updated,
            txt != NULL ? txt : "");
-    if (txt == NULL || strcmp(txt, "Chopin") != 0) return 15;
-    if (!lnv_node_eq(lnv_ui_focused(ui), search_box)) return 16;
-    if (lnv_node_is_null(badge)) return 17;
+    if (txt == NULL || strcmp(txt, "Chopin") != 0 || !lnv_node_eq(lnv_ui_focused(ui), search_box) ||
+        lnv_node_is_null(badge)) {
+        fprintf(stderr, "layout-demo: hot reload lost the search text or focus, or did not add statusBadge\n");
+        goto cleanup;
+    }
+    exit_code = 0;
+    goto cleanup;
 
-    lnv_layout_instance_destroy(inst);
+fail:
+    fprintf(stderr, "layout-demo: %s: %s: %s\n", step, lnv_result_name(r), lnv_context_last_error(ctx));
+    print_diags(diags);
+
+cleanup:
+    lnv_layout_instance_destroy(inst);   /* before lnv_ui_destroy */
     lnv_layout_doc_release(doc_bin);
     lnv_layout_doc_release(doc_v2);
     lnv_layout_doc_release(doc_v1);
-    lnv_ui_destroy(ui);
+    lnv_layout_diag_list_destroy(diags);
+    if (ui != NULL) lnv_ui_destroy(ui);
     lnv_store_destroy(store);
-    if (lnv_context_live_objects(ctx) != 0u) return 18;
+    if (lnv_context_live_objects(ctx) != 0u) {
+        fprintf(stderr, "layout-demo: %llu objects still alive\n", (unsigned long long)lnv_context_live_objects(ctx));
+        exit_code = 1;
+    }
     lnv_context_destroy(ctx);
-    return 0;
+    return exit_code;
 }
