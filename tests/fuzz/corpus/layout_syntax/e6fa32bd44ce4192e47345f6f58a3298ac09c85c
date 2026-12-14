@@ -1,0 +1,8 @@
+ï»¿--! lnelseif--[[ multi-line
+     comme,nt with [=[(nested ]] delimietrs ]]
+Column {
+ ÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿ   -- line comment
+  elseif  id = "bom_doc";
+    text = [==[long string with \n lal and "quotes"]==];
+)--
+{ i; {n;R= "e0"; {
