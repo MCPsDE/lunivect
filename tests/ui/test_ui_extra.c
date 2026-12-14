@@ -276,6 +276,76 @@ static void test_store_string_with_nul_bytes(void)
     lnv_tracking_allocator_destroy(&tracker);
 }
 
+/* [28#27] A model change whose binding cannot be queued (OOM) used to leave the binding marked dirty but out of
+   the queue, so it ignored every later change. The value must arrive with the next update and later changes too. */
+static void qa_count_change(void *user, const char *path)
+{
+    LNV_UNUSED(path);
+    (*(uint32_t *)user)++;
+}
+
+static void test_binding_queue_oom(void)
+{
+    LnvTrackingAllocator tracker;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvStore *st = NULL;
+    LnvModel *m;
+    LnvUi *ui = NULL;
+    LnvNode node = {0u};
+    LnvBindingDesc bd;
+    LnvValue v;
+    uint64_t tok = 0u;
+    uint32_t y_changes = 0u;
+
+    lnv_tracking_allocator_init(&tracker, NULL);
+    cd.allocator = &tracker.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &st) == LNV_OK);
+    m = lnv_store_model(st);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &node) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), node) == LNV_OK);
+
+    v = p5_val_f32(1.0f);
+    LNV_CHECK_OK(lnv_store_set(st, "x", &v));
+    bd = lnv_binding_desc_default();
+    bd.model = m;
+    bd.path = "x";
+    bd.mode = LNV_BINDING_ONE_WAY;
+    LNV_CHECK_OK(lnv_node_bind(ui, node, LNV_PROP_OPACITY, &bd, NULL));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    /* Warm the store's notification scratch through another path, so the failing allocation below is the
+       binding queue (which has never been used). */
+    LNV_CHECK_OK(m->vtbl->subscribe(m, "y", qa_count_change, &y_changes, &tok));
+    LNV_CHECK_OK(lnv_store_set(st, "y", &v));
+    LNV_CHECK_EQ_U64(y_changes, 1u);
+
+    v = p5_val_f32(0.5f);
+    lnv_tracking_allocator_fail_after(&tracker, 0);
+    LNV_CHECK_OK(lnv_store_set(st, "x", &v));
+    lnv_tracking_allocator_fail_after(&tracker, -1);
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_NEAR(lnv_node_get_float(ui, node, LNV_PROP_OPACITY), 0.5f, 1e-5f);
+
+    v = p5_val_f32(0.25f);
+    LNV_CHECK_OK(lnv_store_set(st, "x", &v));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+    LNV_CHECK_NEAR(lnv_node_get_float(ui, node, LNV_PROP_OPACITY), 0.25f, 1e-5f);
+
+    m->vtbl->unsubscribe(m, tok);
+    lnv_ui_destroy(ui);
+    lnv_store_destroy(st);
+    lnv_context_destroy(ctx);
+    {
+        LnvAllocStats stats;
+        lnv_tracking_allocator_stats(&tracker, &stats);
+        LNV_CHECK_EQ_U64(stats.live_count, 0u);
+    }
+    lnv_tracking_allocator_destroy(&tracker);
+}
+
 static void test_binding_batching_two_way_converter_and_clear(void)
 {
     LnvContext *ctx = NULL;
@@ -1364,6 +1434,7 @@ static void test_rfc0015_paths_handlers_and_array_store(void)
 LNV_TEST_SUITE(ui_binding) = {
     {"ui.binding.store_paths_prefix_and_limits", test_store_paths_prefix_and_limits},
     {"ui.binding.store_string_with_nul_bytes", test_store_string_with_nul_bytes},
+    {"ui.binding.binding_queue_oom", test_binding_queue_oom},
     {"ui.binding.one_way_batching_two_way_converter_and_clear", test_binding_batching_two_way_converter_and_clear},
     {"ui.binding.rfc0015_paths_handlers_and_array_store", test_rfc0015_paths_handlers_and_array_store},
 };

@@ -807,8 +807,9 @@ static void lnv_uibind_model_changed_cb_(void *user, const char *path)
         return;
     }
     if (!be->dirty) {
-        be->dirty = true;
-        (void)lnv_vec_push(&be->ui->dirty_bindings, &be->self_handle);
+        /* Dirty means queued: a binding marked dirty but not queued would ignore every later change. */
+        if (lnv_vec_push(&be->ui->dirty_bindings, &be->self_handle) == LNV_OK) be->dirty = true;
+        else be->ui->bind_overflow = true;
     }
 }
 
@@ -936,6 +937,20 @@ void lnv_uibind_destroy_(LnvUi *ui)
 void lnv_uibind_flush_(LnvUi *ui)
 {
     size_t i = 0u;
+    if (ui->bind_overflow) {
+        /* A change could not be queued (OOM): pull every subscribed binding once, which needs no allocation. */
+        uint32_t cursor = 0u;
+        uint64_t raw = 0u;
+        void *payload = NULL;
+        ui->bind_overflow = false;
+        while (lnv_handle_table_next(&ui->bindings, &cursor, &raw, &payload)) {
+            LnvUiBindEntry_ *be = *(LnvUiBindEntry_ **)payload;
+            if (be != NULL && be->subscribed) {
+                be->dirty = false;
+                (void)lnv_uibind_pull_and_apply_(ui, be, NULL, false);
+            }
+        }
+    }
     /* Apply all dirty bindings in batch; multiple changes to same path in one frame pull once (RFC-0011 §9). */
     while (i < ui->dirty_bindings.count) {
         LnvSubscription sh = *LNV_VEC_AT(&ui->dirty_bindings, LnvSubscription, i);
@@ -951,7 +966,7 @@ void lnv_uibind_flush_(LnvUi *ui)
 
 bool lnv_uibind_needs_frame_(const LnvUi *ui)
 {
-    return ui->dirty_bindings.count > 0u;
+    return ui->dirty_bindings.count > 0u || ui->bind_overflow;
 }
 
 bool lnv_uibind_unsubscribe_(LnvUi *ui, LnvSubscription sub)
