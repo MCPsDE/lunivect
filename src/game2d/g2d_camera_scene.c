@@ -349,8 +349,9 @@ LnvResult lnv_g2d_atlas_create_grid(LnvG2dWorld *world, LnvRender2DImage image,
     }
     for (r_idx = 0u; r_idx < rows; ++r_idx) {
         for (c_idx = 0u; c_idx < cols; ++c_idx) {
+            /* 64-bit products: c_idx * cell_w can exceed UINT32_MAX (cols, rows <= 65536). */
             rec->rects[r_idx * cols + c_idx] = lnv_rect(
-                (float)(c_idx * cell_w), (float)(r_idx * cell_h), (float)cell_w, (float)cell_h);
+                (float)((uint64_t)c_idx * cell_w), (float)((uint64_t)r_idx * cell_h), (float)cell_w, (float)cell_h);
         }
     }
     out_atlas->id = h;
