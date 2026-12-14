@@ -659,6 +659,75 @@ static void test_core_qa_seek_reset_busy_keeps_eos(void)
     LNV_CHECK_EQ_U64(lnv_atomic_load_u64(&ast.live_bytes, LNV_ORDER_RELAXED), 0u);
 }
 
+/* [27#5] Owner-side seqlock readers (stream position, tap meter) must not return a half-updated or default
+   snapshot when the RT writer is caught mid-update for longer than the bounded retry loop. */
+static void test_core_qa_seqlock_reader_fallback(void)
+{
+    TestAllocState_ ast;
+    LnvAllocator alloc;
+    LnvContext *ctx = make_test_ctx_(&ast, &alloc);
+    LnvAudioEngineDesc ed = lnv_audio_engine_desc_default();
+    LnvAudioEngine *eng = NULL;
+    LnvAudioOutputDesc od = lnv_audio_output_desc_default();
+    LnvAudioOutput *out;
+    LnvAudioStream s;
+    LnvAudioTap tap = { 0u };
+    LnvAudioStreamRt_ *srt;
+    LnvAudioTapRt_ *trt;
+    LnvAudioPosition p1, p2;
+    LnvAudioMeter m1, m2;
+    float pcm[256 * 2];
+    float out_pcm[256 * 2];
+    uint32_t written = 0u;
+    uint32_t i;
+
+    LNV_CHECK(ctx != NULL);
+    for (i = 0u; i < 256u * 2u; i++) pcm[i] = 0.5f;
+    ed.flags = LNV_AUDIO_ENGINE_OFFLINE;
+    LNV_CHECK_EQ_INT(lnv_audio_engine_create(ctx, &ed, &eng), LNV_OK);
+    out = qa_open_offline_(eng, &od);
+    s = qa_stream_f32_(out, 48000u, 2u);
+    LNV_CHECK_EQ_INT(lnv_audio_tap_create(out, NULL, &tap), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(out, s, pcm, 256u, &written), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_play(out, s), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(out, out_pcm, 128u), LNV_OK);
+
+    LNV_CHECK_EQ_INT(lnv_audio_stream_position(out, s, &p1), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_tap_read_meter(out, tap, &m1), LNV_OK);
+    LNV_CHECK_EQ_INT(p1.state, LNV_AUDIO_STREAM_PLAYING);
+    LNV_CHECK(p1.frames_played == 128u);
+    LNV_CHECK(m1.peak_db[0] > -7.0f);
+
+    /* Simulate the RT writer being preempted between its two sequence increments. */
+    srt = (LnvAudioStreamRt_ *)lnv_atomic_load_ptr(&out->streams[lnv_audio_handle_slot_(s.id)].rt_ptr,
+                                                   LNV_ORDER_RELAXED);
+    trt = out->taps[lnv_audio_handle_slot_(tap.id)].rt;
+    lnv_atomic_fetch_add_u64(&srt->snap_seq, 1u, LNV_ORDER_RELEASE);
+    lnv_atomic_fetch_add_u64(&trt->meter_seq, 1u, LNV_ORDER_RELEASE);
+
+    LNV_CHECK_EQ_INT(lnv_audio_stream_position(out, s, &p2), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_tap_read_meter(out, tap, &m2), LNV_OK);
+    LNV_CHECK_EQ_INT(p2.state, p1.state);
+    LNV_CHECK_EQ_U64(p2.frames_played, p1.frames_played);
+    LNV_CHECK_EQ_INT(p2.generation, p1.generation);
+    LNV_CHECK_EQ_U64(p2.underrun_count, p1.underrun_count);
+    LNV_CHECK(p2.playback_rate == p1.playback_rate);
+    LNV_CHECK(m2.peak_db[0] == m1.peak_db[0]);
+    LNV_CHECK(m2.rms_db[1] == m1.rms_db[1]);
+
+    /* Writer finishes: sequences even again. */
+    lnv_atomic_fetch_add_u64(&srt->snap_seq, 1u, LNV_ORDER_RELEASE);
+    lnv_atomic_fetch_add_u64(&trt->meter_seq, 1u, LNV_ORDER_RELEASE);
+    LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(out, out_pcm, 128u), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_position(out, s, &p2), LNV_OK);
+    LNV_CHECK(p2.frames_played == 256u);
+
+    lnv_audio_output_close(out);
+    lnv_audio_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    LNV_CHECK_EQ_U64(lnv_atomic_load_u64(&ast.live_bytes, LNV_ORDER_RELAXED), 0u);
+}
+
 /* [13#15] chain_info.dsp_active must drop back to false when gain returns to 1.0 and pan to 0.0. */
 static void test_core_qa_dsp_active_clears(void)
 {
@@ -720,6 +789,7 @@ LNV_TEST_SUITE(audio_core) = {
     { "audio.core.qa_nan_to_integer_pcm", test_core_qa_nan_to_integer_pcm },
     { "audio.core.qa_bus_destroy_releases_taps", test_core_qa_bus_destroy_releases_taps },
     { "audio.core.qa_seek_reset_busy_keeps_eos", test_core_qa_seek_reset_busy_keeps_eos },
+    { "audio.core.qa_seqlock_reader_fallback", test_core_qa_seqlock_reader_fallback },
     { "audio.core.qa_dsp_active_clears", test_core_qa_dsp_active_clears },
 };
 LNV_TEST_SUITE_COUNT(audio_core);

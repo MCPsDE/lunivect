@@ -1380,6 +1380,8 @@ LnvResult lnv_audio_stream_create(LnvAudioOutput *output, const LnvAudioStreamDe
     lnv_atomic_store_u32(&rt->snap_state, LNV_AUDIO_STREAM_STOPPED, LNV_ORDER_RELAXED);
     lnv_atomic_store_u32(&rt->snap_generation, 1u, LNV_ORDER_RELAXED);
     lnv_atomic_store_u64(&rt->eos_write_pos, UINT64_MAX, LNV_ORDER_RELAXED);
+    rt->owner_last_state = LNV_AUDIO_STREAM_STOPPED;
+    rt->owner_last_generation = 1u;
 
     if (lnv_mul_overflow_size((size_t)cap_frames, (size_t)rt->frame_bytes, &ring_bytes)) {
         lnv_audio_free_stream_rt_(output->alloc, rt);
@@ -1651,13 +1653,12 @@ LnvResult lnv_audio_stream_position(const LnvAudioOutput *output, LnvAudioStream
     /* Sync latest RT clock snapshot into LnvClockMap before evaluating. */
     lnv_audio_sync_clock_map_(mut_out);
 
-    /* Single-writer seqlock read (relaxed atomic payload loads + acquire fence). */
-    do {
+    /* Single-writer seqlock read (relaxed atomic payload loads + acquire fence). If no consistent snapshot
+       is read within the retry budget (RT writer preempted mid-update), use the last consistent one. */
+    for (tries = 0u; tries < 64u; tries++) {
         s1 = lnv_atomic_load_u64(&rt->snap_seq, LNV_ORDER_ACQUIRE);
         if ((s1 & 1u) != 0u) {
             lnv_cpu_relax();
-            tries++;
-            if (tries > 64u) break;
             continue;
         }
         st = (LnvAudioStreamState)lnv_atomic_load_u32(&rt->snap_state, LNV_ORDER_RELAXED);
@@ -1668,8 +1669,23 @@ LnvResult lnv_audio_stream_position(const LnvAudioOutput *output, LnvAudioStream
         rate = lnv_audio_u32_to_f32_(lnv_atomic_load_u32(&rt->snap_playback_rate_bits, LNV_ORDER_RELAXED));
         lnv_atomic_thread_fence(LNV_ORDER_ACQUIRE);
         s2 = lnv_atomic_load_u64(&rt->snap_seq, LNV_ORDER_RELAXED);
-        tries++;
-    } while (s1 != s2 && tries < 64u);
+        if (s1 == s2) break;
+    }
+    if (tries < 64u) {
+        rt->owner_last_state = st;
+        rt->owner_last_frames_played = frames_played;
+        rt->owner_last_content_ns = snap_content;
+        rt->owner_last_underrun_count = underruns;
+        rt->owner_last_generation = gen;
+        rt->owner_last_rate = rate;
+    } else {
+        st = rt->owner_last_state;
+        frames_played = rt->owner_last_frames_played;
+        snap_content = rt->owner_last_content_ns;
+        underruns = rt->owner_last_underrun_count;
+        gen = rt->owner_last_generation;
+        rate = rt->owner_last_rate;
+    }
 
     now_h = ((output->engine->flags & LNV_AUDIO_ENGINE_OFFLINE) != 0u)
         ? output->offline_host_ns
@@ -2270,12 +2286,11 @@ LnvResult lnv_audio_tap_read_meter(LnvAudioOutput *output, LnvAudioTap tap, LnvA
 
     memset(peaks, 0, sizeof(peaks));
     memset(rms, 0, sizeof(rms));
-    do {
+    /* Seqlock read; on retry-budget exhaustion fall back to the last consistent meter snapshot. */
+    for (tries = 0u; tries < 64u; tries++) {
         s1 = lnv_atomic_load_u64(&rt->meter_seq, LNV_ORDER_ACQUIRE);
         if ((s1 & 1u) != 0u) {
             lnv_cpu_relax();
-            tries++;
-            if (tries > 64u) break;
             continue;
         }
         for (c = 0u; c < LNV_AUDIO_MAX_CHANNELS; c++) {
@@ -2284,8 +2299,15 @@ LnvResult lnv_audio_tap_read_meter(LnvAudioOutput *output, LnvAudioTap tap, LnvA
         }
         lnv_atomic_thread_fence(LNV_ORDER_ACQUIRE);
         s2 = lnv_atomic_load_u64(&rt->meter_seq, LNV_ORDER_RELAXED);
-        tries++;
-    } while (s1 != s2 && tries < 64u);
+        if (s1 == s2) break;
+    }
+    if (tries < 64u) {
+        memcpy(rt->owner_last_peak_lin, peaks, sizeof(peaks));
+        memcpy(rt->owner_last_rms_lin, rms, sizeof(rms));
+    } else {
+        memcpy(peaks, rt->owner_last_peak_lin, sizeof(peaks));
+        memcpy(rms, rt->owner_last_rms_lin, sizeof(rms));
+    }
 
     dropped = lnv_atomic_load_u64(&rt->dropped_frames, LNV_ORDER_RELAXED);
 
