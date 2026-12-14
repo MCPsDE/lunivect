@@ -4,7 +4,7 @@
 
 | ID | 描述 | 影响 | 状态 | 登记 |
 |---|---|---|---|---|
-| KI-001 | 名称 "Lunivect"、前缀 `lnv_`、扩展名 `.lnvl` 未做商标/注册表/冲突核验 | 公开发布 | 部分解决（2026-12-04，负责人同意后由 Claude 核查，结果见 `assets/branding/BRAND.md` §9）：网络搜索、GitHub、4 个域名、7 个包仓库都没有发现同名项目或产品；`lnv_` 前缀与 `.lnvl` 扩展名没有发现冲突。剩余：商标数据库（CNIPA、USPTO、EUIPO、WIPO）没有查成。USPTO 的检索页对自动访问不返回结果，连 "nvidia" 也查不到，其他几家是需要交互的网页应用。注册商标或商业推广前要做正式检索 | 2026-12-01 |
+| KI-001 | 名称 "Lunivect"、前缀 `lnv_`、扩展名 `.lnvl` 未做商标/注册表/冲突核验 | 公开发布 | 已解决（2026-12-14）：2026-12-04 由 Claude 核查网络搜索、GitHub、4 个域名、7 个包仓库，没有发现同名项目或产品，`lnv_` 前缀与 `.lnvl` 扩展名也没有冲突；2026-12-14 由负责人人工检索商标，报告的最接近结果是相近名称 `lovach/Lunavect`（macOS 菜单栏应用），与本项目产品类别不同，负责人决定保留名称（见 `assets/branding/BRAND.md` §9）。以后注册商标或商业推广前要复查 | 2026-12-01 |
 | KI-002 | 依赖矩阵中部分版本/许可未核验：Wuffs、dav1d、SQLite 版本号，GameActivity 版本与许可，PFFFT 许可原文 | 依赖选型 | **已解决（2026-12-13，T4S-LIC-01）**：Wuffs 已实核 `third_party/wuffs/release/c/wuffs-v0.4.c:30-36` 为 `Apache-2.0 OR MIT`（“at your option”二选一），Lunivect 选用 MIT；dav1d 1.5.5 全部 97 个文件已由 Claude 在 PR #131 逐 blob 核对与 VideoLAN 官方 GitHub 镜像注释标签 `1.5.5`（commit `6c7bee685677`）一致并由 `MANIFEST.json` `tree_sha256` 锁定（`code.videolan.org` 本机 TLS 握手仍不可达，以官方镜像+哈希为准）；SQLite/GameActivity/PFFFT 早前已于 T1-DEP-01 核对 | 2026-12-01 |
 | KI-003 | 所有性能数字均为目标或数量级估计，无实测 | 性能预算可信度 | open（PoC-5、T1-BENCH-01） | 2026-12-01 |
 | KI-004 | SDL3 自定义标题栏能否支持 Windows 11 贴靠布局浮出菜单未核实 | 平台层选择 | open（PoC-3） | 2026-12-01 |
