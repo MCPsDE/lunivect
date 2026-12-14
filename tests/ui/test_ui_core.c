@@ -574,6 +574,8 @@ static void test_widget_init_failure_undoes_init(void)
     LnvAllocStats first, after;
     int mode;
 
+    memset(&first, 0, sizeof(first));
+    memset(&after, 0, sizeof(after));
     lnv_tracking_allocator_init(&tracker, NULL);
     cd.allocator = &tracker.iface;
     LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
