@@ -662,13 +662,37 @@ static void test_host_raw_input(void)
     pd.backend = LNV_PLATFORM_BACKEND_HOST;
     LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
 
-    /* 1. Caps & argument validation */
-    memset(&caps, 0, sizeof(caps));
+    /* 1. Caps & argument validation (including KI-073 / RFC-0022 OQ-1 prefix-copy rules) */
+    memset(&caps, 0xCC, sizeof(caps));
+    caps.size = 0u;
     LNV_CHECK_EQ_INT(lnv_platform_raw_input_caps(NULL, &caps), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_platform_raw_input_caps(p, NULL), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_platform_raw_input_caps(p, &caps), LNV_ERR_INVALID_ARGUMENT); /* size == 0 */
-    caps.size = (uint32_t)sizeof(caps);
+    LNV_CHECK_EQ_INT(caps.supported_devices, 0xCCCCCCCCu); /* 0 bytes written on error */
+    caps.size = LNV_PLATFORM_RAW_INPUT_CAPS_SIZE_1_0 - 1u;
+    LNV_CHECK_EQ_INT(lnv_platform_raw_input_caps(p, &caps), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(caps.supported_devices, 0xCCCCCCCCu); /* 0 bytes written on error */
+    /* Oversized caller buffer: library writes only sizeof(LnvPlatformRawInputCaps) and leaves tail untouched */
+    {
+        struct {
+            LnvPlatformRawInputCaps caps;
+            uint8_t tail[32];
+        } ext;
+        size_t k;
+        memset(&ext, 0xAA, sizeof(ext));
+        ext.caps.size = (uint32_t)sizeof(ext);
+        LNV_CHECK_EQ_INT(lnv_platform_raw_input_caps(p, &ext.caps), LNV_OK);
+        LNV_CHECK_EQ_INT(ext.caps.size, (uint32_t)sizeof(LnvPlatformRawInputCaps));
+        LNV_CHECK_EQ_INT(ext.caps.supported_devices, LNV_RAW_INPUT_KEYBOARD);
+        for (k = 0u; k < sizeof(ext.tail); k++) {
+            LNV_CHECK_EQ_INT(ext.tail[k], 0xAAu);
+        }
+    }
+    /* Frozen 1.0 baseline size passes and writes back exact prefix size */
+    memset(&caps, 0x55, sizeof(caps));
+    caps.size = LNV_PLATFORM_RAW_INPUT_CAPS_SIZE_1_0;
     LNV_CHECK_EQ_INT(lnv_platform_raw_input_caps(p, &caps), LNV_OK);
+    LNV_CHECK_EQ_INT(caps.size, LNV_PLATFORM_RAW_INPUT_CAPS_SIZE_1_0);
     LNV_CHECK_EQ_INT(caps.supported_devices, LNV_RAW_INPUT_KEYBOARD);
     LNV_CHECK_EQ_INT(caps.time_source, LNV_RAW_INPUT_TIME_HOST_INJECTED);
     LNV_CHECK(caps.supports_background);

@@ -231,8 +231,8 @@ void lnv_test_media_video_apple_vt_(void)
     dd.backend = LNV_GPU_BACKEND_METAL;
     LNV_REQUIRE(lnv_gpu_device_create(ctx, &dd, &gpu) == LNV_OK);
     {
-        LnvGpuCaps gc;
-        lnv_gpu_device_caps(gpu, &gc);
+        LnvGpuCaps gc = lnv_gpu_caps_init();
+        LNV_CHECK_OK(lnv_gpu_device_caps(gpu, &gc));
         LNV_CHECK(gc.external_texture_nv12);
     }
 

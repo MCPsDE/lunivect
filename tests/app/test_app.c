@@ -662,7 +662,8 @@ static void test_frame_stats(void)
     memset(&s, 0, sizeof(s));
     wd_begin_("conformance.app.frame_stats");
     FX_INIT(&f);
-    lnv_gpu_device_caps(lnv_app_device(f.app), &caps);
+    caps = lnv_gpu_caps_init();
+    LNV_CHECK_OK(lnv_gpu_device_caps(lnv_app_device(f.app), &caps));
     wd_step_("mk_window");
     w = mk_window(&f, &s, LNV_FRAME_CONTINUOUS, 120, 90, 0);
     LNV_REQUIRE(w != NULL);

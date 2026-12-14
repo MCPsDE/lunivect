@@ -29,9 +29,23 @@ static void test_d3d11_device(void)
     LnvGpuDevice *any = NULL;
     LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
     LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_D3D11));
-    lnv_gpu_device_caps(f.dev, &caps);
+    caps = lnv_gpu_caps_init();
+    LNV_CHECK_OK(lnv_gpu_device_caps(f.dev, &caps));
     printf("  test device: '%s' driver %s (%s)\n", caps.device_name, caps.driver_version, caps.software ? "software" : "hardware");
     LNV_CHECK(caps.backend == LNV_GPU_BACKEND_D3D11 && caps.shader_format == LNV_GPU_SHADER_DXBC);
+    LNV_CHECK((caps.features & (LNV_GPU_FEATURE_INDEPENDENT_BLEND | LNV_GPU_FEATURE_DRAW_BASE_VERTEX |
+                                LNV_GPU_FEATURE_ANISOTROPY | LNV_GPU_FEATURE_DEPTH_CLIP_ZERO_TO_ONE)) ==
+              (LNV_GPU_FEATURE_INDEPENDENT_BLEND | LNV_GPU_FEATURE_DRAW_BASE_VERTEX |
+               LNV_GPU_FEATURE_ANISOTROPY | LNV_GPU_FEATURE_DEPTH_CLIP_ZERO_TO_ONE));
+    LNV_CHECK(caps.max_uniform_block_size == LNV_GPU_MAX_UNIFORM_SIZE && caps.max_anisotropy == 16u);
+    LNV_CHECK((lnv_gpu_device_format_features(f.dev, LNV_GPU_FORMAT_BGRA8_UNORM) &
+               (LNV_GPU_FORMAT_FEATURE_SAMPLED | LNV_GPU_FORMAT_FEATURE_FILTERABLE |
+                LNV_GPU_FORMAT_FEATURE_RENDER_TARGET | LNV_GPU_FORMAT_FEATURE_BLENDABLE |
+                LNV_GPU_FORMAT_FEATURE_SWAPCHAIN)) ==
+              (LNV_GPU_FORMAT_FEATURE_SAMPLED | LNV_GPU_FORMAT_FEATURE_FILTERABLE |
+               LNV_GPU_FORMAT_FEATURE_RENDER_TARGET | LNV_GPU_FORMAT_FEATURE_BLENDABLE |
+               LNV_GPU_FORMAT_FEATURE_SWAPCHAIN));
+    LNV_CHECK((lnv_gpu_device_format_features(f.dev, LNV_GPU_FORMAT_RGBA32_FLOAT) & LNV_GPU_FORMAT_FEATURE_BLENDABLE) == 0u);
     LNV_CHECK(caps.device_name[0] != '\0');
     LNV_CHECK(caps.max_texture_2d == 16384 && caps.uniform_offset_alignment == 256);
     LNV_CHECK(caps.present_modes & (1u << LNV_GPU_PRESENT_FIFO));
@@ -39,7 +53,8 @@ static void test_d3d11_device(void)
     /* AUTO picks D3D11 on Windows: a hardware adapter if there is one, otherwise WARP with a warning */
     LNV_CHECK_OK(lnv_gpu_device_create(f.ctx, &dd, &any));
     if (any != NULL) {
-        lnv_gpu_device_caps(any, &caps);
+        caps = lnv_gpu_caps_init();
+        LNV_CHECK_OK(lnv_gpu_device_caps(any, &caps));
         printf("  AUTO: '%s' (%s)\n", caps.device_name, caps.software ? "software" : "hardware");
         LNV_CHECK(caps.backend == LNV_GPU_BACKEND_D3D11);
         lnv_gpu_device_destroy(any);
@@ -792,7 +807,8 @@ static void test_d3d11_yuv_plane_and_mt(void)
 
     /* 2. Self-created D3D11 device enables ID3D10Multithread protection (RFC-0019 §1.4). */
     LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_D3D11));
-    lnv_gpu_device_caps(f.dev, &caps);
+    caps = lnv_gpu_caps_init();
+    LNV_CHECK_OK(lnv_gpu_device_caps(f.dev, &caps));
     d = lnv_gpu_d3d11_device(f.dev);
     LNV_REQUIRE(d != NULL);
     LNV_REQUIRE(SUCCEEDED(ID3D11Device_QueryInterface(d, &IID_ID3D10Multithread, (void **)&mt)));
@@ -1123,7 +1139,8 @@ static void test_d3d11_low_power_adapter(void)
     dd.backend = LNV_GPU_BACKEND_D3D11;
     dd.flags = LNV_GPU_DEVICE_PREFER_LOW_POWER;
     LNV_REQUIRE(lnv_gpu_device_create(ctx, &dd, &dev) == LNV_OK);
-    lnv_gpu_device_caps(dev, &caps);
+    caps = lnv_gpu_caps_init();
+    LNV_CHECK_OK(lnv_gpu_device_caps(dev, &caps));
     printf("  low_power: '%s' (%s)\n", caps.device_name, caps.software ? "software" : "hardware");
     LNV_CHECK(caps.backend == LNV_GPU_BACKEND_D3D11);
     LNV_CHECK(caps.device_name[0] != '\0');
@@ -1183,7 +1200,8 @@ static void test_d3d11_low_power_adapter(void)
     dev = NULL;
     dd.flags = LNV_GPU_DEVICE_PREFER_LOW_POWER | LNV_GPU_DEVICE_SOFTWARE;
     LNV_REQUIRE(lnv_gpu_device_create(ctx, &dd, &dev) == LNV_OK);
-    lnv_gpu_device_caps(dev, &caps);
+    caps = lnv_gpu_caps_init();
+    LNV_CHECK_OK(lnv_gpu_device_caps(dev, &caps));
     LNV_CHECK(caps.backend == LNV_GPU_BACKEND_D3D11 && caps.software);
     lnv_gpu_device_destroy(dev);
 
@@ -1250,7 +1268,8 @@ static void test_d3d11_present_modes(void)
     LnvGpuSwapchain *sc = NULL;
 
     LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_D3D11));
-    lnv_gpu_device_caps(f.dev, &caps);
+    caps = lnv_gpu_caps_init();
+    LNV_CHECK_OK(lnv_gpu_device_caps(f.dev, &caps));
     LNV_CHECK((caps.present_modes & (1u << LNV_GPU_PRESENT_FIFO)) != 0u);
     LNV_CHECK(caps.tearing_supported == ((caps.present_modes & (1u << LNV_GPU_PRESENT_IMMEDIATE)) != 0u));
 

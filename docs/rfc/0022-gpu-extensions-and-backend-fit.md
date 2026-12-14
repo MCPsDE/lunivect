@@ -1,8 +1,8 @@
 # RFC-0022: GPU API 1.0 冻结前适配修订（B-01 至 B-10）与 Phase 6 3D / 计算 RHI 扩展
 
-- 状态：**Proposed（2026-12-14，按审查意见修订并写入 OQ-1–OQ-4 定案，待 Claude 复核）**
+- 状态：**Accepted（2026-12-14，Claude，PR #218；状态行与 `DECISIONS.md` 依审查意见在 `T6-GPU-01` 首个提交落盘）**
 - 作者：Neon
-- 审查者：待 Claude 审查（首席架构师）
+- 审查者：Claude（首席架构师）
 - 关联任务 / ADR / RFC：`T6-RFC-01`、`T6-GPU-01`、`T4S-GPU-01`（PR #216，B-01 至 B-10 定案）、`docs/tasks/phase5-7-taskbook.md`（PR #217 §2 第 1 行）、`docs/rendering/01-rhi.md`、`docs/rendering/03-renderer3d-scene3d.md`、`docs/rendering/04-backend-fit-d3d12-gles3.md`、`docs/rfc/0005-gpu-texture-arrays-and-timing.md`、`docs/rfc/0021-host-interface-evolution-and-abi.md`、`DECISIONS.md`（2026-12-14）
 
 ---

@@ -884,11 +884,10 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
     }
     if (r == LNV_OK) r = lnv_gpu_device_create(ctx, desc->gpu, &app->device);
     if (r == LNV_OK) {
-        LnvGpuCaps gcaps;
+        LnvGpuCaps gcaps = lnv_gpu_caps_init();
         lnv_context_log(ctx, LNV_LOG_TRACE, "app.startup", __FILE__, __LINE__, "gpu_device_created");
-        memset(&gcaps, 0, sizeof(gcaps));
-        lnv_gpu_device_caps(app->device, &gcaps);
-        if (gcaps.timestamp_queries && lnv_gpu_set_timing(app->device, true) == LNV_OK) {
+        if (lnv_gpu_device_caps(app->device, &gcaps) == LNV_OK && gcaps.timestamp_queries &&
+            lnv_gpu_set_timing(app->device, true) == LNV_OK) {
             app->timing_enabled = true;
         }
     }
@@ -1196,7 +1195,9 @@ LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **
     w->app = app;
     w->id = lnv_platform_window_id(w->pw);
     w->mode = desc->frame_mode;
-    w->format = desc->format != LNV_GPU_FORMAT_UNDEFINED ? desc->format : LNV_GPU_FORMAT_BGRA8_UNORM;
+    w->format = w->sc != NULL
+                    ? lnv_gpu_swapchain_format(w->sc)
+                    : (desc->format != LNV_GPU_FORMAT_UNDEFINED ? desc->format : LNV_GPU_FORMAT_BGRA8_UNORM);
     w->user = desc->user;
     w->visible = (desc->flags & LNV_PLATFORM_WINDOW_HIDDEN) == 0;
     w->dirty = true;
