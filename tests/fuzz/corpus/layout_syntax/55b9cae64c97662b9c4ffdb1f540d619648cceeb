@@ -1,0 +1,10 @@
+ color = token("cextolor.accent"),
+  s = { "common/th£eme.lnvl" },
+  = "100%",
+        color = token("cextolor.accent"),
+        text = tr("play.label", bind("track.title")),
+        visible = expr("not is_empty and count > 0"),
+        icon = asset("icons/play.svg"),
+        ite(b_nd("tracks"), "track", Text { text = bind("track.name") }),
+        extra = when(bind("show_extra"), Spacer {}),
+   {i;{[ }  
