@@ -1,0 +1,6 @@
+name: "Lunivect CodeQL configuration"
+
+# Analyze all Lunivect-owned C/C++ and Python code while excluding vendored
+# upstream dependencies (tracked separately for CVEs per 14-dependencies.md §2).
+paths-ignore:
+  - third_party/**

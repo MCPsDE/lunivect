@@ -22,16 +22,19 @@ concurrency:
   group: shaders-macos-${{ github.ref }}
   cancel-in-progress: true
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   msl:
     name: MSL compile (Metal)
+    permissions:
+      contents: read
     runs-on: macos-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
       - name: Metal compiler
         run: |
           xcodebuild -version
