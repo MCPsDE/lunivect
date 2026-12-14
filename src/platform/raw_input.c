@@ -10,6 +10,12 @@
 
 #include <string.h>
 
+LNV_STATIC_ASSERT(LNV_PLATFORM_RAW_INPUT_CAPS_SIZE_1_0 <= sizeof(LnvPlatformRawInputCaps),
+                  "LNV_PLATFORM_RAW_INPUT_CAPS_SIZE_1_0 must never exceed sizeof(LnvPlatformRawInputCaps)");
+/* 1.0 baseline check only: remove if 1.1+ appends fields; NEVER modify LNV_PLATFORM_RAW_INPUT_CAPS_SIZE_1_0. */
+LNV_STATIC_ASSERT(LNV_PLATFORM_RAW_INPUT_CAPS_SIZE_1_0 == sizeof(LnvPlatformRawInputCaps),
+                  "1.0 baseline LnvPlatformRawInputCaps size mismatch");
+
 static LnvResult lnv_raw_enter_(const LnvPlatform *p, const char *fn)
 {
     if (p == NULL) return LNV_ERR_INVALID_ARGUMENT;
@@ -22,9 +28,8 @@ static LnvResult lnv_raw_enter_(const LnvPlatform *p, const char *fn)
 
 static void lnv_raw_fill_caps_(const LnvPlatform *p, LnvPlatformRawInputCaps *out)
 {
-    uint32_t sz = out->size;
     memset(out, 0, sizeof(*out));
-    out->size = sz;
+    out->size = (uint32_t)sizeof(*out);
     out->supported_devices = LNV_RAW_INPUT_KEYBOARD;
     out->max_capacity = LNV_RAW_INPUT_MAX_CAPACITY;
     if (p->kind == LNV_PLATFORM_BACKEND_HOST) {
@@ -108,13 +113,18 @@ void lnv_platform_raw_input_on_event_(LnvPlatform *p, const LnvEvent *ev)
 
 LnvResult lnv_platform_raw_input_caps(const LnvPlatform *platform, LnvPlatformRawInputCaps *out_caps)
 {
+    LnvPlatformRawInputCaps full;
+    uint32_t n;
     LnvResult r = lnv_raw_enter_(platform, "lnv_platform_raw_input_caps");
     if (r != LNV_OK) return r;
-    if (out_caps == NULL || out_caps->size < (uint32_t)sizeof(LnvPlatformRawInputCaps)) {
+    if (out_caps == NULL || out_caps->size < LNV_PLATFORM_RAW_INPUT_CAPS_SIZE_1_0) {
         return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT,
                                   "lnv_platform_raw_input_caps: invalid out_caps or size");
     }
-    lnv_raw_fill_caps_(platform, out_caps);
+    lnv_raw_fill_caps_(platform, &full);
+    n = out_caps->size < (uint32_t)sizeof(full) ? out_caps->size : (uint32_t)sizeof(full);
+    full.size = n;
+    memcpy(out_caps, &full, n);
     return LNV_OK;
 }
 

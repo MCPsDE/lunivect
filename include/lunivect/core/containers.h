@@ -92,7 +92,8 @@ LNV_API void lnv_spsc_ring_destroy(LnvSpscRing *r);
 LNV_API bool lnv_spsc_ring_push(LnvSpscRing *r, const void *elem);
 /** Consumer only. @return false if empty. [realtime-safe] */
 LNV_API bool lnv_spsc_ring_pop(LnvSpscRing *r, void *out_elem);
-/** Approximate number of queued elements. */
+/** Approximate number of queued elements, 0 to capacity. Any thread; exact only on the producer or
+ *  consumer thread while the other side is idle. [realtime-safe] */
 LNV_API size_t lnv_spsc_ring_count(LnvSpscRing *r);
 LNV_API size_t lnv_spsc_ring_capacity(const LnvSpscRing *r);
 

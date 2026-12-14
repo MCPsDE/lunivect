@@ -4,8 +4,8 @@
  */
 #include "gpu_internal.h"
 
-/* name, bytes per pixel, channels, srgb, renderable, blendable, filterable (WebGPU core rules) */
-static const LnvGpuFormatInfo lnv_gpu_formats_[LNV_GPU_FORMAT_COUNT] = {
+/* name, bytes per pixel, channels, srgb, renderable, blendable, filterable (WebGPU core desktop baseline) */
+static const LnvGpuFormatInfo lnv_gpu_formats_[LNV_GPU_FORMAT_COUNT_] = {
     {"UNDEFINED", 0, 0, false, false, false, false},
     {"R8_UNORM", 1, 1, false, true, true, true},
     {"RG8_UNORM", 2, 2, false, true, true, true},
@@ -26,7 +26,7 @@ static const LnvGpuFormatInfo lnv_gpu_formats_[LNV_GPU_FORMAT_COUNT] = {
 
 const LnvGpuFormatInfo *lnv_gpu_format_info(LnvGpuFormat format)
 {
-    if (format == LNV_GPU_FORMAT_UNDEFINED || format >= LNV_GPU_FORMAT_COUNT) return NULL;
+    if (format == LNV_GPU_FORMAT_UNDEFINED || format >= LNV_GPU_FORMAT_COUNT_) return NULL;
     return &lnv_gpu_formats_[format];
 }
 
@@ -45,6 +45,6 @@ const char *lnv_gpu_backend_name(LnvGpuBackend backend)
 
 uint32_t lnv_gpu_vertex_format_size(LnvGpuVertexFormat format)
 {
-    static const uint32_t sizes[LNV_GPU_VERTEX_FORMAT_COUNT] = {0, 4, 8, 12, 16, 4, 4, 4, 4};
-    return format < LNV_GPU_VERTEX_FORMAT_COUNT ? sizes[format] : 0u;
+    static const uint32_t sizes[LNV_GPU_VERTEX_FORMAT_COUNT_] = {0, 4, 8, 12, 16, 4, 4, 4, 4};
+    return format < LNV_GPU_VERTEX_FORMAT_COUNT_ ? sizes[format] : 0u;
 }

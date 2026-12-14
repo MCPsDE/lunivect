@@ -200,9 +200,16 @@ static LnvResult lnv_gpu_recreate_objects_(LnvGpuDevice *dev, const char **out_k
     if (r == LNV_OK) *out_kind = "swapchain";
     for (sc = dev->swapchains; r == LNV_OK && sc != NULL; sc = sc->next) {
         LnvGpuSwapchainDesc d = sc->desc;
+        LnvGpuFormat chosen = LNV_GPU_FORMAT_UNDEFINED;
         d.debug_name = sc->name;
-        r = be->swapchain_create(dev->be_self, &d, &sc->native);
-        if (r == LNV_OK && sc->native == 0) r = LNV_ERR_INVALID_DATA;
+        r = be->swapchain_create(dev->be_self, &d, &sc->native, &chosen);
+        if (r == LNV_OK && (sc->native == 0 || chosen == LNV_GPU_FORMAT_UNDEFINED)) r = LNV_ERR_INVALID_DATA;
+        if (r == LNV_OK) {
+            LnvGpuTextureRec_ *img = lnv_gpu_texture_rec_(dev, sc->image);
+            sc->format = chosen;
+            sc->desc.format = chosen;
+            if (img != NULL) img->desc.format = chosen;
+        }
         if (r == LNV_OK && sc->width == 0) r = be->swapchain_resize(dev->be_self, sc->native, 0, 0);   /* still minimized */
         if (r == LNV_OK) lnv_gpu_name_(dev, LNV_GPU_OBJECT_SWAPCHAIN, sc->native, sc->name);
     }
@@ -243,16 +250,16 @@ LnvResult lnv_gpu_device_rebuild_(LnvGpuDevice *dev, const void *import, const c
         dev->be->device_release(dev->be_self);
         return lnv_gpu_fail_(dev, LNV_ERR_UNSUPPORTED, "%s: the new device takes different shader bytecode", fn);
     }
-    if (caps.max_texture_2d > LNV_GPU_TEXTURE_SIZE_LIMIT) caps.max_texture_2d = LNV_GPU_TEXTURE_SIZE_LIMIT;
-    caps.backend = dev->be->kind;
-    if (dev->be->swapchain_create == NULL) caps.present_modes = 0;
-    if (dev->be->timing_create == NULL) caps.timestamp_queries = false;
+    lnv_gpu_finalize_caps_(dev->be, &caps);
 
     dev->released = false;   /* from here on, failures release what was recreated */
     lnv_gpu_backend_begin_(dev);
     r = lnv_gpu_recreate_objects_(dev, &kind);
     if (r == LNV_OK) {
-        dev->caps = caps;
+        r = lnv_gpu_publish_caps_snapshot_(dev, &caps);
+        if (r != LNV_OK) kind = "caps snapshot";
+    }
+    if (r == LNV_OK) {
         r = lnv_gpu_timing_recreate_(dev);
         if (r != LNV_OK) kind = "timing queries";
     }

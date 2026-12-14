@@ -650,7 +650,8 @@ typedef struct LnvG2dEmitterDesc {
 } LnvG2dEmitterDesc;
 
 /**
- * Create a fixed-capacity CPU particle emitter with deterministic seeded PRNG.
+ * Create a fixed-capacity CPU particle emitter with deterministic seeded PRNG. Every float
+ * parameter must be finite.
  *
  * @thread owner-thread
  * @ownership Handle owned by `world`; release with lnv_g2d_emitter_destroy.
@@ -878,8 +879,8 @@ LNV_API bool lnv_g2d_raycast_shape(const LnvG2dShape *shape, LnvG2dTransform2D t
 
 typedef struct LnvG2dGridDesc {
     uint32_t size;           /* = sizeof(LnvG2dGridDesc) */
-    float    cell_size;      /* > 0.0f */
-    uint32_t initial_bodies; /* 0 = 256 */
+    float    cell_size;      /* > 0.0f, finite, and 1 / cell_size finite */
+    uint32_t initial_bodies; /* 0 = 256; at most 2^24 */
     uint32_t bucket_count;   /* power of two; 0 = 1024 */
 } LnvG2dGridDesc;
 
@@ -888,7 +889,8 @@ typedef struct LnvG2dGridDesc {
  *
  * @thread owner-thread (queries are read-only safe when not mutating)
  * @ownership Caller owns `*out_grid`; release with lnv_g2d_grid_destroy. `ctx` must outlive grid.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (initial_bodies above 2^24),
+ *         or LNV_ERR_OUT_OF_MEMORY.
  * @stability experimental
  */
 LNV_API LnvResult lnv_g2d_grid_create(LnvContext *ctx, const LnvG2dGridDesc *desc,
@@ -905,11 +907,13 @@ LNV_API LnvResult lnv_g2d_grid_create(LnvContext *ctx, const LnvG2dGridDesc *des
 LNV_API void lnv_g2d_grid_destroy(LnvG2dSpatialGrid *grid);
 
 /**
- * Insert or update `body_id` with its world-space AABB and collision `layer_mask`.
+ * Insert or update `body_id` with its world-space AABB and collision `layer_mask`. On failure an
+ * existing body keeps its previous AABB, mask and cells.
  *
  * @thread owner-thread
  * @ownership Mutates `grid`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (non-finite or negative-size AABB), LNV_ERR_LIMIT_EXCEEDED
+ *         (the AABB spans more than 65536 cells, or the grid is full), or LNV_ERR_OUT_OF_MEMORY.
  * @stability experimental
  */
 LNV_API LnvResult lnv_g2d_grid_upsert(LnvG2dSpatialGrid *grid, uint64_t body_id, LnvRect world_aabb,
@@ -937,7 +941,8 @@ LNV_API void lnv_g2d_grid_clear(LnvG2dSpatialGrid *grid);
 
 /**
  * Query all unique bodies overlapping `aabb` whose `(body.layer_mask & layer_mask) != 0`
- * (or all layers when `layer_mask == 0`). Zero heap allocation.
+ * (or all layers when `layer_mask == 0`). Zero heap allocation. A non-finite or negative-size
+ * `aabb` matches nothing.
  *
  * @thread owner-thread (or concurrent read-only when grid is not mutated)
  * @ownership Borrows `grid` and writes up to `max_ids` into `out_ids`.
@@ -960,7 +965,7 @@ LNV_API uint32_t lnv_g2d_grid_query_point(const LnvG2dSpatialGrid *grid, LnvVec2
 
 /**
  * DDA grid traversal query returning all unique bodies whose AABBs intersect ray `(origin, dir, max_dist)`.
- * Zero heap allocation.
+ * Zero heap allocation. Non-finite input or a negative `max_dist` matches nothing.
  *
  * @thread owner-thread
  * @ownership Borrows `grid` and writes up to `max_ids` into `out_ids`.
@@ -1007,11 +1012,14 @@ LNV_API void lnv_g2d_assets_destroy(LnvG2dAssets *assets);
 
 /**
  * Queue or deduplicate an asynchronous load for `(path, kind)`, incrementing refcount and tagging
- * the asset with `scene_group` (`0` = global).
+ * the asset with `scene_group` (`0` = global). One asset can be tagged with at most 16 distinct
+ * non-zero scene groups at a time.
  *
  * @thread owner-thread
- * @ownership Handle owned by `assets`; release with lnv_g2d_assets_release or lnv_g2d_assets_unload_group.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (IMAGE without LNV_HAS_IMAGE), or LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Handle owned by `assets`; release each reference once, with lnv_g2d_assets_release or
+ *            (for a non-zero `scene_group`) lnv_g2d_assets_unload_group, never both.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (IMAGE without LNV_HAS_IMAGE),
+ *         LNV_ERR_LIMIT_EXCEEDED (the asset is already tagged with 16 other scene groups), or LNV_ERR_OUT_OF_MEMORY.
  * @stability experimental
  */
 LNV_API LnvResult lnv_g2d_assets_load_async(LnvG2dAssets *assets, const char *path,
@@ -1030,6 +1038,9 @@ LNV_API LnvResult lnv_g2d_assets_retain(LnvG2dAssets *assets, LnvG2dAsset asset)
 
 /**
  * Decrement the reference count of `asset`, destroying its data/image once refcount reaches 0.
+ * Global references (scene group 0 or lnv_g2d_assets_retain) are released first; once none is
+ * left, the released reference is removed from a scene group so that lnv_g2d_assets_unload_group
+ * does not release it again.
  *
  * @thread owner-thread
  * @ownership Releases one reference in `assets`.
@@ -1121,10 +1132,13 @@ LNV_API void lnv_g2d_sfx_pool_destroy(LnvG2dSfxPool *pool);
 
 /**
  * Copy short interleaved PCM frames (F32 or S16, 1 or 2 channels) into `pool` for low-latency playback.
+ * A clip must fit one voice's pre-allocated ring (at least 500 ms after resampling to the output rate),
+ * because lnv_g2d_sfx_play writes it once; stream longer sounds with LnvAudioStream instead.
  *
  * @thread owner-thread
  * @ownership Copies `pcm`; handle owned by `pool`, release with lnv_g2d_sfx_destroy.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED, LNV_ERR_LIMIT_EXCEEDED (the clip is
+ *         longer than a voice's ring), or LNV_ERR_OUT_OF_MEMORY.
  * @stability experimental
  */
 LNV_API LnvResult lnv_g2d_sfx_load_pcm(LnvG2dSfxPool *pool, const LnvAudioSpec *spec,

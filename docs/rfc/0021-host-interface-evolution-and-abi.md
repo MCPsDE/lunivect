@@ -182,9 +182,9 @@ typedef struct LnvGlyphRasterDesc {
 
 | 类别 | 识别特征 | 代表类型 | 1.x 允许的变化 | 1.x 禁止的变化 |
 |---|---|---|---|---|
-| **① 带 `size` 输入/接口表结构** | 首字段为 `uint32_t size`，由调用方填 `sizeof(T)` 并以 `const T *` 传入 | `LnvContextDesc`、`LnvWindowDesc`、`LnvGlyphRasterDesc`、`LnvAllocator`、`LnvFileSystem`、`LnvJobExecutor`、`LnvLogSink`、`LnvPlatformHostServices`、`LnvUiHostServices`、`LnvWidgetCallbacks` 等 | 仅允许在**末尾追加可安全忽略的可选字段**（见下文硬性规则），且旧程序不传（`size` 较小）或传零值时保持 1.0 语义 | 删除/重排/改类型/改对齐既有字段；要求新追加字段非零才工作；追加“被旧库忽略会导致行为错误”的字段 |
-| **② 带 `size` 输出查询结构** | 首字段为 `uint32_t size`，由调用方先填 `sizeof(T)` 再以 `T *` 传入由库填写 | `LnvPlatformRawInputCaps`（及未来 `1.x` 扩展查询结构） | 仅允许在**末尾追加字段**；库写入不得超出调用方传入的 `out->size` | 不检查 `out->size` 直接整结构 `memset`/`memcpy` 写越界 |
-| **③ 固定布局值 / 输出 / 数组元素 / 值嵌入结构** | 无 `size` 字段（含纯值类型、按值嵌入外层结构的子结构、数组元素、只写 `void` 输出结构） | `LnvRect`、`LnvEvent`、`LnvAppCallbacks`、`LnvGpuCaps`、`LnvPlatformCaps`、`LnvGpuRenderPassDesc`、`LnvGpuBindGroupDesc`、`LnvPropertyDesc`、`LnvEventDesc`、`LnvJob`、`LnvAudioSpec`、`LnvAudioPosition` | **1.x 内完全冻结**（`sizeof`、`_Alignof`、所有成员 `offsetof` 零变化）；需新能力时新增函数（如 `_ex`）或独立的 ①/② 类带 `size` 结构体 | 追加任何字段、更改任何字段类型/顺序/数组长度 |
+| **① 带 `size` 输入/接口表结构** | 首字段为 `uint32_t size`，由调用方填 `sizeof(T)` 并以 `const T *` 传入 | `LnvContextDesc`、`LnvWindowDesc`、`LnvGlyphRasterDesc`、`LnvGpuRenderPassDesc`（RFC-0022 迁入）、`LnvAllocator`、`LnvFileSystem`、`LnvJobExecutor`、`LnvLogSink`、`LnvPlatformHostServices`、`LnvUiHostServices`、`LnvWidgetCallbacks` 等 | 仅允许在**末尾追加可安全忽略的可选字段**（见下文硬性规则），且旧程序不传（`size` 较小）或传零值时保持 1.0 语义 | 删除/重排/改类型/改对齐既有字段；要求新追加字段非零才工作；追加“被旧库忽略会导致行为错误”的字段 |
+| **② 带 `size` 输出查询结构** | 首字段为 `uint32_t size`，由调用方先填 `sizeof(T)` 再以 `T *` 传入由库填写 | `LnvPlatformRawInputCaps`、`LnvGpuCaps`（RFC-0022 迁入；及未来 `1.x` 扩展查询结构） | 仅允许在**末尾追加字段**；库仅写入 `min(out->size, sizeof(T))` 字节，绝不触碰超出范围的尾部字节，并写回实际写入字节数 | 不检查 `out->size` 直接整结构 `memset`/`memcpy` 写越界，或对照 `sizeof(T)` 拒绝较小旧 `size` |
+| **③ 固定布局值 / 输出 / 数组元素 / 值嵌入结构** | 无 `size` 字段（含纯值类型、按值嵌入外层结构的子结构、数组元素、只写 `void` 输出结构） | `LnvRect`、`LnvEvent`、`LnvAppCallbacks`、`LnvPlatformCaps`、`LnvGpuBindGroupDesc`、`LnvPropertyDesc`、`LnvEventDesc`、`LnvJob`、`LnvAudioSpec`、`LnvAudioPosition` | **1.x 内完全冻结**（`sizeof`、`_Alignof`、所有成员 `offsetof` 零变化）；需新能力时新增函数（如 `_ex`）或独立的 ①/② 类带 `size` 结构体 | 追加任何字段、更改任何字段类型/顺序/数组长度 |
 | **④ 不透明指针与生成式句柄** | 头文件仅前向声明 `typedef struct LnvFoo LnvFoo;` 或 `typedef struct LnvBar { uint64_t id; } LnvBar;` | `LnvContext *`、`LnvUi *`、`LnvNode`、`LnvGpuTexture`、`LnvAudioStream` | 不透明结构内部布局可任意演进；生成式句柄保持 8 字节，新对象从 `07-memory-and-lifetime.md` §1 空闲段分配新标签 | 改变句柄布局或复用已废弃对象标签 |
 
 **第 ① 类结构体尾部追加的硬性“可安全忽略”规则（OQ-3 定案）**：
@@ -235,7 +235,7 @@ typedef struct LnvGlyphRasterDesc {
 - **OQ-3 第 1 点（前向更大的 `size`）：采纳方案 A + 硬性规则。** 旧库接受更大的 `size` 并忽略尾部未知字段；同时在 §4.2 强制规定：1.x 尾部追加的字段必须是“被旧库忽略也安全”的可选项，否则必须配新函数或旧库会拒绝的标志位（返回 `LNV_ERR_UNSUPPORTED` / `LNV_ERR_INVALID_ARGUMENT`）。
 - **OQ-3 第 2 点（无 `size` 的 `Desc` 与 `Caps`）：混合定案。**
   - **`LnvGlyphRasterDesc` 在 1.0 前补上 `uint32_t size`（方案 B）**：它在 Phase 2 已扩展过一次（`foreground`/`palette`），文字渲染未来仍可能追加可变字体轴或子像素定位等选项，1.0 前补 `size` 成本低于日后加 `_ex`。
-  - **`LnvGpuRenderPassDesc`、`LnvGpuBindGroupDesc`、`LnvGpuCaps`、`LnvPlatformCaps` 保持固定布局（方案 A）**：Phase 6 的深度/模板与 3D 渲染通道通过 `_ex` 与独立的带 `size` 查询结构演进更干净，也避免破坏 `void lnv_gpu_device_caps(dev, &caps)` 未初始化栈缓冲的调用习惯。
+  - **`LnvGpuRenderPassDesc`、`LnvGpuBindGroupDesc`、`LnvGpuCaps`、`LnvPlatformCaps` 保持固定布局（方案 A）**（注：2026-12-14 扩大 1.0 范围至 Phase 5–7 后，`RFC-0022` 已按 `DECISIONS.md` 第（5）条在 1.0 冻结前将 `LnvGpuCaps` 迁至第 ② 类、将 `LnvGpuRenderPassDesc` 迁至第 ① 类；`LnvGpuBindGroupDesc` 与 `LnvPlatformCaps` 仍为第 ③ 类）。
 - **OQ-4（非 `LnvResult` 热路径非法 `size` 行为）：采纳方案 A。** Debug 下 `LNV_ASSERT`，Release 下安全退化、绝不越界读取；并在 `include/lunivect/core/alloc.h` 注释中明确写明：Release 下向 `lnv_free` 传入非法 `size` 的分配器会安全跳过并导致静默泄漏。
 
 ---

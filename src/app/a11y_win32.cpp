@@ -74,7 +74,8 @@ static UiaApi    g_uia = {};
 
 static BOOL CALLBACK uia_init_once_cb(PINIT_ONCE, PVOID, PVOID *)
 {
-    HMODULE mod = LoadLibraryW(L"UIAutomationCore.dll");
+    /* System32 only: a plain LoadLibraryW searches the application directory first (DLL planting). */
+    HMODULE mod = LoadLibraryExW(L"UIAutomationCore.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (mod == nullptr) return TRUE;
     g_uia.dll = mod;
     g_uia.ReturnRawElementProvider =
@@ -197,6 +198,10 @@ struct A11yBridgeCore {
     A11yNodeProvider *live_head;
     A11yNodeProvider *live_tail;
     uint32_t          live_count;
+    /* lnv_a11y_win32_set_release_hook_for_test_: runs after a node provider's count reached zero,
+     * before it is destroyed. Guarded by `lock`. */
+    void (*release_hook_for_test)(void *user, IRawElementProviderFragment *dying);
+    void             *release_hook_user_for_test;
 
     void add_ref() { InterlockedIncrement(&ref_count); }
     void release()
@@ -348,6 +353,10 @@ static size_t step_unit_backward(const char *text, size_t len, size_t pos, TextU
     }
 }
 
+/* Private interface id answered only by A11yTextRangeProvider::QueryInterface. Ranges passed into a
+ * range method may come from any UIA provider; this tells the bridge's own ranges apart without RTTI. */
+static const IID kIidLnvTextRange = {0x3c7b5a7e, 0x9d2f, 0x4e61, {0xa8, 0x0b, 0x52, 0x6e, 0x1d, 0x94, 0xc7, 0x3f}};
+
 class A11yTextRangeProvider final : public ITextRangeProvider {
 public:
     A11yBridgeCore *core_;
@@ -380,7 +389,28 @@ public:
             AddRef();
             return S_OK;
         }
+        if (IsEqualIID(riid, kIidLnvTextRange)) {
+            *ppv = this;
+            AddRef();
+            return S_OK;
+        }
         return E_NOINTERFACE;
+    }
+
+    /* `range` as one of this bridge's ranges, or nullptr when it belongs to another provider or
+     * window. The caller's reference keeps it alive; no reference is added. */
+    A11yTextRangeProvider *own_range(ITextRangeProvider *range) const
+    {
+        void *p = nullptr;
+        if (range == nullptr || FAILED(range->QueryInterface(kIidLnvTextRange, &p)) || p == nullptr) return nullptr;
+        A11yTextRangeProvider *other = static_cast<A11yTextRangeProvider *>(p);
+        other->Release();
+        return other->core_ == core_ ? other : nullptr;
+    }
+
+    bool same_element(const A11yTextRangeProvider *other) const
+    {
+        return other->id_.node.id == id_.node.id && other->id_.sub_id == id_.sub_id;
     }
 
     ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&ref_count_)); }
@@ -413,9 +443,9 @@ public:
         *ret = FALSE;
         LnvUi *ui = nullptr;
         if (!core_->usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
-        if (range == nullptr) return E_INVALIDARG;
-        A11yTextRangeProvider *other = static_cast<A11yTextRangeProvider *>(range);
-        if (other->id_.node.id != id_.node.id || other->id_.sub_id != id_.sub_id) return S_OK;
+        A11yTextRangeProvider *other = own_range(range);
+        if (other == nullptr) return E_INVALIDARG;
+        if (!same_element(other)) return S_OK;
         *ret = (other->start_ == start_ && other->end_ == end_) ? TRUE : FALSE;
         return S_OK;
     }
@@ -427,8 +457,8 @@ public:
         *ret = 0;
         LnvUi *ui = nullptr;
         if (!core_->usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
-        if (target_range == nullptr) return E_INVALIDARG;
-        A11yTextRangeProvider *other = static_cast<A11yTextRangeProvider *>(target_range);
+        A11yTextRangeProvider *other = own_range(target_range);
+        if (other == nullptr || !same_element(other)) return E_INVALIDARG; /* offsets of another text */
         size_t a = (endpoint == TextPatternRangeEndpoint_Start) ? start_ : end_;
         size_t b = (target_endpoint == TextPatternRangeEndpoint_Start) ? other->start_ : other->end_;
         *ret = (a < b) ? -1 : ((a > b) ? 1 : 0);
@@ -651,7 +681,7 @@ public:
                 moved++;
             }
         } else {
-            for (int i = 0; i < -count; ++i) {
+            for (int i = 0; i > count; --i) { /* not -count: INT_MIN has no negation */
                 size_t prev = step_unit_backward(text, len, pos, eff);
                 if (prev >= pos) break;
                 pos = prev;
@@ -689,7 +719,7 @@ public:
                 moved++;
             }
         } else {
-            for (int i = 0; i < -count; ++i) {
+            for (int i = 0; i > count; --i) { /* not -count: INT_MIN has no negation */
                 size_t prev = step_unit_backward(text, len, pos, eff);
                 if (prev >= pos) break;
                 pos = prev;
@@ -712,8 +742,8 @@ public:
     {
         LnvUi *ui = nullptr;
         if (!core_->usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
-        if (target_range == nullptr) return E_INVALIDARG;
-        A11yTextRangeProvider *other = static_cast<A11yTextRangeProvider *>(target_range);
+        A11yTextRangeProvider *other = own_range(target_range);
+        if (other == nullptr || !same_element(other)) return E_INVALIDARG; /* offsets of another text */
         size_t pos = (target_endpoint == TextPatternRangeEndpoint_Start) ? other->start_ : other->end_;
         if (endpoint == TextPatternRangeEndpoint_Start) {
             start_ = pos;
@@ -947,6 +977,17 @@ public:
 
     LnvSemanticId effective_id(LnvUi *ui) const { return is_root_ ? lnv_ui_semantic_root(ui) : id_; }
 
+    /* AddRef unless the count already reached zero. A provider at zero stays in the live list until
+     * the thread that released it reaches unlink_provider; it must not be handed out again then. */
+    bool try_add_ref()
+    {
+        for (;;) {
+            LONG c = InterlockedCompareExchange(&ref_count_, 0, 0);
+            if (c <= 0) return false;
+            if (InterlockedCompareExchange(&ref_count_, c + 1, c) == c) return true;
+        }
+    }
+
     /* ---- IUnknown ----------------------------------------------------------------------------- */
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override
     {
@@ -991,6 +1032,11 @@ public:
     {
         LONG n = InterlockedDecrement(&ref_count_);
         if (n == 0) {
+            AcquireSRWLockShared(&core_->lock);
+            void (*hook)(void *, IRawElementProviderFragment *) = core_->release_hook_for_test;
+            void *hook_user = core_->release_hook_user_for_test;
+            ReleaseSRWLockShared(&core_->lock);
+            if (hook != nullptr) hook(hook_user, static_cast<IRawElementProviderFragment *>(this));
             delete this;
             return 0u;
         }
@@ -2038,8 +2084,7 @@ A11yNodeProvider *A11yBridgeCore::find_existing(LnvSemanticId id, bool is_root)
     AcquireSRWLockShared(&lock);
     for (A11yNodeProvider *it = live_head; it != nullptr; it = it->next_) {
         if (!it->disconnected_ && it->is_root_ == is_root &&
-            (is_root || (it->id_.node.id == id.node.id && it->id_.sub_id == id.sub_id))) {
-            it->AddRef();
+            (is_root || (it->id_.node.id == id.node.id && it->id_.sub_id == id.sub_id)) && it->try_add_ref()) {
             ReleaseSRWLockShared(&lock);
             return it;
         }
@@ -2068,21 +2113,19 @@ void A11yBridgeCore::disconnect_matching_node(LnvSemanticId id)
         if (it->disconnected_ || it->is_root_) continue;
         if (it->id_.node.id == id.node.id && (id.sub_id == 0u || it->id_.sub_id == id.sub_id)) {
             it->disconnected_ = true;
-            it->AddRef();
+            /* Make room before taking a reference: a Release() here could be the last one, and the
+             * destructor's unlink_provider would then wait for the lock this thread holds. */
             if (count == cap) {
                 uint32_t ncap = cap * 2u;
                 A11yNodeProvider **nb = static_cast<A11yNodeProvider **>(
                     malloc(static_cast<size_t>(ncap) * sizeof(A11yNodeProvider *)));
-                if (nb != nullptr) {
-                    memcpy(nb, list, static_cast<size_t>(count) * sizeof(A11yNodeProvider *));
-                    if (list != stack_list) free(list);
-                    list = nb;
-                    cap = ncap;
-                } else {
-                    it->Release();
-                    continue;
-                }
+                if (nb == nullptr) continue; /* stays disconnected_; UIA is just not told */
+                memcpy(nb, list, static_cast<size_t>(count) * sizeof(A11yNodeProvider *));
+                if (list != stack_list) free(list);
+                list = nb;
+                cap = ncap;
             }
+            if (!it->try_add_ref()) continue; /* being destroyed by the thread that released it */
             list[count++] = it;
         }
     }
@@ -2300,8 +2343,18 @@ LnvResult lnv_a11y_win32_create(LnvUi *ui, void *hwnd, LnvA11yWin32Bridge **out_
     core->detached = false;
     core->client_active = false;
 
+    /* Subscribe to incremental semantic delta events (RFC-0017 §3). This is the first call into the
+     * UI, and it fails with LNV_ERR_WRONG_THREAD off the UI's owner thread. */
+    LnvResult r = lnv_ui_set_semantic_observer(ui, a11y_semantic_observer_cb, core);
+    if (r != LNV_OK) {
+        core->release();
+        if (owns_sta) CoUninitialize();
+        return r;
+    }
+
     A11yNodeProvider *root = new (std::nothrow) A11yNodeProvider(core, lnv_ui_semantic_root(ui), true);
     if (root == nullptr) {
+        (void)lnv_ui_set_semantic_observer(ui, NULL, NULL);
         core->release();
         if (owns_sta) CoUninitialize();
         return LNV_ERR_OUT_OF_MEMORY;
@@ -2309,6 +2362,7 @@ LnvResult lnv_a11y_win32_create(LnvUi *ui, void *hwnd, LnvA11yWin32Bridge **out_
 
     LnvA11yWin32Bridge *bridge = new (std::nothrow) LnvA11yWin32Bridge();
     if (bridge == nullptr) {
+        (void)lnv_ui_set_semantic_observer(ui, NULL, NULL);
         root->disconnected_ = true;
         root->Release();
         core->release();
@@ -2319,9 +2373,6 @@ LnvResult lnv_a11y_win32_create(LnvUi *ui, void *hwnd, LnvA11yWin32Bridge **out_
     bridge->root_provider = root;
     bridge->ui = ui;
     bridge->owns_com_sta = owns_sta;
-
-    /* Subscribe to incremental semantic delta events (RFC-0017 §3). */
-    (void)lnv_ui_set_semantic_observer(ui, a11y_semantic_observer_cb, core);
 
     *out_bridge = bridge;
     return LNV_OK;
@@ -2361,8 +2412,7 @@ void lnv_a11y_win32_destroy(LnvA11yWin32Bridge *bridge)
             if (snapshot != nullptr) {
                 for (A11yNodeProvider *it = core->live_head; it != nullptr && count < cap; it = it->next_) {
                     it->disconnected_ = true;
-                    it->AddRef();
-                    snapshot[count++] = it;
+                    if (it->try_add_ref()) snapshot[count++] = it; /* else being destroyed by its releaser */
                 }
             } else {
                 for (A11yNodeProvider *it = core->live_head; it != nullptr; it = it->next_) {
@@ -2415,6 +2465,17 @@ void lnv_a11y_win32_set_scale_override_for_test_(LnvA11yWin32Bridge *bridge, flo
     if (bridge == NULL || bridge->core == NULL) return;
     AcquireSRWLockExclusive(&bridge->core->lock);
     bridge->core->scale_override = scale;
+    ReleaseSRWLockExclusive(&bridge->core->lock);
+}
+
+void lnv_a11y_win32_set_release_hook_for_test_(LnvA11yWin32Bridge *bridge,
+                                               void (*fn)(void *user, IRawElementProviderFragment *dying),
+                                               void *user)
+{
+    if (bridge == NULL || bridge->core == NULL) return;
+    AcquireSRWLockExclusive(&bridge->core->lock);
+    bridge->core->release_hook_for_test = fn;
+    bridge->core->release_hook_user_for_test = fn != NULL ? user : NULL;
     ReleaseSRWLockExclusive(&bridge->core->lock);
 }
 

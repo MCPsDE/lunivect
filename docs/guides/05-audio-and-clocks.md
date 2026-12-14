@@ -19,8 +19,9 @@
 
 ## 5.2 实时音频线程铁律
 
-Lunivect 音频引擎严格分离**属主控制线程**与**实时音频回调线程**：
-- 属主线程负责创建/销毁输出、流、总线、DSP 与抽头、调用 `lnv_audio_output_poll` 派发事件，以及向 `lnv_audio_stream_write_pcm` 写入 PCM 数据；
+Lunivect 音频引擎严格分离**属主控制线程**、**供流线程**与**实时音频回调线程**：
+- 属主线程负责创建/销毁输出、流、总线、DSP 与抽头，以及调用 `lnv_audio_output_poll` 派发事件；
+- 每条流的 PCM 由该流唯一的**供流线程**（feeder thread，可以是解码线程，也可以就是属主线程）通过 `lnv_audio_stream_write_pcm`、`lnv_audio_stream_writable_frames` 与 `lnv_audio_stream_mark_eos` 写入；同一条流同时只能有一个写入者（单生产者 SPSC 环），并且在 `lnv_audio_stream_destroy` / `lnv_audio_output_close` 之前，供流线程必须已经停止调用这些函数（[RFC-0012](../rfc/0012-audio-api.md) §2）；
 - **实时音频回调路径绝不分配堆内存、绝不加阻塞锁、绝不做文件/网络 IO、绝不格式化日志**；
 - 属主线程与音频线程通过无锁 SPSC 命令队列与快照原子序号（seqlock）通信，确保零欠载与零数据竞争。
 
@@ -35,18 +36,31 @@ LnvAudioStreamDesc sd = lnv_audio_stream_desc_default();
 LnvAudioEngine *engine = NULL;
 LnvAudioOutput *output = NULL;
 LnvAudioStream stream = {0u};
+LnvResult r;
 
-TRY(ctx, lnv_audio_engine_create(ctx, &ed, &engine));
+r = lnv_audio_engine_create(ctx, &ed, &engine);
+if (r != LNV_OK) goto fail;
 
 od.mode = LNV_AUDIO_MODE_STANDARD;
-TRY(ctx, lnv_audio_output_open(engine, &od, &output));
+r = lnv_audio_output_open(engine, &od, &output);
+if (r != LNV_OK) goto fail;
 
 sd.source_spec.format = LNV_AUDIO_FMT_F32;
 sd.source_spec.sample_rate = 48000u;
 sd.source_spec.channels = 2u;
-TRY(ctx, lnv_audio_stream_create(output, &sd, &stream));
-TRY(ctx, lnv_audio_stream_play(output, stream));
-/* 在解码/供流线程持续调用 lnv_audio_stream_write_pcm(output, stream, ...) */
+r = lnv_audio_stream_create(output, &sd, &stream);
+if (r != LNV_OK) goto fail;
+r = lnv_audio_stream_play(output, stream);
+if (r != LNV_OK) goto fail;
+/* The stream's feeder thread (a decoder thread, or this one) now keeps calling
+ * lnv_audio_stream_write_pcm(output, stream, ...); the owner thread calls lnv_audio_output_poll. */
+
+fail:
+if (r != LNV_OK) fprintf(stderr, "audio: %s: %s\n", lnv_result_name(r), lnv_context_last_error(ctx));
+/* At shutdown, after the feeder thread has stopped writing: */
+lnv_audio_stream_destroy(output, stream);   /* accepts {0} */
+lnv_audio_output_close(output);             /* accepts NULL */
+if (engine != NULL) lnv_audio_engine_destroy(engine);
 ```
 
 - **内置稳定 DSP（`@stability stable`）**：总线（`LnvAudioBus`、`lnv_audio_bus_create`）、级联双二阶均衡器与前视砖墙限幅器（`LnvAudioDsp`、`lnv_audio_dsp_create`）与无锁频谱抽头（`LnvAudioTap`、`lnv_audio_tap_read_spectrum`，KISS FFT）；

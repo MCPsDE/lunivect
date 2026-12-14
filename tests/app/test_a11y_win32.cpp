@@ -44,6 +44,7 @@
 #include <oleauto.h>
 #include <uiautomation.h>
 
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -61,8 +62,9 @@ extern "C" {
 
 namespace {
 
-static LnvResult create_headless_ui(LnvContext **out_ctx, LnvGpuDevice **out_dev,
-                                    LnvRender2D **out_r2d, LnvUi **out_ui)
+/* extra_context_flags: e.g. LNV_CONTEXT_CHECK_THREAD, which release builds leave off by default. */
+static LnvResult create_headless_ui_ex(uint32_t extra_context_flags, LnvContext **out_ctx, LnvGpuDevice **out_dev,
+                                       LnvRender2D **out_r2d, LnvUi **out_ui)
 {
     LnvContext *ctx = nullptr;
     LnvGpuDevice *dev = nullptr;
@@ -72,6 +74,7 @@ static LnvResult create_headless_ui(LnvContext **out_ctx, LnvGpuDevice **out_dev
     LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
     LnvUiDesc ud = lnv_ui_desc_default();
 
+    cd.flags |= extra_context_flags;
     LnvResult r = lnv_context_create(&cd, &ctx);
     if (r != LNV_OK) return r;
     dd.backend = LNV_GPU_BACKEND_D3D11;
@@ -108,6 +111,12 @@ static LnvResult create_headless_ui(LnvContext **out_ctx, LnvGpuDevice **out_dev
     *out_r2d = r2d;
     *out_ui = ui;
     return LNV_OK;
+}
+
+static LnvResult create_headless_ui(LnvContext **out_ctx, LnvGpuDevice **out_dev, LnvRender2D **out_r2d,
+                                    LnvUi **out_ui)
+{
+    return create_headless_ui_ex(0u, out_ctx, out_dev, out_r2d, out_ui);
 }
 
 static void destroy_headless_ui(LnvContext *ctx, LnvGpuDevice *dev, LnvRender2D *r2d, LnvUi *ui)
@@ -1909,6 +1918,332 @@ static void test_a11y_gallery_client_automation(void)
     lnv_context_destroy(ctx);
 }
 
+/* ---- Provider lifetime: a lookup must not revive a provider whose count reached zero ------------- */
+
+struct ReleaseLookupProbe {
+    LnvA11yWin32Bridge *bridge;
+    IRawElementProviderFragment *root_frag;
+    uint32_t hits;
+    bool revived;
+};
+
+static void release_lookup_hook(void *user, IRawElementProviderFragment *dying)
+{
+    ReleaseLookupProbe *p = static_cast<ReleaseLookupProbe *>(user);
+    IRawElementProviderFragment *again = nullptr;
+    lnv_a11y_win32_set_release_hook_for_test_(p->bridge, nullptr, nullptr);
+    p->hits++;
+    /* What a lookup on another thread can do between the final Release() and unlink_provider(). */
+    if (SUCCEEDED(p->root_frag->Navigate(NavigateDirection_FirstChild, &again)) && again != nullptr) {
+        if (again == dying) {
+            p->revived = true; /* keep the stolen reference: releasing it would destroy the provider twice */
+        } else {
+            again->Release();
+        }
+    }
+}
+
+static void test_a11y_provider_release_lookup(void)
+{
+    HRESULT co_hr = OleInitialize(nullptr);
+    LNV_REQUIRE(co_hr == S_OK || co_hr == S_FALSE);
+    LnvContext *ctx = nullptr;
+    LnvGpuDevice *dev = nullptr;
+    LnvRender2D *r2d = nullptr;
+    LnvUi *ui = nullptr;
+    LNV_REQUIRE(create_headless_ui(&ctx, &dev, &r2d, &ui) == LNV_OK);
+    LnvNode btn = {0u};
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_BUTTON, &btn));
+    LNV_CHECK_OK(lnv_node_set_string(ui, btn, LNV_PROP_ACCESSIBLE_NAME, "Short-lived"));
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), btn));
+    HWND hwnd = create_test_hwnd(20, 20, 200, 120, false);
+    LNV_REQUIRE(hwnd != nullptr);
+    LnvA11yWin32Bridge *bridge = nullptr;
+    LNV_REQUIRE(lnv_a11y_win32_create(ui, hwnd, &bridge) == LNV_OK);
+
+    IRawElementProviderFragmentRoot *root_prov = nullptr;
+    IRawElementProviderFragment *root_frag = nullptr;
+    IRawElementProviderFragment *btn_frag = nullptr;
+    LNV_REQUIRE(SUCCEEDED(lnv_a11y_win32_get_root_provider_for_test_(bridge, &root_prov)));
+    LNV_REQUIRE(SUCCEEDED(root_prov->QueryInterface(IID_IRawElementProviderFragment,
+                                                    reinterpret_cast<void **>(&root_frag))));
+    LNV_REQUIRE(SUCCEEDED(root_frag->Navigate(NavigateDirection_FirstChild, &btn_frag)) && btn_frag != nullptr);
+    LNV_CHECK_EQ_U64(lnv_a11y_win32_live_provider_count_for_test_(bridge), 2u);
+
+    ReleaseLookupProbe probe = {bridge, root_frag, 0u, false};
+    lnv_a11y_win32_set_release_hook_for_test_(bridge, release_lookup_hook, &probe);
+    btn_frag->Release(); /* the only reference */
+    lnv_a11y_win32_set_release_hook_for_test_(bridge, nullptr, nullptr);
+    LNV_CHECK_EQ_INT(static_cast<int>(probe.hits), 1);
+    LNV_CHECK(!probe.revived);
+    LNV_CHECK_EQ_U64(lnv_a11y_win32_live_provider_count_for_test_(bridge), 1u);
+
+    root_frag->Release();
+    root_prov->Release();
+    lnv_a11y_win32_destroy(bridge);
+    destroy_headless_ui(ctx, dev, r2d, ui);
+    DestroyWindow(hwnd);
+    OleUninitialize();
+}
+
+/* ---- Text ranges: arguments from other providers and other elements ----------------------------- */
+
+/* A text range of some other UIA provider. The padding keeps a wrong cast to the bridge's own range
+ * class inside this object, so the old behaviour shows as a wrong result instead of a crash. */
+class ForeignTextRange final : public ITextRangeProvider {
+public:
+    LONG refs = 1;
+    unsigned char padding[256] = {};
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override
+    {
+        if (ppv == nullptr) return E_POINTER;
+        *ppv = nullptr;
+        if (IsEqualIID(riid, IID_IUnknown) || IsEqualIID(riid, IID_ITextRangeProvider)) {
+            *ppv = static_cast<ITextRangeProvider *>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&refs)); }
+    ULONG STDMETHODCALLTYPE Release() override { return static_cast<ULONG>(InterlockedDecrement(&refs)); }
+    HRESULT STDMETHODCALLTYPE Clone(ITextRangeProvider **) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Compare(ITextRangeProvider *, BOOL *) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE CompareEndpoints(TextPatternRangeEndpoint, ITextRangeProvider *, TextPatternRangeEndpoint,
+                                               int *) override
+    {
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE ExpandToEnclosingUnit(TextUnit) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE FindAttribute(TEXTATTRIBUTEID, VARIANT, BOOL, ITextRangeProvider **) override
+    {
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE FindText(BSTR, BOOL, BOOL, ITextRangeProvider **) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetAttributeValue(TEXTATTRIBUTEID, VARIANT *) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetBoundingRectangles(SAFEARRAY **) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetEnclosingElement(IRawElementProviderSimple **) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetText(int, BSTR *) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE Move(TextUnit, int, int *) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE MoveEndpointByUnit(TextPatternRangeEndpoint, TextUnit, int, int *) override
+    {
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE MoveEndpointByRange(TextPatternRangeEndpoint, ITextRangeProvider *,
+                                                  TextPatternRangeEndpoint) override
+    {
+        return E_NOTIMPL;
+    }
+    HRESULT STDMETHODCALLTYPE Select() override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE AddToSelection() override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE RemoveFromSelection() override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE ScrollIntoView(BOOL) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetChildren(SAFEARRAY **) override { return E_NOTIMPL; }
+};
+
+/* Two text fields behind a bridge, with the document range of each. */
+struct TwoFieldsFx {
+    LnvContext *ctx;
+    LnvGpuDevice *dev;
+    LnvRender2D *r2d;
+    LnvUi *ui;
+    HWND hwnd;
+    LnvA11yWin32Bridge *bridge;
+    ITextRangeProvider *doc_a; /* "Hello world" */
+    ITextRangeProvider *doc_b; /* "abc" */
+};
+
+static ITextRangeProvider *document_range_of(IRawElementProviderFragment *frag)
+{
+    IRawElementProviderSimple *simple = nullptr;
+    IUnknown *unk = nullptr;
+    ITextProvider *tp = nullptr;
+    ITextRangeProvider *rng = nullptr;
+    if (SUCCEEDED(frag->QueryInterface(IID_IRawElementProviderSimple, reinterpret_cast<void **>(&simple))) &&
+        SUCCEEDED(simple->GetPatternProvider(UIA_TextPatternId, &unk)) && unk != nullptr &&
+        SUCCEEDED(unk->QueryInterface(IID_ITextProvider, reinterpret_cast<void **>(&tp)))) {
+        if (FAILED(tp->get_DocumentRange(&rng))) rng = nullptr;
+    }
+    if (tp != nullptr) tp->Release();
+    if (unk != nullptr) unk->Release();
+    if (simple != nullptr) simple->Release();
+    return rng;
+}
+
+static bool two_fields_init(TwoFieldsFx *f)
+{
+    memset(f, 0, sizeof(*f));
+    if (create_headless_ui(&f->ctx, &f->dev, &f->r2d, &f->ui) != LNV_OK) return false;
+    const char *texts[2] = {"Hello world", "abc"};
+    for (int i = 0; i < 2; ++i) {
+        LnvNode tf = {0u};
+        if (lnv_node_create(f->ui, LNV_WIDGET_TEXT_FIELD, &tf) != LNV_OK ||
+            lnv_node_set_string(f->ui, tf, LNV_PROP_TEXT, texts[i]) != LNV_OK ||
+            lnv_node_append(f->ui, lnv_ui_root(f->ui), tf) != LNV_OK) {
+            return false;
+        }
+    }
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    fi.width = 300.0f;
+    fi.height = 120.0f;
+    if (lnv_ui_begin_frame(f->ui, &fi) != LNV_OK || lnv_ui_update(f->ui) != LNV_OK) return false;
+    f->hwnd = create_test_hwnd(40, 40, 300, 120, false);
+    if (f->hwnd == nullptr || lnv_a11y_win32_create(f->ui, f->hwnd, &f->bridge) != LNV_OK) return false;
+    IRawElementProviderFragmentRoot *root_prov = nullptr;
+    IRawElementProviderFragment *root_frag = nullptr;
+    IRawElementProviderFragment *a = nullptr;
+    IRawElementProviderFragment *b = nullptr;
+    if (SUCCEEDED(lnv_a11y_win32_get_root_provider_for_test_(f->bridge, &root_prov)) &&
+        SUCCEEDED(root_prov->QueryInterface(IID_IRawElementProviderFragment, reinterpret_cast<void **>(&root_frag))) &&
+        SUCCEEDED(root_frag->Navigate(NavigateDirection_FirstChild, &a)) && a != nullptr &&
+        SUCCEEDED(a->Navigate(NavigateDirection_NextSibling, &b)) && b != nullptr) {
+        f->doc_a = document_range_of(a);
+        f->doc_b = document_range_of(b);
+    }
+    if (b != nullptr) b->Release();
+    if (a != nullptr) a->Release();
+    if (root_frag != nullptr) root_frag->Release();
+    if (root_prov != nullptr) root_prov->Release();
+    return f->doc_a != nullptr && f->doc_b != nullptr;
+}
+
+static void two_fields_fini(TwoFieldsFx *f)
+{
+    if (f->doc_b != nullptr) f->doc_b->Release();
+    if (f->doc_a != nullptr) f->doc_a->Release();
+    if (f->bridge != nullptr) lnv_a11y_win32_destroy(f->bridge);
+    destroy_headless_ui(f->ctx, f->dev, f->r2d, f->ui);
+    if (f->hwnd != nullptr) DestroyWindow(f->hwnd);
+}
+
+static void test_a11y_text_range_foreign_arguments(void)
+{
+    HRESULT co_hr = OleInitialize(nullptr);
+    LNV_REQUIRE(co_hr == S_OK || co_hr == S_FALSE);
+    TwoFieldsFx f;
+    LNV_REQUIRE(two_fields_init(&f));
+    ForeignTextRange foreign;
+    ITextRangeProvider *other = static_cast<ITextRangeProvider *>(&foreign);
+    BOOL same = TRUE;
+    int cmp = 7;
+
+    /* Another provider's range is rejected, not cast to the bridge's own class. */
+    LNV_CHECK(f.doc_a->Compare(other, &same) == E_INVALIDARG);
+    LNV_CHECK(f.doc_a->CompareEndpoints(TextPatternRangeEndpoint_Start, other, TextPatternRangeEndpoint_End, &cmp) ==
+              E_INVALIDARG);
+    LNV_CHECK(f.doc_a->MoveEndpointByRange(TextPatternRangeEndpoint_Start, other, TextPatternRangeEndpoint_End) ==
+              E_INVALIDARG);
+
+    /* A range of another text field compares unequal, and its offsets are not taken over. */
+    same = TRUE;
+    LNV_CHECK(f.doc_a->Compare(f.doc_b, &same) == S_OK && same == FALSE);
+    LNV_CHECK(f.doc_a->CompareEndpoints(TextPatternRangeEndpoint_Start, f.doc_b, TextPatternRangeEndpoint_End, &cmp) ==
+              E_INVALIDARG);
+    LNV_CHECK(f.doc_a->MoveEndpointByRange(TextPatternRangeEndpoint_End, f.doc_b, TextPatternRangeEndpoint_End) ==
+              E_INVALIDARG);
+    BSTR txt = nullptr;
+    LNV_CHECK(SUCCEEDED(f.doc_a->GetText(-1, &txt)) && txt != nullptr && wcscmp(txt, L"Hello world") == 0);
+    if (txt != nullptr) SysFreeString(txt);
+
+    /* The bridge's own ranges of the same field still work. */
+    same = FALSE;
+    LNV_CHECK(f.doc_a->Compare(f.doc_a, &same) == S_OK && same == TRUE);
+    LNV_CHECK(f.doc_a->CompareEndpoints(TextPatternRangeEndpoint_Start, f.doc_a, TextPatternRangeEndpoint_End, &cmp) ==
+                  S_OK &&
+              cmp < 0);
+    LNV_CHECK_EQ_INT(static_cast<int>(foreign.refs), 1);
+
+    two_fields_fini(&f);
+    OleUninitialize();
+}
+
+/* Moving by INT_MIN units means "as far back as possible", like a large negative count. */
+static void test_a11y_text_range_extreme_counts(void)
+{
+    HRESULT co_hr = OleInitialize(nullptr);
+    LNV_REQUIRE(co_hr == S_OK || co_hr == S_FALSE);
+    TwoFieldsFx f;
+    LNV_REQUIRE(two_fields_init(&f));
+    ITextRangeProvider *r = nullptr;
+    int moved = 0;
+
+    /* Collapse to the end of "Hello world" (11 characters), then move the start endpoint back. */
+    LNV_REQUIRE(SUCCEEDED(f.doc_a->Clone(&r)) && r != nullptr);
+    LNV_CHECK(SUCCEEDED(r->MoveEndpointByRange(TextPatternRangeEndpoint_Start, r, TextPatternRangeEndpoint_End)));
+    LNV_CHECK(SUCCEEDED(r->MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, INT_MIN, &moved)));
+    LNV_CHECK_EQ_INT(moved, -11);
+    BSTR txt = nullptr;
+    LNV_CHECK(SUCCEEDED(r->GetText(-1, &txt)) && txt != nullptr && wcscmp(txt, L"Hello world") == 0);
+    if (txt != nullptr) SysFreeString(txt);
+
+    /* Move the degenerate range at the end back to the first character. */
+    LNV_CHECK(SUCCEEDED(r->MoveEndpointByRange(TextPatternRangeEndpoint_Start, r, TextPatternRangeEndpoint_End)));
+    moved = 0;
+    LNV_CHECK(SUCCEEDED(r->Move(TextUnit_Character, INT_MIN, &moved)));
+    LNV_CHECK_EQ_INT(moved, -11);
+    int cmp = 7;
+    LNV_CHECK(SUCCEEDED(r->CompareEndpoints(TextPatternRangeEndpoint_Start, f.doc_a, TextPatternRangeEndpoint_Start,
+                                            &cmp)) &&
+              cmp == 0);
+
+    /* INT_MAX forward is bounded by the text as well. */
+    moved = 0;
+    LNV_CHECK(SUCCEEDED(r->MoveEndpointByUnit(TextPatternRangeEndpoint_End, TextUnit_Character, INT_MAX, &moved)));
+    LNV_CHECK_EQ_INT(moved, 11);
+    r->Release();
+    two_fields_fini(&f);
+    OleUninitialize();
+}
+
+/* ---- lnv_a11y_win32_create from a thread that does not own the UI -------------------------------- */
+
+struct WrongThreadCreateArgs {
+    LnvUi *ui;
+    HWND hwnd;
+    LnvResult result;
+    bool got_bridge;
+};
+
+static DWORD WINAPI wrong_thread_create_proc(LPVOID param)
+{
+    WrongThreadCreateArgs *a = static_cast<WrongThreadCreateArgs *>(param);
+    LnvA11yWin32Bridge *bridge = nullptr;
+    a->result = lnv_a11y_win32_create(a->ui, a->hwnd, &bridge);
+    a->got_bridge = bridge != nullptr;
+    if (bridge != nullptr) lnv_a11y_win32_destroy(bridge);
+    return 0u;
+}
+
+static void test_a11y_create_wrong_thread(void)
+{
+    HRESULT co_hr = OleInitialize(nullptr);
+    LNV_REQUIRE(co_hr == S_OK || co_hr == S_FALSE);
+    LnvContext *ctx = nullptr;
+    LnvGpuDevice *dev = nullptr;
+    LnvRender2D *r2d = nullptr;
+    LnvUi *ui = nullptr;
+    LNV_REQUIRE(create_headless_ui_ex(LNV_CONTEXT_CHECK_THREAD, &ctx, &dev, &r2d, &ui) == LNV_OK);
+    HWND hwnd = create_test_hwnd(20, 20, 200, 120, false);
+    LNV_REQUIRE(hwnd != nullptr);
+
+    WrongThreadCreateArgs a = {ui, hwnd, LNV_OK, false};
+    HANDLE th = CreateThread(nullptr, 0, wrong_thread_create_proc, &a, 0, nullptr);
+    LNV_REQUIRE(th != nullptr);
+    LNV_CHECK(WaitForSingleObject(th, 10000u) == WAIT_OBJECT_0);
+    CloseHandle(th);
+    LNV_CHECK_EQ_INT(a.result, LNV_ERR_WRONG_THREAD);
+    LNV_CHECK(!a.got_bridge);
+
+    /* On the owner thread the bridge is created as usual. */
+    LnvA11yWin32Bridge *bridge = nullptr;
+    LNV_CHECK_OK(lnv_a11y_win32_create(ui, hwnd, &bridge));
+    lnv_a11y_win32_destroy(bridge);
+    destroy_headless_ui(ctx, dev, r2d, ui);
+    DestroyWindow(hwnd);
+    OleUninitialize();
+}
+
 } /* anonymous namespace */
 
 extern "C" {
@@ -1920,6 +2255,10 @@ LNV_TEST_SUITE(a11y_win32) = {
     {"a11y.win32.text_units_and_password", test_a11y_text_units_and_password},
     {"a11y.win32.dpi_150_virtual_and_dynamic_destroy", test_a11y_dpi_150_virtual_and_dynamic_destroy},
     {"a11y.win32.gallery_client_automation", test_a11y_gallery_client_automation},
+    {"a11y.win32.provider_release_lookup", test_a11y_provider_release_lookup},
+    {"a11y.win32.text_range_foreign_arguments", test_a11y_text_range_foreign_arguments},
+    {"a11y.win32.text_range_extreme_counts", test_a11y_text_range_extreme_counts},
+    {"a11y.win32.create_wrong_thread", test_a11y_create_wrong_thread},
 };
 LNV_TEST_SUITE_COUNT(a11y_win32);
 

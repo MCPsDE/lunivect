@@ -74,13 +74,32 @@ def _make_synthetic_repo(root: pathlib.Path, *, version: str = "1.0.0", header_p
             "suites": [],
         }),
     )
+    # Copy real tools/fuzz/run_campaign.py so evaluate_g07_json exercises the real strict g07_verdict().
+    real_rc = REPO_ROOT / "tools" / "fuzz" / "run_campaign.py"
+    _write(root / "tools" / "fuzz" / "run_campaign.py", real_rc.read_text(encoding="utf-8"))
+
+    sys.path.insert(0, str(REPO_ROOT / "tools" / "fuzz"))
+    import run_campaign as rc_mod  # noqa: E402
+
+    fuzz_rows = [
+        {
+            "target": t,
+            "exit_code": 0,
+            "elapsed_sec": 3600.0,
+            "execs": 100000,
+            "final_cov": 500,
+            "tail_cov_gain": 1 if fuzz_verdict == "PASS" else 20,
+            "tail_cov_gain_pct": 0.2 if fuzz_verdict == "PASS" else 4.0,
+            "saturated": (fuzz_verdict == "PASS"),
+            "artifacts": [],
+        }
+        for t in rc_mod.TARGETS
+    ]
     _write(
         root / "reports" / "2026-12-14-g07-fuzz-campaign.json",
         json.dumps({
-            "g07_verdict": fuzz_verdict,
-            "reasons": [] if fuzz_verdict == "PASS" else ["2 target(s) not saturated"],
             "meta": {"os": "Linux", "sanitizers": "fuzzer-no-link,address,undefined"},
-            "results": [],
+            "results": fuzz_rows,
         }),
     )
     default_ki = textwrap.dedent("""\
@@ -180,6 +199,93 @@ class CheckReleaseTest(unittest.TestCase):
             res = cr.parse_known_issues(ki)
             self.assertEqual([e["id"] for e in res["closed"]], ["KI-060", "KI-061"])
             self.assertEqual([e["id"] for e in res["open_unwaived"]], ["KI-099"])
+
+    def test_gate_fail_closed_regressions_15_tools(self):
+        # 15-tools.md #3, #4, #9, #10 regressions.
+        with tempfile.TemporaryDirectory() as td:
+            root = _make_synthetic_repo(pathlib.Path(td))
+
+            # #4: malformed G-07 JSON with self-reported "PASS" must NOT fall back to PASS!
+            malformed = _write(root / "reports" / "bad-g07.json", json.dumps({"g07_verdict": "PASS"}))
+            v, reasons = cr.evaluate_g07_json(malformed, root)
+            self.assertEqual(v, "INCOMPLETE")
+            self.assertTrue(reasons)
+
+            # #3: default main() (without --strict) fails with exit 1 when a required doc is missing.
+            (root / "CHANGELOG.md").unlink()
+            rc_default = cr.main([
+                "--repo", str(root),
+                "--bench-report", str(root / "reports" / "2026-12-14-release-bench.json"),
+                "--fuzz-report", str(root / "reports" / "2026-12-14-g07-fuzz-campaign.json"),
+                "--md-out", str(root / "out1.md"),
+            ])
+            self.assertEqual(rc_default, 1)
+            # --no-fail allows preview report exit 0.
+            rc_nofail = cr.main([
+                "--repo", str(root),
+                "--bench-report", str(root / "reports" / "2026-12-14-release-bench.json"),
+                "--fuzz-report", str(root / "reports" / "2026-12-14-g07-fuzz-campaign.json"),
+                "--no-fail",
+                "--md-out", str(root / "out2.md"),
+            ])
+            self.assertEqual(rc_nofail, 0)
+            _write(root / "CHANGELOG.md", "# Changelog\n")
+
+            # #3: --skip-repo-check must set ready_for_owner_signoff=False and exit 1 under --strict.
+            rep_skip = cr.run_release_checks(
+                root,
+                bench_report=root / "reports" / "2026-12-14-release-bench.json",
+                fuzz_report=root / "reports" / "2026-12-14-g07-fuzz-campaign.json",
+                skip_repo_check=True,
+            )
+            self.assertFalse(rep_skip["summary"]["ready_for_owner_signoff"])
+            rc_skip = cr.main([
+                "--repo", str(root),
+                "--bench-report", str(root / "reports" / "2026-12-14-release-bench.json"),
+                "--fuzz-report", str(root / "reports" / "2026-12-14-g07-fuzz-campaign.json"),
+                "--skip-repo-check",
+                "--strict",
+                "--md-out", str(root / "out3.md"),
+            ])
+            self.assertEqual(rc_skip, 1)
+
+            # #9: missing KNOWN_ISSUES.md or broad phrase "依赖后端排查" must FAIL KI gate.
+            (root / "KNOWN_ISSUES.md").unlink()
+            rep_noki = cr.run_release_checks(
+                root,
+                bench_report=root / "reports" / "2026-12-14-release-bench.json",
+                fuzz_report=root / "reports" / "2026-12-14-g07-fuzz-campaign.json",
+            )
+            by_id = {g["gate_id"]: g for g in rep_noki["gates"]}
+            self.assertEqual(by_id["KI"]["status"], cr.STATUS_FAIL)
+
+            _write(
+                root / "KNOWN_ISSUES.md",
+                "| ID | 描述 | 影响 | 状态 | 登记 |\n|---|---|---|---|---|\n"
+                "| `KI-999` | test | core | open（依赖后端排查） | 2026-12-14 |\n",
+            )
+            parsed_ki = cr.parse_known_issues(root / "KNOWN_ISSUES.md")
+            self.assertEqual([e["id"] for e in parsed_ki["open_unwaived"]], ["KI-999"])
+
+            # #10: missing/unknown bench commit must fail G-06.
+            bad_bench = _write(
+                root / "reports" / "bad-bench.json",
+                json.dumps({"schema_version": 1, "generator": {"tool": "tools/bench/bench.py", "quick": False}, "suites": []}),
+            )
+            rep_unk = cr.run_release_checks(
+                root,
+                bench_report=bad_bench,
+                fuzz_report=root / "reports" / "2026-12-14-g07-fuzz-campaign.json",
+            )
+            by_id_u = {g["gate_id"]: g for g in rep_unk["gates"]}
+            self.assertEqual(by_id_u["G-06"]["status"], cr.STATUS_FAIL)
+
+    def test_changelog_rev_flag_injection_and_0_1_0_classification(self):
+        # 15-tools.md #17.
+        self.assertEqual(gc.classify_phase(10, "Bump version to 0.1.0"), gc.PHASE_ORDER[4])
+        self.assertEqual(gc.classify_phase(10, "Freeze 1.0 API"), gc.PHASE_ORDER[0])
+        with self.assertRaises(ValueError):
+            gc.read_git_subjects(REPO_ROOT, "--all")
 
 
 class GenChangelogTest(unittest.TestCase):

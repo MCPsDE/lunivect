@@ -17,6 +17,7 @@ SPDX-License-Identifier: MIT
 """
 import argparse
 import json
+import math
 import pathlib
 import sys
 
@@ -29,12 +30,23 @@ class RegressionGateError(RuntimeError):
     """Raised when the thresholds file or report cannot be loaded or validated."""
 
 
-def validate_report_schema(report: dict, schema_path: pathlib.Path = DEFAULT_SCHEMA) -> None:
+def validate_report_schema(
+    report: dict,
+    schema_path: pathlib.Path = DEFAULT_SCHEMA,
+    *,
+    strict: bool = False,
+) -> None:
     try:
         import jsonschema  # type: ignore
-    except ImportError:
+    except ImportError as exc:
+        if strict:
+            raise RegressionGateError("jsonschema is required for strict schema validation") from exc
+        print("check_regression: note: jsonschema not installed, skipping schema validation", file=sys.stderr)
         return
     if not schema_path.is_file():
+        if strict:
+            raise RegressionGateError(f"benchmark report schema file not found: {schema_path}")
+        print(f"check_regression: note: schema file missing ({schema_path}), skipping schema validation", file=sys.stderr)
         return
     schema = json.loads(schema_path.read_text(encoding="utf-8"))
     try:
@@ -56,15 +68,21 @@ def find_metric(report: dict, suite_id: str, subject_program: str | None, metric
     return None
 
 
+def _finite_number(v) -> float | None:
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    fv = float(v)
+    return fv if math.isfinite(fv) else None
+
+
 def extract_numeric(metric: dict, stat_key: str) -> float | None:
     if "not_measured" in metric:
         return None
     if stat_key == "value":
-        v = metric.get("value")
-        return float(v) if isinstance(v, (int, float)) else None
+        return _finite_number(metric.get("value"))
     st = metric.get("stats")
-    if isinstance(st, dict) and isinstance(st.get(stat_key), (int, float)):
-        return float(st[stat_key])
+    if isinstance(st, dict):
+        return _finite_number(st.get(stat_key))
     return None
 
 
@@ -89,13 +107,14 @@ def evaluate(
     require_all: bool = False,
     allow_quick: bool = False,
     validate_schema: bool = True,
+    strict_schema: bool = False,
 ) -> dict:
     if profile not in ("release", "ci"):
         raise RegressionGateError(f"unknown profile '{profile}' (expected 'release' or 'ci')")
     if validate_schema:
-        validate_report_schema(report)
+        validate_report_schema(report, strict=strict_schema)
         if baseline is not None:
-            validate_report_schema(baseline)
+            validate_report_schema(baseline, strict=strict_schema)
 
     limit_key = "release_limit" if profile == "release" else "ci_limit"
     reg_pct_limit = (
@@ -122,6 +141,8 @@ def evaluate(
         mname = rule["metric"]
         stat_key = rule["stat"]
         op = rule["op"]
+        if op not in ("<=", ">="):
+            raise RegressionGateError(f"rule '{rid}' has unsupported comparison operator {op!r} (expected '<=' or '>=')")
         limit = float(rule[limit_key])
         unit = rule.get("unit", "")
 
@@ -207,14 +228,19 @@ def evaluate(
             bm = find_metric(baseline, suite_id, subj, mname)
             if bm is not None:
                 base_val = extract_numeric(bm, stat_key)
-            if base_val is not None and base_val > 0.0:
-                delta_pct = round(((actual - base_val) / base_val) * 100.0, 2)
-                if op == "<=" and delta_pct > reg_pct_limit:
+            if base_val is not None:
+                if base_val > 0.0:
+                    delta_pct = round(((actual - base_val) / base_val) * 100.0, 2)
+                    if op == "<=" and delta_pct > reg_pct_limit:
+                        ok = False
+                        notes.append(f"regressed +{delta_pct:.1f}% vs baseline {base_val:g} (max +{reg_pct_limit:g}%)")
+                    elif op == ">=" and delta_pct < -reg_pct_limit:
+                        ok = False
+                        notes.append(f"regressed {delta_pct:.1f}% vs baseline {base_val:g} (max -{reg_pct_limit:g}%)")
+                elif base_val == 0.0 and op == "<=" and actual > 0.0:
+                    delta_pct = None
                     ok = False
-                    notes.append(f"regressed +{delta_pct:.1f}% vs baseline {base_val:g} (max +{reg_pct_limit:g}%)")
-                elif op == ">=" and delta_pct < -reg_pct_limit:
-                    ok = False
-                    notes.append(f"regressed {delta_pct:.1f}% vs baseline {base_val:g} (max -{reg_pct_limit:g}%)")
+                    notes.append(f"regressed from zero baseline 0 to {actual:g} {unit}".strip())
 
         if "ENV WARNING:" in (metric.get("note") or ""):
             notes.append("env interference warning")

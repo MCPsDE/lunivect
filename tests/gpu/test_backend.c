@@ -171,7 +171,7 @@ static LnvResult tb_simple_create_(TestBackend *tb, LnvGpuObjectType type, LnvGp
 
 static LnvResult tb_sampler_create(void *self, const LnvGpuSamplerDesc *desc, LnvGpuNative *out)
 {
-    (void)desc;
+    tb_(self)->last_sampler_max_anisotropy = desc->max_anisotropy;
     return tb_simple_create_(tb_(self), LNV_GPU_OBJECT_SAMPLER, out);
 }
 static void tb_sampler_destroy(void *self, LnvGpuNative n) { tb_destroy_(tb_(self), n, LNV_GPU_OBJECT_SAMPLER); }
@@ -370,23 +370,30 @@ static LnvResult tb_wait_frame(void *self, uint64_t frame)
 
 /* ---- swapchains ----------------------------------------------------------------------------- */
 
-static LnvResult tb_swapchain_create(void *self, const LnvGpuSwapchainDesc *desc, LnvGpuNative *out)
+static LnvResult tb_swapchain_create(void *self, const LnvGpuSwapchainDesc *desc, LnvGpuNative *out,
+                                     LnvGpuFormat *out_format)
 {
     TestBackend *tb = tb_(self);
+    LnvGpuFormat chosen = desc->format != LNV_GPU_FORMAT_UNDEFINED
+                              ? desc->format
+                              : (tb->preferred_swapchain_format != LNV_GPU_FORMAT_UNDEFINED
+                                     ? tb->preferred_swapchain_format
+                                     : LNV_GPU_FORMAT_BGRA8_UNORM);
     LnvGpuNative n = 0, a = 0, b = 0;
     TbObject *o;
-    if (tb_texture_new_(tb, desc->format, desc->width, desc->height, &a) == NULL ||
-        tb_texture_new_(tb, desc->format, desc->width, desc->height, &b) == NULL) {
+    if (tb_texture_new_(tb, chosen, desc->width, desc->height, &a) == NULL ||
+        tb_texture_new_(tb, chosen, desc->width, desc->height, &b) == NULL) {
         return LNV_ERR_OUT_OF_MEMORY;
     }
     o = tb_new_(tb, LNV_GPU_OBJECT_SWAPCHAIN, &n);   /* last: earlier pointers may move on realloc */
     if (o == NULL) return LNV_ERR_OUT_OF_MEMORY;
     o->width = desc->width;
     o->height = desc->height;
-    o->format = desc->format;
+    o->format = chosen;
     o->images[0] = a;
     o->images[1] = b;
     *out = n;
+    if (out_format != NULL) *out_format = chosen;
     return LNV_OK;
 }
 
@@ -553,6 +560,29 @@ static LnvResult tb_device_recreate(void *self, const void *import, uint64_t com
     return LNV_OK;
 }
 
+static LnvGpuFormatFeatures tb_format_features(void *self, LnvGpuFormat format)
+{
+    TestBackend *tb = tb_(self);
+    const LnvGpuFormatInfo *info;
+    LnvGpuFormatFeatures bits = 0u;
+    if (format == LNV_GPU_FORMAT_UNDEFINED || format >= 16u) return 0u;
+    if (tb->has_format_features_override) return tb->format_features_table[format];
+    info = lnv_gpu_format_info(format);
+    if (info == NULL) return 0u;
+    bits |= LNV_GPU_FORMAT_FEATURE_SAMPLED;
+    if (info->filterable) bits |= LNV_GPU_FORMAT_FEATURE_FILTERABLE;
+    if (info->renderable) bits |= LNV_GPU_FORMAT_FEATURE_RENDER_TARGET;
+    if (info->blendable) bits |= LNV_GPU_FORMAT_FEATURE_BLENDABLE;
+    if (tb->iface.swapchain_create != NULL &&
+        (format == LNV_GPU_FORMAT_BGRA8_UNORM || format == LNV_GPU_FORMAT_BGRA8_UNORM_SRGB ||
+         format == LNV_GPU_FORMAT_RGBA8_UNORM || format == LNV_GPU_FORMAT_RGBA8_UNORM_SRGB ||
+         format == LNV_GPU_FORMAT_RGBA16_FLOAT)) {
+        bits |= LNV_GPU_FORMAT_FEATURE_SWAPCHAIN;
+    }
+    if (info->renderable && tb->caps.max_msaa_samples > 1u) bits |= LNV_GPU_FORMAT_FEATURE_MSAA;
+    return bits;
+}
+
 void tb_init(TestBackend *tb, bool host_completion)
 {
     memset(tb, 0, sizeof(*tb));
@@ -594,8 +624,10 @@ void tb_init(TestBackend *tb, bool host_completion)
     tb->iface.timing_begin_frame = tb_timing_begin_frame;
     tb->iface.timing_end_frame = tb_timing_end_frame;
     tb->iface.timing_read = tb_timing_read;
+    tb->iface.format_features = tb_format_features;
     tb->device_alive = true;
 
+    tb->caps.size = (uint32_t)sizeof(LnvGpuCaps);
     tb->caps.backend = LNV_GPU_BACKEND_CUSTOM;
     tb->caps.shader_format = LNV_GPU_SHADER_SPIRV;
     tb->caps.max_texture_2d = 8192;
@@ -605,6 +637,13 @@ void tb_init(TestBackend *tb, bool host_completion)
     tb->caps.present_modes = (1u << LNV_GPU_PRESENT_FIFO) | (1u << LNV_GPU_PRESENT_MAILBOX);
     tb->caps.timestamp_queries = true;
     tb->caps.software = true;
+    tb->caps.features = LNV_GPU_FEATURE_INDEPENDENT_BLEND | LNV_GPU_FEATURE_DRAW_BASE_VERTEX |
+                        LNV_GPU_FEATURE_ANISOTROPY | LNV_GPU_FEATURE_DEPTH_CLIP_ZERO_TO_ONE;
+    tb->caps.max_uniform_block_size = LNV_GPU_MAX_UNIFORM_SIZE;
+    tb->caps.max_uniform_blocks_per_stage = LNV_GPU_MAX_UNIFORM_SLOTS;
+    tb->caps.max_sampled_textures_per_stage = LNV_GPU_MAX_TEXTURE_SLOTS;
+    tb->caps.max_samplers_per_stage = LNV_GPU_MAX_SAMPLER_SLOTS;
+    tb->caps.max_anisotropy = 16u;
     memcpy(tb->caps.device_name, "Lunivect test backend", sizeof("Lunivect test backend"));
 }
 

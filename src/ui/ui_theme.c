@@ -922,6 +922,14 @@ static LnvResult lnv_uistyle_parse_classes_(LnvUi *ui, const char *spec, uint32_
     return LNV_OK;
 }
 
+/* Frees a theme whose compilation failed while building rule `building`: that rule may already own class names
+   (interned references) and setters, so it is freed with the finished rules before it. */
+static void lnv_uistyle_free_compiling_(LnvUi *ui, LnvUiCompiledTheme_ *ct, uint32_t building)
+{
+    ct->rule_count = building + 1u;
+    lnv_uistyle_free_compiled_(ui, ct);
+}
+
 static const LnvUiCompiledTheme_ *lnv_uistyle_compile_theme_(LnvUi *ui, const LnvTheme *theme)
 {
     size_t i;
@@ -994,7 +1002,7 @@ static const LnvUiCompiledTheme_ *lnv_uistyle_compile_theme_(LnvUi *ui, const Ln
                 if (sr->style_class != NULL) {
                     if (lnv_uistyle_parse_classes_(ui, sr->style_class, &dr->class_str_ids, &dr->class_str_count) !=
                         LNV_OK) {
-                        lnv_uistyle_free_compiled_(ui, ct);
+                        lnv_uistyle_free_compiling_(ui, ct, out_rule_idx);
                         return NULL;
                     }
                 }
@@ -1006,12 +1014,12 @@ static const LnvUiCompiledTheme_ *lnv_uistyle_compile_theme_(LnvUi *ui, const Ln
                 if (sr->setter_count > 0u) {
                     size_t sbytes;
                     if (lnv_mul_overflow_size((size_t)sr->setter_count, sizeof(LnvUiCompiledSetter_), &sbytes)) {
-                        lnv_uistyle_free_compiled_(ui, ct);
+                        lnv_uistyle_free_compiling_(ui, ct, out_rule_idx);
                         return NULL;
                     }
                     dr->setters = (LnvUiCompiledSetter_ *)lnv_alloc(ui->alloc, sbytes, LNV_ALIGNOF(LnvUiCompiledSetter_));
                     if (dr->setters == NULL) {
-                        lnv_uistyle_free_compiled_(ui, ct);
+                        lnv_uistyle_free_compiling_(ui, ct, out_rule_idx);
                         return NULL;
                     }
                     memset(dr->setters, 0, sbytes);
@@ -1051,8 +1059,7 @@ static const LnvUiCompiledTheme_ *lnv_uistyle_compile_theme_(LnvUi *ui, const Ln
                         ds->prop_id = pe->id;
                         if (lnv_uival_copy_in_(ui, &raw, &ds->value) != LNV_OK) {
                             dr->setter_count = valid_setters;
-                            ct->rule_count = out_rule_idx + 1u;
-                            lnv_uistyle_free_compiled_(ui, ct);
+                            lnv_uistyle_free_compiling_(ui, ct, out_rule_idx);
                             return NULL;
                         }
                         ds->transition_ns = ss->transition_ns;
@@ -1434,7 +1441,8 @@ static LnvResult lnv_uistyle_apply_node_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNo
             if ((n->flags & LNV_UI_NODE_FLAG_HAS_PROP_SUB) != 0u) {
                 lnv_uiev_record_prop_change_(ui, n->self_handle, pe->id, &diff->old_disp);
             }
-            lnv_uiprop_notify_change_(ui, n, pe);
+            /* property_changed destroyed `n`: stop here; the caller checks the handle (re-entrancy rules). */
+            if (!lnv_uiprop_notify_change_(ui, n, pe)) return LNV_OK;
         }
     }
 
@@ -1447,6 +1455,7 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvUiNode_ *n, const LnvU
                                             bool cascade_inherit)
 {
     const LnvTheme *eff_theme = n->theme != NULL ? n->theme : inherited_theme;
+    LnvNode self_h = n->self_handle;
     const LnvUiPropEntry_ *p_enabled;
     LnvUiHotInherited_ prev_inh = n->inherit_cache;
     uint8_t prev_dir = n->layout_cache.direction;
@@ -1508,7 +1517,8 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvUiNode_ *n, const LnvU
     /* 2. Apply cached style set on `n` if dirty, never styled, theme changed, or registry updated. */
     if (need_style) {
         r = lnv_uistyle_apply_node_(ui, n, parent, eff_theme);
-        if (r != LNV_OK) {
+        if (r != LNV_OK || lnv_ui_get_node_(ui, self_h) == NULL) {
+            /* Error, or a property_changed callback destroyed `n` (and so its subtree). */
             if (track_inh_prop) {
                 lnv_uival_str_release_(&ui->strings, prev_inh.font_family_str);
                 lnv_uival_str_release_(&ui->strings, prev_inh.lang_str);
@@ -1528,7 +1538,7 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvUiNode_ *n, const LnvU
                 n->states = (n->states & ~LNV_STATE_DISABLED) | (eff_disabled ? LNV_STATE_DISABLED : 0u);
                 child_cascade = true;
                 r = lnv_uistyle_apply_node_(ui, n, parent, eff_theme);
-                if (r != LNV_OK) {
+                if (r != LNV_OK || lnv_ui_get_node_(ui, self_h) == NULL) {
                     if (track_inh_prop) {
                         lnv_uival_str_release_(&ui->strings, prev_inh.font_family_str);
                         lnv_uival_str_release_(&ui->strings, prev_inh.lang_str);
@@ -1624,14 +1634,19 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvUiNode_ *n, const LnvU
         lnv_uipop_mark_children_dirty_(ui, n->self_handle);
     }
 
-    /* 3. Recurse into children top-down. */
+    /* 3. Recurse into children top-down. A child's callbacks may destroy that child (which unlinks it):
+       continue from the sibling it had before, and stop if `n` itself was destroyed. */
     child = n->first_child;
     while (child.id != 0u) {
         LnvUiNode_ *cn = lnv_ui_get_node_(ui, child);
+        LnvNode next;
         if (cn == NULL) break;
+        next = cn->next_sibling;
         r = lnv_uistyle_reconcile_rec_(ui, cn, n, eff_theme, eff_disabled, child_cascade);
         if (r != LNV_OK) return r;
-        child = cn->next_sibling;
+        if (lnv_ui_get_node_(ui, self_h) == NULL) return LNV_OK;
+        if (lnv_ui_get_node_(ui, child) != NULL) next = cn->next_sibling;
+        child = next;
     }
     return LNV_OK;
 }

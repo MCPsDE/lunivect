@@ -1372,7 +1372,8 @@ static void test_media_video_win_mf_d3d11_stress(void)
             uint32_t rendered = 0u;
             uint32_t gpu_frames = 0u;
 
-            lnv_gpu_device_caps(gpu, &gcaps);
+            gcaps = lnv_gpu_caps_init();
+            LNV_CHECK_OK(lnv_gpu_device_caps(gpu, &gcaps));
             printf("  win_mf_d3d11_stress: adapter='%s' (%s)\n",
                    gcaps.device_name, gcaps.software ? "WARP" : "hardware");
 

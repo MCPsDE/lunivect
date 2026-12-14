@@ -25,6 +25,7 @@ struct LnvG2dSfxPool {
     const LnvAllocator *alloc;
     LnvAudioOutput     *output;
     uint32_t            sample_rate;
+    uint32_t            max_clip_frames; /* what one voice's ring takes in one write (play never refills) */
     G2dSfxVoice_       *voices;
     uint32_t            voice_count;
     uint64_t            next_seq;
@@ -103,6 +104,13 @@ LnvResult lnv_g2d_sfx_pool_create(LnvContext *ctx, LnvAudioOutput *output, uint3
         }
         ++created;
     }
+    /* lnv_g2d_sfx_play writes a clip into an idle voice once and then marks end of stream, so a
+     * clip longer than a voice's ring would be cut off: lnv_g2d_sfx_load_pcm refuses it. */
+    pool->max_clip_frames = G2D_SFX_MAX_FRAMES_;
+    for (i = 0u; i < nvoices; ++i) {
+        uint32_t w = lnv_audio_stream_writable_frames(output, pool->voices[i].stream);
+        if (w < pool->max_clip_frames) pool->max_clip_frames = w;
+    }
 
     *out_pool = pool;
     return LNV_OK;
@@ -166,7 +174,7 @@ LnvResult lnv_g2d_sfx_load_pcm(LnvG2dSfxPool *pool, const LnvAudioSpec *spec,
     dst_frames64 = (frames * (uint64_t)pool->sample_rate + (uint64_t)spec->sample_rate - 1u) /
                    (uint64_t)spec->sample_rate;
     if (dst_frames64 == 0u) dst_frames64 = 1u;
-    if (dst_frames64 > G2D_SFX_MAX_FRAMES_) return LNV_ERR_LIMIT_EXCEEDED;
+    if (dst_frames64 > G2D_SFX_MAX_FRAMES_ || dst_frames64 > pool->max_clip_frames) return LNV_ERR_LIMIT_EXCEEDED;
     dst_frames = (uint32_t)dst_frames64;
 
     buf = (float *)lnv_alloc_array(pool->alloc, (size_t)dst_frames * 2u, sizeof(float), LNV_ALIGNOF(float));
