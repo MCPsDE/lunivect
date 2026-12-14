@@ -539,6 +539,21 @@ static LnvResult lnv_ma_init_device_(LnvAudioEngine *engine,
         return lnv_ma_result_to_lnv_(mr);
     }
 
+    /* channels == 0 takes the device's native layout, which can exceed what the RT scratch buffers hold
+       (e.g. 7.1.4 or a 16-channel interface); ask miniaudio to downmix to LNV_AUDIO_MAX_CHANNELS instead. */
+    if (mode != LNV_AUDIO_MODE_BITPERFECT && out_dev->playback.channels > LNV_AUDIO_MAX_CHANNELS) {
+        ma_device_uninit(out_dev);
+        cfg.playback.channels = LNV_AUDIO_MAX_CHANNELS;
+        mr = ma_device_init(&me->ctx, &cfg, out_dev);
+        if (mr != MA_SUCCESS) {
+            return lnv_ma_result_to_lnv_(mr);
+        }
+    }
+    if (out_dev->playback.channels == 0u || out_dev->playback.channels > LNV_AUDIO_MAX_CHANNELS) {
+        ma_device_uninit(out_dev);
+        return LNV_ERR_UNSUPPORTED;
+    }
+
     if (mode == LNV_AUDIO_MODE_BITPERFECT) {
         LnvAudioBitperfectProbe_ probe;
         memset(&probe, 0, sizeof(probe));

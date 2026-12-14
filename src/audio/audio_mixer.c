@@ -1043,7 +1043,9 @@ void lnv_audio_rt_render_(LnvAudioOutput *output,
     dev = output->chain_info.device_spec;
     dev_frame_bytes = lnv_audio_format_bytes_(dev.format) * dev.channels;
 
-    if (snap == NULL || dev_frame_bytes == 0u) {
+    /* RT scratch buffers hold at most LNV_AUDIO_MAX_CHANNELS interleaved channels; output silence rather
+       than overrun them if a backend ever negotiated more. */
+    if (snap == NULL || dev_frame_bytes == 0u || dev.channels > LNV_AUDIO_MAX_CHANNELS) {
         if (dev_frame_bytes > 0u) {
             memset(out_pcm, 0, (size_t)frame_count * (size_t)dev_frame_bytes);
         }

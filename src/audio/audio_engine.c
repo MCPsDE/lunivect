@@ -745,6 +745,9 @@ LnvResult lnv_audio_output_open(LnvAudioEngine *engine, const LnvAudioOutputDesc
     if (d.mode == LNV_AUDIO_MODE_BITPERFECT) {
         if (!lnv_audio_spec_valid_(d.spec)) return LNV_ERR_INVALID_ARGUMENT;
         if (!lnv_audio_format_is_integer_(d.spec.format)) return LNV_ERR_UNSUPPORTED;
+    } else if (d.spec.channels > LNV_AUDIO_MAX_CHANNELS) {
+        /* 0 = device native; anything above LNV_AUDIO_MAX_CHANNELS would overrun the RT scratch buffers. */
+        return LNV_ERR_INVALID_ARGUMENT;
     }
 
     out = (LnvAudioOutput *)lnv_alloc(engine->alloc, sizeof(LnvAudioOutput), LNV_ALIGNOF(LnvAudioOutput));

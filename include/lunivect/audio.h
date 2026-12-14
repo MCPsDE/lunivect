@@ -225,7 +225,8 @@ typedef struct LnvAudioOutputDesc {
     uint32_t                 size;
     LnvAudioMode             mode;
     const char              *device_id;                /* NULL = system default playback device */
-    LnvAudioSpec             spec;                     /* required for BITPERFECT; 0 fields = device native for others */
+    LnvAudioSpec             spec;                     /* required for BITPERFECT; 0 fields = device native for others;
+                                                          channels must be <= LNV_AUDIO_MAX_CHANNELS */
     uint32_t                 desired_period_frames;    /* 0 = backend default */
     bool                     follow_default_device;    /* STANDARD only (default true when device_id == NULL) */
     bool                     allow_exclusive_fallback; /* LOW_LATENCY / CREATIVE only */

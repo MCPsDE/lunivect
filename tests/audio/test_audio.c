@@ -379,10 +379,53 @@ static void test_core_oom_destroy_paths(void)
     LNV_CHECK_EQ_U64(lnv_atomic_load_u64(&ast.live_bytes, LNV_ORDER_RELAXED), 0u);
 }
 
+/* [13#1] A non-BITPERFECT spec asking for more than LNV_AUDIO_MAX_CHANNELS must be rejected: the RT
+   scratch buffers hold LNV_AUDIO_MAX_RT_BLOCK_FRAMES x LNV_AUDIO_MAX_CHANNELS samples only. */
+static void test_core_qa_channels_over_max_rejected(void)
+{
+    TestAllocState_ ast;
+    LnvAllocator alloc;
+    LnvContext *ctx = make_test_ctx_(&ast, &alloc);
+    LnvAudioEngineDesc ed = lnv_audio_engine_desc_default();
+    LnvAudioEngine *eng = NULL;
+    LnvAudioOutputDesc od = lnv_audio_output_desc_default();
+    LnvAudioOutput *out = NULL;
+    LnvAudioMode modes[3] = { LNV_AUDIO_MODE_STANDARD, LNV_AUDIO_MODE_LOW_LATENCY, LNV_AUDIO_MODE_CREATIVE };
+    uint32_t m;
+
+    LNV_CHECK(ctx != NULL);
+    /* Real miniaudio callback thread (null device): it honours any channel count it is given. */
+    LNV_CHECK_EQ_INT(lnv_audio_engine_create_null_for_test_(ctx, &eng), LNV_OK);
+    for (m = 0u; m < 3u; m++) {
+        od = lnv_audio_output_desc_default();
+        od.mode = modes[m];
+        od.spec.format = LNV_AUDIO_FMT_F32;
+        od.spec.channels = LNV_AUDIO_MAX_CHANNELS * 2u;
+        od.desired_period_frames = LNV_AUDIO_MAX_RT_BLOCK_FRAMES;
+        out = NULL;
+        LNV_CHECK_EQ_INT(lnv_audio_output_open(eng, &od, &out), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK(out == NULL);
+        if (out != NULL) lnv_audio_output_close(out);
+    }
+    lnv_audio_engine_destroy(eng);
+
+    /* Offline engine: same contract. */
+    ed.flags = LNV_AUDIO_ENGINE_OFFLINE;
+    LNV_CHECK_EQ_INT(lnv_audio_engine_create(ctx, &ed, &eng), LNV_OK);
+    od = lnv_audio_output_desc_default();
+    od.spec.channels = LNV_AUDIO_MAX_CHANNELS + 1u;
+    LNV_CHECK_EQ_INT(lnv_audio_output_open(eng, &od, &out), LNV_ERR_INVALID_ARGUMENT);
+    lnv_audio_engine_destroy(eng);
+
+    lnv_context_destroy(ctx);
+    LNV_CHECK_EQ_U64(lnv_atomic_load_u64(&ast.live_bytes, LNV_ORDER_RELAXED), 0u);
+}
+
 LNV_TEST_SUITE(audio_core) = {
     { "audio.core.lifecycle_and_modes", test_core_lifecycle_and_modes },
     { "audio.core.real_backend_smoke", test_core_real_backend_smoke },
     { "audio.core.oom_destroy_paths", test_core_oom_destroy_paths },
+    { "audio.core.qa_channels_over_max_rejected", test_core_qa_channels_over_max_rejected },
 };
 LNV_TEST_SUITE_COUNT(audio_core);
 
