@@ -6,7 +6,7 @@
 - 核实记录：`docs/security/2026-12-14-gemini-triage-audio-media.md`
 - KI：本任务使用 `KI-100`–`KI-109`
 
-## PR 1：audio（分支 `claude/T5-QA-01-audio-media-1`）
+## PR 1：audio（分支 `claude/T5-QA-01-audio-media-1`，PR `#228`）
 
 状态：`in progress`（等待 CI 与审查）。
 
