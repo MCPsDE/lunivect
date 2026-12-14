@@ -12,8 +12,10 @@
 
 /* ==== Sample Conversion Helpers (RT-safe, pure math) ========================================= */
 
+/* Clamp to [lo, hi]; NaN becomes 0 (silence) because converting NaN to an integer is undefined behaviour. */
 static float lnv_clamp_f32_(float v, float lo, float hi)
 {
+    if (v != v) return 0.0f;
     if (v < lo) return lo;
     if (v > hi) return hi;
     return v;

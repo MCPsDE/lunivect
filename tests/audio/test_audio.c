@@ -379,6 +379,26 @@ static void test_core_oom_destroy_paths(void)
     LNV_CHECK_EQ_U64(lnv_atomic_load_u64(&ast.live_bytes, LNV_ORDER_RELAXED), 0u);
 }
 
+/* ---- T5-QA-01 regression tests (docs/security/2026-12-14-gemini-triage-audio-media.md) ---------- */
+
+static LnvAudioOutput *qa_open_offline_(LnvAudioEngine *eng, LnvAudioOutputDesc *od)
+{
+    LnvAudioOutput *out = NULL;
+    LNV_CHECK_EQ_INT(lnv_audio_output_open(eng, od, &out), LNV_OK);
+    return out;
+}
+
+static LnvAudioStream qa_stream_f32_(LnvAudioOutput *out, uint32_t rate, uint32_t channels)
+{
+    LnvAudioStreamDesc sd = lnv_audio_stream_desc_default();
+    LnvAudioStream s = { 0u };
+    sd.source_spec.format = LNV_AUDIO_FMT_F32;
+    sd.source_spec.sample_rate = rate;
+    sd.source_spec.channels = channels;
+    LNV_CHECK_EQ_INT(lnv_audio_stream_create(out, &sd, &s), LNV_OK);
+    return s;
+}
+
 /* [13#1] A non-BITPERFECT spec asking for more than LNV_AUDIO_MAX_CHANNELS must be rejected: the RT
    scratch buffers hold LNV_AUDIO_MAX_RT_BLOCK_FRAMES x LNV_AUDIO_MAX_CHANNELS samples only. */
 static void test_core_qa_channels_over_max_rejected(void)
@@ -421,11 +441,63 @@ static void test_core_qa_channels_over_max_rejected(void)
     LNV_CHECK_EQ_U64(lnv_atomic_load_u64(&ast.live_bytes, LNV_ORDER_RELAXED), 0u);
 }
 
+/* [13#8] NaN samples must not reach the float->integer conversion (UB; INT32_MIN full-scale click on x86). */
+static void test_core_qa_nan_to_integer_pcm(void)
+{
+    TestAllocState_ ast;
+    LnvAllocator alloc;
+    LnvContext *ctx = make_test_ctx_(&ast, &alloc);
+    LnvAudioEngineDesc ed = lnv_audio_engine_desc_default();
+    LnvAudioEngine *eng = NULL;
+    LnvAudioFormat fmts[3] = { LNV_AUDIO_FMT_S16, LNV_AUDIO_FMT_S24_PACKED, LNV_AUDIO_FMT_S32 };
+    uint32_t fi;
+
+    LNV_CHECK(ctx != NULL);
+    ed.flags = LNV_AUDIO_ENGINE_OFFLINE;
+    LNV_CHECK_EQ_INT(lnv_audio_engine_create(ctx, &ed, &eng), LNV_OK);
+    for (fi = 0u; fi < 3u; fi++) {
+        LnvAudioOutputDesc od = lnv_audio_output_desc_default();
+        LnvAudioOutput *out;
+        LnvAudioStream s;
+        float pcm[64 * 2];
+        unsigned char dev_pcm[64 * 2 * 4];
+        uint32_t written = 0u;
+        uint32_t i;
+        uint32_t bytes = (fmts[fi] == LNV_AUDIO_FMT_S16) ? 2u : (fmts[fi] == LNV_AUDIO_FMT_S24_PACKED ? 3u : 4u);
+
+        od.spec.format = fmts[fi];
+        od.spec.sample_rate = 48000u;
+        od.spec.channels = 2u;
+        out = qa_open_offline_(eng, &od);
+        s = qa_stream_f32_(out, 48000u, 2u);
+        for (i = 0u; i < 64u * 2u; i++) pcm[i] = 0.0f;
+        pcm[0] = NAN;
+        pcm[1] = -NAN;
+        pcm[2] = 0.5f;
+        LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(out, s, pcm, 64u, &written), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_play(out, s), LNV_OK);
+        memset(dev_pcm, 0xAB, sizeof(dev_pcm));
+        LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(out, dev_pcm, 64u), LNV_OK);
+        /* NaN -> digital silence (all bytes zero) on both channels of frame 0. */
+        for (i = 0u; i < 2u * bytes; i++) {
+            LNV_CHECK_EQ_INT(dev_pcm[i], 0u);
+        }
+        /* Frame 1 left = +0.5 stays positive and non-zero (sign bit clear in the top byte). */
+        LNV_CHECK((dev_pcm[2u * bytes + bytes - 1u] & 0x80u) == 0u);
+        LNV_CHECK(dev_pcm[2u * bytes + bytes - 1u] != 0u);
+        lnv_audio_output_close(out);
+    }
+    lnv_audio_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    LNV_CHECK_EQ_U64(lnv_atomic_load_u64(&ast.live_bytes, LNV_ORDER_RELAXED), 0u);
+}
+
 LNV_TEST_SUITE(audio_core) = {
     { "audio.core.lifecycle_and_modes", test_core_lifecycle_and_modes },
     { "audio.core.real_backend_smoke", test_core_real_backend_smoke },
     { "audio.core.oom_destroy_paths", test_core_oom_destroy_paths },
     { "audio.core.qa_channels_over_max_rejected", test_core_qa_channels_over_max_rejected },
+    { "audio.core.qa_nan_to_integer_pcm", test_core_qa_nan_to_integer_pcm },
 };
 LNV_TEST_SUITE_COUNT(audio_core);
 
