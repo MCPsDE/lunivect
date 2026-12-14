@@ -1007,12 +1007,73 @@ static void test_analysis_bpm_detect(void)
     LNV_CHECK_EQ_INT(lnv_atomic_load_u64(&ast.live_bytes, LNV_ORDER_RELAXED), 0u);
 }
 
+/* [27#5] T5-QA-01: if the owner is preempted inside lnv_audio_limiter_set_params_ (odd cfg_seq) for longer
+   than the RT reader's bounded retry loop, the RT thread must keep the last consistent config instead of
+   falling back to built-in defaults (ceiling 0 dBFS, no lookahead) and breaking the brickwall ceiling. */
+static void test_dsp_qa_limiter_torn_cfg_keeps_ceiling(void)
+{
+    TestDspAlloc_ ast;
+    LnvAllocator al;
+    LnvContext *ctx = tdsp_make_ctx_(&ast, &al);
+    LnvAudioEngineDesc ed = lnv_audio_engine_desc_default();
+    LnvAudioEngine *eng = NULL;
+    LnvAudioOutputDesc od = lnv_audio_output_desc_default();
+    LnvAudioOutput *out = NULL;
+    LnvAudioStreamDesc sd = lnv_audio_stream_desc_default();
+    LnvAudioStream s = { 0u };
+    LnvAudioDspDesc dd = lnv_audio_dsp_desc_default();
+    LnvAudioDsp lim = { 0u };
+    LnvAudioLimiterParams lp = { -6.0f, 1.0f, 40.0f };
+    LnvAudioLimiterState_ *ls;
+    float in_buf[1024 * 2];
+    float out_buf[1024 * 2];
+    float ceiling_lin = (float)pow(10.0, -6.0 / 20.0);
+    uint32_t written = 0u;
+    uint32_t pass;
+    uint32_t i;
+
+    ed.flags = LNV_AUDIO_ENGINE_OFFLINE;
+    LNV_CHECK_EQ_INT(lnv_audio_engine_create(ctx, &ed, &eng), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_output_open(eng, &od, &out), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_create(out, &sd, &s), LNV_OK);
+    dd.kind = LNV_AUDIO_DSP_LIMITER;
+    dd.bus = lnv_audio_output_master_bus(out);
+    LNV_CHECK_EQ_INT(lnv_audio_dsp_create(out, &dd, &lim), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_dsp_set_limiter(out, lim, &lp), LNV_OK);
+    ls = out->dsps[lnv_audio_handle_slot_(lim.id)].rt->limiter;
+    LNV_CHECK_EQ_INT(lnv_audio_stream_play(out, s), LNV_OK);
+
+    for (pass = 0u; pass < 2u; pass++) {
+        float max_abs = 0.0f;
+        if (pass == 1u) {
+            /* Owner caught between its two sequence increments. */
+            lnv_atomic_fetch_add_u64(&ls->cfg_seq, 1u, LNV_ORDER_RELEASE);
+        }
+        tdsp_gen_sine_f32_(in_buf, 1024u, 2u, 48000u, 1000.0, 0.9, (uint64_t)pass * 1024u);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(out, s, in_buf, 1024u, &written), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(out, out_buf, 1024u), LNV_OK);
+        for (i = 0u; i < 1024u * 2u; i++) {
+            float a = fabsf(out_buf[i]);
+            if (a > max_abs) max_abs = a;
+        }
+        LNV_CHECK(max_abs > 0.25f);
+        LNV_CHECK(max_abs <= ceiling_lin + 1e-5f);
+    }
+    lnv_atomic_fetch_add_u64(&ls->cfg_seq, 1u, LNV_ORDER_RELEASE);
+
+    lnv_audio_output_close(out);
+    lnv_audio_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    LNV_CHECK_EQ_INT(lnv_atomic_load_u64(&ast.live_bytes, LNV_ORDER_RELAXED), 0u);
+}
+
 LNV_TEST_SUITE(audio_dsp) = {
     { "audio.dsp.validation_and_modes", test_dsp_validation_and_modes },
     { "audio.dsp.eq_frequency_response", test_dsp_eq_frequency_response },
     { "audio.dsp.limiter_brickwall", test_dsp_limiter_brickwall },
     { "audio.dsp.stretch_tempo_pitch_and_clock", test_dsp_stretch_tempo_pitch_and_clock },
     { "audio.dsp.hotswap_1000_tsan_and_oom_destroy", test_dsp_hotswap_1000_tsan_and_oom_destroy },
+    { "audio.dsp.qa_limiter_torn_cfg_keeps_ceiling", test_dsp_qa_limiter_torn_cfg_keeps_ceiling },
 };
 LNV_TEST_SUITE_COUNT(audio_dsp);
 

@@ -12,8 +12,10 @@
 
 /* ==== Sample Conversion Helpers (RT-safe, pure math) ========================================= */
 
+/* Clamp to [lo, hi]; NaN becomes 0 (silence) because converting NaN to an integer is undefined behaviour. */
 static float lnv_clamp_f32_(float v, float lo, float hi)
 {
+    if (v != v) return 0.0f;
     if (v < lo) return lo;
     if (v > hi) return hi;
     return v;
@@ -1043,7 +1045,9 @@ void lnv_audio_rt_render_(LnvAudioOutput *output,
     dev = output->chain_info.device_spec;
     dev_frame_bytes = lnv_audio_format_bytes_(dev.format) * dev.channels;
 
-    if (snap == NULL || dev_frame_bytes == 0u) {
+    /* RT scratch buffers hold at most LNV_AUDIO_MAX_CHANNELS interleaved channels; output silence rather
+       than overrun them if a backend ever negotiated more. */
+    if (snap == NULL || dev_frame_bytes == 0u || dev.channels > LNV_AUDIO_MAX_CHANNELS) {
         if (dev_frame_bytes > 0u) {
             memset(out_pcm, 0, (size_t)frame_count * (size_t)dev_frame_bytes);
         }

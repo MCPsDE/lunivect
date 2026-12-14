@@ -248,6 +248,14 @@ typedef struct LnvAudioStreamRt_ {
     int64_t             owner_pending_seek_ns;
     bool                owner_disconnected_paused;
 
+    /* Owner-only copy of the last consistent RT summary snapshot (used when the seqlock read gives up). */
+    LnvAudioStreamState owner_last_state;
+    uint64_t            owner_last_frames_played;
+    int64_t             owner_last_content_ns;
+    uint64_t            owner_last_underrun_count;
+    uint32_t            owner_last_generation;
+    float               owner_last_rate;
+
     /* RT-owned playback state (mutated ONLY by RT thread via commands). */
     LnvAudioStreamState rt_state;
     float               rt_gain_current;
@@ -325,6 +333,10 @@ typedef struct LnvAudioTapRt_ {
 
     /* Owner-only FFT engine state (NEVER touched by RT thread). */
     LnvAudioFftState_ *fft_state;
+
+    /* Owner-only copy of the last consistent meter snapshot (used when the seqlock read gives up). */
+    float        owner_last_peak_lin[LNV_AUDIO_MAX_CHANNELS];
+    float        owner_last_rms_lin[LNV_AUDIO_MAX_CHANNELS];
 } LnvAudioTapRt_;
 
 /* ==== DSP Node Runtime Structures (T3-AUD-02, RFC-0012 §5.4, ADR-0014) ======================= */
@@ -386,6 +398,8 @@ typedef struct LnvAudioLimiterState_ {
     uint64_t     frame_cursor;
     float        rt_env_gain;
     uint32_t     rt_applied_lookahead;
+    float        rt_ceiling_lin;      /* last consistent config seen by the RT thread */
+    float        rt_release_coeff;
 } LnvAudioLimiterState_;
 
 typedef struct LnvAudioStretchInst_ LnvAudioStretchInst_;
@@ -538,6 +552,9 @@ struct LnvAudioOutput {
 
     LnvAudioChainInfo    chain_info;
     bool                 disconnected;
+    uint32_t             poll_depth;     /* > 0 while lnv_audio_output_poll dispatches on_event */
+    bool                 close_deferred; /* lnv_audio_output_close called from inside on_event */
+    bool                 resampler_reconfig_pending; /* stream resampler rebuild failed; retried by poll */
     LnvAtomicU32         backend_disconnect_flag; /* set by backend notification callback */
     LnvAtomicU32         backend_default_changed; /* set when default device switches in STANDARD */
 

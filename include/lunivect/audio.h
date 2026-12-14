@@ -225,7 +225,8 @@ typedef struct LnvAudioOutputDesc {
     uint32_t                 size;
     LnvAudioMode             mode;
     const char              *device_id;                /* NULL = system default playback device */
-    LnvAudioSpec             spec;                     /* required for BITPERFECT; 0 fields = device native for others */
+    LnvAudioSpec             spec;                     /* required for BITPERFECT; 0 fields = device native for others;
+                                                          channels must be <= LNV_AUDIO_MAX_CHANNELS */
     uint32_t                 desired_period_frames;    /* 0 = backend default */
     bool                     follow_default_device;    /* STANDARD only (default true when device_id == NULL) */
     bool                     allow_exclusive_fallback; /* LOW_LATENCY / CREATIVE only */
@@ -269,6 +270,8 @@ LNV_API LnvResult lnv_audio_output_open(LnvAudioEngine *engine, const LnvAudioOu
  * Stop playback and close `output`, releasing all streams, buses, DSPs, and taps owned by it
  * (accepts NULL; RFC-0012 §5.2).
  * Precondition: every stream's feeder thread must have stopped calling write_pcm/writable_frames/mark_eos.
+ * May be called from inside `on_event`: no further events are dispatched and `output` is released when
+ * lnv_audio_output_poll returns.
  * @return None.
  * @ownership Releases `output`.
  * @thread owner-thread
@@ -508,7 +511,9 @@ LNV_API LnvResult lnv_audio_bus_create(LnvAudioOutput *output, const LnvAudioBus
                                        LnvAudioBus *out_bus);
 
 /**
- * Destroy a sub-bus (master bus cannot be destroyed; accepts `{0}`; RFC-0012 §5.4).
+ * Destroy a sub-bus (master bus cannot be destroyed; accepts `{0}`; RFC-0012 §5.4). DSP nodes and taps
+ * attached to it are released with it (their handles become stale); its streams and child buses are
+ * re-routed to its parent.
  * @return None.
  * @ownership Releases the bus owned by `output`.
  * @thread owner-thread

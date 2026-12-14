@@ -29,23 +29,23 @@ static void lnv_lim_publish_cfg_(LnvAudioLimiterState_ *lim,
     lnv_atomic_store_u64(&lim->cfg_seq, seq + 2u, LNV_ORDER_RELEASE);
 }
 
-static void lnv_lim_read_cfg_rt_(const LnvAudioLimiterState_ *lim,
+/* Returns false (outputs untouched) if no consistent config could be read within the retry budget,
+ * e.g. the owner was preempted between its two sequence increments; callers keep the last good config. */
+static bool lnv_lim_read_cfg_rt_(const LnvAudioLimiterState_ *lim,
                                  float *out_ceiling_lin,
                                  uint32_t *out_lookahead_frames,
                                  float *out_release_coeff)
 {
-    uint64_t s1 = 0u, s2 = 0u;
-    float ceil_lin = 1.0f;
-    uint32_t la = 0u;
-    float rel = 0.999f;
-    uint32_t tries = 0u;
+    uint32_t tries;
 
-    do {
-        s1 = lnv_atomic_load_u64(&lim->cfg_seq, LNV_ORDER_ACQUIRE);
+    for (tries = 0u; tries < 32u; tries++) {
+        uint64_t s1 = lnv_atomic_load_u64(&lim->cfg_seq, LNV_ORDER_ACQUIRE);
+        uint64_t s2;
+        float ceil_lin;
+        uint32_t la;
+        float rel;
         if ((s1 & 1u) != 0u) {
             lnv_cpu_relax();
-            tries++;
-            if (tries > 32u) break;
             continue;
         }
         ceil_lin = lnv_audio_u32_to_f32_(lnv_atomic_load_u32(&lim->ceiling_lin_bits, LNV_ORDER_RELAXED));
@@ -53,12 +53,14 @@ static void lnv_lim_read_cfg_rt_(const LnvAudioLimiterState_ *lim,
         rel = lnv_audio_u32_to_f32_(lnv_atomic_load_u32(&lim->release_coeff_bits, LNV_ORDER_RELAXED));
         lnv_atomic_thread_fence(LNV_ORDER_ACQUIRE);
         s2 = lnv_atomic_load_u64(&lim->cfg_seq, LNV_ORDER_RELAXED);
-        tries++;
-    } while (s1 != s2 && tries < 32u);
-
-    *out_ceiling_lin = ceil_lin;
-    *out_lookahead_frames = la;
-    *out_release_coeff = rel;
+        if (s1 == s2) {
+            *out_ceiling_lin = ceil_lin;
+            *out_lookahead_frames = la;
+            *out_release_coeff = rel;
+            return true;
+        }
+    }
+    return false;
 }
 
 LnvResult lnv_audio_limiter_create_(const LnvAllocator *alloc, uint32_t channels, uint32_t sample_rate,
@@ -116,6 +118,8 @@ LnvResult lnv_audio_limiter_create_(const LnvAllocator *alloc, uint32_t channels
     defaults.release_ms = 50.0f;
     (void)lnv_audio_limiter_set_params_(lim, &defaults);
     lim->rt_applied_lookahead = lim->owner_lookahead_frames;
+    lim->rt_ceiling_lin = lnv_audio_u32_to_f32_(lnv_atomic_load_u32(&lim->ceiling_lin_bits, LNV_ORDER_RELAXED));
+    lim->rt_release_coeff = lnv_audio_u32_to_f32_(lnv_atomic_load_u32(&lim->release_coeff_bits, LNV_ORDER_RELAXED));
 
     *out_lim = lim;
     return LNV_OK;
@@ -192,9 +196,9 @@ void lnv_audio_limiter_reset_rt_(LnvAudioLimiterState_ *lim)
 
 void lnv_audio_limiter_process_rt_(LnvAudioLimiterState_ *lim, float *interleaved_f32, uint32_t frames)
 {
-    float ceiling_lin = 1.0f;
-    uint32_t la = 0u;
-    float release_coeff = 0.999f;
+    float ceiling_lin;
+    uint32_t la;
+    float release_coeff;
     uint32_t ch;
     uint32_t mask;
     uint32_t f;
@@ -202,7 +206,14 @@ void lnv_audio_limiter_process_rt_(LnvAudioLimiterState_ *lim, float *interleave
 
     if (lim == NULL || interleaved_f32 == NULL || frames == 0u || lim->delay_buf == NULL) return;
 
-    lnv_lim_read_cfg_rt_(lim, &ceiling_lin, &la, &release_coeff);
+    /* Start from the last consistent config so a torn read never falls back to 0 dBFS / no lookahead. */
+    ceiling_lin = lim->rt_ceiling_lin;
+    la = lim->rt_applied_lookahead;
+    release_coeff = lim->rt_release_coeff;
+    if (lnv_lim_read_cfg_rt_(lim, &ceiling_lin, &la, &release_coeff)) {
+        lim->rt_ceiling_lin = ceiling_lin;
+        lim->rt_release_coeff = release_coeff;
+    }
     if (la > lim->max_lookahead_frames) la = lim->max_lookahead_frames;
     if (la != lim->rt_applied_lookahead) {
         /* Clear stale lookahead state when lookahead window changes cleanly. */
