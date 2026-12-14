@@ -1200,8 +1200,9 @@ static void lnv_wlv_flush_one_(LnvUi *ui, LnvNode handle)
 
     /* 2. Recycle active rows marked removed/reset & rebind rows marked updated. */
     if (st->pending_work) {
+        /* Compact in place (no allocation that could fail and drop a kept row). */
+        size_t w = 0u;
         st->pending_work = false;
-        st->active_tmp.count = 0u;
         for (i = 0u; i < st->active.count; ++i) {
             LnvUiListActive_ a = *LNV_VEC_AT(&st->active, LnvUiListActive_, i);
             if (a.pending_recycle) {
@@ -1214,14 +1215,10 @@ static void lnv_wlv_flush_one_(LnvUi *ui, LnvNode handle)
                     st->delegate.bind_item(ui, a.node, st->model, a.index, st->delegate.user);
                     ui->callback_depth--;
                 }
-                (void)lnv_vec_push(&st->active_tmp, &a);
+                *LNV_VEC_AT(&st->active, LnvUiListActive_, w++) = a;
             }
         }
-        {
-            LnvVec tmp = st->active;
-            st->active = st->active_tmp;
-            st->active_tmp = tmp;
-        }
+        st->active.count = w;
         lnv_wlv_sort_active_by_index_(st);
     }
 
@@ -1350,6 +1347,17 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
     /* Pass 2: build sorted active_tmp for [first_idx, last_idx], reusing kept or pooled nodes (0 allocs when warm). */
     st->active_tmp.count = 0u;
     if (lnv_vec_reserve(&st->active_tmp, (size_t)(last_idx - first_idx + 1u)) != LNV_OK) {
+        /* Pass 1 already recycled the entries it did not keep: drop them, or the next frame recycles their
+           nodes again and the pool holds them twice. The kept entries stay in index order. */
+        size_t w = 0u;
+        for (i = 0u; i < st->active.count; ++i) {
+            LnvUiListActive_ *a = LNV_VEC_AT(&st->active, LnvUiListActive_, i);
+            if (a->keep) {
+                a->keep = false;
+                *LNV_VEC_AT(&st->active, LnvUiListActive_, w++) = *a;
+            }
+        }
+        st->active.count = w;
         st->in_sync_or_flush = false;
         ui->layout_error = LNV_ERR_OUT_OF_MEMORY;
         return;

@@ -1474,6 +1474,124 @@ static void test_list_view_null_ui(void)
     LNV_CHECK_EQ_U64(lnv_list_view_focused_index(NULL, lv), LNV_LIST_NO_INDEX);
 }
 
+/* Delegate that logs every bind, so a test can see one node bound to two rows in the same frame. */
+typedef struct WxBindLog {
+    uint32_t count;
+    uint64_t nodes[512];
+} WxBindLog;
+
+static LnvResult wx_log_create(LnvUi *ui, uint32_t view_type, void *user, LnvNode *out_node)
+{
+    LNV_UNUSED(view_type);
+    LNV_UNUSED(user);
+    return lnv_node_create(ui, LNV_WIDGET_PANEL, out_node);
+}
+
+static void wx_log_bind(LnvUi *ui, LnvNode item, const LnvListModel *model, uint32_t idx, void *user)
+{
+    WxBindLog *log = (WxBindLog *)user;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(model);
+    LNV_UNUSED(idx);
+    if (log->count < 512u) log->nodes[log->count++] = item.id;
+}
+
+static bool wx_log_has_duplicates(const WxBindLog *log)
+{
+    uint32_t i, j;
+    for (i = 0u; i < log->count; ++i) {
+        for (j = i + 1u; j < log->count; ++j) {
+            if (log->nodes[i] == log->nodes[j]) return true;
+        }
+    }
+    return false;
+}
+
+static void wx_step_any(LnvUi *ui, float h, int64_t t_ns)
+{
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    fi.width = 400.0f;
+    fi.height = h;
+    fi.content_scale = 1.0f;
+    fi.time_ns = t_ns;
+    (void)lnv_ui_begin_frame(ui, &fi);
+    (void)lnv_ui_update(ui);
+}
+
+/* [10#12] When the row array for a frame cannot be allocated, the rows recycled earlier in that frame must not
+   stay in the active list: the next frame recycled them again, the pool held each node twice and two rows were
+   realized with the same node. Every allocation of the frame that scrolls and grows the list is failed in turn. */
+static void test_list_view_realize_oom_no_double_recycle(void)
+{
+    int64_t step;
+    bool frame_ok = false;
+    for (step = 0; step < 4096 && !frame_ok; ++step) {
+        LnvTrackingAllocator tracker;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvContext *ctx = NULL;
+        LnvUi *ui = NULL;
+        LnvNode lv = {0u};
+        WxListModel lm;
+        WxBindLog log;
+        LnvListViewDelegate del = lnv_list_view_delegate_default();
+        LnvResult r;
+
+        lnv_tracking_allocator_init(&tracker, NULL);
+        cd.allocator = &tracker.iface;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED));
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_LIST_VIEW, &lv));
+        LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), lv));
+        memset(&lm, 0, sizeof(lm));
+        lm.base.vtbl = &g_wx_lm_vtbl_with_lookup;
+        lm.count = 200u;
+        memset(&log, 0, sizeof(log));
+        del.create_item = wx_log_create;
+        del.bind_item = wx_log_bind;
+        del.user = &log;
+        LNV_CHECK_OK(lnv_node_set_float(ui, lv, LNV_PROP_ITEM_EXTENT, 30.0f));
+        LNV_CHECK_OK(lnv_list_view_set_delegate(ui, lv, &del));
+        LNV_CHECK_OK(lnv_list_view_set_model(ui, lv, &lm.base));
+        wx_step(ui, 400.0f, 100.0f, 16000000LL);
+
+        /* Rows 0.. leave the viewport (recycled) and more rows than before are needed. */
+        LNV_CHECK_OK(lnv_list_view_scroll_to_index(ui, lv, 100u, LNV_LIST_SCROLL_START, false));
+        lnv_tracking_allocator_fail_after(&tracker, step);
+        {
+            LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+            fi.width = 400.0f;
+            fi.height = 600.0f;
+            fi.content_scale = 1.0f;
+            fi.time_ns = 32000000LL;
+            r = lnv_ui_begin_frame(ui, &fi);
+            if (r == LNV_OK) r = lnv_ui_update(ui);
+        }
+        lnv_tracking_allocator_fail_after(&tracker, -1);
+        frame_ok = (r == LNV_OK);
+
+        log.count = 0u;
+        wx_step_any(ui, 600.0f, 48000000LL);
+        LNV_CHECK(!wx_log_has_duplicates(&log));
+        log.count = 0u;
+        wx_lm_notify(&lm, LNV_LIST_CHANGE_RESET, 0u, 0u); /* rebind every realized row */
+        wx_step_any(ui, 600.0f, 64000000LL);
+        LNV_CHECK(log.count > 0u);
+        LNV_CHECK(!wx_log_has_duplicates(&log));
+
+        LNV_CHECK_OK(lnv_list_view_set_model(ui, lv, NULL));
+        lnv_ui_destroy(ui);
+        lnv_context_destroy(ctx);
+        {
+            LnvAllocStats stats;
+            lnv_tracking_allocator_stats(&tracker, &stats);
+            LNV_CHECK_EQ_U64(stats.live_count, 0u);
+        }
+        lnv_tracking_allocator_destroy(&tracker);
+    }
+    LNV_CHECK(frame_ok);
+}
+
 LNV_TEST_SUITE(ui_widgets_extended) = {
     {"ui.widgets.extended.list_view_registration_and_semantics", test_list_view_registration_and_semantics},
     {"ui.widgets.extended.list_view_tier1_zero_alloc_scroll", test_list_view_tier1_zero_alloc_scroll},
@@ -1484,5 +1602,6 @@ LNV_TEST_SUITE(ui_widgets_extended) = {
     {"ui.widgets.extended.list_view_move_immediate_semantics_and_var_anchor", test_list_view_move_immediate_semantics_and_var_anchor},
     {"ui.widgets.extended.list_view_insert_count_overflow", test_list_view_insert_count_overflow},
     {"ui.widgets.extended.list_view_null_ui", test_list_view_null_ui},
+    {"ui.widgets.extended.list_view_realize_oom_no_double_recycle", test_list_view_realize_oom_no_double_recycle},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_extended);
