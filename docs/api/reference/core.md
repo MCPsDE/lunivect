@@ -814,7 +814,8 @@ Consumer only. @return false if empty. [realtime-safe]
 LNV_API size_t lnv_spsc_ring_count(LnvSpscRing *r);
 ```
 
-Approximate number of queued elements.
+Approximate number of queued elements, 0 to capacity. Any thread; exact only on the producer or
+ consumer thread while the other side is idle. [realtime-safe]
 
 #### `lnv_spsc_ring_capacity`
 

@@ -355,9 +355,13 @@ bool lnv_spsc_ring_pop(LnvSpscRing *r, void *out_elem)
 
 size_t lnv_spsc_ring_count(LnvSpscRing *r)
 {
-    uint64_t tail = lnv_atomic_load_u64(&r->tail_, LNV_ORDER_ACQUIRE);
+    /* Head first: the tail loaded afterwards is at least the head, whichever thread calls this.
+     * Loaded the other way round, a third thread could see the consumer pop past the tail it had
+     * read, and tail - head wrapped. The producer may push past the loaded head meanwhile, so clamp. */
     uint64_t head = lnv_atomic_load_u64(&r->head_, LNV_ORDER_ACQUIRE);
-    return (size_t)(tail - head);
+    uint64_t tail = lnv_atomic_load_u64(&r->tail_, LNV_ORDER_ACQUIRE);
+    uint64_t n = tail - head;
+    return n > (uint64_t)r->mask_ + 1u ? r->mask_ + 1u : (size_t)n;
 }
 
 size_t lnv_spsc_ring_capacity(const LnvSpscRing *r)
