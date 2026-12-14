@@ -596,6 +596,7 @@ static uint32_t g2d_cell_hash_(int32_t cx, int32_t cy, uint32_t mask)
 static int32_t g2d_cell_coord_(float v, float inv_cell)
 {
     float f = floorf(v * inv_cell);
+    if (f != f) return 0;   /* NaN: converting it to int32_t is undefined; callers reject non-finite input */
     if (f < -1e7f) return -10000000;
     if (f > 1e7f) return 10000000;
     return (int32_t)f;
@@ -735,7 +736,11 @@ LnvResult lnv_g2d_grid_create(LnvContext *ctx, const LnvG2dGridDesc *desc, LnvG2
     if (out_grid != NULL) *out_grid = NULL;
     if (ctx == NULL || desc == NULL || out_grid == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (desc->size != sizeof(LnvG2dGridDesc)) return LNV_ERR_INVALID_ARGUMENT;
-    if (!isfinite(desc->cell_size) || desc->cell_size <= 0.0f) return LNV_ERR_INVALID_ARGUMENT;
+    /* The reciprocal must be finite too: a denormal cell size would make it infinite and turn
+     * 0 * inv_cell_size into NaN. */
+    if (!isfinite(desc->cell_size) || desc->cell_size <= 0.0f || !isfinite(1.0f / desc->cell_size)) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
     buckets = desc->bucket_count == 0u ? 1024u : desc->bucket_count;
     if (!lnv_is_pow2_size(buckets)) return LNV_ERR_INVALID_ARGUMENT;
     init_bodies = desc->initial_bodies == 0u ? 256u : desc->initial_bodies;
@@ -989,7 +994,10 @@ uint32_t lnv_g2d_grid_query_aabb(const LnvG2dSpatialGrid *grid, LnvRect aabb, ui
     uint32_t mask, total = 0u, i;
 
     if (grid == NULL || grid->body_live == 0u) return 0u;
-    if (!isfinite(aabb.x) || !isfinite(aabb.y) || aabb.w < 0.0f || aabb.h < 0.0f) return 0u;
+    if (!isfinite(aabb.x) || !isfinite(aabb.y) || !isfinite(aabb.w) || !isfinite(aabb.h) ||
+        aabb.w < 0.0f || aabb.h < 0.0f) {
+        return 0u;
+    }
 
     min_cx = g2d_cell_coord_(aabb.x, grid->inv_cell_size);
     min_cy = g2d_cell_coord_(aabb.y, grid->inv_cell_size);
@@ -1079,11 +1087,11 @@ uint32_t lnv_g2d_grid_query_ray(const LnvG2dSpatialGrid *grid, LnvVec2 origin, L
     uint32_t mask, total = 0u, steps = 0u, i;
 
     if (grid == NULL || grid->body_live == 0u || !g2d_vec2_finite_(origin) ||
-        !g2d_vec2_finite_(dir) || max_dist < 0.0f) {
+        !g2d_vec2_finite_(dir) || !isfinite(max_dist) || max_dist < 0.0f) {
         return 0u;
     }
     dlen = lnv_vec2_length(dir);
-    if (dlen < 1e-6f) return 0u;
+    if (!isfinite(dlen) || dlen < 1e-6f) return 0u;
     d = lnv_vec2(dir.x / dlen, dir.y / dlen);
     end_pt = lnv_vec2_add(origin, lnv_vec2_scale(d, max_dist));
 

@@ -516,6 +516,40 @@ static void test_g2d_grid_upsert_oom(void)
     g2d_destroy_ctx_(ctx, &tr);
 }
 
+/* T5-QA-01 (Gemini [14] g2d_collision.c:596-599,972,1061-1068): NaN or infinite cell coordinates
+ * were converted to int32_t (undefined behaviour; UBSan float-cast-overflow). */
+static void test_g2d_grid_nonfinite(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContext *ctx = g2d_make_ctx_(&tr);
+    LnvG2dSpatialGrid *grid = NULL;
+    LnvG2dGridDesc gd;
+    uint64_t ids[4];
+    const float inf = HUGE_VALF;
+    const float nan = inf - inf;
+
+    LNV_REQUIRE(ctx != NULL);
+    memset(&gd, 0, sizeof(gd));
+    gd.size = (uint32_t)sizeof(gd);
+    /* A cell size whose reciprocal overflows to infinity (0 * inf would be NaN) is refused. */
+    gd.cell_size = 1e-45f;
+    LNV_CHECK_EQ_INT(lnv_g2d_grid_create(ctx, &gd, &grid), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(grid == NULL);
+
+    gd.cell_size = 10.0f;
+    LNV_CHECK_OK(lnv_g2d_grid_create(ctx, &gd, &grid));
+    LNV_CHECK_OK(lnv_g2d_grid_upsert(grid, 1u, lnv_rect(0.0f, 0.0f, 5.0f, 5.0f), 1u));
+    LNV_CHECK_EQ_U64(lnv_g2d_grid_query_aabb(grid, lnv_rect(0.0f, 0.0f, nan, 1.0f), 0u, ids, 4u), 0u);
+    LNV_CHECK_EQ_U64(lnv_g2d_grid_query_aabb(grid, lnv_rect(0.0f, 0.0f, 1.0f, inf), 0u, ids, 4u), 0u);
+    LNV_CHECK_EQ_U64(lnv_g2d_grid_query_ray(grid, lnv_vec2(1.0f, 1.0f), lnv_vec2(1.0f, 0.0f), inf, 0u, ids, 4u), 0u);
+    LNV_CHECK_EQ_U64(lnv_g2d_grid_query_ray(grid, lnv_vec2(1.0f, 1.0f), lnv_vec2(1.0f, 0.0f), nan, 0u, ids, 4u), 0u);
+    /* Finite input whose sum overflows still works (clamped to the outermost cell). */
+    LNV_CHECK_EQ_U64(lnv_g2d_grid_query_aabb(grid, lnv_rect(0.0f, 0.0f, 3e38f, 3e38f), 0u, ids, 4u), 1u);
+
+    lnv_g2d_grid_destroy(grid);
+    g2d_destroy_ctx_(ctx, &tr);
+}
+
 static void test_g2d_render_and_zero_alloc(void)
 {
     LnvTrackingAllocator g2d_tr;
@@ -1508,6 +1542,7 @@ LNV_TEST_SUITE(game2d) = {
     {"game2d.collision_and_grid", test_g2d_collision_and_grid},
     {"game2d.grid_create_limits", test_g2d_grid_create_limits},
     {"game2d.grid_upsert_oom", test_g2d_grid_upsert_oom},
+    {"game2d.grid_nonfinite", test_g2d_grid_nonfinite},
     {"game2d.render_and_zero_alloc", test_g2d_render_and_zero_alloc},
     {"game2d.assets", test_g2d_assets},
     {"game2d.assets_refcounts", test_g2d_assets_refcounts},

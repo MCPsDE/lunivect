@@ -878,7 +878,7 @@ LNV_API bool lnv_g2d_raycast_shape(const LnvG2dShape *shape, LnvG2dTransform2D t
 
 typedef struct LnvG2dGridDesc {
     uint32_t size;           /* = sizeof(LnvG2dGridDesc) */
-    float    cell_size;      /* > 0.0f */
+    float    cell_size;      /* > 0.0f, finite, and 1 / cell_size finite */
     uint32_t initial_bodies; /* 0 = 256; at most 2^24 */
     uint32_t bucket_count;   /* power of two; 0 = 1024 */
 } LnvG2dGridDesc;
@@ -940,7 +940,8 @@ LNV_API void lnv_g2d_grid_clear(LnvG2dSpatialGrid *grid);
 
 /**
  * Query all unique bodies overlapping `aabb` whose `(body.layer_mask & layer_mask) != 0`
- * (or all layers when `layer_mask == 0`). Zero heap allocation.
+ * (or all layers when `layer_mask == 0`). Zero heap allocation. A non-finite or negative-size
+ * `aabb` matches nothing.
  *
  * @thread owner-thread (or concurrent read-only when grid is not mutated)
  * @ownership Borrows `grid` and writes up to `max_ids` into `out_ids`.
@@ -963,7 +964,7 @@ LNV_API uint32_t lnv_g2d_grid_query_point(const LnvG2dSpatialGrid *grid, LnvVec2
 
 /**
  * DDA grid traversal query returning all unique bodies whose AABBs intersect ray `(origin, dir, max_dist)`.
- * Zero heap allocation.
+ * Zero heap allocation. Non-finite input or a negative `max_dist` matches nothing.
  *
  * @thread owner-thread
  * @ownership Borrows `grid` and writes up to `max_ids` into `out_ids`.
