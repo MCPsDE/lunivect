@@ -965,10 +965,11 @@ LnvResult lnv_app_set_theme(LnvApp *app, LnvTheme *theme)
         lnv_theme_release(app->user_theme);
         app->user_theme = theme;
     } else {
-        lnv_theme_release(app->user_theme);
-        app->user_theme = NULL;
+        /* Build the system theme first so that a failure leaves the user theme in place. */
         r = lnv_app_refresh_sys_theme_(app);
         if (r != LNV_OK) return r;
+        lnv_theme_release(app->user_theme);
+        app->user_theme = NULL;
     }
     return lnv_app_apply_theme_to_windows_(app);
 }

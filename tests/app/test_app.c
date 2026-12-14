@@ -246,14 +246,17 @@ static bool fx_event(void *user, LnvApp *app, const LnvEvent *e)
     return false;
 }
 
-static bool fx_init(AppFx *f, bool *skipped)
+/* allocator: NULL = default; otherwise borrowed for the context (out-of-memory tests). */
+static bool fx_init_alloc(AppFx *f, bool *skipped, const LnvAllocator *allocator)
 {
+    LnvContextDesc cd = lnv_context_desc_default();
     LnvAppDesc d = lnv_app_desc_default();
     LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
     LnvResult r;
     *skipped = false;
     memset(f, 0, sizeof(*f));
-    if (lnv_context_create(NULL, &f->ctx) != LNV_OK) return false;
+    cd.allocator = allocator;
+    if (lnv_context_create(&cd, &f->ctx) != LNV_OK) return false;
 #if defined(__APPLE__)
     gd.flags = LNV_GPU_DEVICE_DEBUG;   /* Metal has no software device (RFC-0006) */
 #else
@@ -274,6 +277,8 @@ static bool fx_init(AppFx *f, bool *skipped)
     if (r != LNV_OK) printf("  app: %s\n", lnv_context_last_error(f->ctx));
     return r == LNV_OK;
 }
+
+static bool fx_init(AppFx *f, bool *skipped) { return fx_init_alloc(f, skipped, NULL); }
 
 static void fx_destroy(AppFx *f)
 {
@@ -1243,6 +1248,61 @@ static void test_ui_frame_overlay(void)
     wd_end_();
 }
 
+/* Starts an app whose context allocates from `tr`; on failure frees what it made and returns false. */
+static bool fx_init_tracked_(AppFx *f, LnvTrackingAllocator *tr, const char *test_name)
+{
+    bool skipped = false;
+    wd_begin_(test_name);
+    if (lnv_tracking_allocator_init(tr, NULL) != LNV_OK) {
+        wd_end_();
+        lnv_test_failf(__FILE__, __LINE__, "tracking allocator init failed");
+        return false;
+    }
+    wd_step_("fx_init");
+    if (!fx_init_alloc(f, &skipped, &tr->iface)) {
+        wd_end_();
+        if (!skipped) lnv_test_failf(__FILE__, __LINE__, "no app (see above)");
+        if (!skipped && f->ctx != NULL) lnv_context_destroy(f->ctx);
+        lnv_tracking_allocator_destroy(tr);
+        return false;
+    }
+    wd_set_app_(f->app);
+    return true;
+}
+
+static void fx_destroy_tracked_(AppFx *f, LnvTrackingAllocator *tr)
+{
+    LnvAllocStats st;
+    fx_destroy(f);
+    wd_end_();
+    lnv_tracking_allocator_stats(tr, &st);
+    LNV_CHECK_EQ_U64(st.live_count, 0u);
+    lnv_tracking_allocator_destroy(tr);
+}
+
+/* lnv_app_set_theme(NULL) that fails must leave the app as it was: still holding the user theme. */
+static void test_set_theme_oom(void)
+{
+    LnvTrackingAllocator tr;
+    AppFx f;
+    LnvTheme *theme = NULL;
+    LnvAllocStats before, after;
+    if (!fx_init_tracked_(&f, &tr, "conformance.app.set_theme_oom")) return;
+    wd_step_("set_theme");
+    LNV_REQUIRE(lnv_theme_create_builtin(f.ctx, LNV_BUILTIN_THEME_DARK, NULL, &theme) == LNV_OK);
+    LNV_CHECK_OK(lnv_app_set_theme(f.app, theme));
+    lnv_theme_release(theme); /* the app holds the only reference now */
+    lnv_tracking_allocator_stats(&tr, &before);
+    lnv_tracking_allocator_fail_after(&tr, 0);
+    LNV_CHECK_EQ_INT(lnv_app_set_theme(f.app, NULL), LNV_ERR_OUT_OF_MEMORY);
+    lnv_tracking_allocator_fail_after(&tr, -1);
+    lnv_tracking_allocator_stats(&tr, &after);
+    LNV_CHECK_EQ_U64(after.live_count, before.live_count);
+    LNV_CHECK_OK(lnv_app_set_theme(f.app, NULL));
+    wd_step_("fx_destroy");
+    fx_destroy_tracked_(&f, &tr);
+}
+
 LNV_TEST_SUITE(app) = {
     {"app.args", test_app_args},
     {"app.oom.create_theme", test_app_create_oom_theme},
@@ -1259,5 +1319,6 @@ LNV_TEST_SUITE(app) = {
     {"conformance.app.ui_input_layout_and_chrome", test_ui_input_layout_and_chrome},
     {"conformance.app.ui_idle_deadline_and_wake", test_ui_idle_deadline_and_wake},
     {"conformance.app.ui_frame_overlay", test_ui_frame_overlay},
+    {"conformance.app.set_theme_oom", test_set_theme_oom},
 };
 LNV_TEST_SUITE_COUNT(app);
