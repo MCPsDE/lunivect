@@ -45,6 +45,8 @@ typedef struct LnvAppFrame {
     bool live_resize;              /* rendered from inside the system's modal resize loop */
 } LnvAppFrame;
 
+/* Both callbacks run on the app thread (the context's owner thread), only from inside lnv_app_run or
+ * lnv_app_poll, including the system's live-resize loop that those calls pump. */
 typedef struct LnvAppCallbacks {
     void *user;
     /*

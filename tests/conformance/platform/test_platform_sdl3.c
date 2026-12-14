@@ -220,6 +220,50 @@ static void test_window_size_and_scale(void)
     sfx_destroy(&f);
 }
 
+#if defined(_WIN32)
+static intptr_t no_a11y_object(void *user, uint32_t window_id, uintptr_t wparam, intptr_t lparam)
+{
+    (void)user;
+    (void)window_id;
+    (void)wparam;
+    (void)lparam;
+    return 0;
+}
+#endif
+
+/* T5-QA-01 (Gemini [06] backend_sdl3.c:876-885): lnv_sdl_set_size took the SetWindowPos path (which
+ * sets the outer size) whenever the window was subclassed. The UIA hook (App installs it on every
+ * window) subclasses ordinary windows too, whose frame then ate into the requested client size. */
+static void test_set_size_with_a11y_hook(void)
+{
+    SdlFx f;
+    LnvPlatformWindow *w;
+    LnvEvent e;
+    int32_t dw = 0, dh = 0;
+    LnvResult r;
+    SFX_INIT(&f);
+    w = mk_window(&f, 320, 200, LNV_PLATFORM_WINDOW_RESIZABLE);
+    LNV_REQUIRE(w != NULL);
+#if defined(_WIN32)
+    r = lnv_platform_window_set_a11y_get_object(w, no_a11y_object, NULL);
+    LNV_CHECK_OK(r);
+#else
+    r = LNV_ERR_UNSUPPORTED;   /* the hook exists only on Windows; the size check still runs */
+#endif
+    drain(&f);
+    LNV_CHECK_OK(lnv_platform_window_set_size(w, 400, 300));
+    if (wait_for(&f, LNV_EVENT_WINDOW_RESIZED, 2000, &e)) {
+        drain(&f);
+        lnv_platform_window_size(w, &dw, &dh);
+        LNV_CHECK(dw == 400 && dh == 300);
+    } else {
+        lnv_test_failf(__FILE__, __LINE__, "no WINDOW_RESIZED after lnv_platform_window_set_size");
+    }
+    if (r == LNV_OK) (void)lnv_platform_window_set_a11y_get_object(w, NULL, NULL);
+    lnv_platform_window_destroy(w);
+    sfx_destroy(&f);
+}
+
 /* Scripted input: SDL events pushed for our window come out translated, in order. */
 static void test_event_translation(void)
 {
@@ -577,6 +621,90 @@ static void test_live_resize(void)
  * Injected SDL events verify the hint, caret update calls, and composition event translation
  * (start -> update -> convert -> clear); real OS IMEs cannot be tested by injection (KI-025).
  */
+/* T5-QA-01 (Gemini [06][28#6] backend_sdl3.c lnv_sdl_pointer_/lnv_sdl_translate_): a pointer event
+ * was queued, the result ignored, and then queue[count - 1] patched with the button, clicks and
+ * wheel data. When queueing ran out of memory that wrote before an empty queue (count - 1 wraps)
+ * or overwrote the previous event. Out of memory must drop the event and nothing else. */
+static void test_pointer_event_oom(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    LnvPlatformWindow *w = NULL;
+    LnvPlatformWindowDesc wd;
+    SDL_WindowID sid;
+    SDL_Event s;
+    LnvEvent e;
+    LnvResult r;
+    int i, got_down = 0;
+
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tr, NULL) == LNV_OK);
+    cd.allocator = &tr.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    pd.backend = LNV_PLATFORM_BACKEND_SDL3;
+    r = lnv_platform_create(ctx, &pd, &p);
+    if (r != LNV_OK) {
+        if (!(r == LNV_ERR_UNSUPPORTED && env_on("LNV_TEST_PLATFORM_OPTIONAL"))) {
+            lnv_test_failf(__FILE__, __LINE__, "no SDL3 platform: %s", lnv_context_last_error(ctx));
+        }
+        lnv_context_destroy(ctx);
+        lnv_tracking_allocator_destroy(&tr);
+        return;
+    }
+    memset(&wd, 0, sizeof(wd));
+    wd.size = (uint32_t)sizeof(wd);
+    wd.title = "Lunivect OOM";
+    wd.width = 200;
+    wd.height = 100;
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+    sid = only_sdl_window();
+    LNV_REQUIRE(sid != 0);
+
+    /* Nothing has been queued yet, so the queue has no storage: the first event must allocate. */
+    SDL_zero(s);
+    s.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+    s.button.windowID = sid;
+    s.button.which = 1;
+    s.button.button = SDL_BUTTON_LEFT;
+    s.button.down = true;
+    s.button.clicks = 1;
+    s.button.x = 10.0f;
+    s.button.y = 10.0f;
+    LNV_REQUIRE(SDL_PushEvent(&s));
+    lnv_tracking_allocator_fail_after(&tr, 0);
+    while (lnv_platform_poll_event(p, &e)) {
+    }
+    lnv_tracking_allocator_fail_after(&tr, -1);
+
+    /* With memory back, a button press arrives intact. */
+    s.button.button = SDL_BUTTON_RIGHT;
+    s.button.clicks = 2;
+    LNV_REQUIRE(SDL_PushEvent(&s));
+    for (i = 0; i < 100 && !got_down; ++i) {
+        while (lnv_platform_poll_event(p, &e)) {
+            if (e.type == LNV_EVENT_POINTER_DOWN) {
+                got_down = 1;
+                LNV_CHECK_EQ_INT(e.u.pointer.button, LNV_BUTTON_RIGHT);
+                LNV_CHECK_EQ_INT(e.u.pointer.clicks, 2);
+            }
+        }
+        if (!got_down) lnv_sleep_ns(LNV_NS_PER_MS);
+    }
+    LNV_CHECK(got_down);
+
+    lnv_platform_window_destroy(w);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    {
+        LnvAllocStats st;
+        lnv_tracking_allocator_stats(&tr, &st);
+        LNV_CHECK_EQ_U64(st.live_count, 0u);
+    }
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 static void test_ime_composition(void)
 {
     static const char comp1[] = "\xE3\x81\xAB\xE3\x81\xBB\xE3\x82\x93\xE3\x81\x94"; /* "にほんご" (4 chars, 12 bytes) */
@@ -1288,7 +1416,9 @@ LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.caps_and_displays", test_caps_and_displays},
     {"conformance.platform.window_lifecycle_1000", test_window_lifecycle_1000},
     {"conformance.platform.window_size_and_scale", test_window_size_and_scale},
+    {"conformance.platform.set_size_with_a11y_hook", test_set_size_with_a11y_hook},
     {"conformance.platform.event_translation", test_event_translation},
+    {"conformance.platform.pointer_event_oom", test_pointer_event_oom},
     {"conformance.platform.ime_composition", test_ime_composition},
     {"conformance.platform.ime_multichar_commit", test_ime_multichar_commit},
     {"conformance.platform.clipboard", test_clipboard_roundtrip},

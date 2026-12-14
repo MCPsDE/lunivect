@@ -8,6 +8,7 @@
 #include "lunivect/core.h"
 #include "lunivect/platform.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -390,6 +391,110 @@ static void test_host_leak_report(void)
     lnv_context_destroy(f.ctx);
 }
 
+/* T5-QA-01 (Gemini [06] platform.c:174,353, backend_sdl3.c:505): now + timeout_ns overflowed (signed,
+ * undefined) for timeouts near INT64_MAX. Such a timeout must wait like an infinite one. */
+static void test_host_wait_huge_timeout(void)
+{
+    HostFx f;
+    LnvEvent got;
+    LnvThread *t = NULL;
+    WakeArgs args;
+    int64_t t0;
+    LNV_REQUIRE(hfx_init(&f, true));
+    args.p = f.p;
+    LNV_REQUIRE(lnv_thread_create(NULL, wake_later, &args, "waker", &t) == LNV_OK);
+    t0 = lnv_time_now_ns();
+    LNV_CHECK(!lnv_platform_wait_event(f.p, INT64_MAX, &got));
+    LNV_CHECK(lnv_time_now_ns() - t0 >= 20 * LNV_NS_PER_MS);   /* waited for the wake, did not return at once */
+    lnv_thread_join(t);
+    LNV_REQUIRE(lnv_thread_create(NULL, wake_later, &args, "waker", &t) == LNV_OK);
+    LNV_CHECK(!lnv_platform_wait_event(f.p, INT64_MAX - 1, &got));
+    lnv_thread_join(t);
+    hfx_destroy(&f);
+}
+
+/* T5-QA-01 (Gemini [06] platform.c:131-137): a WINDOW_SCALE_CHANGED scale of +inf or a huge value
+ * reached (int32_t)(width * scale), which is undefined. Such a scale must be ignored. */
+static void test_host_scale_nonfinite(void)
+{
+    HostFx f;
+    LnvPlatformWindow *w;
+    LnvEvent e, got;
+    float scale = 0.0f;
+    int32_t pw = 0, ph = 0;
+    uint32_t id;
+    const float bad[] = { HUGE_VALF, 1e30f, 1e9f };
+    size_t i;
+    LNV_REQUIRE(hfx_init(&f, true));
+    w = host_window(&f, 100, 80, 1.0f);
+    LNV_REQUIRE(w != NULL);
+    id = lnv_platform_window_id(w);
+    for (i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) {
+        e = ev_of(LNV_EVENT_WINDOW_SCALE_CHANGED, id);
+        e.u.window.scale = bad[i];
+        (void)lnv_platform_push_event(f.p, &e);
+        while (lnv_platform_poll_event(f.p, &got)) {
+        }
+    }
+    scale = lnv_platform_window_content_scale(w);
+    lnv_platform_window_pixel_size(w, &pw, &ph);
+    LNV_CHECK(scale == 1.0f);
+    LNV_CHECK(pw == 100 && ph == 80);
+    /* A sane scale still applies. */
+    e = ev_of(LNV_EVENT_WINDOW_SCALE_CHANGED, id);
+    e.u.window.scale = 2.0f;
+    LNV_CHECK_OK(lnv_platform_push_event(f.p, &e));
+    while (lnv_platform_poll_event(f.p, &got)) {
+    }
+    lnv_platform_window_pixel_size(w, &pw, &ph);
+    LNV_CHECK(pw == 200 && ph == 160);
+    /* A huge size reported by the host saturates instead of overflowing. */
+    e = ev_of(LNV_EVENT_WINDOW_RESIZED, id);
+    e.u.window.width = INT32_MAX;
+    e.u.window.height = 10;
+    LNV_CHECK_OK(lnv_platform_push_event(f.p, &e));
+    e = ev_of(LNV_EVENT_WINDOW_SCALE_CHANGED, id);
+    e.u.window.scale = 4.0f;
+    LNV_CHECK_OK(lnv_platform_push_event(f.p, &e));
+    while (lnv_platform_poll_event(f.p, &got)) {
+    }
+    lnv_platform_window_pixel_size(w, &pw, &ph);
+    LNV_CHECK(pw == INT32_MAX && ph == 40);
+    hfx_destroy(&f);
+}
+
+/* T5-QA-01 (Gemini [06] platform.c:556-561): lnv_platform_window_set_title stored the title before
+ * the thread check, so a call from another thread raced with the owner and changed the title
+ * even though it returned LNV_ERR_WRONG_THREAD. */
+typedef struct TitleArgs {
+    LnvPlatformWindow *w;
+    LnvResult r;
+} TitleArgs;
+
+static void set_title_elsewhere(void *user)
+{
+    TitleArgs *a = (TitleArgs *)user;
+    a->r = lnv_platform_window_set_title(a->w, "intruder");
+}
+
+static void test_host_set_title_wrong_thread(void)
+{
+    HostFx f;
+    LnvThread *t = NULL;
+    TitleArgs args;
+    LNV_REQUIRE(hfx_init(&f, true));
+    args.w = host_window(&f, 10, 10, 1.0f);
+    args.r = LNV_OK;
+    LNV_REQUIRE(args.w != NULL);
+    LNV_REQUIRE(lnv_thread_create(NULL, set_title_elsewhere, &args, "intruder", &t) == LNV_OK);
+    lnv_thread_join(t);
+    LNV_CHECK_EQ_INT(args.r, LNV_ERR_WRONG_THREAD);
+    f.log.all[0] = '\0';
+    lnv_platform_destroy(f.p);   /* the leak report shows the window's title */
+    LNV_CHECK(strstr(f.log.all, "leak: window 1 'host window'") != NULL);
+    lnv_context_destroy(f.ctx);
+}
+
 static void test_platform_create_args(void)
 {
     LnvContext *ctx = NULL;
@@ -765,6 +870,9 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.events", test_host_events},
     {"platform.host.wait_and_threads", test_host_wait_and_threads},
     {"platform.host.leak_report", test_host_leak_report},
+    {"platform.host.wait_huge_timeout", test_host_wait_huge_timeout},
+    {"platform.host.scale_nonfinite", test_host_scale_nonfinite},
+    {"platform.host.set_title_wrong_thread", test_host_set_title_wrong_thread},
     {"platform.host.create_args", test_platform_create_args},
     {"platform.host.open_url_and_hit_test", test_host_open_url_and_hit_test},
     {"platform.host.raw_input", test_host_raw_input},
