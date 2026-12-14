@@ -1405,6 +1405,63 @@ static void test_reentry_anim_complete_grows_slots(void)
     lnv_context_destroy(ctx);
 }
 
+typedef struct ReOomDestroy {
+    LnvTrackingAllocator *tracker;
+    LnvNode victim;
+    bool ran;
+} ReOomDestroy;
+
+static void re_oom_destroy_task(LnvUi *ui, void *user)
+{
+    ReOomDestroy *d = (ReOomDestroy *)user;
+    /* Runs inside lnv_ui_update (a callback), so the destroy is deferred; the queue cannot grow. */
+    lnv_tracking_allocator_fail_after(d->tracker, 0);
+    lnv_node_destroy(ui, d->victim);
+    lnv_tracking_allocator_fail_after(d->tracker, -1);
+    d->ran = true;
+}
+
+/* [28#26] A deferred destroy whose queue entry cannot be allocated must still be reclaimed at the end of
+   the dispatch, not only when the UI is destroyed. */
+static void test_reentry_deferred_destroy_oom(void)
+{
+    LnvTrackingAllocator tracker;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvWidgetClassId re_id = 0u;
+    ReOomDestroy d;
+
+    re_reset_globals();
+    lnv_tracking_allocator_init(&tracker, NULL);
+    cd.allocator = &tracker.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(re_register(ui, &re_id) == LNV_OK);
+    memset(&d, 0, sizeof(d));
+    d.tracker = &tracker;
+    LNV_REQUIRE(lnv_node_create(ui, re_id, &d.victim) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), d.victim) == LNV_OK);
+    re_step(ui, 10 * LNV_NS_PER_MS);
+
+    LNV_CHECK_OK(lnv_ui_post(ui, re_oom_destroy_task, &d));
+    re_step(ui, 20 * LNV_NS_PER_MS);
+    LNV_CHECK(d.ran);
+    LNV_CHECK(!lnv_node_is_valid(ui, d.victim));
+    LNV_CHECK_EQ_U64(lnv_node_child_count(ui, lnv_ui_root(ui)), 0u);
+    LNV_CHECK_EQ_U64(g_re_fini_calls, 1u); /* reclaimed by the update, not by lnv_ui_destroy */
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+    {
+        LnvAllocStats stats;
+        lnv_tracking_allocator_stats(&tracker, &stats);
+        LNV_CHECK_EQ_U64(stats.live_count, 0u);
+    }
+    lnv_tracking_allocator_destroy(&tracker);
+}
+
 LNV_TEST_SUITE(ui_core) = {
     {"ui.core.lifecycle_and_threads", test_lifecycle_and_threads},
     {"ui.core.registry_and_callbacks", test_registry_and_callbacks},
@@ -1419,5 +1476,6 @@ LNV_TEST_SUITE(ui_core) = {
     {"ui.core.reentry_move_focus_lost", test_reentry_move_focus_lost},
     {"ui.core.reentry_detach_focus_lost", test_reentry_detach_focus_lost},
     {"ui.core.reentry_anim_complete_grows_slots", test_reentry_anim_complete_grows_slots},
+    {"ui.core.reentry_deferred_destroy_oom", test_reentry_deferred_destroy_oom},
 };
 LNV_TEST_SUITE_COUNT(ui_core);

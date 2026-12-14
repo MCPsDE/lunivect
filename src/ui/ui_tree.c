@@ -190,10 +190,27 @@ static void lnv_uitree_reclaim_rec_(LnvUi *ui, LnvNode handle)
 
 void lnv_ui_flush_deferred_destroys_(LnvUi *ui)
 {
-    while (ui->callback_depth == 0u && ui->deferred_destroys.count > 0u) {
-        LnvNode h = *LNV_VEC_AT(&ui->deferred_destroys, LnvNode, ui->deferred_destroys.count - 1u);
-        ui->deferred_destroys.count--;
-        lnv_uitree_reclaim_rec_(ui, h);
+    while (ui->callback_depth == 0u) {
+        if (ui->deferred_destroys.count > 0u) {
+            LnvNode h = *LNV_VEC_AT(&ui->deferred_destroys, LnvNode, ui->deferred_destroys.count - 1u);
+            ui->deferred_destroys.count--;
+            lnv_uitree_reclaim_rec_(ui, h);
+        } else if (ui->deferred_overflow) {
+            /* A destroyed subtree could not be queued (OOM). Its root is DESTROYING and unlinked (parent 0);
+               its descendants keep their parent and are reclaimed with it. */
+            uint32_t cursor = 0u;
+            uint64_t raw = 0u;
+            void *payload = NULL;
+            ui->deferred_overflow = false;
+            while (lnv_handle_table_next(&ui->nodes, &cursor, &raw, &payload)) {
+                const LnvUiNode_ *n = (const LnvUiNode_ *)payload;
+                if ((n->flags & LNV_UI_NODE_FLAG_DESTROYING) != 0u && n->parent.id == 0u) {
+                    lnv_uitree_reclaim_rec_(ui, n->self_handle);
+                }
+            }
+        } else {
+            break;
+        }
     }
 }
 
@@ -844,7 +861,7 @@ void lnv_node_destroy(LnvUi *ui, LnvNode node)
     if (n != NULL) lnv_uitree_mark_destroying_rec_(ui, n); /* NULL: a callback already destroyed it */
     ui->callback_depth--;
     if (ui->callback_depth > 0u) {
-        if (n != NULL) (void)lnv_vec_push(&ui->deferred_destroys, &node);
+        if (n != NULL && lnv_vec_push(&ui->deferred_destroys, &node) != LNV_OK) ui->deferred_overflow = true;
     } else {
         lnv_uitree_reclaim_rec_(ui, node);
         lnv_ui_flush_deferred_destroys_(ui);
