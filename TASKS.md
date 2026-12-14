@@ -231,7 +231,7 @@
 | ID | 任务 | 依赖 | 状态 |
 |---|---|---|---|
 | T6-RFC-01 | `RFC-0022`：GPU 扩展（深度/模板、MSAA、Cube、计算、间接绘制、`2D_ARRAY` RT）与 `T4S-GPU-01` B-01–B-10 适配修订 | T4S-GPU-01 | in progress (Neon, 2026-12-14) |
-| T6-ADR-01 | `ADR-0019`：D3D12 后端选型、D3D11/D3D12 选择规则与嵌入契约（R-13） | T4S-GPU-01, T6-RFC-01 | not started |
+| T6-ADR-01 | `ADR-0019`：D3D12 后端选型、D3D11/D3D12 选择规则与嵌入契约（R-13） | T4S-GPU-01, T6-RFC-01 | in progress (Neon, 2026-12-14) |
 | T6-ADR-02 | `ADR-0022`：3D 模型导入依赖选型（`cgltf` 与 OBJ） | — | not started |
 | T6-RFC-02 | `RFC-0024`：Render3D、Scene3D 与 Viewport3D 公共 API | T6-RFC-01, T6-ADR-02 | not started |
 | T6-DEP-01 | 3D 第三方依赖入库（`cgltf` 及可选 `D3D12MA`） | T6-ADR-01, T6-ADR-02 | not started |
