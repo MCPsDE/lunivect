@@ -184,13 +184,13 @@
 | T4S-RFC-01 | `RFC-0021`：宿主接口表演进机制（`TD-004`）与 1.0 C ABI 规则 | T4S-SPEC-01 | done (CI)（PR #178，Accepted） |
 | T4S-ADR-01 | `ADR-0018`：1.0 ABI 门禁工具、静态安装依赖（`KI-024`）与 SDK/合并发行版方案 | T4S-SPEC-01 | done (CI)（PR #180，Accepted） |
 | T4S-API-01 | 1.0 范围模块公共 API 审阅、冻结、`@stability` 标注、OQ-6/OQ-7 与 `TD-004`/`TD-017` | T4S-SPEC-01, T4S-RFC-01 | done (CI)（PR #182、#184、#185、#188） |
-| T4S-GPU-01 | GPU API（`gpu.h`）后端适配审查：D3D12 与 OpenGL ES 3.0（含 WebGL 2.0 差异） | T4S-API-01 | in progress (Neon, 2026-12-14；PR #216 待 Claude 审查与定案) |
+| T4S-GPU-01 | GPU API（`gpu.h`）后端适配审查：D3D12 与 OpenGL ES 3.0（含 WebGL 2.0 差异） | T4S-API-01 | in progress (Neon, 2026-12-14；PR #216 B-01–B-10 已定案，复核中) |
 | T4S-ABI-01 | 1.0 C ABI 兼容性基线与 CI 门禁 | T4S-ADR-01, T4S-API-01 | done (CI)（PR #186、#194） |
 | T4S-MAC-01 | macOS `Core Text` 系统字体发现与 `CFStringTokenizer` SA 断行 | — | done (CI)（PR #203、#208；Apple Silicon 真机目视归 `TR-VAL-01`） |
 | T4S-MAC-02 | macOS Tier 1 能力补齐（APFS 大小写、Core 线程 CI、反证检查与 CI 对齐） | T4S-MAC-01 | done (CI)（PR #204；Apple Silicon 真机 Metal 验证归 `TR-VAL-01`） |
 | T4S-PLAT-01 | 跨平台已知缺陷清理（`KI-008`、`#164`、`KI-009`/`TD-009`、`KI-011`/`012`/`013`/`016`、`#166`） | — | done (CI)（PR #183、#189、#190；`KI-056` Wayland CI 持续观察中） |
 | T4S-SEC-01 | 不可信输入解析器加固（含 osu! 设备名变体与自审）与 27 目标长时间 Fuzz 门禁 | T4S-PLAT-01 | in progress（#181/#187/#191–#193/#198–#202 已合并；待 G-07 第二轮 5 目标长时 fuzz 结果出来后归档） |
-| T4S-LIC-01 | 许可证审计、`THIRD_PARTY_NOTICES.txt`（含 `KI-031`）与 `LICENSE`/`TRADEMARK.md` | — | done (CI)（PR #195、#199；含新依赖的最终法律终审并入 `TR-BRAND-01`） |
+| T4S-LIC-01 | 许可证审计、`THIRD_PARTY_NOTICES.txt`（含 `KI-031`）与 `LICENSE`/`TRADEMARK.md` | — | done (CI)（PR #195、#199；2026-12-14 负责人完成法律终审并改版权人为 `cux-rn`，见 PR #215） |
 | T4S-PERF-01 | 1.0 性能回归门槛建立、体积分解、着色器按后端裁剪与基准复测 | — | done (CI)（PR #209、#210、#211、#213；R2 与无干扰参考机复测归 `TR-VAL-01`） |
 | T4S-TEST-01 | 未测路径补测与 `docs/status/feature-matrix.md` 全量收敛 | T4S-MAC-02 | done (CI)（PR #207） |
 | T4S-SDK-01 | SDK 打包、静态安装修复（`KI-024`）与合并发行版 `ui`/`full` 配置档 | T4S-ADR-01, T4S-ABI-01, T4S-MAC-02 | done (CI)（PR #196、#197、#206；CI 验证打包过程可复现，编译产物可复现已在本机 Windows MSVC 验证、未在 Linux/macOS 验证） |
@@ -203,18 +203,20 @@
 
 > 规格见 `docs/tasks/phase5-7-taskbook.md`（草案待 Claude 审定）。审查通过前只做文档类工作；活跃模块 ≤ 3，待审 PR ≤ 3。
 
-1. **`T4S-GPU-01`（PR #216）** 与 **`T5-PLAN-01`（本任务书）** 等待 Claude 审查定案；同时待 G-07 第二轮 5 目标结果出来后归档收尾 `T4S-SEC-01`；
-2. **关键路径先行（Phase 6 GPU/D3D12）**：`T6-RFC-01`（GPU 扩展 RFC）→ `T6-ADR-01`（D3D12 ADR）+ `T6-ADR-02`（`cgltf`/OBJ ADR）→ `T6-GPU-01`（RHI 与三后端扩展）→ `T6-DEP-01` + `T6-GPU-02`（D3D12 后端）；
-3. **并行主线（Phase 5 专业控件）**：`T5-RFC-01` → `T5-UI-05` → `T5-UI-06` → `T5-UI-07`；`T5-ADR-01` → `T5-EXT-01` / `T5-EXT-02` → `T5-VAL-01`（Binary Viewer）；
-4. **紧随主线（Phase 7 GLES 3.0 与移动端）**：`T6-RFC-01` 定案后立项 `T7-ADR-01` → `T7-GPU-01`（GLES 3.0 / GL 3.3）；`T7-RFC-01` → `T7-AND-01` / `T7-IOS-01` / `T7-WIN-01` → `T7-COMPAT-01`；
-5. **3D 上层（Phase 6）**：`T6-RFC-02` → `T6-R3D-01` → `T6-R3D-02` → `T6-S3D-01` → `T6-VAL-01`（Viewport3D + Model Viewer + 3D 基准）；
-6. **统一 1.0 发布（Phase R）**：`TR-ADR-01` → `TR-ABI-01`、`TR-DOC-01`、`TR-SEC-01`、`TR-SEC-02`、`TR-BRAND-01`、`TR-DIST-01`、`TR-VAL-01` → `TR-REL-01`（`v1.0.0`）。
+1. **`T4S-GPU-01`（PR #216）** 与 **`T5-PLAN-01`（PR #217）** 等待 Claude 复核；同时待 G-07 第二轮 5 目标结果出来后归档收尾 `T4S-SEC-01`；
+2. **早期安全扫描接入**：`T5-SEC-01`（GitHub CodeQL 与 OpenSSF Scorecard，批次 0–1，工作流 PR 由 Claude 手动合并）；
+3. **关键路径先行（Phase 6 GPU/D3D12）**：`T6-RFC-01`（`RFC-0022`：B-01–B-10 + 3D GPU 扩展）→ `T6-ADR-01`（D3D12 ADR）+ `T6-ADR-02`（`cgltf`/OBJ ADR）→ `T6-GPU-01`（RHI 与三后端扩展）→ `T6-DEP-01` + `T6-GPU-02`（D3D12 后端）；
+4. **并行主线（Phase 5 专业控件）**：`T5-RFC-01` → `T5-UI-05` → `T5-UI-06` → `T5-UI-07`；`T5-ADR-01` → `T5-EXT-01` / `T5-EXT-02` → `T5-VAL-01`（Binary Viewer）；
+5. **紧随主线（Phase 7 GLES 3.0 与移动端）**：`T6-RFC-01` 定案后立项 `T7-ADR-01` → `T7-GPU-01`（GLES 3.0 / GL 3.3）；`T7-RFC-01` → `T7-AND-01` / `T7-IOS-01` / `T7-WIN-01` → `T7-COMPAT-01`；
+6. **3D 上层（Phase 6）**：`T6-RFC-02` → `T6-R3D-01` → `T6-R3D-02` → `T6-S3D-01` → `T6-VAL-01`（Viewport3D + Model Viewer + 3D 基准）；
+7. **统一 1.0 发布（Phase R）**：`TR-ADR-01` → `TR-ABI-01`、`TR-DOC-01`、`TR-SEC-01`、`TR-SEC-02`、`TR-BRAND-01`、`TR-DIST-01`、`TR-VAL-01` → `TR-REL-01`（`v1.0.0`）。
 
 ## Phase 5（专业控件、UIA 富文本补齐与 Binary Viewer，目标版本 `0.5`）
 
 | ID | 任务 | 依赖 | 状态 |
 |---|---|---|---|
-| T5-PLAN-01 | 起草并审定 Phase 5–7 与 Phase R 任务书 `docs/tasks/phase5-7-taskbook.md`（含 `01-budget.md` 3D 预算草案） | PR #215 | in progress (Neon, 2026-12-14) |
+| T5-PLAN-01 | 起草并审定 Phase 5–7 与 Phase R 任务书 `docs/tasks/phase5-7-taskbook.md`（含 `01-budget.md` §5 3D 预算草案） | PR #215 | in progress (Neon, 2026-12-14；PR #217) |
+| T5-SEC-01 | 早期接入 GitHub CodeQL（C/C++、Python）与 OpenSSF Scorecard 工作流并按 KI 清理告警（批次 0–1） | T5-PLAN-01 | not started |
 | T5-RFC-01 | `RFC-0023`：Phase 5 专业控件公共 API、元数据与 UIA 富文本补齐 | T5-PLAN-01 | not started |
 | T5-ADR-01 | `ADR-0021`：Binary Viewer 反汇编库依赖选型（Capstone 等） | T5-RFC-01 | not started |
 | T5-UI-05 | `TextArea`、`ComboBox`、`Toast` 与 Windows UIA 富文本补齐（关闭 `#156`） | T5-RFC-01 | not started |
@@ -228,7 +230,7 @@
 
 | ID | 任务 | 依赖 | 状态 |
 |---|---|---|---|
-| T6-RFC-01 | `RFC-0022`：GPU 扩展（深度/模板、MSAA、Cube、计算、间接绘制、`2D_ARRAY` RT）与 `T4S-GPU-01` 适配修订 | T4S-GPU-01 | not started |
+| T6-RFC-01 | `RFC-0022`：GPU 扩展（深度/模板、MSAA、Cube、计算、间接绘制、`2D_ARRAY` RT）与 `T4S-GPU-01` B-01–B-10 适配修订 | T4S-GPU-01 | not started |
 | T6-ADR-01 | `ADR-0019`：D3D12 后端选型、D3D11/D3D12 选择规则与嵌入契约（R-13） | T4S-GPU-01, T6-RFC-01 | not started |
 | T6-ADR-02 | `ADR-0022`：3D 模型导入依赖选型（`cgltf` 与 OBJ） | — | not started |
 | T6-RFC-02 | `RFC-0024`：Render3D、Scene3D 与 Viewport3D 公共 API | T6-RFC-01, T6-ADR-02 | not started |
@@ -258,12 +260,12 @@
 
 | ID | 任务 | 依赖 | 状态 |
 |---|---|---|---|
-| TR-ADR-01 | `ADR-0023`：1.0 最终稳定范围扩展、应用打包工具与安全审计方案定案 | Phase 5–7 核心定型 | not started |
+| TR-ADR-01 | `ADR-0023`：1.0 最终稳定范围扩展与应用打包工具定案 | Phase 5–7 核心定型 | not started |
 | TR-ABI-01 | 全范围（含 Phase 5–7）API 冻结、ABI 基线刷新与全平台 SDK / 合并发行版 | TR-ADR-01, T5-VAL-01, T6-VAL-01, T7-COMPAT-01 | not started |
 | TR-DOC-01 | 1.0 全量文档刷新（API 参考、教程、`SKILL.md`、迁移指南、`feature-matrix.md`） | TR-ABI-01 | not started |
 | TR-SEC-01 | 全范围解析器自审与全部 fuzz 目标（原 27 目标 + Phase 5–7 新增目标）G-07 长时 Fuzz 达标 | T5-VAL-01, T6-S3D-01, T7-AND-01 | not started |
-| TR-SEC-02 | 1.0 安全审计与高危问题清零（原 `T4S-SEC-02`；**方案 A 付费第三方审计 vs 方案 B 免费工具组合：长时 fuzz + Sanitizer + CodeQL + OpenSSF Scorecard + `SECURITY.md`，1.0 后申 OSS-Fuzz/OSTIF**） | TR-ADR-01, TR-SEC-01 | `blocked (待负责人决定方案 A 或方案 B)` |
-| TR-BRAND-01 | 商标库正式检索（`KI-001`）、品牌资产收尾（`KI-006`/`KI-007`）与全量许可证终审（原 `T4S-BRAND-01`） | T6-DEP-01, T5-EXT-02, T7-AND-01 | `blocked (待负责人完成商标库正式检索与法律终审)` |
+| TR-SEC-02 | 1.0 免费安全工具组合闭环与高危问题清零（原 `T4S-SEC-02`：G-07 长时 fuzz + Sanitizer + CodeQL + OpenSSF Scorecard + `SECURITY.md` + Gemini 审查闭环；1.0 后申 OSS-Fuzz/OSTIF） | T5-SEC-01, TR-SEC-01 | not started |
+| TR-BRAND-01 | 品牌资产收尾（`KI-006`/`KI-007`）、反向域名 `app-id` 与 Phase 5–7 新依赖声明核验（原 `T4S-BRAND-01`；`KI-001` 与既有法律终审已于 2026-12-14 完成） | T6-DEP-01, T5-EXT-02, T7-AND-01 | not started |
 | TR-DIST-01 | 四平台应用上架指南（带核验日期与官方出处）、跨平台应用打包工具（含自测）与发布制品 GitHub Artifact Attestations | TR-ADR-01, TR-ABI-01, T7-AND-01, T7-IOS-01, T7-WIN-01 | not started |
 | TR-VAL-01 | 负责人全量实机与硬件验收清单（原 `T4S-VAL-01` 10 项 + Phase 5–7 新增 5 项，共 15 项） | T5-VAL-01, T6-VAL-01, T7-COMPAT-01 | `blocked (待 Phase 5–7 完成并由负责人执行实机验收)` |
 | TR-REL-01 | 1.0 RC 冻结、全门禁复核、Artifact Attestations 验真与 `v1.0.0` 正式发布（原 `T4S-REL-01`） | TR-ABI-01, TR-DOC-01, TR-SEC-02, TR-BRAND-01, TR-DIST-01, TR-VAL-01 | not started |

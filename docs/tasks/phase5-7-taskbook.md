@@ -1,7 +1,7 @@
 # 任务书 · Phase 5–7 与 Phase R（专业控件、3D 与 D3D12、移动端与 OpenGL ES 3.0 后端、1.0 正式发布）
 
 > 版本：v0.1 **草案（待 Claude 审查，2026-12-14）** · 起草：Neon · 审定：待 Claude 审查（首席架构师）· 执行：Neon · 审查：Claude 或 GPT/Codex（`AGENTS.md` §3）
-> 输入：`ROADMAP.md` 与 `DECISIONS.md`（2026-12-14 负责人决定：1.0 范围扩大至 Phase 5–7，经 Phase R 统一发布；取消 3 MB 体积目标，`B-SIZE` 仅作回归上限）、`docs/tasks/phase4s-taskbook.md`、`docs/rendering/03-renderer3d-scene3d.md`、`docs/rendering/04-backend-fit-d3d12-gles3.md`（`T4S-GPU-01`，PR #216）、`docs/ui/01-ui-object-model.md`、`docs/validation/01-reference-apps.md`、`docs/architecture/00-requirements-review.md`（R-12、R-13、R-15、R-22）、`docs/architecture/04-modules.md`、`docs/architecture/10-platform.md`、`docs/architecture/11-cross-platform.md`、`docs/architecture/14-dependencies.md`、`docs/performance/01-budget.md`、`docs/release/1.0-checklist.md`。
+> 输入：`ROADMAP.md` 与 `DECISIONS.md`（2026-12-14 负责人两条决定：① 1.0 范围扩大至 Phase 5–7 经 Phase R 统一发布、取消 3 MB 体积目标；② 法律终审完成、版权人改 `cux-rn`、商标检索完成保留 "Lunivect"、安全审查改用免费工具组合）、`docs/tasks/phase4s-taskbook.md`、`docs/rendering/03-renderer3d-scene3d.md`、`docs/rendering/04-backend-fit-d3d12-gles3.md`（`T4S-GPU-01`，PR #216 及 B-01–B-10 定案）、`docs/ui/01-ui-object-model.md`、`docs/validation/01-reference-apps.md`、`docs/architecture/00-requirements-review.md`（R-12、R-13、R-15、R-22）、`docs/architecture/04-modules.md`、`docs/architecture/10-platform.md`、`docs/architecture/11-cross-platform.md`、`docs/architecture/14-dependencies.md`、`docs/performance/01-budget.md`、`docs/release/1.0-checklist.md`。
 > 使用方式与 Phase 1–4S 任务书相同：审定后同步状态至 `TASKS.md`，按编号领取，开始前改为 `in progress (<名字>, 日期)`；完成后附 PR、验收结果与独立交接文件 `docs/handoff/<YYYY-MM-DD>-<task-id>.md`。**所有前置 RFC/ADR 在状态转为 `Accepted` 之前不得写破坏性或公共 API 代码；本任务书不提前预设任何未审定的公共 API 签名或枚举值。**
 
 ---
@@ -49,8 +49,8 @@
 
 | 序号 | 任务 ID | 文档编号（拟） | 标题 | 必须决定的事 | 依赖 | 尺寸 | 状态 |
 |---:|---|---|---|---|---|---|---|
-| 0 | `T4S-GPU-01` | `docs/rendering/04-backend-fit-d3d12-gles3.md` | GPU API 后端适配审查（D3D12 / GLES 3.0） | 识别 `gpu.h` 1.0 冻结前对 D3D12 与 GLES 3.0 的全部阻塞项（B-01 至 B-07）及澄清项（B-08、B-09） | — | S | `in progress`（PR #216 待 Claude 审查与定案） |
-| 1 | `T6-RFC-01` | `RFC-0022` | GPU 扩展与 1.0 冻结前适配修订 | 以 `T4S-GPU-01` 定案为输入：① 落地 B-01–B-07（按设备格式能力查询、默认交换链首选格式、`*_COUNT` 哨兵处理、独立混合/槽位上限/`base_vertex` 与 `LnvGpuCaps` 演进路线）；② 新增 3D 所需 RHI 能力：深度/模板格式与附件（含反向 Z 语义）、MSAA（采样数与 resolve 附件）、立方体贴图（`CUBE`/`CUBE_ARRAY`）、`2D_ARRAY` 渲染目标（供 CSM 阴影）、计算着色器/管线/dispatch、`STORAGE` 缓冲/纹理与 `INDIRECT` 绘制缓冲；③ 明确全部能力在 GLES 3.0 缺失时的能力位与错误返回；④ 同步说明 `specs/abi-1.0.json` 更新策略 | `T4S-GPU-01`（定案） | M | `not started` |
+| 0 | `T4S-GPU-01` | `docs/rendering/04-backend-fit-d3d12-gles3.md` | GPU API 后端适配审查（D3D12 / GLES 3.0） | 识别 `gpu.h` 1.0 冻结前对 D3D12 与 GLES 3.0 的全部阻塞项（B-01 至 B-07）及澄清/待实测项（B-08 至 B-10）；B-01 至 B-10 定案已写入 PR #216 评论 | — | S | `in progress`（PR #216 复核中，B-01–B-10 已定案） |
+| 1 | `T6-RFC-01` | `RFC-0022` | GPU 扩展与 1.0 冻结前适配修订 | 以 `T4S-GPU-01`（B-01 至 B-10 定案）为输入：① 落地 B-01–B-09（`@thread any-thread` `lnv_gpu_device_format_features`、设备首选交换链格式与 `lnv_gpu_swapchain_format`、`*_COUNT` 移入内部头且暂不预留 GLES3 枚举、独立混合/槽位上限/`base_vertex` 能力位、内置着色器 UBO/采样器清单核对，以及 **B-07 方案 C**：`LnvGpuCaps` 改为以 `size` 字段开头并补齐 `features`、`max_uniform_block_size`、`max_uniform_blocks_per_stage`、`max_sampled_textures_per_stage`、`max_anisotropy`）；② 落地 **B-10**：先在 D3D11/Vulkan/Metal 实测 `SV_VertexID`/`SV_InstanceID` 非零偏移语义，再核对 DXC 1.9.2609 与 SPIRV-Cross 参数对齐并写入 `draw` 注释；③ 新增 3D 所需 RHI 能力：深度/模板格式与附件（含反向 Z 语义）、MSAA（采样数与 resolve 附件）、立方体贴图（`CUBE`/`CUBE_ARRAY`）、`2D_ARRAY` 渲染目标（供 CSM 阴影）、计算着色器/管线/dispatch、`STORAGE` 缓冲/纹理与 `INDIRECT` 绘制缓冲；④ 明确全部能力在 GLES 3.0 缺失时的能力位与错误返回；⑤ 明确测试计划与 `specs/abi-1.0.json` 更新方式 | `T4S-GPU-01`（定案） | M | `not started` |
 | 2 | `T6-ADR-01` | `ADR-0019` | D3D12 后端选型、D3D11/D3D12 选择规则与嵌入契约（R-13） | ① 明确 Windows 上 `LNV_GPU_BACKEND_AUTO` 与 D3D11/D3D12 选择规则（D3D11 默认用于 UI/嵌入，D3D12 用于 3D/计算或显式请求，及 WARP/特性级别回退）；② 决定显存分配采用 `D3D12 Memory Allocator`（MIT，回答 `14-dependencies.md` 全列）还是自研子分配器；③ 确定屏障基线（传统 `ResourceBarrier` vs 可选 Enhanced Barriers）、描述符堆（含 Sampler 2048 上限去重）与根签名推导策略；④ `tools/shaderc` 增加 DXC DXIL（SM 6.0+）输出方案；⑤ 制定 `gpu_d3d12.h` 嵌入宿主状态契约（R-13：命令列表交接、描述符堆共享切片 vs 宿主自恢复、外部纹理与 NV12/P010 平面状态交接） | `T4S-GPU-01`、`T6-RFC-01` | S | `not started` |
 | 3 | `T7-ADR-01` | `ADR-0020` | OpenGL ES 3.0 / 桌面 OpenGL 3.3 共用兼容后端 | ① 确定 GLES 3.0 与桌面 GL 3.3 共用实现的代码边界、加载器策略与不支持版本拒绝规则（macOS 禁用 GL）；② 确定 Android 上 Vulkan 不可靠驱动回退至 GLES 3.0 的选择/黑名单策略；③ 确定 `tools/shaderc` 经 SPIRV-Cross 生成 GLSL ES 300 / GLSL 330 core 的离线产物格式、合并图像采样器命名映射与默认帧缓冲/FBO 二态 Y 翻转策略；④ 逐项列出缺少的功能（计算、间接绘制、深度 `[0,1]`、部分格式/浮点渲染目标、独立混合、`base_vertex`、各向异性、时间戳）分别通过哪些能力位报告，严禁伪装支持；⑤ 制定 `gpu_gles3.h` 嵌入宿主 GL 状态保存/恢复契约 | `T4S-GPU-01`、`T6-RFC-01` | S | `not started` |
 | 4 | `T5-RFC-01` | `RFC-0023` | Phase 5 专业控件公共 API、元数据与 UIA 富文本补齐 | ① 划分内置控件扩展与 `Lunivect::Ext::<Name>` 模块边界（`TextArea`、`ComboBox`、`Toast`、`TreeView`、`TableView`、`PropertyGrid`、`DockSpace`、`CodeEditor`、`HexView`、`DisassemblyView`、`MemoryView`、`GraphView`、`NodeEditor`、`Timeline`、`WaveformView`、`SpectrumView`）；② 定义树/表虚拟化模型（支持后台线程列排序）、大文件只读分块数据源（4 GB 内存映射）、图/节点数据模型及 `DockSpace` 布局序列化格式（含解析器尺寸上限与 fuzz 契约）；③ 明确 Phase 5 UIA 富文本补齐范围（关闭 `#156` 遗留 `Line`/`Paragraph`/`GetBoundingRectangles`/`RangeFromPoint`） | — | M | `not started` |
@@ -58,7 +58,7 @@
 | 6 | `T6-ADR-02` | `ADR-0022` | 3D 模型导入依赖选型（`cgltf` 与 OBJ） | 评估 `cgltf`（MIT，见 `04-modules.md` 与 `14-dependencies.md`）作为 glTF 2.0 解析器，回答 `14-dependencies.md` 全部列；明确导入器归属可选扩展 `Lunivect::Ext::GltfImport`（不强耦合进 `Render3D` 核心）；规定 OBJ 轻量解析器范围；制定节点数、顶点数、纹理尺寸、外部 URI 路径穿越拒载等安全硬上限与 `fuzz_gltf`/`fuzz_obj` 目标方案 | — | S | `not started` |
 | 7 | `T6-RFC-02` | `RFC-0024` | Render3D、Scene3D 与 Viewport3D 公共 API | 定义 `Lunivect::Render3D`（网格、材质/PBR 金属度-粗糙度、相机、光源、IBL、CSM 阴影、骨骼蒙皮/变形目标、HDR 色调映射与后处理、3D 实例化/粒子、3D 自定义着色器）、`Lunivect::Scene3D`（句柄池节点树、层次变换、Animation 驱动骨骼/属性、glTF/OBJ 实例化）、`Lunivect::Ext::Viewport3D`（离屏 HDR 合成与 `direct` 模式、轨道/第一人称/平移缩放相机控制器）的公共 API、线程/生命周期模型与错误返回 | `T6-RFC-01`、`T6-ADR-02` | M | `not started` |
 | 8 | `T7-RFC-01` | `RFC-0025` | 移动端平台层（Android / iOS）与原生扩展 API | 定义 Android（`GameActivity`、`GameTextInput` IME、多点触控/手势、安全区 insets、生命周期事件 `WILL_ENTER_BACKGROUND`/`SURFACE_DESTROYED`/`LOW_MEMORY`、`platform_android.h`、`AFontMatcher`/NDK ICU4C 断行）与 iOS（`UIKit` 宿主、`CAMetalLayer`、触控/IME、安全区、生命周期、`AVAudioSession`、`platform_ios.h`）的平台契约、移动端弹出层覆盖模式与默认舒适密度策略 | — | M | `not started` |
-| 9 | `TR-ADR-01` | `ADR-0023` | 1.0 最终稳定范围扩展、应用打包工具与安全审计方案定案 | ① 修订 `specs/1.0-stable-scope.md`，逐模块定案 Phase 5–7 新模块（及原 Phase 4 `experimental` 模块中拟转正项）的 1.0 `@stability` 分级；② 定案应用打包工具 `tools/pack/`（或 `lunivect pack`）五平台打包输出形态与自动合规律（`THIRD_PARTY_NOTICES.txt` + LGPL 静态链接拦截）；③ 记录负责人对 `TR-SEC-02` 方案 A（付费第三方审计）或方案 B（免费安全工具组合）的最终选型；④ 定案 Lunivect 自身发布制品使用 GitHub Artifact Attestations | Phase 5–7 核心设计定型 | S | `not started` |
+| 9 | `TR-ADR-01` | `ADR-0023` | 1.0 最终稳定范围扩展与应用打包工具定案 | ① 修订 `specs/1.0-stable-scope.md`，逐模块定案 Phase 5–7 新模块（及原 Phase 4 `experimental` 模块中拟转正项）的 1.0 `@stability` 分级；② 定案应用打包工具 `tools/pack/`（或 `lunivect pack`）五平台打包输出形态与自动合规律（`THIRD_PARTY_NOTICES.txt` + LGPL 静态链接拦截）；③ 定案 Lunivect 自身发布制品使用 GitHub Artifact Attestations | Phase 5–7 核心设计定型 | S | `not started` |
 
 ---
 
@@ -78,16 +78,17 @@ T7-RFC-01 (移动端平台 RFC) ──┬──> T7-AND-01 (Android完整适配)
                             ├──> T7-IOS-01 (iOS完整适配) ───────────────────────────────────────────────────┤
                             └──> T7-WIN-01 (Windows ARM64) ─────────────────────────────────────────────────┘
 
-【并行路径 C：专业控件与 Binary Viewer（Phase 5）】
-T5-PLAN-01 ──> T5-RFC-01 ──┬──> T5-UI-05 (TextArea/ComboBox/Toast + UIA富文本) ──┐
-                           ├──> T5-UI-06 (TreeView/TableView/PropertyGrid) ──────┼──> T5-UI-07 (DockSpace) ──┐
-                           ├──> T5-EXT-01 (CodeEditor/Terminal/Timeline/音视) ───┤                           ├──> T5-VAL-01 (Binary Viewer)
-                           └──> T5-ADR-01 (反汇编依赖) ──> T5-EXT-02 (Hex/Disasm/Graph/Node) ────────────────┘
+【并行路径 C：安全扫描先行 + 专业控件与 Binary Viewer（Phase 5）】
+T5-PLAN-01 ──┬──> T5-SEC-01 (CodeQL + OpenSSF Scorecard 早期接入)
+             └──> T5-RFC-01 ──┬──> T5-UI-05 (TextArea/ComboBox/Toast + UIA富文本) ──┐
+                              ├──> T5-UI-06 (TreeView/TableView/PropertyGrid) ──────┼──> T5-UI-07 (DockSpace) ──┐
+                              ├──> T5-EXT-01 (CodeEditor/Terminal/Timeline/音视) ───┤                           ├──> T5-VAL-01 (Binary Viewer)
+                              └──> T5-ADR-01 (反汇编依赖) ──> T5-EXT-02 (Hex/Disasm/Graph/Node) ────────────────┘
 
 【统一发布阶段（Phase R，等待 Phase 5–7 全部达成 DoD）】
 Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/多平台SDK) ──> TR-DOC-01 (全量文档) ──┐
-                                ├──> TR-SEC-01 (全目标 G-07 长时Fuzz) ────> TR-SEC-02 (安全审计) ──┼──> TR-REL-01 (1.0 RC与正式发布)
-                                ├──> TR-BRAND-01 (商标/法务终审) ──────────────────────────────────┤
+                                ├──> TR-SEC-01 (全目标 G-07 长时Fuzz) ────> TR-SEC-02 (免费安全闭环) ┼──> TR-REL-01 (1.0 RC与正式发布)
+                                ├──> TR-BRAND-01 (品牌资产/app-id/新依赖声明) ───────────────────────┤
                                 ├──> TR-DIST-01 (上架指南/打包工具/Attestations) ──────────────────┤
                                 └──> TR-VAL-01 (负责人全量实机/硬件验收) ──────────────────────────┘
 ```
@@ -96,13 +97,13 @@ Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/�
 
 | 批次 | Neon（主要执行） | Claude（架构与审查） | 负责人 |
 |---|---|---|---|
-| 0（任务书与 GPU/控件先行规范） | `T5-PLAN-01`（本任务书）；`T4S-GPU-01` 定案后起草 `T6-RFC-01`、`T6-ADR-01`、`T5-RFC-01`；同步归档 G-07 第二轮 5 目标 fuzz 结果 | 审定 `#216`（B-01–B-09）、本任务书、`RFC-0022`、`ADR-0019`、`RFC-0023` | 决定 `TR-SEC-02` 安全审计形式（方案 A vs B）；规划 §5.3 所列待准备的真机测试设备 |
-| 1（GPU 扩展 + D3D12 + Phase 5 基础） | `T6-GPU-01`（RHI 扩展 + 既有三后端）、`T6-ADR-02` + `T6-DEP-01`、`T5-UI-05`（TextArea/ComboBox/Toast + UIA 富文本）、`T7-ADR-01`（GLES3 ADR） | 审查；核对 ABI 基线增量更新、`ADR-0020`、`ADR-0022` | 推进低端/移动端真机采购或借测准备 |
+| 0（任务书、安全扫描与 GPU/控件先行规范） | `T5-PLAN-01`（本任务书）；起草 `T6-RFC-01`（RFC-0022）、`T6-ADR-01`、`T5-RFC-01`；接入 **`T5-SEC-01`（CodeQL + OpenSSF Scorecard）**；同步归档 G-07 第二轮 5 目标 fuzz 结果 | 审定 `#216`、本任务书、`RFC-0022`、`ADR-0019`、`RFC-0023`；手动合并 `T5-SEC-01` 工作流 PR | 规划 §5.3 B 必选真机（M1-Low 低端 Android 二手机）及云真机备选 |
+| 1（GPU 扩展 + D3D12 + Phase 5 基础） | `T6-GPU-01`（RHI 扩展 + 既有三后端）、`T6-ADR-02` + `T6-DEP-01`、`T5-UI-05`（TextArea/ComboBox/Toast + UIA 富文本）、`T7-ADR-01`（GLES3 ADR）；如 `T5-SEC-01` 在批次 0 未合则在本批收尾并按 KI 清理告警 | 审查；核对 ABI 基线增量更新、`ADR-0020`、`ADR-0022` | 推进低端 Android 真机筹备（及可选 R2 借测） |
 | 2（D3D12 + GLES 3.0 + Phase 5 虚拟化/Dock） | `T6-GPU-02`（D3D12 后端）、`T7-GPU-01`（GLES 3.0 / GL 3.3 后端）、`T5-UI-06` + `T5-UI-07`（TreeView/TableView/PropertyGrid/DockSpace）、`T6-RFC-02`（Render3D/Scene3D RFC） | 审查；核对 D3D12/GLES3 Golden 与 R-13 嵌入契约、审定 `RFC-0024` | 核对 Windows 硬件上 D3D12 与 D3D11/Vulkan Golden |
-| 3（Render3D + Phase 5 扩展控件 + 移动端 RFC） | `T6-R3D-01`（3D 核心 + PBR + 阴影）、`T5-ADR-01` + `T5-EXT-01` + `T5-EXT-02`、`T7-RFC-01`（移动端平台 RFC） | 审查；审定 `ADR-0021`、`RFC-0025` | 协助启动商标检索（`KI-001`） |
+| 3（Render3D + Phase 5 扩展控件 + 移动端 RFC） | `T6-R3D-01`（3D 核心 + PBR + 阴影）、`T5-ADR-01` + `T5-EXT-01` + `T5-EXT-02`、`T7-RFC-01`（移动端平台 RFC） | 审查；审定 `ADR-0021`、`RFC-0025` | 选定反向域名 `app-id`（用于 `TR-BRAND-01`） |
 | 4（Render3D 进阶 + Scene3D + Binary Viewer + 移动端） | `T6-R3D-02` + `T6-S3D-01`、`T5-VAL-01`（Binary Viewer）、`T7-AND-01`（Android 完整适配） | 审查；核对 `fuzz_gltf`/`fuzz_obj`、Binary Viewer 大文件指标 | 体验验收 Binary Viewer；协助 Android 真机联调 |
-| 5（Model Viewer + iOS + Win ARM64 + 低端兼容） | `T6-VAL-01`（Viewport3D + Model Viewer + 3D 基准）、`T7-IOS-01`（iOS 适配）、`T7-WIN-01`（Win ARM64）、`T7-COMPAT-01`（低端设备兼容矩阵） | 审查；核对 3D 预算实测校准（修订 `01-budget.md` 草案数字） | 配合完成低端设备/Android/iOS/Model Viewer 实机测试 |
-| 6（Phase R：1.0 冻结、审计、上架打包与发布） | `TR-ADR-01` → `TR-ABI-01`、`TR-DOC-01`、`TR-SEC-01`、`TR-SEC-02`、`TR-DIST-01`、`TR-BRAND-01` → `TR-REL-01` | 终审 1.0 全量 ABI、安全闭环、上架指南出处核验与发布门槛 | 法律/商标/安全审计签收；执行 `TR-VAL-01` 全量实机验收；最终签字发布 `v1.0.0` |
+| 5（Model Viewer + iOS + Win ARM64 + 低端兼容） | `T6-VAL-01`（Viewport3D + Model Viewer + 3D 基准）、`T7-IOS-01`（iOS 适配）、`T7-WIN-01`（Win ARM64）、`T7-COMPAT-01`（低端设备兼容矩阵） | 审查；核对 3D 预算实测校准（修订 `01-budget.md` §5 草案数字） | 配合完成低端 Android/桌面/Model Viewer 实机测试 |
+| 6（Phase R：1.0 冻结、安全闭环、上架打包与发布） | `TR-ADR-01` → `TR-ABI-01`、`TR-DOC-01`、`TR-SEC-01`、`TR-SEC-02`、`TR-DIST-01`、`TR-BRAND-01` → `TR-REL-01` | 终审 1.0 全量 ABI、免费安全闭环、上架指南出处核验与发布门槛 | 确认 `SECURITY.md` 漏洞报告渠道与新依赖声明；执行 `TR-VAL-01` 全量实机验收（或签硬件例外）；最终签字发布 `v1.0.0` |
 
 ---
 
@@ -117,8 +118,18 @@ Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/�
 - **交付**：本任务书、`01-budget.md` 3D 性能预算草案、同步更新的 `TASKS.md` 与 `PROJECT_STATUS.md`。
 - **DoD**：经 Claude 审查通过并合并至 `main`，`check_repo.py` 全绿。
 - **测试要求**：自动化（CI）：`tools/checks/check_repo.py`（UTF-8/LF/链接检查）全绿。
-- **需负责人亲自做的部分**：无（待负责人决定 `TR-SEC-02` 方案 A/B，不阻塞任务书合并）。
+- **需负责人亲自做的部分**：无。
 - **尺寸**：S · **状态**：`in progress`（Neon, 2026-12-14）
+
+#### T5-SEC-01 早期接入 GitHub CodeQL 与 OpenSSF Scorecard（批次 0–1）
+- **范围**：`.github/workflows/codeql.yml`（新增）、`.github/workflows/scorecard.yml`（新增）、`KNOWN_ISSUES.md`、`docs/security/`
+- **依赖**：`T5-PLAN-01`（依据 `DECISIONS.md` 2026-12-14 安全审查决定，不拖到 Phase R）
+- **动工前必须通过的 RFC/ADR**：无（`DECISIONS.md` 2026-12-14 已定案）
+- **交付**：在公开仓库启用免费的 **GitHub CodeQL**（C/C++ 与 Python 代码安全扫描，覆盖 PR 与定时扫描）与 **OpenSSF Scorecard**（供应链与仓库安全评估，最小权限只读配置）；首轮扫描产生的高/中危告警全部登记为 `KI-*` 并逐项修复或写明误报依据（工作流文件 PR 经 CI 全绿后由 Claude 手动合并）。
+- **DoD**：CodeQL 与 OpenSSF Scorecard 两个工作流在默认分支稳定绿灯运行并输出 SARIF/评估结果；首轮发现的真实高危告警全部建单或修复。
+- **测试要求**：自动化（CI）：两个工作流在 PR 与定时触发下均绿灯通过；每项由扫描发现并修复的真实缺陷均配先复现后验证的单元测试。
+- **需负责人亲自做的部分**：无（仅当需要开启仓库级别 GitHub Code Scanning / Security Advisories 设置时由负责人点选开启）。
+- **尺寸**：S · **状态**：`not started`
 
 #### T5-RFC-01 专业控件与 UIA 富文本补齐公共 API（`RFC-0023`）
 - **范围**：`docs/rfc/0023-...md`、`DECISIONS.md`
@@ -259,7 +270,7 @@ Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/�
 - **依赖**：`T6-RFC-01`
 - **动工前必须通过的 RFC/ADR**：`RFC-0022`
 - **交付**：
-  - 落地 `T4S-GPU-01` 审定的全部 1.0 冻结前适配改动（B-01 至 B-09），并同步刷新 `specs/abi-1.0.json`、`tests/abi/test_abi_layout.c` 与 `docs/migration/0.x-to-1.0.md`；
+  - 落地 `T4S-GPU-01` 审定的全部 1.0 冻结前适配改动（B-01 至 B-10，含 B-07 方案 C 的 `LnvGpuCaps` `size` 字段与新字段，以及 B-10 的 `SV_VertexID`/`SV_InstanceID` 跨后端实测与 `shaderc` 对齐），并同步刷新 `specs/abi-1.0.json`、`tests/abi/test_abi_layout.c` 与 `docs/migration/0.x-to-1.0.md`；
   - 在公共层与 D3D11 / Vulkan / Metal 三后端实现深度/模板（含反向 Z）、MSAA + resolve、立方体贴图、`2D_ARRAY` 渲染目标、计算管线/着色器/dispatch、`STORAGE` 缓冲/纹理与 `INDIRECT` 绘制缓冲；
   - 扩展 `tools/shaderc/shaderc.py` 支持计算着色器、UAV/storage 资源与 DXIL/GLSL 准备框架。
 - **DoD**：D3D11/Vulkan/Metal 三后端通过全部既有测试与新增深度/MSAA/立方体贴图/计算/间接绘制一致性测试与 Golden；验证层/调试层零错误零警告；`check_abi.py` 全绿。
@@ -317,7 +328,7 @@ Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/�
 - **交付**：
   - 实现 `Viewport3D` 扩展控件（离屏 HDR 渲染→色调映射→Render2D 合成，支持裁剪/圆角/透明度/尺寸变化 1 帧滞后防抖、轨道/第一人称/平移缩放三种相机控制器、后期可选 `direct` 模式）；
   - 实现 `apps/model-viewer`（加载许可清晰的 Khronos glTF 示例模型子集，嵌入 DockSpace 面板支持拖拽缩放无闪烁与 UI 帧时间隔离）；
-  - 新增两项 3D 性能基准：**`B-R3D-MODEL`**（50 万三角形、100 实例化、1 级联阴影方向光，对齐 `03-renderer3d-scene3d.md` §6）与 **`B-R3D-VOXEL`**（合成方块世界场景，对齐 `docs/performance/01-budget.md` §3 草案）；产出本机 Release 匿名化实测报告并校准 `01-budget.md` 草案数字。
+  - 新增两项 3D 性能基准：**`B-R3D-MODEL`**（50 万三角形、100 实例化、1 级联阴影方向光，对齐 `03-renderer3d-scene3d.md` §6）与 **`B-R3D-VOXEL`**（合成方块世界场景，对齐 `docs/performance/01-budget.md` §5 草案）；产出本机 Release 匿名化实测报告并校准 `01-budget.md` §5 草案数字。
 - **DoD**：`apps/model-viewer` 在 CI 离屏冒烟与四后端 Golden 通过；`B-R3D-MODEL` 与 `B-R3D-VOXEL` 纳入 `bench.py` 且自测通过；DockSpace 内拖拽缩放无闪烁、3D 渲染不阻塞 UI。
 - **测试要求**：`Viewport3D` 交互/尺寸防抖/多视口共享测试、`model-viewer` 冒烟与四后端 Golden、基准报告 Schema 校验。
 - **需负责人亲自做的部分**：① Khronos glTF 示例模型集与参考查看器人工目视对比；② R1 与 R2 设备上实测 `B-R3D-MODEL` 与 `B-R3D-VOXEL` 并审批预算定稿（并入 `TR-VAL-01`）。
@@ -385,7 +396,7 @@ Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/�
   - 在 macOS CI 上新增 iOS arm64 交叉编译（静态库 + XCFramework 打包）与 iOS Simulator 冒烟测试。
 - **DoD**：macOS CI 上 iOS arm64 交叉编译与 Simulator 核心/文本/布局冒烟通过，`shared.exports` 无系统符号泄露；文档诚实标注 `implemented (untested on iOS hardware)` 直至真机验证完成。
 - **测试要求**：macOS CI（iOS arm64 编译 + XCFramework 校验 + iOS Simulator 单元测试）；真机验证 Metal 渲染、IME、安全区、旋转、前后台与音视频。
-- **需负责人亲自做的部分**：iOS 真机（见 §5.3 设备清单）实测与 Apple Developer 签名部署验证（并入 `T7-COMPAT-01` / `TR-VAL-01`）。
+- **需负责人亲自做的部分**：可选——若负责人具备 iOS 真机与 Apple Developer 账号则纳入 `TR-VAL-01` 实测；若无真机则 iOS 按 Tier 2 发布，以 CI Simulator 为准，并在 Release Notes 写明“未在 iOS 真机测试”（见 §5.3 B）。
 - **尺寸**：L · **状态**：`not started`
 
 #### T7-WIN-01 Windows ARM64 适配与 CI 接入
@@ -414,14 +425,14 @@ Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/�
 
 > 说明：原 Phase 4S 中尚未发布的 **`T4S-REL-01`、`T4S-SEC-02`、`T4S-BRAND-01`、`T4S-VAL-01`** 已迁入本阶段并扩展至 1.0 全范围（含 Phase 5–7），同时新增 **`TR-DIST-01`** 解决独立开发者应用打包与商店上架痛点。
 
-#### TR-ADR-01 1.0 最终稳定范围扩展、打包工具与安全审计方案定案（`ADR-0023`）
+#### TR-ADR-01 1.0 最终稳定范围扩展与应用打包工具定案（`ADR-0023`）
 - **范围**：`docs/adr/0023-...md`、`specs/1.0-stable-scope.md`、`DECISIONS.md`
 - **依赖**：Phase 5–7 主要开发任务完成
 - **动工前必须通过的 RFC/ADR**：无（本任务产出 `ADR-0023` 与更新后的 `specs/1.0-stable-scope.md`）
 - **交付**：详见 §2 第 9 项。
 - **DoD**：`ADR-0023` 与新版 `specs/1.0-stable-scope.md` 转 `Accepted` 并记入 `DECISIONS.md`。
 - **测试要求**：`check_repo.py` 全绿。
-- **需负责人亲自做的部分**：最终确认 Phase 5–7 各模块 `stable`/`experimental` 边界，并在 `TR-SEC-02` 方案 A（付费第三方审计）与方案 B（免费安全工具组合）间拍板。
+- **需负责人亲自做的部分**：最终确认 Phase 5–7 各模块 `stable`/`experimental` 边界。
 - **尺寸**：S · **状态**：`not started`
 
 #### TR-ABI-01 全范围 API 冻结、ABI 基线刷新与全平台 SDK / 合并发行版
@@ -454,27 +465,30 @@ Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/�
 - **需负责人亲自做的部分**：无。
 - **尺寸**：M · **状态**：`not started`
 
-#### TR-SEC-02 1.0 安全审计与高危问题清零（原 `T4S-SEC-02` 移入；**两种方案待负责人决定**）
-- **范围**：全仓库安全相关模块、`SECURITY.md`（方案 B 新增）、`.github/workflows/codeql.yml`（方案 B 新增）、`docs/security/03-security-audit.md`（脱敏闭环记录）、`DECISIONS.md`、`KNOWN_ISSUES.md`
-- **依赖**：`TR-ADR-01`、`TR-SEC-01`
-- **动工前必须通过的 RFC/ADR**：`ADR-0023`（记录负责人选型）
-- **交付（二选一，待负责人决定）**：
-  - **方案 A（付费第三方安全审计）**：委托外部安全审计机构/独立安全专家对全量不可信输入解析器与核心内存安全做独立审计；1.0 发布前所有 **Critical / High** 问题 100% 修复并配先复现后验证的回归测试；脱敏审计范围与复测闭环归档至 `docs/security/03-security-audit.md`；
-  - **方案 B（免费自动化与社区安全组合）**：① 在 G-07 全目标长时 fuzz + CI ASan/UBSan/TSan 基础上，启用 **GitHub CodeQL**（C/C++ 与 Python 静态安全扫描）作为 CI 必需门禁并清零高危告警；② 运行 **OpenSSF Scorecard** 评估并逐项修复可落实的供应链/仓库安全项；③ 发布根目录 **`SECURITY.md`**（支持版本、私密漏洞报告渠道、响应 SLA 与致谢机制）；④ 在 `docs/security/03-security-audit.md` 归档完整扫描报告与闭环记录；⑤ 1.0 发布后向 **OSS-Fuzz / OSTIF** 提交开源接入申请（明确注明不作为 1.0 发布前置阻塞，由社区评审周期决定）。
-- **DoD**：按负责人最终选定方案完成全部交付物，高危安全问题清零，回归测试全部通过 CI 并获负责人签收。
-- **测试要求**：每项已修复安全缺陷配回归单测（ASan/UBSan/TSan 全绿）；若选方案 B，CodeQL 与 Scorecard 检查纳入 CI 且零高危告警。
-- **需负责人亲自做的部分**：① **先决定采用方案 A 还是方案 B**；② 若选方案 A，选定审计方并签收复测报告；若选方案 B，确认 `SECURITY.md` 漏洞报告联系方式并签收安全闭环报告。
-- **尺寸**：L（方案 A）/ M（方案 B） · **状态**：`blocked (待负责人决定方案 A 付费第三方审计或方案 B 免费安全工具组合)`
+#### TR-SEC-02 1.0 免费安全工具组合闭环与高危问题清零（原 `T4S-SEC-02` 移入；按 `DECISIONS.md` 2026-12-14 定案）
+- **范围**：全仓库安全相关模块、`SECURITY.md`（新增）、`.github/workflows/codeql.yml`、`.github/workflows/scorecard.yml`、`docs/security/03-security-audit.md`（闭环记录）、`KNOWN_ISSUES.md`
+- **依赖**：`T5-SEC-01`、`TR-SEC-01`
+- **动工前必须通过的 RFC/ADR**：无（`DECISIONS.md` 2026-12-14 已定案，不再要求付费第三方安全审计）
+- **交付**：按 `DECISIONS.md` 2026-12-14 定案完成 1.0 安全门槛闭环并实现高危问题清零：
+  1. 汇总并确认 **G-07 全目标长时 fuzz**（含 Phase 5–7 新增解析器）全部判定 `PASS`、**CI ASan/UBSan/TSan** 零未修复缺陷；
+  2. 复核自 `T5-SEC-01` 启用的 **GitHub CodeQL**（C/C++ 与 Python）与 **OpenSSF Scorecard**，清零全部高危告警并落实可行的仓库供应链加固项；
+  3. 发布根目录 **`SECURITY.md`**（支持版本范围、私密漏洞报告渠道、响应 SLA 与致谢机制）；
+  4. 收口 **Gemini 按模块反复审查** 产出的全部缺陷单（每条成立问题均有先复现后验证的失败回归测试与 KI 闭环记录，无法复现的写明原因关闭）；
+  5. 在 `docs/security/03-security-audit.md` 归档完整扫描、fuzz、审查与闭环记录；注明 **OSS-Fuzz / OSTIF** 等免费第三方审计项目留待 1.0 发布并有真实用户后申请，不作为 1.0 发布门槛。
+- **DoD**：全部安全门禁（G-07、Sanitizer、CodeQL、OpenSSF Scorecard、Gemini 审查闭环）高危问题清零，每项修复均配回归测试通过 CI，`SECURITY.md` 与闭环文档入库。
+- **测试要求**：全部安全缺陷回归单测在 ASan/UBSan/TSan CI 全绿；CodeQL 与 OpenSSF Scorecard 工作流全绿且零未处置高危告警。
+- **需负责人亲自做的部分**：确认 `SECURITY.md` 中公布的漏洞报告渠道（如 GitHub Private Vulnerability Reporting）与联系信息。
+- **尺寸**：M · **状态**：`not started`
 
-#### TR-BRAND-01 商标核验、品牌收尾与全量许可证终审（原 `T4S-BRAND-01` 移入并整合终审）
-- **范围**：`LICENSE`、`TRADEMARK.md`、`THIRD_PARTY_NOTICES.txt`、`third_party/MANIFEST.json`、`assets/branding/`、`tools/brand/`、`tools/deps/`、`KNOWN_ISSUES.md`、`DECISIONS.md`
+#### TR-BRAND-01 品牌资产收尾、反向域名 `app-id` 与新增依赖声明核验（原 `T4S-BRAND-01` 移入；`KI-001` 与法律终审已于 2026-12-14 完成）
+- **范围**：`THIRD_PARTY_NOTICES.txt`、`third_party/MANIFEST.json`、`assets/branding/`、`tools/brand/`、`tools/deps/`、`KNOWN_ISSUES.md`、`DECISIONS.md`
 - **依赖**：`T6-DEP-01`、`T5-EXT-02`、`T7-AND-01`
 - **动工前必须通过的 RFC/ADR**：无
-- **交付**：配合负责人完成 `KI-001` 四大商标库（CNIPA/USPTO/EUIPO/WIPO）正式检索与反向域名 `app-id` 选定；关闭 `KI-006`/`KI-007`（轮廓版字标与导出校验）；复核包含 Phase 5–7 全部新增依赖（`cgltf`、`D3D12MA`、`Capstone`、`GameActivity` 等）在内的完整 `THIRD_PARTY_NOTICES.txt`、SBOM、`LICENSE`、`TRADEMARK.md` 与 `ADR-0008` 专利边界声明。
-- **DoD**：`deps.py verify`/`notices`、`tools/brand/export.py` 校验全绿，商标检索与法律终审结论记入 `DECISIONS.md`。
-- **测试要求**：CI 依赖哈希、SPDX 头与品牌导出校验全绿。
-- **需负责人亲自做的部分**：四大商标库正式检索、`app-id` 选定与 `LICENSE`/`TRADEMARK.md`/`THIRD_PARTY_NOTICES.txt`/`ADR-0008` 法律终审签字。
-- **尺寸**：S · **状态**：`blocked (待负责人完成商标库正式检索与法律终审)`
+- **交付**：`KI-001`（商标检索，保留 "Lunivect"）、`LICENSE` 版权人改 `cux-rn` 及既有文档法律终审已于 2026-12-14 完成（`DECISIONS.md`、`BRAND.md` §9）。本任务仅收尾剩余项：① 关闭 `KI-006`/`KI-007`（轮廓版字标与品牌资源导出校验）；② 确定并登记反向域名 `app-id`（供打包工具与平台清单使用）；③ 核验并刷新 Phase 5–7 新增依赖（`cgltf`、`D3D12MA`、`Capstone`、`GameActivity` 等）后的 `THIRD_PARTY_NOTICES.txt` 与 SPDX SBOM（版权人保持 `cux-rn`）。
+- **DoD**：`deps.py verify`/`notices`/`sbom` 与 `tools/brand/export.py` 校验全绿，`KI-006`/`KI-007` 关闭，`app-id` 记入 `DECISIONS.md`。
+- **测试要求**：CI 依赖哈希、SPDX 头、SBOM 与品牌导出校验全绿。
+- **需负责人亲自做的部分**：选定反向域名 `app-id`（并在新增外部依赖引入新许可条款时复核）。
+- **尺寸**：S · **状态**：`not started`
 
 #### TR-DIST-01 应用打包工具、多平台上架指南与发布制品来源证明（新增）
 - **范围**：`docs/guides/packaging-and-stores.md`（新增）、`tools/pack/`（新增，含自动化自测）、`.github/workflows/release.yml`（新增或扩展）、`docs/release/1.0-checklist.md`、`CMakeLists.txt`
@@ -522,7 +536,7 @@ Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/�
 - **范围**：`CMakeLists.txt`、`include/lunivect/core/base.h`、`CHANGELOG.md`、`tools/release/check_release.py`、`docs/release/1.0-checklist.md`、`.github/workflows/release.yml`、`DECISIONS.md`、`TASKS.md`、`PROJECT_STATUS.md`、`HANDOFF.md`
 - **依赖**：`TR-ABI-01`、`TR-DOC-01`、`TR-SEC-02`、`TR-BRAND-01`、`TR-DIST-01`、`TR-VAL-01`
 - **动工前必须通过的 RFC/ADR**：`ADR-0023`
-- **交付**：扩展 `tools/release/check_release.py` 与 `docs/release/1.0-checklist.md` 纳入 Phase 5–7 新门槛（3D/移动端/上架指南/Artifact Attestations/方案 A 或 B 安全门禁）；打出 `v1.0.0-rc1` 验证全平台 CI、可复现构建与 `gh attestation verify`；经负责人最终签字后更新版本号为 `1.0.0`、刷新 `CHANGELOG.md`、发布 `v1.0.0` Tag 与公开 Release 制品并完成发布后抽检。
+- **交付**：扩展 `tools/release/check_release.py` 与 `docs/release/1.0-checklist.md` 纳入 Phase 5–7 新门槛（3D/移动端/上架指南/Artifact Attestations/免费安全工具组合闭环）；打出 `v1.0.0-rc1` 验证全平台 CI、可复现构建与 `gh attestation verify`；经负责人最终签字后更新版本号为 `1.0.0`、刷新 `CHANGELOG.md`、发布 `v1.0.0` Tag 与公开 Release 制品并完成发布后抽检。
 - **DoD**：全部发布门槛机查项为 `通过`、全部人工签字项由负责人签字、RC 与正式发布 CI 及 Artifact Attestations 100% 绿灯。
 - **测试要求**：`check_release.py` 全通过、全平台 CI 全绿、公开 Release 下载复核 `SHA256SUMS.txt` + `gh attestation verify` + 外部 `find_package(Lunivect 1.0.0 EXACT REQUIRED)` 开箱验真。
 - **需负责人亲自做的部分**：最终发布签字与授权打 Tag / 公开 Release。
@@ -559,7 +573,7 @@ Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/�
 
 #### A. 目标设备档位与验收指标
 
-| 档位 | 代表硬件与系统要求 | 测试图形后端 | 必须通过的量化验收指标（草案；3D 指标与 `01-budget.md` §3 对齐） |
+| 档位 | 代表硬件与系统要求 | 测试图形后端 | 必须通过的量化验收指标（草案；3D 指标与 `01-budget.md` §5 对齐） |
 |---|---|---|---|
 | **R2 主流核显（桌面基准考核）** | Intel Iris Xe 或 AMD Radeon 780M，16 GB RAM，Win 11 / Linux Mesa | D3D11、D3D12、Vulkan、桌面 GL 3.3 | ① 2D/UI 达成 `01-budget.md` §2 全部 R2 预算；② 方块世界 1080p 帧时间 P99 ≤ 16.67 ms（60 fps）；③ Model Viewer 1080p/1440p 无闪烁；④ 关键 Golden 与软件参考图零异常 |
 | **R3 低端桌面** | Intel UHD 6xx 级核显（或同级老核显），8 GB RAM，Win 10 1809+ / Linux Mesa | D3D11、D3D12（若驱动支持）、桌面 GL 3.3 | ① 启动不崩溃、无黑屏/上下颠倒/花屏；② Gallery 1080p 交互 P99 ≤ 16.67 ms（60 fps），空闲内存增量 ≤ 15 MB；③ 方块世界 720p（中画质）P99 ≤ 33.3 ms（≥ 30 fps），显存 ≤ 256 MB；④ 连续运行 30 分钟零崩溃、内存无持续爬升 |
@@ -568,18 +582,29 @@ Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/�
 | **M2-iOS 移动端代表** | iPhone（A13/A14 及以上，iOS 15+）或同级 iPad | Metal | ① Gallery 与 3D 场景 60 fps 流畅；② 安全区 insets（刘海/灵动岛/底部指示条）布局正确；③ 系统中文/英文输入法、旋转、10 次前后台切换零崩溃；④ `AVAudioSession` 播放与来电/切后台中断恢复正常 |
 | **W-ARM Windows ARM64（可选真机）** | Snapdragon X 或同级 ARM64 Windows 11 笔记本 | D3D11、D3D12 | ① 原生 ARM64 运行 Gallery 与 Model Viewer 零崩溃；② NEON 数学与 Golden 与 x64 一致（若无真机则以托管 ARM64 CI 为准并在 `DECISIONS.md` 记为例外） |
 
-#### B. 需要负责人准备的真机设备清单
+#### B. 需要负责人准备的真机设备清单（按必要程度分级）
 
-除负责人现有 **R1 开发机**（i7-14650HX + RTX 4070 Laptop，Windows 11）与此前用于 PoC-7 的 **小米 14 Pro**（骁龙 8 Gen 3 / Adreno 750，Android 16，属高端 Android 机）外，以下设备**无法由 AI 或托管 CI 替代，需负责人筹备（自有、借测或云真机）**：
+除负责人现有 **R1 开发机**（i7-14650HX + RTX 4070 Laptop，Windows 11）与此前用于 PoC-7 的 **小米 14 Pro**（骁龙 8 Gen 3 / Adreno 750，Android 16，属高端 Android 机）外，考虑到负责人是个人开发者，按**最少购置/借测原则**将真机设备分为三档：
 
-1. **R2 主流核显 PC（必选，解决 `RK-04`）**：Intel Iris Xe 或 AMD Radeon 780M，16 GB RAM（桌面 2D 与 3D 预算核心考核机，兼作非 NVIDIA D3D11/D3D12/Vulkan 驱动核对）；
-2. **R3 低端核显 PC（建议）**：Intel UHD 6xx 级核显 + 8 GB RAM 老旧笔记本/迷你主机（验证桌面低端兼容性与桌面 GL 3.3）；
-3. **M1-Low Android 低端 / 旧系统真机（必选）**：Android 8–12（API 26–31）、Mali 或入门 Adreno GPU、4 GB RAM 机型（小米 14 Pro 无法替代低端驱动与 GLES 3.0 兜底验证）；
-4. **iOS 真机（必选，若 1.0 宣称支持 iOS）**：运行 iOS 15+ 的 iPhone 或 iPad（及用于签名部署的 Apple Developer 账号与一台可连真机的 Mac）；
-5. **Apple Silicon Mac 真机（建议，解决 `RK-09` / `KI-038` / `KI-039`）**：M1/M2/M3 基础款（验证 macOS Metal 真实驱动、`MTL_SHADER_VALIDATION=1` 及 iOS 真机调试）；
-6. **Windows ARM64 真机（可选）**：仅当需突破托管 CI 覆盖范围验证真实 ARM64 显卡驱动时准备；缺失可由负责人签署例外。
+1. **必选（仅 1 台）**：
+   - **M1-Low 低端 / 旧系统 Android 真机（二手机即可）**：Android 8–12（API 26–31）、入门 Mali（如 Mali-G52/G57）或入门 Adreno（如 Adreno 610/619）、4 GB RAM。**原因**：OpenGL ES 3.0 兼容兜底与老驱动回退是 Phase 7 的核心目的，现有高端小米 14 Pro 无法替代，且只能在真机上验证。
+2. **建议（无设备则按规则 25 签例外）**：
+   - **R2 主流核显 PC**：Intel Iris Xe 或 AMD Radeon 780M，16 GB RAM（对应已有风险 `RK-04`，用于 2D/3D 桌面预算核心考核与非 NVIDIA D3D11/D3D12/Vulkan 驱动对比；没有则按规则 25 签例外）；
+   - **R3 低端核显 PC**：Intel UHD 6xx 级老核显 + 8 GB RAM（验证低端桌面 GL 3.3 与 720p 兜底；没有则按规则 25 签例外）。
+3. **可选（无设备则按 Tier 2 发布并在 Release Notes 明示范围）**：
+   - **iOS 真机（iOS 15+ iPhone/iPad）、Apple Silicon Mac 与 Apple 开发者账号**：如无真机与 Mac，**iOS 按 Tier 2 发布，仅以 macOS CI 上的 iOS Simulator 测试覆盖，并在 Release Notes 显式写明“未在 iOS 真机测试”**；Apple Silicon Mac（`RK-09`/`KI-038`/`KI-039`）同样为可选；
+   - **Windows ARM64 真机**：以托管 ARM64 CI 为准；无真机时在 Release Notes 注明“仅在托管 CI 验证，未在 ARM64 硬件 GPU 实测”。
 
-*(注：任何在 Phase R 截止前仍无法落实的硬件设备，须按规则 21/25 由负责人在 `DECISIONS.md` 与 1.0 Release Notes 中签署明示例外，严禁伪造或跳过标注。)*
+#### C. 云真机服务免费额度调研（借设备的低成本替代方案，核对日期：2026-12-14）
+
+| 服务 | 免费额度（官方核验） | 覆盖与适用场景 | 官方出处（2026-12-14 核对） |
+|---|---|---|---|
+| **Firebase Test Lab**（Spark / Blaze 免费档） | **Spark（无需信用卡）**：每日 **5 次真机测试** + **10 次虚拟设备测试**；**Blaze 免费档**：每日 **30 分钟真机** + **60 分钟虚拟设备**（超出后 $5/设备小时、$1/设备小时） | 支持 Android 与 iOS 自动化测试（Instrumentation / Robo / XCTest / Game Loop），适合跑 `T7-COMPAT-01` 兼容探针与多机型崩溃回归；具体在库低端 Android（API 26–31）机型清单需开通控制台后实查（**未核实**） | <https://firebase.google.com/pricing>、<https://firebase.google.com/docs/test-lab> |
+| **Firebase Android Device Streaming** | 每项目每月 **30 分钟免费**（超出后 $0.15/分钟） | 通过 Android Studio 远程交互操作真实 Android 机型，适合临时排查特定机型渲染/IME 问题；可用低端机型范围需开通后实查（**未核实**） | <https://firebase.google.com/pricing> |
+| **AWS Device Farm** | 新账号一次性免费试用 **1,000 设备分钟**（超出后 $0.17/设备分钟；需绑定 AWS 账号） | 支持 Android 与 iOS 真机自动化测试与远程交互会话，可作为阶段性集中验收替代；具体低端老机型在库清单需登录控制台实查（**未核实**） | <https://aws.amazon.com/device-farm/pricing/> |
+| **BrowserStack Open Source** | 面向符合资格的开源项目提供申请制免费额度 | 官方页面涵盖真机测试服务；是否对本项目批准 App Live / App Automate 真机额度及低端 Android/iOS 机型范围需提交申请后确认（**未核实**） | <https://www.browserstack.com/open-source> |
+
+*(注：任何在 Phase R 截止前未落实的“建议/可选”硬件设备，须按规则 21/25 在 `DECISIONS.md` 与 1.0 Release Notes 中诚实标注未测范围或签署例外，严禁伪造或跳过标注。)*
 
 ---
 
@@ -587,11 +612,10 @@ Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/�
 
 | 类别 | 编号 / 对应任务 | 具体事项 |
 |---|---|---|
-| **关键决策** | `TR-SEC-02` | **定案安全审计形式**：选择**方案 A（付费第三方安全审计）**或**方案 B（免费自动化与社区安全组合：G-07 长时 fuzz + Sanitizer + CodeQL + OpenSSF Scorecard + `SECURITY.md`，1.0 后申 OSS-Fuzz/OSTIF）** |
 | **关键决策** | `TR-ADR-01` | 审定扩大后的 1.0 稳定模块最终边界（含 Phase 5–7 新模块与原 `experimental` 模块去留） |
-| **关键决策** | `TR-VAL-01` / R-18 | 决定外部 Opus 仓库位置与迁移时机，及 3D 性能预算从草案转正式定稿 |
-| **硬件筹备** | `T7-COMPAT-01` / `TR-VAL-01` | 筹备 §5.3 B 所列真机设备（重点：R2 核显 PC、M1-Low 低端 Android 机、iOS 真机与 Mac），或对缺失设备确认书面例外 |
-| **合规与治理** | `TR-BRAND-01` | 完成四大商标库（CNIPA/USPTO/EUIPO/WIPO）正式检索、选定反向域名 `app-id`、终审 `LICENSE`/`TRADEMARK.md`/`THIRD_PARTY_NOTICES.txt`/`ADR-0008` |
+| **关键决策** | `TR-VAL-01` / R-18 | 决定外部 Opus 仓库位置与迁移时机，及 `01-budget.md` §5 3D 性能预算从草案转正式定稿 |
+| **品牌与渠道** | `TR-BRAND-01` / `TR-SEC-02` | 选定反向域名 `app-id`（用于打包工具与清单）；确认 `SECURITY.md` 公布的漏洞报告渠道（商标检索 `KI-001` 与既有法律终审已于 2026-12-14 完成，不再重复） |
+| **硬件筹备** | `T7-COMPAT-01` / `TR-VAL-01` | **必选仅 1 台**：M1-Low 低端 Android 二手真机（或结合云真机补充）；R2/R3 PC 为“建议”、iOS 真机/Mac/Win ARM64 为“可选”（缺失按规则 25 签例外并在 Release Notes 明示） |
 | **实机验收与签字** | `TR-VAL-01` / `TR-REL-01` | 执行（或签字确认例外）全部 15 项实机/硬件验收清单；审阅 `check_release.py` 报告与 `CHANGELOG.md`，授权打出 `v1.0.0` Tag 与公开 Release |
 
 ---
@@ -599,6 +623,7 @@ Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/�
 ## 7. 分阶段完成定义（DoD）
 
 ### Phase 5 DoD（`0.5`）
+- [ ] `T5-SEC-01`（GitHub CodeQL 与 OpenSSF Scorecard）已在默认分支稳定运行，首轮真实高危告警全部登记 KI 并清零；
 - [ ] `RFC-0023` 与 `ADR-0021` 均为 `Accepted`；
 - [ ] 专业控件清单（`TextArea`、`ComboBox`、`Toast`、`TreeView`、`TableView`、`PropertyGrid`、`DockSpace`、`CodeEditor`、`TerminalView`、`Timeline`、`WaveformView`、`SpectrumView`、`HexView`、`MemoryView`、`DisassemblyView`、`GraphView`、`NodeEditor`）全部交付、有元数据与 Gallery 演示页、跨后端 Golden 通过；
 - [ ] Windows UIA 富文本补齐（关闭 `#156` 遗留）通过 Windows CI `IUIAutomation` 客户端测试；
@@ -607,24 +632,24 @@ Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/�
 
 ### Phase 6 DoD（`0.6`）
 - [ ] `RFC-0022`、`ADR-0019`、`ADR-0022`、`RFC-0024` 均为 `Accepted`；
-- [ ] `T4S-GPU-01` 全部阻塞项（B-01–B-07）落地并刷新 ABI 基线；GPU 扩展（深度/模板、反向 Z、MSAA、Cube、`2D_ARRAY` 渲染目标、计算、间接绘制）在 D3D11/D3D12/Vulkan/Metal 四后端通过一致性测试；
+- [ ] `T4S-GPU-01` 全部定案项（B-01–B-10，含 B-07 方案 C 的 `LnvGpuCaps::size` 与 B-10 跨后端实测对齐）落地并刷新 ABI 基线；GPU 扩展（深度/模板、反向 Z、MSAA、Cube、`2D_ARRAY` 渲染目标、计算、间接绘制）在 D3D11/D3D12/Vulkan/Metal 四后端通过一致性测试；
 - [ ] D3D12 后端完成（含 DXIL 工具链、自动屏障、Flip Model、设备丢失恢复、R-13 嵌入契约 `gpu_d3d12.h` 与视频零拷贝），CI WARP 与本机硬件测试及四后端 Golden 通过，关闭开关时零链接；
 - [ ] `Render3D`（6a–6f）、`Scene3D`、`Lunivect::Ext::GltfImport`（`cgltf` + OBJ，含 `fuzz_gltf`/`fuzz_obj` CI 冒烟通过）与 `Viewport3D` 全部交付，关闭开关时零链接；
-- [ ] `apps/model-viewer` 与 3D 基准（`B-R3D-MODEL`、`B-R3D-VOXEL`）跑通，3D 性能预算完成实测校准。
+- [ ] `apps/model-viewer` 与 3D 基准（`B-R3D-MODEL`、`B-R3D-VOXEL`）跑通，`01-budget.md` §5 3D 性能预算完成实测校准。
 
 ### Phase 7 DoD（`0.7`）
 - [ ] `ADR-0020` 与 `RFC-0025` 均为 `Accepted`；
 - [ ] OpenGL ES 3.0 / 桌面 GL 3.3 共用后端交付（含 `shaderc` GLSL ES 300 / GLSL 330 输出、能力位诚实上报、`gpu_gles3.h` 嵌入契约），Linux CI（Mesa llvmpipe）全量测试与 2D/3D 子集 Golden 通过，关闭开关时零链接；
 - [ ] Android 完整平台适配（`GameActivity`、IME、多点触控、安全区、生命周期、`AFontMatcher`/ICU4C 断行、AAudio、`AMediaCodec` Vulkan/GLES 双路径与驱动回退）CI 交叉编译与 `shared.exports` 全绿；
-- [ ] iOS 完整平台适配（`UIKit`、Metal、IME、安全区、生命周期、`AVAudioSession`/`VideoToolbox`）在 macOS CI 交叉编译、XCFramework 打包与 Simulator 冒烟通过；
+- [ ] iOS 完整平台适配（`UIKit`、Metal、IME、安全区、生命周期、`AVAudioSession`/`VideoToolbox`）在 macOS CI 交叉编译、XCFramework 打包与 Simulator 冒烟通过（若无真机按 Tier 2 在 Release Notes 明示）；
 - [ ] Windows ARM64 构建、NEON 路径、测试与 SDK 打包在 CI 通过；
-- [ ] 低端设备兼容性探针通过 CI 自测，并按 §5.3 完成真机验证与报告归档（或签署硬件例外）。
+- [ ] 低端设备兼容性探针通过 CI 自测，并在必选 M1-Low 低端 Android 真机完成验证与报告归档（其余建议/可选硬件未到位时签署例外或按范围明示）。
 
 ### Phase R（`1.0.0` 发布）DoD（对齐 `ROADMAP.md`）
 - [ ] 1.0 扩大后全部稳定模块标注 `@stability stable`，`specs/abi-1.0.json` 与 CI ABI 门禁全绿，全平台 SDK（Win x64/ARM64、Linux x64、macOS arm64、Android、iOS）与合并发行版通过可复现构建校验；
 - [ ] 全量 fuzz 目标（原 27 目标 + Phase 5–7 新增目标）满足 G-07 四项标准，合并报告判定 `PASS`；
-- [ ] 安全审计按负责人定案方案（方案 A 或方案 B）完成且高危问题清零；
-- [ ] 许可证审计、全量 `THIRD_PARTY_NOTICES.txt`/SBOM、`LICENSE`、`TRADEMARK.md` 与四大商标库正式检索完成并获负责人终审；
+- [ ] 免费安全工具组合（G-07 长时 fuzz + Sanitizer + CodeQL + OpenSSF Scorecard + `SECURITY.md` + Gemini 审查闭环）完成且高危问题清零；
+- [ ] 全量 `THIRD_PARTY_NOTICES.txt`/SBOM（含 Phase 5–7 新依赖，版权人 `cux-rn`）、品牌资产收尾（`KI-006`/`KI-007`）与反向域名 `app-id` 完成（既有法律终审与 `KI-001` 已于 2026-12-14 完成）；
 - [ ] 四平台应用上架指南（全部规则带核验日期与官方出处）、跨平台打包工具（含自测与 LGPL 拦截）与 Lunivect 发布制品 GitHub Artifact Attestations 全部交付验真；
 - [ ] 全量文档（API 参考、教程、`SKILL.md`/`llms.txt`/`llms-full.txt`、迁移指南、`feature-matrix.md`）齐备且 CI 编译/链接/标识符校验全绿；
 - [ ] 负责人完成 15 项实机/硬件验收（或签署明示例外）并最终签字，`v1.0.0` 正式发布。

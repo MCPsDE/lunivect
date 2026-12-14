@@ -10,8 +10,8 @@
 | 工具 | `tools/shaderc`（DXBC/SPIR-V/MSL + Render2D 自定义着色器）、`tools/metagen`（控件表/Schema/文档/`SKILL.md`/`llms.txt`）、`tools/layoutc`（`check`/`build`/`fmt`）、`tools/lnvl-ls`（零图形 stdio LSP 3.17）、Golden 框架（D3D11/Vulkan/Metal 三后端）、`tools/deps`（含 `UNICODE_LICENSE_V3.txt` 与 SBOM）、`tools/amalgamate`（`core`/`render2d`/`ui`/`full` 配置档）、`tools/sdk/package_sdk.py`（三桌面可复现 SDK 打包）、`tools/checks/check_repo.py`（含 `NOT_IMPLEMENTED`、冲突标记、fuzz 列表、ABI 门禁 `check_abi.py`、MD 链接与文档 API 标识符检查）、`tools/docs/api_reference.py`、`tools/brand/export.py`、`tools/bench`、`tools/fuzz/run_campaign.py`（G-07 饱和与语料合并）、Android 设备运行器、CI 全绿自动合并 |
 | 应用与示例 | `apps/gallery`（Gallery v1）、`apps/player-demo`（2 万首合成曲库 + 波形/FFT + Audio/Media/Layout + 背景视频/Storyboard/osu! 只读导入）、`apps/rhythm`（原创 4K 下落式音游与谱面编辑器，#160）、`examples/hello-quad`、`examples/embed-d3d11`、`examples/embed-vulkan`、`examples/hello-ui`、`examples/embed-ui`、`examples/layout-demo` |
 | CI | Windows × 4（MSVC Debug/Release/ASan、clang-cl Debug，含 DLL `shared.exports` 与外部安装消费冒烟）、Linux × 4（GCC Release、Clang Debug 含 X11/Wayland 与 Lua 5.4/5.5.1 正例校验、ASan+UBSan、TSan，含外部安装消费冒烟）、macOS（`macos-clang-debug`，Metal + Core Text + APFS 冷缓存 + `shared.exports` + 外部安装消费冒烟）、Android arm64 交叉编译（NDK r30 + `shared.exports`）、libFuzzer 60 s 冒烟（27 个目标 + 列表守卫 #165/#181）与手动长时工作流 `fuzz-extended.yml`（#193）、Repository checks（含 1.0 ABI 门禁与 `docs/guides/` 编译校验）；打 `merge-on-green` 标签的 PR 全绿后自动合并 |
-| 许可证 | MIT（ADR-0009）；根目录 `TRADEMARK.md` 已发布（#195）；第三方依赖清单与声明见 `third_party/MANIFEST.json` 与 `THIRD_PARTY_NOTICES.txt`（含 Unicode License v3）；法律终审待负责人 |
-| 名称可用性 | 网络、GitHub、域名、包仓库未发现冲突；商标数据库未查成，注册商标前需正式检索（BRAND.md §9，KI-001） |
+| 许可证 | MIT（ADR-0009，版权人 `cux-rn`）；根目录 `TRADEMARK.md` 已发布（#195）；第三方依赖清单与声明见 `third_party/MANIFEST.json` 与 `THIRD_PARTY_NOTICES.txt`（含 Unicode License v3）；2026-12-14 负责人完成既有法律终审（PR #215） |
+| 名称可用性 | 2026-12-14 负责人完成四大商标库人工检索，保留名称 "Lunivect"（`KI-001` 已解决，详见 `assets/branding/BRAND.md` §9 与 `DECISIONS.md`）；未来注册商标或商业推广前复查 `Lunavect` 第 9/42 类申请情况 |
 
 ## Phase 4 DoD（`docs/tasks/phase4-taskbook.md`）逐项
 
@@ -41,23 +41,22 @@
 10. **Android / macOS 真机视频硬件解码验收**（Android `AMediaCodec`+`AHardwareBuffer` Vulkan 零拷贝、macOS `VideoToolbox`+`CVMetalTextureCache` 及 Apple Silicon Metal 渲染核对，`T4-MED-04` / `KI-039`）。
 
 ### 其他待负责人推进的外部/治理项
-- **商标库正式检索**（CNIPA/USPTO/EUIPO/WIPO，`KI-001`、`TR-BRAND-01`）；
-- **1.0 安全审计形式定案与执行**（`TR-SEC-02`，待负责人在方案 A 付费第三方安全审计与方案 B 免费工具组合间选择）；
-- **Phase 5–7 真机测试设备筹备**（`T7-COMPAT-01` / `TR-VAL-01`，详见 `docs/tasks/phase5-7-taskbook.md` §5.3 B）；
+- **反向域名 `app-id` 选定与 `SECURITY.md` 漏洞报告渠道确认**（`TR-BRAND-01` / `TR-SEC-02`；商标检索 `KI-001`、法律终审与安全审查改用免费工具组合均已于 2026-12-14 定案）；
+- **Phase 5–7 真机测试设备筹备**（`T7-COMPAT-01` / `TR-VAL-01`，必选仅 1 台 M1-Low 低端 Android 二手真机，详见 `docs/tasks/phase5-7-taskbook.md` §5.3 B）；
 - **架构文档非作者复核**（`T0-REVIEW`）与 **AI 评测集外部付费多模型额度**（`T3-AI-02`；免费本地/网页首轮已入库，PR #122/#129/#176）。
 
 ## Phase 4S 已完成门槛与 Phase R（1.0 发布）当前进度
 
 | 门槛 | 状态 | 说明 |
 |---|---|---|
-| G-01 API 冻结 | `done (CI)`（原范围）；Phase R 扩面 | 原范围 `T4S-SPEC-01`/`RFC-0021`/`T4S-API-01` 已合入 `main`；Phase 5–7 新增模块及 `T4S-GPU-01` 修订随 `T6-GPU-01` 与 `TR-ABI-01` 刷新 |
+| G-01 API 冻结 | `done (CI)`（原范围）；Phase R 扩面 | 原范围 `T4S-SPEC-01`/`RFC-0021`/`T4S-API-01` 已合入 `main`；Phase 5–7 新增模块及 `T4S-GPU-01`（B-01–B-10）修订随 `T6-GPU-01` 与 `TR-ABI-01` 刷新 |
 | G-02 ABI 承诺 | `done (CI)`（原范围）；Phase R 扩面 | `ADR-0018`（#180）、`T4S-ABI-01`（#186/#194）与 `KI-024`（#196）已合入 `main`；1.0 发布前随新模块在 `TR-ABI-01` 刷新基线 |
 | G-03 文档齐备 | `done (CI)`（原范围）；Phase R 扩面 | `T4S-DOC-01`（#205）与 `T4S-TEST-01`（#207）已合入 `main`；Phase 5–7 文档与上架指南在 `TR-DOC-01` / `TR-DIST-01` 补齐 |
-| G-04 许可与商标 | `blocked (待负责人法律终审与商标检索)` | 技术合规 `T4S-LIC-01`（#195/#199）已 `done (CI)`；`KI-001` 商标检索与含新依赖的法律终审迁至 `TR-BRAND-01` |
+| G-04 许可与商标 | `done (CI)`（原范围）；Phase R 刷新新依赖 | `T4S-LIC-01`（#195/#199）及 2026-12-14 法律终审、版权人改 `cux-rn`、`KI-001` 商标检索全部完成（PR #215）；`TR-BRAND-01` 仅收尾 `KI-006`/`KI-007`、`app-id` 与 Phase 5–7 新增依赖声明 |
 | G-05 CI 全平台与 Tier 1 | `done (CI)`（三桌面）；Phase 7 扩面 | `T4S-MAC-01/02`（#203/#204/#208）、`T4S-PLAT-01`（#183/#189/#190）、`T4S-SDK-01`（#196/#197/#206）已合入 `main`；Windows ARM64、Android、iOS 在 Phase 7 补齐 |
-| G-06 性能回归门槛 | `done (CI)`（2D/音频/LSP）；Phase 6 扩面 | `T4S-PERF-01`（#209–#211/#213）已合入 `main`；3D 预算草案已入 `01-budget.md` §3，待 Phase 6 实测校准；R2 实测归 `TR-VAL-01` |
-| G-07 安全与 Fuzz | `in progress` | 27 目标加固与第一轮归档已合入（#181/#187/#191–#193/#198–#202），待 G-07 第二轮 5 目标长时 fuzz 归档；新增解析器与审计移至 `TR-SEC-01` / `TR-SEC-02`（方案 A/B 待负责人决定） |
+| G-06 性能回归门槛 | `done (CI)`（2D/音频/LSP）；Phase 6 扩面 | `T4S-PERF-01`（#209–#211/#213）已合入 `main`；3D 预算草案已入 `01-budget.md` §5，待 Phase 6 实测校准；R2 实测归 `TR-VAL-01` |
+| G-07 安全与 Fuzz | `in progress` | 27 目标加固与第一轮归档已合入（#181/#187/#191–#193/#198–#202），待 G-07 第二轮 5 目标长时 fuzz 归档；按 2026-12-14 决定采用免费安全工具组合（`T5-SEC-01` 早期接入 CodeQL + OpenSSF Scorecard，`TR-SEC-01/02` 闭环） |
 
 ## 给接手者的起点
-- 先读 `HANDOFF.md`、`docs/handoff/` 最新条目、`DECISIONS.md`（含 2026-12-14 扩大 1.0 范围决定）、`ROADMAP.md`、`AGENTS.md`、`TASKS.md` 与 `docs/tasks/phase5-7-taskbook.md`。
-- 当前优先级：等待 `#216`（`T4S-GPU-01`）与 `T5-PLAN-01` 审查通过；G-07 第二轮 5 目标长时 fuzz 完成后归档收尾 `T4S-SEC-01`；随后按新任务队列先推进 `T6-RFC-01`（GPU 扩展 RFC）/`T6-ADR-01`（D3D12 ADR）与并行 `T5-RFC-01`（Phase 5 专业控件 RFC）。
+- 先读 `HANDOFF.md`、`docs/handoff/` 最新条目、`DECISIONS.md`（含 2026-12-14 两条决定）、`ROADMAP.md`、`AGENTS.md`、`TASKS.md` 与 `docs/tasks/phase5-7-taskbook.md`。
+- 当前优先级：等待 `#216`（`T4S-GPU-01`）与 `#217`（`T5-PLAN-01`）审查通过，起草 `T6-RFC-01`（`RFC-0022`）与早期安全扫描 `T5-SEC-01`；G-07 第二轮 5 目标长时 fuzz 完成后归档收尾 `T4S-SEC-01`。
