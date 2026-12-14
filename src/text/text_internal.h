@@ -23,6 +23,9 @@ LNV_EXTERN_C_BEGIN
 
 #define LNV_TEXT_DEFAULT_SHAPING_CACHE_BYTES (4u << 20)
 #define LNV_TEXT_DEFAULT_FALLBACK_CACHE_ENTRIES 4096u
+/* Upper bound for LnvTextEngineDesc.fallback_cache_entries (larger values: LNV_ERR_INVALID_ARGUMENT).
+ * Keeps the open-addressing index (2x nodes, power of two) well inside uint32_t. */
+#define LNV_TEXT_MAX_FALLBACK_CACHE_ENTRIES (1u << 20)
 #define LNV_TEXT_FACE_BLOCK_CAP 32u
 #define LNV_TEXT_SCRATCH_POOL_CAP 16u
 #define LNV_TEXT_SHAPE_CACHE_MAX_INPUT_BYTES 256u

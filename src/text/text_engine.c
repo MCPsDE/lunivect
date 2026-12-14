@@ -682,22 +682,31 @@ static LnvResult engine_init_fallback_cache(LnvTextEngine *e, uint32_t max_entri
     uint32_t bcap = 16u;
     size_t nbytes = 0u, bbytes = 0u;
     uint32_t i;
+    LnvTextFallbackNode_ *nodes;
+    uint32_t *buckets;
 
+    /* lnv_text_engine_create rejects larger values; the index keeps at least half of its
+     * buckets empty so every open-addressing probe terminates. */
     if (max_entries < 16u) max_entries = 16u;
-    while (bcap < max_entries * 2u && bcap < (1u << 24)) bcap <<= 1u;
+    if (max_entries > LNV_TEXT_MAX_FALLBACK_CACHE_ENTRIES) return LNV_ERR_INVALID_ARGUMENT;
+    while (bcap < max_entries * 2u) bcap <<= 1u;
 
     if (lnv_mul_overflow_size((size_t)max_entries, sizeof(LnvTextFallbackNode_), &nbytes) ||
         lnv_mul_overflow_size((size_t)bcap, sizeof(uint32_t), &bbytes)) {
         return LNV_ERR_OUT_OF_MEMORY;
     }
 
-    e->fb_nodes = (LnvTextFallbackNode_ *)lnv_text_alloc_zero_(e->alloc, nbytes,
-                                                               LNV_TEXT_ALIGNOF(LnvTextFallbackNode_));
-    e->fb_buckets = (uint32_t *)lnv_alloc(e->alloc, bbytes, LNV_TEXT_ALIGNOF(uint32_t));
-    if (e->fb_nodes == NULL || e->fb_buckets == NULL) {
+    nodes = (LnvTextFallbackNode_ *)lnv_text_alloc_zero_(e->alloc, nbytes, LNV_TEXT_ALIGNOF(LnvTextFallbackNode_));
+    if (nodes == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    buckets = (uint32_t *)lnv_alloc(e->alloc, bbytes, LNV_TEXT_ALIGNOF(uint32_t));
+    if (buckets == NULL) {
+        lnv_free(e->alloc, nodes, nbytes, LNV_TEXT_ALIGNOF(LnvTextFallbackNode_));
         return LNV_ERR_OUT_OF_MEMORY;
     }
-    for (i = 0u; i < bcap; ++i) e->fb_buckets[i] = UINT32_MAX;
+    for (i = 0u; i < bcap; ++i) buckets[i] = UINT32_MAX;
+    /* Publish pointers and capacities together: lnv_text_engine_destroy frees by capacity. */
+    e->fb_nodes = nodes;
+    e->fb_buckets = buckets;
     e->fb_node_cap = max_entries;
     e->fb_bucket_cap = bcap;
     e->fb_node_used = 0u;
@@ -768,6 +777,11 @@ LnvResult lnv_text_engine_create(LnvContext *ctx, const LnvTextEngineDesc *desc,
     if ((d.flags & ~(uint32_t)LNV_TEXT_ENGINE_REPORT_MISSING) != 0u) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT,
                                 "lnv_text_engine_create: unknown flags 0x%x", (unsigned)d.flags);
+    }
+    if (d.fallback_cache_entries > LNV_TEXT_MAX_FALLBACK_CACHE_ENTRIES) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT,
+                                "lnv_text_engine_create: fallback_cache_entries %u exceeds %u",
+                                (unsigned)d.fallback_cache_entries, (unsigned)LNV_TEXT_MAX_FALLBACK_CACHE_ENTRIES);
     }
 
     lnv_text_init_unibreak_once_();

@@ -3741,6 +3741,144 @@ static void test_rfc0021_glyph_raster_desc_versioning(void)
     free(ttf);
 }
 
+/* ---- T5-QA-01 regressions (Gemini review triage, docs/security/2026-12-14-gemini-triage-text-docs.md) */
+
+/* Allocator that refuses any single request above `cap` bytes (instead of handing a multi-GiB
+ * request to the system allocator) and records the largest request it saw. */
+typedef struct QaCappedAlloc_ {
+    LnvAllocator iface;
+    const LnvAllocator *parent;
+    size_t cap;
+    size_t largest;
+} QaCappedAlloc_;
+
+static void *qa_capped_alloc_(void *user, size_t size, size_t align)
+{
+    QaCappedAlloc_ *c = (QaCappedAlloc_ *)user;
+    if (size > c->largest) c->largest = size;
+    if (size > c->cap) return NULL;
+    return lnv_alloc(c->parent, size, align);
+}
+
+static void *qa_capped_realloc_(void *user, void *ptr, size_t old_size, size_t new_size, size_t align)
+{
+    QaCappedAlloc_ *c = (QaCappedAlloc_ *)user;
+    if (new_size > c->largest) c->largest = new_size;
+    if (new_size > c->cap) return NULL;
+    return lnv_realloc(c->parent, ptr, old_size, new_size, align);
+}
+
+static void qa_capped_free_(void *user, void *ptr, size_t size, size_t align)
+{
+    QaCappedAlloc_ *c = (QaCappedAlloc_ *)user;
+    lnv_free(c->parent, ptr, size, align);
+}
+
+/* 09#1: fallback_cache_entries has an upper bound, and the open-addressing index always keeps at
+ * least half of its buckets empty (a full table made every probe loop forever under the lock). */
+static void test_fallback_cache_entries_bounds(void)
+{
+    static const uint32_t k_bad[3] = {LNV_TEXT_MAX_FALLBACK_CACHE_ENTRIES + 1u, 0x80000008u, UINT32_MAX};
+    LnvTrackingAllocator tracker;
+    QaCappedAlloc_ capped;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvTextEngineDesc ed;
+    LnvAllocStats st;
+    uint32_t i;
+
+    lnv_tracking_allocator_init(&tracker, lnv_default_allocator());
+    memset(&capped, 0, sizeof(capped));
+    capped.iface.size = (uint32_t)sizeof(LnvAllocator);
+    capped.iface.alloc = qa_capped_alloc_;
+    capped.iface.realloc = qa_capped_realloc_;
+    capped.iface.free = qa_capped_free_;
+    capped.iface.user = &capped;
+    capped.parent = &tracker.iface;
+    capped.cap = (size_t)256u << 20;
+    cd.allocator = &capped.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+
+    memset(&ed, 0, sizeof(ed));
+    ed.size = (uint32_t)sizeof(ed);
+    for (i = 0u; i < 3u; ++i) {
+        ed.fallback_cache_entries = k_bad[i];
+        eng = (LnvTextEngine *)(uintptr_t)1u;
+        LNV_CHECK_EQ_INT(lnv_text_engine_create(ctx, &ed, &eng), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK(eng == NULL);
+    }
+    /* Rejected before any cache allocation was attempted. */
+    LNV_CHECK(capped.largest < ((size_t)64u << 20));
+
+    /* Default, minimum and maximum: the index has at least twice as many buckets as nodes. */
+    {
+        static const uint32_t k_ok[4] = {0u, 1u, 4096u, LNV_TEXT_MAX_FALLBACK_CACHE_ENTRIES};
+        for (i = 0u; i < 4u; ++i) {
+            ed.fallback_cache_entries = k_ok[i];
+            LNV_REQUIRE(lnv_text_engine_create(ctx, &ed, &eng) == LNV_OK);
+            LNV_CHECK(eng->fb_node_cap >= 16u);
+            LNV_CHECK(eng->fb_node_cap <= LNV_TEXT_MAX_FALLBACK_CACHE_ENTRIES);
+            LNV_CHECK((uint64_t)eng->fb_bucket_cap >= 2u * (uint64_t)eng->fb_node_cap);
+            LNV_CHECK((eng->fb_bucket_cap & (eng->fb_bucket_cap - 1u)) == 0u);
+            lnv_text_engine_destroy(eng);
+            eng = NULL;
+        }
+    }
+
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tracker, &st);
+    LNV_CHECK_EQ_U64(st.live_bytes, (uint64_t)0);
+    lnv_tracking_allocator_destroy(&tracker);
+}
+
+/* 09#2: every allocation failure inside lnv_text_engine_create unwinds cleanly. The tracking
+ * allocator panics when a block is freed with a size other than the one it was allocated with
+ * (fb_nodes allocated but fb_buckets not: the caps were still 0 at destroy). */
+static void test_engine_create_oom_sweep(void)
+{
+    LnvTrackingAllocator tracker;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvTextEngineDesc ed;
+    LnvAllocStats base, st;
+    bool succeeded = false;
+    int64_t k;
+
+    lnv_tracking_allocator_init(&tracker, lnv_default_allocator());
+    cd.allocator = &tracker.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    memset(&ed, 0, sizeof(ed));
+    ed.size = (uint32_t)sizeof(ed);
+    ed.fallback_cache_entries = 64u;
+    lnv_tracking_allocator_stats(&tracker, &base);
+
+    for (k = 0; k < 4096 && !succeeded; ++k) {
+        LnvTextEngine *eng = (LnvTextEngine *)(uintptr_t)1u;
+        LnvResult r;
+        lnv_tracking_allocator_fail_after(&tracker, k);
+        r = lnv_text_engine_create(ctx, &ed, &eng);
+        lnv_tracking_allocator_fail_after(&tracker, -1);
+        if (r == LNV_OK) {
+            LNV_CHECK(eng != NULL);
+            lnv_text_engine_destroy(eng);
+            succeeded = true;
+        } else {
+            LNV_CHECK(eng == NULL);
+            LNV_CHECK(r == LNV_ERR_OUT_OF_MEMORY);
+        }
+        lnv_tracking_allocator_stats(&tracker, &st);
+        LNV_CHECK_EQ_U64(st.live_bytes, base.live_bytes);
+        LNV_CHECK_EQ_U64(st.live_count, base.live_count);
+    }
+    LNV_CHECK(succeeded);
+
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tracker, &st);
+    LNV_CHECK_EQ_U64(st.live_bytes, (uint64_t)0);
+    lnv_tracking_allocator_destroy(&tracker);
+}
+
 LNV_TEST_SUITE(text_core) = {
     {"text.engine_validate", test_engine_validate},
     {"text.app_fonts_matching_metrics", test_app_fonts_matching_metrics},
@@ -3764,6 +3902,8 @@ LNV_TEST_SUITE(text_core) = {
     {"text.color_colrv1_pixel_budget", test_color_colrv1_pixel_budget},
     {"text.emoji_presentation_uts51", test_emoji_presentation_uts51},
     {"text.rfc0021_glyph_raster_desc_versioning", test_rfc0021_glyph_raster_desc_versioning},
+    {"text.fallback_cache_entries_bounds", test_fallback_cache_entries_bounds},
+    {"text.engine_create_oom_sweep", test_engine_create_oom_sweep},
 #if defined(_WIN32)
     {"text.win_seguiemj_51_glyphs", test_win_seguiemj_51_glyphs},
 #endif

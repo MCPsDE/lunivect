@@ -38,7 +38,7 @@ typedef struct LnvTextEngineDesc {
     uint32_t size;                   /* = sizeof(LnvTextEngineDesc) */
     const char *default_lang;        /* BCP-47; NULL = the system UI language */
     uint32_t shaping_cache_bytes;    /* 0 = 4 MiB (Text §8) */
-    uint32_t fallback_cache_entries; /* 0 = 4096 (ADR-0005 decision 11) */
+    uint32_t fallback_cache_entries; /* 0 = 4096 (ADR-0005 decision 11); at most 1048576 */
     uint32_t flags;                  /* LNV_TEXT_ENGINE_* */
 } LnvTextEngineDesc;
 ```
