@@ -160,13 +160,13 @@ static bool hq_event(void *user, LnvApp *app, const LnvEvent *e)
 static bool hq_setup_gpu(HelloQuad *hq)
 {
     LnvGpuDevice *dev = lnv_app_device(hq->app);
-    LnvGpuCaps caps;
+    LnvGpuCaps caps = lnv_gpu_caps_init();
     LnvGpuShaderDesc sd;
     LnvGpuPipelineDesc pd;
     LnvGpuColorTarget target;
     static const LnvGpuVertexBufferLayout vb = {sizeof(Vertex), LNV_GPU_STEP_VERTEX};
     static const LnvGpuVertexAttribute attrs[2] = {{0, LNV_GPU_VERTEX_FLOAT2, 0, 0}, {1, LNV_GPU_VERTEX_FLOAT4, 8, 0}};
-    lnv_gpu_device_caps(dev, &caps);
+    if (lnv_gpu_device_caps(dev, &caps) != LNV_OK) return false;
     if (!lnv_shader_quad_vs_main(caps.shader_format, &sd) || lnv_gpu_shader_create(dev, &sd, &hq->vs) != LNV_OK) return false;
     if (!lnv_shader_quad_ps_main(caps.shader_format, &sd) || lnv_gpu_shader_create(dev, &sd, &hq->ps) != LNV_OK) return false;
     memset(&pd, 0, sizeof(pd));
@@ -226,7 +226,7 @@ static int hq_usage(void)
 #if defined(_WIN32)
 static void hq_print_vram_win(LnvGpuDevice *dev, bool software)
 {
-    LnvGpuCaps caps;
+    LnvGpuCaps caps = lnv_gpu_caps_init();
     IDXGIFactory4 *factory = NULL;
     IDXGIAdapter *chosen = NULL;
     IDXGIAdapter1 *fallback = NULL;
@@ -234,7 +234,7 @@ static void hq_print_vram_win(LnvGpuDevice *dev, bool software)
     DXGI_QUERY_VIDEO_MEMORY_INFO local_mi, nonlocal_mi;
     UINT idx;
     if (dev == NULL) return;
-    lnv_gpu_device_caps(dev, &caps);
+    if (lnv_gpu_device_caps(dev, &caps) != LNV_OK) return;
     if (FAILED(CreateDXGIFactory1(&IID_IDXGIFactory4, (void **)&factory)) || factory == NULL) return;
     if (software) {
         (void)IDXGIFactory4_EnumWarpAdapter(factory, &IID_IDXGIAdapter, (void **)&chosen);

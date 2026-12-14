@@ -451,7 +451,8 @@ static void test_gpu_swapchain_on_window(void)
         sfx_destroy(&f);
         return;
     }
-    lnv_gpu_device_caps(dev, &caps);
+    caps = lnv_gpu_caps_init();
+    LNV_REQUIRE(lnv_gpu_device_caps(dev, &caps) == LNV_OK);
     memset(&sd, 0, sizeof(sd));
     sd.size = (uint32_t)sizeof(sd);
     LNV_REQUIRE(lnv_platform_window_native_surface(w, &sd.surface) == LNV_OK);

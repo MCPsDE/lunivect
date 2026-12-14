@@ -576,7 +576,7 @@ static LnvResult lnv_gpu_check_backend_(LnvContext *ctx, const LnvGpuBackendInte
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT,
                                 "backend caps: timestamp_queries is true without timing interface members");
     }
-    if (caps->shader_format == LNV_GPU_SHADER_NONE || caps->shader_format >= LNV_GPU_SHADER_FORMAT_COUNT) {
+    if (caps->shader_format == LNV_GPU_SHADER_NONE || caps->shader_format >= LNV_GPU_SHADER_FORMAT_COUNT_) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT, "backend caps: invalid shader_format %u",
                                 (unsigned)caps->shader_format);
     }
@@ -612,6 +612,60 @@ static void lnv_gpu_device_free_(LnvGpuDevice *dev)
     lnv_free(dev->allocator, dev, sizeof(LnvGpuDevice), LNV_ALIGNOF(LnvGpuDevice));
 }
 
+void lnv_gpu_finalize_caps_(const LnvGpuBackendInterface *be, LnvGpuCaps *caps)
+{
+    caps->size = (uint32_t)sizeof(LnvGpuCaps);
+    caps->backend = be->kind;
+    if (caps->max_texture_2d > LNV_GPU_TEXTURE_SIZE_LIMIT) caps->max_texture_2d = LNV_GPU_TEXTURE_SIZE_LIMIT;
+    if (be->swapchain_create == NULL) caps->present_modes = 0u;
+    if (be->timing_create == NULL) caps->timestamp_queries = false;
+    if (caps->max_uniform_block_size == 0u || caps->max_uniform_block_size > LNV_GPU_MAX_UNIFORM_SIZE) {
+        caps->max_uniform_block_size = LNV_GPU_MAX_UNIFORM_SIZE;
+    }
+    if (caps->max_uniform_blocks_per_stage == 0u || caps->max_uniform_blocks_per_stage > LNV_GPU_MAX_UNIFORM_SLOTS) {
+        caps->max_uniform_blocks_per_stage = LNV_GPU_MAX_UNIFORM_SLOTS;
+    }
+    if (caps->max_sampled_textures_per_stage == 0u || caps->max_sampled_textures_per_stage > LNV_GPU_MAX_TEXTURE_SLOTS) {
+        caps->max_sampled_textures_per_stage = LNV_GPU_MAX_TEXTURE_SLOTS;
+    }
+    if (caps->max_samplers_per_stage == 0u || caps->max_samplers_per_stage > LNV_GPU_MAX_SAMPLER_SLOTS) {
+        caps->max_samplers_per_stage = LNV_GPU_MAX_SAMPLER_SLOTS;
+    }
+    if (!(caps->features & LNV_GPU_FEATURE_ANISOTROPY)) {
+        caps->max_anisotropy = 1u;
+    } else {
+        if (caps->max_anisotropy < 1u) caps->max_anisotropy = 1u;
+        if (caps->max_anisotropy > 16u) caps->max_anisotropy = 16u;
+    }
+}
+
+void lnv_gpu_populate_format_features_(LnvGpuDevice *dev)
+{
+    LnvGpuFormat f;
+    memset(dev->format_features, 0, sizeof(dev->format_features));
+    for (f = 1u; f < LNV_GPU_FORMAT_COUNT_; ++f) {
+        if (dev->be->format_features != NULL) {
+            dev->format_features[f] = dev->be->format_features(dev->be_self, f);
+        } else {
+            const LnvGpuFormatInfo *info = lnv_gpu_format_info(f);
+            LnvGpuFormatFeatures bits = 0u;
+            if (info != NULL) {
+                bits |= LNV_GPU_FORMAT_FEATURE_SAMPLED;
+                if (info->filterable) bits |= LNV_GPU_FORMAT_FEATURE_FILTERABLE;
+                if (info->renderable) bits |= LNV_GPU_FORMAT_FEATURE_RENDER_TARGET;
+                if (info->blendable) bits |= LNV_GPU_FORMAT_FEATURE_BLENDABLE;
+                if (dev->be->swapchain_create != NULL && lnv_gpu_swapchain_format_ok_(f)) {
+                    bits |= LNV_GPU_FORMAT_FEATURE_SWAPCHAIN;
+                }
+                if (info->renderable && dev->caps.max_msaa_samples > 1u) {
+                    bits |= LNV_GPU_FORMAT_FEATURE_MSAA;
+                }
+            }
+            dev->format_features[f] = bits;
+        }
+    }
+}
+
 #define LNV_GPU_MAX_HANDLES (1u << 20)
 
 LnvResult lnv_gpu_device_create_custom(LnvContext *ctx, const LnvGpuDeviceDesc *desc, const LnvGpuBackendInterface *backend,
@@ -632,12 +686,10 @@ LnvResult lnv_gpu_device_create_custom(LnvContext *ctx, const LnvGpuDeviceDesc *
     r = lnv_gpu_read_device_desc_(ctx, desc, &d);
     if (r != LNV_OK) return r;
     memset(&caps, 0, sizeof(caps));
-    if (backend->size >= sizeof(LnvGpuBackendInterface) && backend->caps != NULL) backend->caps(backend_self, &caps);
+    if (LNV_DESC_HAS(backend, LnvGpuBackendInterface, timing_read) && backend->caps != NULL) backend->caps(backend_self, &caps);
     r = lnv_gpu_check_backend_(ctx, backend, &caps);
     if (r != LNV_OK) return r;
-    if (caps.max_texture_2d > LNV_GPU_TEXTURE_SIZE_LIMIT) caps.max_texture_2d = LNV_GPU_TEXTURE_SIZE_LIMIT;
-    caps.backend = backend->kind;
-    if (backend->swapchain_create == NULL) caps.present_modes = 0;
+    lnv_gpu_finalize_caps_(backend, &caps);
 
     a = lnv_context_allocator(ctx);
     dev = (LnvGpuDevice *)lnv_alloc(a, sizeof(LnvGpuDevice), LNV_ALIGNOF(LnvGpuDevice));
@@ -648,6 +700,7 @@ LnvResult lnv_gpu_device_create_custom(LnvContext *ctx, const LnvGpuDeviceDesc *
     dev->be = backend;
     dev->be_self = backend_self;
     dev->caps = caps;
+    lnv_gpu_populate_format_features_(dev);
     dev->frames_in_flight = d.frames_in_flight != 0 ? d.frames_in_flight : 2u;
     dev->ring_size = d.upload_ring_size != 0 ? (uint64_t)d.upload_ring_size : LNV_GPU_UPLOAD_DEFAULT_RING;
 
@@ -744,10 +797,30 @@ void lnv_gpu_device_destroy(LnvGpuDevice *device)
     lnv_context_object_destroyed(ctx);
 }
 
-void lnv_gpu_device_caps(const LnvGpuDevice *device, LnvGpuCaps *out_caps)
+LNV_STATIC_ASSERT(LNV_GPU_CAPS_SIZE_1_0 <= sizeof(LnvGpuCaps),
+                  "LNV_GPU_CAPS_SIZE_1_0 must never exceed sizeof(LnvGpuCaps)");
+/* 1.0 baseline check only: remove if 1.1+ appends fields; NEVER modify LNV_GPU_CAPS_SIZE_1_0. */
+LNV_STATIC_ASSERT(sizeof(LnvGpuCaps) - LNV_GPU_CAPS_SIZE_1_0 < LNV_ALIGNOF(LnvGpuCaps),
+                  "1.0 baseline LnvGpuCaps size mismatch");
+
+LnvResult lnv_gpu_device_caps(const LnvGpuDevice *device, LnvGpuCaps *out_caps)
 {
-    LNV_VERIFY_ARG_VOID(device != NULL && out_caps != NULL);
-    *out_caps = device->caps;
+    LnvGpuCaps full;
+    uint32_t n;
+    if (device == NULL || out_caps == NULL || out_caps->size < LNV_GPU_CAPS_SIZE_1_0) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    full = device->caps;
+    n = out_caps->size < (uint32_t)sizeof(full) ? out_caps->size : (uint32_t)sizeof(full);
+    full.size = n;
+    memcpy(out_caps, &full, n);
+    return LNV_OK;
+}
+
+LnvGpuFormatFeatures lnv_gpu_device_format_features(const LnvGpuDevice *device, LnvGpuFormat format)
+{
+    if (device == NULL || format == LNV_GPU_FORMAT_UNDEFINED || format >= LNV_GPU_FORMAT_COUNT_) return 0u;
+    return device->format_features[format];
 }
 
 LnvGpuBackend lnv_gpu_device_backend(const LnvGpuDevice *device)

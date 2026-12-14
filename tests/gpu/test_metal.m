@@ -149,7 +149,18 @@ static void test_metal_swapchain(void)
     LnvGpuTexture back = {0};
 
     LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_METAL));
-    lnv_gpu_device_caps(f.dev, &caps);
+    caps = lnv_gpu_caps_init();
+    LNV_CHECK_OK(lnv_gpu_device_caps(f.dev, &caps));
+    LNV_CHECK((caps.features & (LNV_GPU_FEATURE_INDEPENDENT_BLEND | LNV_GPU_FEATURE_DRAW_BASE_VERTEX |
+                                LNV_GPU_FEATURE_ANISOTROPY | LNV_GPU_FEATURE_DEPTH_CLIP_ZERO_TO_ONE)) ==
+              (LNV_GPU_FEATURE_INDEPENDENT_BLEND | LNV_GPU_FEATURE_DRAW_BASE_VERTEX |
+               LNV_GPU_FEATURE_ANISOTROPY | LNV_GPU_FEATURE_DEPTH_CLIP_ZERO_TO_ONE));
+    LNV_CHECK((lnv_gpu_device_format_features(f.dev, LNV_GPU_FORMAT_BGRA8_UNORM) &
+               (LNV_GPU_FORMAT_FEATURE_SAMPLED | LNV_GPU_FORMAT_FEATURE_RENDER_TARGET |
+                LNV_GPU_FORMAT_FEATURE_BLENDABLE | LNV_GPU_FORMAT_FEATURE_SWAPCHAIN)) ==
+              (LNV_GPU_FORMAT_FEATURE_SAMPLED | LNV_GPU_FORMAT_FEATURE_RENDER_TARGET |
+               LNV_GPU_FORMAT_FEATURE_BLENDABLE | LNV_GPU_FORMAT_FEATURE_SWAPCHAIN));
+    LNV_CHECK((lnv_gpu_device_format_features(f.dev, LNV_GPU_FORMAT_RGBA8_UNORM) & LNV_GPU_FORMAT_FEATURE_SWAPCHAIN) == 0u);
     LNV_CHECK((caps.present_modes & (1u << LNV_GPU_PRESENT_FIFO)) != 0);
     LNV_CHECK((caps.present_modes & (1u << LNV_GPU_PRESENT_MAILBOX)) == 0);
     LNV_CHECK((caps.present_modes & (1u << LNV_GPU_PRESENT_IMMEDIATE)) != 0);
@@ -494,7 +505,8 @@ static void test_metal_embed(void)
         LNV_REQUIRE(lnv_gpu_device_import_metal(f.ctx, &imp, NULL, &f.dev) == LNV_OK);
         LNV_CHECK(lnv_gpu_metal_device(f.dev) == (void *)host_dev);
         LNV_CHECK(lnv_gpu_metal_command_queue(f.dev) == NULL);
-        lnv_gpu_device_caps(f.dev, &caps);
+        caps = lnv_gpu_caps_init();
+        LNV_CHECK_OK(lnv_gpu_device_caps(f.dev, &caps));
         LNV_CHECK_EQ_U64(caps.present_modes, 0u);
         LNV_CHECK_EQ_INT(lnv_gpu_device_recover(f.dev), LNV_ERR_UNSUPPORTED);
 

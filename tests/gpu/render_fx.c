@@ -77,11 +77,12 @@ bool render_skip(LnvGpuBackend backend)
 
 LnvGpuShader render_shader(LnvGpuDevice *dev, bool (*fn)(LnvGpuShaderFormat, LnvGpuShaderDesc *))
 {
-    LnvGpuCaps caps;
+    LnvGpuCaps caps = lnv_gpu_caps_init();
     LnvGpuShaderDesc d;
     LnvGpuShader s = {0};
-    lnv_gpu_device_caps(dev, &caps);
-    if (fn(caps.shader_format, &d)) (void)lnv_gpu_shader_create(dev, &d, &s);
+    if (lnv_gpu_device_caps(dev, &caps) == LNV_OK && fn(caps.shader_format, &d)) {
+        (void)lnv_gpu_shader_create(dev, &d, &s);
+    }
     return s;
 }
 

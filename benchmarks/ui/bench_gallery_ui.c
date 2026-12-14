@@ -354,7 +354,11 @@ int main(int argc, char **argv)
                 lnv_gpu_backend_name(opt.backend), lnv_result_name(r), lnv_context_last_error(ctx));
         goto cleanup;
     }
-    lnv_gpu_device_caps(dev, &caps);
+    caps = lnv_gpu_caps_init();
+    if (lnv_gpu_device_caps(dev, &caps) != LNV_OK) {
+        fprintf(stderr, "bench-gallery-ui: lnv_gpu_device_caps failed\n");
+        goto cleanup;
+    }
     if (caps.timestamp_queries && lnv_gpu_set_timing(dev, true) == LNV_OK) {
         timing_enabled = true;
     }

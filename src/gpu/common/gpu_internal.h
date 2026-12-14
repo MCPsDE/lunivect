@@ -16,6 +16,13 @@
 #define LNV_GPU_MAX_SHADER_BINDINGS (LNV_GPU_MAX_BIND_GROUPS * LNV_GPU_MAX_BINDINGS_PER_GROUP)
 #define LNV_GPU_MAX_TIMESTAMPS (2u + 2u * LNV_GPU_MAX_TIMING_SCOPES)
 
+/* Internal enum sentinel counts (removed from public gpu.h in RFC-0022 B-03). */
+#define LNV_GPU_FORMAT_COUNT_ 16u
+#define LNV_GPU_SHADER_FORMAT_COUNT_ 6u
+#define LNV_GPU_PRESENT_MODE_COUNT_ 3u
+#define LNV_GPU_VERTEX_FORMAT_COUNT_ 9u
+#define LNV_GPU_BLEND_FACTOR_COUNT_ 10u
+
 /* Record flags */
 #define LNV_GPU_REC_INTERNAL 0x1u          /* owned by the common layer (upload chunk, swapchain image) */
 #define LNV_GPU_REC_SWAPCHAIN_IMAGE 0x2u
@@ -194,6 +201,7 @@ struct LnvGpuDevice {
     const LnvGpuBackendInterface *be;
     void *be_self;
     LnvGpuCaps caps;
+    LnvGpuFormatFeatures format_features[LNV_GPU_FORMAT_COUNT_]; /* immutable per generation (RFC-0022 B-01) */
     uint32_t frames_in_flight;
     uint64_t ring_size;
 
@@ -278,6 +286,11 @@ LnvResult lnv_gpu_resolve_region_(const LnvGpuTextureDesc *desc, const LnvGpuTex
 
 /* ---- Command buffers (commands.c) ------------------------------------------------------------- */
 void lnv_gpu_cmd_reset_(LnvGpuCommandBuffer *cmd);
+
+/* Populate device->caps defaults/clamps and per-format feature table (device creation & recovery). */
+void lnv_gpu_finalize_caps_(const LnvGpuBackendInterface *be, LnvGpuCaps *caps);
+void lnv_gpu_populate_format_features_(LnvGpuDevice *dev);
+bool lnv_gpu_swapchain_format_ok_(LnvGpuFormat f);
 
 /* ---- Built-in backends ------------------------------------------------------------------------ */
 /* Backend state of `dev` if it runs on backend `kind`, else NULL. */

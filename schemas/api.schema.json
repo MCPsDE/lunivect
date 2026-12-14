@@ -4975,12 +4975,6 @@
           "stability": "stable"
         },
         {
-          "name": "LNV_NATIVE_SURFACE_KIND_COUNT",
-          "header": "lunivect/core/native.h",
-          "value": "8u",
-          "stability": "stable"
-        },
-        {
           "name": "LNV_PAK_MAX_FILE_BYTES",
           "header": "lunivect/core/pak.h",
           "value": "UINT64_C(4294967296)",
@@ -6059,6 +6053,12 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_gpu_device_format_features",
+          "header": "lunivect/gpu.h",
+          "signature": "LNV_API LnvGpuFormatFeatures lnv_gpu_device_format_features(const LnvGpuDevice *device, LnvGpuFormat format);",
+          "stability": "stable"
+        },
+        {
           "name": "lnv_gpu_backend_name",
           "header": "lunivect/gpu.h",
           "signature": "LNV_API const char *lnv_gpu_backend_name(LnvGpuBackend backend);",
@@ -6079,7 +6079,7 @@
         {
           "name": "lnv_gpu_device_caps",
           "header": "lunivect/gpu.h",
-          "signature": "LNV_API void lnv_gpu_device_caps(const LnvGpuDevice *device, LnvGpuCaps *out_caps);",
+          "signature": "LNV_API LnvResult lnv_gpu_device_caps(const LnvGpuDevice *device, LnvGpuCaps *out_caps);",
           "stability": "stable"
         },
         {
@@ -6272,6 +6272,12 @@
           "name": "lnv_gpu_swapchain_destroy",
           "header": "lunivect/gpu.h",
           "signature": "LNV_API void lnv_gpu_swapchain_destroy(LnvGpuSwapchain *swapchain);",
+          "stability": "stable"
+        },
+        {
+          "name": "lnv_gpu_swapchain_format",
+          "header": "lunivect/gpu.h",
+          "signature": "LNV_API LnvGpuFormat lnv_gpu_swapchain_format(const LnvGpuSwapchain *swapchain);",
           "stability": "stable"
         },
         {
@@ -6631,6 +6637,11 @@
           "stability": "stable"
         },
         {
+          "name": "LnvGpuFormatFeatures",
+          "header": "lunivect/gpu.h",
+          "stability": "stable"
+        },
+        {
           "name": "LnvGpuShaderFormat",
           "header": "lunivect/gpu.h",
           "stability": "stable"
@@ -6642,6 +6653,11 @@
         },
         {
           "name": "LnvGpuDeviceDesc",
+          "header": "lunivect/gpu.h",
+          "stability": "stable"
+        },
+        {
+          "name": "LnvGpuFeatureFlags",
           "header": "lunivect/gpu.h",
           "stability": "stable"
         },
@@ -7284,9 +7300,51 @@
           "stability": "stable"
         },
         {
-          "name": "LNV_GPU_FORMAT_COUNT",
+          "name": "LNV_GPU_FORMAT_FEATURE_SAMPLED",
           "header": "lunivect/gpu.h",
-          "value": "16u",
+          "value": "0x01u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_GPU_FORMAT_FEATURE_FILTERABLE",
+          "header": "lunivect/gpu.h",
+          "value": "0x02u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_GPU_FORMAT_FEATURE_RENDER_TARGET",
+          "header": "lunivect/gpu.h",
+          "value": "0x04u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_GPU_FORMAT_FEATURE_BLENDABLE",
+          "header": "lunivect/gpu.h",
+          "value": "0x08u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_GPU_FORMAT_FEATURE_SWAPCHAIN",
+          "header": "lunivect/gpu.h",
+          "value": "0x10u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_GPU_FORMAT_FEATURE_DEPTH_STENCIL",
+          "header": "lunivect/gpu.h",
+          "value": "0x20u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_GPU_FORMAT_FEATURE_STORAGE",
+          "header": "lunivect/gpu.h",
+          "value": "0x40u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_GPU_FORMAT_FEATURE_MSAA",
+          "header": "lunivect/gpu.h",
+          "value": "0x80u",
           "stability": "stable"
         },
         {
@@ -7326,12 +7384,6 @@
           "stability": "stable"
         },
         {
-          "name": "LNV_GPU_SHADER_FORMAT_COUNT",
-          "header": "lunivect/gpu.h",
-          "value": "6u",
-          "stability": "stable"
-        },
-        {
           "name": "LNV_GPU_PRESENT_FIFO",
           "header": "lunivect/gpu.h",
           "value": "0u",
@@ -7347,12 +7399,6 @@
           "name": "LNV_GPU_PRESENT_IMMEDIATE",
           "header": "lunivect/gpu.h",
           "value": "2u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_GPU_PRESENT_MODE_COUNT",
-          "header": "lunivect/gpu.h",
-          "value": "3u",
           "stability": "stable"
         },
         {
@@ -7377,6 +7423,78 @@
           "name": "LNV_GPU_DEVICE_SOFTWARE",
           "header": "lunivect/gpu.h",
           "value": "0x8u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_GPU_FEATURE_INDEPENDENT_BLEND",
+          "header": "lunivect/gpu.h",
+          "value": "(1ULL << 0)",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_GPU_FEATURE_DRAW_BASE_VERTEX",
+          "header": "lunivect/gpu.h",
+          "value": "(1ULL << 1)",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_GPU_FEATURE_ANISOTROPY",
+          "header": "lunivect/gpu.h",
+          "value": "(1ULL << 2)",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_GPU_FEATURE_DEPTH_CLIP_ZERO_TO_ONE",
+          "header": "lunivect/gpu.h",
+          "value": "(1ULL << 3)",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_GPU_FEATURE_COMPUTE",
+          "header": "lunivect/gpu.h",
+          "value": "(1ULL << 4)",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_GPU_FEATURE_STORAGE_BUFFERS",
+          "header": "lunivect/gpu.h",
+          "value": "(1ULL << 5)",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_GPU_FEATURE_STORAGE_TEXTURES",
+          "header": "lunivect/gpu.h",
+          "value": "(1ULL << 6)",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_GPU_FEATURE_INDIRECT_DRAW",
+          "header": "lunivect/gpu.h",
+          "value": "(1ULL << 7)",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_GPU_FEATURE_TEXTURE_CUBE_ARRAY",
+          "header": "lunivect/gpu.h",
+          "value": "(1ULL << 8)",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_GPU_FEATURE_TEXTURE_2D_ARRAY_RENDER_TARGET",
+          "header": "lunivect/gpu.h",
+          "value": "(1ULL << 9)",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_GPU_FEATURE_MSAA_RESOLVE",
+          "header": "lunivect/gpu.h",
+          "value": "(1ULL << 10)",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_GPU_FEATURE_VERTEX_STORAGE_BUFFERS",
+          "header": "lunivect/gpu.h",
+          "value": "(1ULL << 11)",
           "stability": "stable"
         },
         {
@@ -7734,12 +7852,6 @@
           "stability": "stable"
         },
         {
-          "name": "LNV_GPU_VERTEX_FORMAT_COUNT",
-          "header": "lunivect/gpu.h",
-          "value": "9u",
-          "stability": "stable"
-        },
-        {
           "name": "LNV_GPU_STEP_VERTEX",
           "header": "lunivect/gpu.h",
           "value": "0u",
@@ -7869,12 +7981,6 @@
           "name": "LNV_GPU_BLEND_ONE_MINUS_DST_ALPHA",
           "header": "lunivect/gpu.h",
           "value": "9u",
-          "stability": "stable"
-        },
-        {
-          "name": "LNV_GPU_BLEND_FACTOR_COUNT",
-          "header": "lunivect/gpu.h",
-          "value": "10u",
           "stability": "stable"
         },
         {

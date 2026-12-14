@@ -220,7 +220,7 @@ static MTLPixelFormat lnv_mtl_format_(LnvGpuFormat f)
 static LnvGpuFormat lnv_mtl_format_from_(MTLPixelFormat pf)
 {
     LnvGpuFormat g;
-    for (g = 1; g < LNV_GPU_FORMAT_COUNT; ++g) {
+    for (g = 1; g < LNV_GPU_FORMAT_COUNT_; ++g) {
         if (lnv_mtl_format_(g) == pf) return g;
     }
     return LNV_GPU_FORMAT_UNDEFINED;
@@ -463,6 +463,7 @@ static void lnv_mtl_fill_caps_(LnvMtl_ *d)
     uint32_t samples;
     const char *name;
     memset(c, 0, sizeof(*c));
+    c->size = (uint32_t)sizeof(*c);
     c->backend = LNV_GPU_BACKEND_METAL;
     c->shader_format = LNV_GPU_SHADER_MSL;
     c->max_texture_2d = LNV_GPU_TEXTURE_SIZE_LIMIT;
@@ -482,10 +483,15 @@ static void lnv_mtl_fill_caps_(LnvMtl_ *d)
     }
     c->present_wait = false;   /* swapchain_wait paces in-flight GPU presents; no display-scanout waitable */
     c->software = false;
-    c->compute = true;
-    c->storage_textures = true;
     c->external_texture_nv12 = true;   /* CVMetalTextureCacheCreateTextureFromImage -> lnv_gpu_texture_import_metal (RFC-0019 §2.3) */
     c->timestamp_queries = false;   /* KI-038: not implemented in T2-MTL-01 */
+    c->features = LNV_GPU_FEATURE_INDEPENDENT_BLEND | LNV_GPU_FEATURE_DRAW_BASE_VERTEX |
+                  LNV_GPU_FEATURE_ANISOTROPY | LNV_GPU_FEATURE_DEPTH_CLIP_ZERO_TO_ONE;
+    c->max_uniform_block_size = LNV_GPU_MAX_UNIFORM_SIZE;
+    c->max_uniform_blocks_per_stage = LNV_GPU_MAX_UNIFORM_SLOTS;
+    c->max_sampled_textures_per_stage = LNV_GPU_MAX_TEXTURE_SLOTS;
+    c->max_samplers_per_stage = LNV_GPU_MAX_SAMPLER_SLOTS;
+    c->max_anisotropy = 16u;
     c->max_msaa_samples = 1u;
     for (samples = 8u; samples > 1u; samples >>= 1) {
         if ([d->device supportsTextureSampleCount:(NSUInteger)samples]) {
@@ -635,6 +641,22 @@ static void lnv_mtl_destroy(void *self)
 static void lnv_mtl_caps(void *self, LnvGpuCaps *out)
 {
     *out = lnv_mtl_(self)->caps;
+}
+
+static LnvGpuFormatFeatures lnv_mtl_format_features(void *self, LnvGpuFormat format)
+{
+    LnvMtl_ *d = lnv_mtl_(self);
+    const LnvGpuFormatInfo *info = lnv_gpu_format_info(format);
+    MTLPixelFormat pf = lnv_mtl_format_(format);
+    LnvGpuFormatFeatures bits = 0u;
+    if (info == NULL || pf == MTLPixelFormatInvalid) return 0u;
+    bits |= LNV_GPU_FORMAT_FEATURE_SAMPLED;
+    if (info->filterable) bits |= LNV_GPU_FORMAT_FEATURE_FILTERABLE;
+    if (info->renderable) bits |= LNV_GPU_FORMAT_FEATURE_RENDER_TARGET;
+    if (info->blendable) bits |= LNV_GPU_FORMAT_FEATURE_BLENDABLE;
+    if (!d->imported && lnv_mtl_swapchain_format_ok_(format)) bits |= LNV_GPU_FORMAT_FEATURE_SWAPCHAIN;
+    if (info->renderable && d->caps.max_msaa_samples > 1u) bits |= LNV_GPU_FORMAT_FEATURE_MSAA;
+    return bits;
 }
 
 /* ==== Buffers ==================================================================================== */
@@ -1489,11 +1511,13 @@ static CGFloat lnv_mtl_view_scale_(id<LnvMtlCocoaView_> view)
 }
 #endif
 
-static LnvResult lnv_mtl_swapchain_create(void *self, const LnvGpuSwapchainDesc *desc, LnvGpuNative *out)
+static LnvResult lnv_mtl_swapchain_create(void *self, const LnvGpuSwapchainDesc *desc, LnvGpuNative *out,
+                                          LnvGpuFormat *out_format)
 {
     LnvMtl_ *d = lnv_mtl_(self);
     @autoreleasepool {
         LnvMtlSwapchain_ *s;
+        LnvGpuFormat chosen = desc->format != LNV_GPU_FORMAT_UNDEFINED ? desc->format : LNV_GPU_FORMAT_BGRA8_UNORM;
         MTLPixelFormat pf;
         CAMetalLayer *layer = nil;
         bool owns_layer = false;
@@ -1505,13 +1529,13 @@ static LnvResult lnv_mtl_swapchain_create(void *self, const LnvGpuSwapchainDesc 
                                     "Metal: swapchains need a cocoa surface, not %s",
                                     lnv_native_surface_kind_name(desc->surface.kind));
         }
-        if (!lnv_mtl_swapchain_format_ok_(desc->format)) {
-            const LnvGpuFormatInfo *info = lnv_gpu_format_info(desc->format);
+        if (!lnv_mtl_swapchain_format_ok_(chosen)) {
+            const LnvGpuFormatInfo *info = lnv_gpu_format_info(chosen);
             return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
                                     "Metal: CAMetalLayer does not support %s (use BGRA8_UNORM, BGRA8_UNORM_SRGB, or RGBA16_FLOAT)",
                                     info != NULL ? info->name : "this format");
         }
-        pf = lnv_mtl_format_(desc->format);
+        pf = lnv_mtl_format_(chosen);
         if (desc->surface.layer != NULL) {
             id raw = (id)desc->surface.layer;
             if (![raw isKindOfClass:[CAMetalLayer class]]) {
@@ -1577,7 +1601,7 @@ static LnvResult lnv_mtl_swapchain_create(void *self, const LnvGpuSwapchainDesc 
         }
         memset(s, 0, sizeof(*s));
         s->layer = layer;
-        s->format = desc->format;
+        s->format = chosen;
         s->present_mode = desc->present_mode;
         s->width = desc->width;
         s->height = desc->height;
@@ -1587,6 +1611,7 @@ static LnvResult lnv_mtl_swapchain_create(void *self, const LnvGpuSwapchainDesc 
 #endif
         s->max_in_flight = (d->fif >= 1u && d->fif <= LNV_MTL_MAX_SWAPCHAIN_INFLIGHT) ? d->fif : 2u;
         *out = LNV_MTL_NATIVE(s);
+        if (out_format != NULL) *out_format = chosen;
         return LNV_OK;
     }
 }
@@ -1800,6 +1825,7 @@ static const LnvGpuBackendInterface lnv_mtl_iface_ = {
     NULL,   /* timing_begin_frame */
     NULL,   /* timing_end_frame */
     NULL,   /* timing_read */
+    lnv_mtl_format_features,
 };
 
 static const LnvGpuBackendInterface lnv_mtl_iface_imported_ = {
@@ -1839,6 +1865,7 @@ static const LnvGpuBackendInterface lnv_mtl_iface_imported_ = {
     NULL,   /* timing_begin_frame */
     NULL,   /* timing_end_frame */
     NULL,   /* timing_read */
+    lnv_mtl_format_features,
 };
 
 LnvResult lnv_gpu_metal_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc *desc,
