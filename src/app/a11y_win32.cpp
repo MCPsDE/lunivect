@@ -2087,21 +2087,19 @@ void A11yBridgeCore::disconnect_matching_node(LnvSemanticId id)
         if (it->disconnected_ || it->is_root_) continue;
         if (it->id_.node.id == id.node.id && (id.sub_id == 0u || it->id_.sub_id == id.sub_id)) {
             it->disconnected_ = true;
-            if (!it->try_add_ref()) continue; /* being destroyed by the thread that released it */
+            /* Make room before taking a reference: a Release() here could be the last one, and the
+             * destructor's unlink_provider would then wait for the lock this thread holds. */
             if (count == cap) {
                 uint32_t ncap = cap * 2u;
                 A11yNodeProvider **nb = static_cast<A11yNodeProvider **>(
                     malloc(static_cast<size_t>(ncap) * sizeof(A11yNodeProvider *)));
-                if (nb != nullptr) {
-                    memcpy(nb, list, static_cast<size_t>(count) * sizeof(A11yNodeProvider *));
-                    if (list != stack_list) free(list);
-                    list = nb;
-                    cap = ncap;
-                } else {
-                    it->Release();
-                    continue;
-                }
+                if (nb == nullptr) continue; /* stays disconnected_; UIA is just not told */
+                memcpy(nb, list, static_cast<size_t>(count) * sizeof(A11yNodeProvider *));
+                if (list != stack_list) free(list);
+                list = nb;
+                cap = ncap;
             }
+            if (!it->try_add_ref()) continue; /* being destroyed by the thread that released it */
             list[count++] = it;
         }
     }
