@@ -44,6 +44,7 @@
 #include <oleauto.h>
 #include <uiautomation.h>
 
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -2149,6 +2150,44 @@ static void test_a11y_text_range_foreign_arguments(void)
     OleUninitialize();
 }
 
+/* Moving by INT_MIN units means "as far back as possible", like a large negative count. */
+static void test_a11y_text_range_extreme_counts(void)
+{
+    HRESULT co_hr = OleInitialize(nullptr);
+    LNV_REQUIRE(co_hr == S_OK || co_hr == S_FALSE);
+    TwoFieldsFx f;
+    LNV_REQUIRE(two_fields_init(&f));
+    ITextRangeProvider *r = nullptr;
+    int moved = 0;
+
+    /* Collapse to the end of "Hello world" (11 characters), then move the start endpoint back. */
+    LNV_REQUIRE(SUCCEEDED(f.doc_a->Clone(&r)) && r != nullptr);
+    LNV_CHECK(SUCCEEDED(r->MoveEndpointByRange(TextPatternRangeEndpoint_Start, r, TextPatternRangeEndpoint_End)));
+    LNV_CHECK(SUCCEEDED(r->MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, INT_MIN, &moved)));
+    LNV_CHECK_EQ_INT(moved, -11);
+    BSTR txt = nullptr;
+    LNV_CHECK(SUCCEEDED(r->GetText(-1, &txt)) && txt != nullptr && wcscmp(txt, L"Hello world") == 0);
+    if (txt != nullptr) SysFreeString(txt);
+
+    /* Move the degenerate range at the end back to the first character. */
+    LNV_CHECK(SUCCEEDED(r->MoveEndpointByRange(TextPatternRangeEndpoint_Start, r, TextPatternRangeEndpoint_End)));
+    moved = 0;
+    LNV_CHECK(SUCCEEDED(r->Move(TextUnit_Character, INT_MIN, &moved)));
+    LNV_CHECK_EQ_INT(moved, -11);
+    int cmp = 7;
+    LNV_CHECK(SUCCEEDED(r->CompareEndpoints(TextPatternRangeEndpoint_Start, f.doc_a, TextPatternRangeEndpoint_Start,
+                                            &cmp)) &&
+              cmp == 0);
+
+    /* INT_MAX forward is bounded by the text as well. */
+    moved = 0;
+    LNV_CHECK(SUCCEEDED(r->MoveEndpointByUnit(TextPatternRangeEndpoint_End, TextUnit_Character, INT_MAX, &moved)));
+    LNV_CHECK_EQ_INT(moved, 11);
+    r->Release();
+    two_fields_fini(&f);
+    OleUninitialize();
+}
+
 } /* anonymous namespace */
 
 extern "C" {
@@ -2162,6 +2201,7 @@ LNV_TEST_SUITE(a11y_win32) = {
     {"a11y.win32.gallery_client_automation", test_a11y_gallery_client_automation},
     {"a11y.win32.provider_release_lookup", test_a11y_provider_release_lookup},
     {"a11y.win32.text_range_foreign_arguments", test_a11y_text_range_foreign_arguments},
+    {"a11y.win32.text_range_extreme_counts", test_a11y_text_range_extreme_counts},
 };
 LNV_TEST_SUITE_COUNT(a11y_win32);
 

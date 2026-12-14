@@ -680,7 +680,7 @@ public:
                 moved++;
             }
         } else {
-            for (int i = 0; i < -count; ++i) {
+            for (int i = 0; i > count; --i) { /* not -count: INT_MIN has no negation */
                 size_t prev = step_unit_backward(text, len, pos, eff);
                 if (prev >= pos) break;
                 pos = prev;
@@ -718,7 +718,7 @@ public:
                 moved++;
             }
         } else {
-            for (int i = 0; i < -count; ++i) {
+            for (int i = 0; i > count; --i) { /* not -count: INT_MIN has no negation */
                 size_t prev = step_unit_backward(text, len, pos, eff);
                 if (prev >= pos) break;
                 pos = prev;
