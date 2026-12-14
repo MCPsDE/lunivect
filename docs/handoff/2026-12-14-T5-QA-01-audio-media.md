@@ -35,9 +35,33 @@
 
 - `13#4` 的修复方式（存在 DSP/Tap 时重开沿用当前设备规格，还是重开后按新设备规格重建 DSP/Tap），见核实记录 §1.1。
 
-## animation（计划 PR 2）
+## PR 2：animation（分支 `claude/T5-QA-01-audio-media-2`）
 
-状态：`not started`。待核实：`13#6`、`13#7`、`13#9`、`13#10`、`13#13`、`28#30`、`13#14`。
+状态：`in progress`（等待 CI 与审查）。
+
+PR 2 叠在 PR `#228` 的分支上（AGENTS.md §3.7），目标分支先设为 `claude/T5-QA-01-audio-media-1`，`#228` 合并后由合并脚本改回 `main`。动画代码与 `#228` 没有依赖，叠放只是为了让核实记录、交接文件和 `KNOWN_ISSUES.md` 不和 `#228` 冲突。
+
+7 条 animation 发现全部确认（高 1、中 3、低 3），没有误报。每条都先写了修复前失败的回归测试（`tests/animation`，CTest `anim.core`），再修复；每个修复一个提交。登记 `KI-103`（`13#6`）、`KI-104`（`13#7`、`13#9`、`13#13`）；低危的 `13#10`、`28#30`、`13#14` 只写进核实记录。没有改公共头文件。
+
+| 提交摘要 | 发现 | 回归测试 |
+|---|---|---|
+| coalesce the cycles of 0-duration storyboard groups | `13#6` | `anim.timeline.qa_zero_duration_group_repeat_bounded` |
+| abort stale LnvAnim callbacks after a reentrant mutation | `13#7` | `anim.qa_reentrant_mutation_aborts_stale_callbacks` |
+| saturate animation deadlines at INT64_MAX | `13#9` | `anim.timeline.qa_deadline_saturates` |
+| saturate speed-scaled animation times instead of overflowing | `13#10` | `anim.timeline.qa_huge_speed_saturates` |
+| saturate clock differences in animation time arithmetic | `13#14` | `anim.timeline.qa_clock_difference_saturates` |
+| re-anchor absolute-clock LnvAnim on set_speed and retarget | `13#13` | `anim.qa_absolute_clock_speed_retarget_reanchor` |
+| release deferred LnvAnim destroys after timeline API callbacks | `28#30` | `anim.timeline.qa_api_flushes_deferred_anim_destroys` |
+
+### 本机验证（Linux x86_64）
+
+- 修复前：新增的 7 个测试全部失败（UI 线程卡死、UBSan 浮点转整数越界与有符号溢出、断言失败、跟踪分配器多出分配）。
+- 修复后：`linux-clang-asan`（按 CI 的环境变量）`lnv_anim_tests` 21/21 通过，`ctest -R "^(anim|ui)"` 16/16 通过；`linux-clang-tsan` `lnv_anim_tests` 21/21 通过；`linux-gcc-release`（`-DLNV_WARNINGS_AS_ERRORS=ON`）全量构建 0 告警，`ctest -R "^(anim|ui)"` 16/16 通过；`tools/checks/check_repo.py` 通过。
+- 未在 Windows、macOS、Android 上测试：修改只涉及平台无关的 `src/animation`。
+
+### 说明
+
+- `13#13`：绝对时钟动画在时钟还没有采样时调用 set_speed/retarget，没有"当前时间"可锚定，行为不变（与 `lnv_timeline_set_speed` 要求 `has_clock_sample` 一致）。
 
 ## media（计划 PR 3）
 
