@@ -56,6 +56,7 @@ typedef struct AnimRec_ {
     LnvAnimValue current_value;
     bool has_emitted;
     bool destroyed; /* marked for deferred release when destroyed inside callback */
+    uint32_t mutation_seq; /* bumped by play/cancel/finish/seek/retarget/destroy to abort stale callbacks */
 
     /* Callbacks */
     uint64_t target_id;
@@ -180,6 +181,7 @@ static void anim_schedule_destroy(LnvAnimDriver *d, AnimRec_ *rec)
 {
     if (rec->destroyed) return;
     rec->destroyed = true;
+    rec->mutation_seq++;
     if (d->in_step_depth == 0u) {
         anim_release_now(d, rec->handle_id);
         return;
@@ -727,6 +729,7 @@ LnvResult lnv_anim_play(LnvAnimDriver *driver, LnvAnim anim)
     AnimRec_ *rec = anim_get_checked(driver, anim, &err);
     if (rec == NULL) return err;
 
+    rec->mutation_seq++;
     rec->local_ns = 0.0;
     rec->progress = 0.0f;
     rec->has_emitted = false;
@@ -785,9 +788,12 @@ LnvResult lnv_anim_cancel(LnvAnimDriver *driver, LnvAnim anim)
     AnimRec_ *rec = anim_get_checked(driver, anim, &err);
     if (rec == NULL) return err;
     if (rec->state != LNV_ANIM_STATE_CANCELLED) {
+        uint32_t seq;
         rec->state = LNV_ANIM_STATE_CANCELLED;
+        seq = ++rec->mutation_seq;
         anim_fire_cb(driver, rec, rec->on_cancel, LNV_ANIM_STATE_CANCELLED);
-        if (!rec->destroyed && (rec->flags & LNV_ANIM_AUTO_DESTROY) != 0u) {
+        /* on_cancel may have replayed or finished the animation: then it is no longer this cancel's to recycle. */
+        if (!rec->destroyed && rec->mutation_seq == seq && (rec->flags & LNV_ANIM_AUTO_DESTROY) != 0u) {
             anim_schedule_destroy(driver, rec);
         }
         anim_flush_pending(driver);
@@ -799,17 +805,21 @@ LnvResult lnv_anim_finish(LnvAnimDriver *driver, LnvAnim anim)
 {
     LnvResult err = LNV_OK;
     AnimRec_ *rec = anim_get_checked(driver, anim, &err);
+    uint32_t seq;
     if (rec == NULL) return err;
     rec->current_value = anim_final_value(rec);
     rec->progress = 1.0f;
     memset(rec->cur_vel, 0, sizeof(rec->cur_vel));
     rec->state = LNV_ANIM_STATE_FINISHED;
     rec->has_emitted = true;
+    seq = ++rec->mutation_seq;
     anim_fire_cb(driver, rec, rec->on_update, LNV_ANIM_STATE_FINISHED);
-    if (!rec->destroyed) {
+    /* A callback that replayed, cancelled, sought, retargeted or destroyed the animation supersedes
+     * the remaining callbacks of this finish (RFC-0010: on_complete only on transition to FINISHED). */
+    if (!rec->destroyed && rec->mutation_seq == seq) {
         anim_fire_cb(driver, rec, rec->on_complete, LNV_ANIM_STATE_FINISHED);
     }
-    if (!rec->destroyed && (rec->flags & LNV_ANIM_AUTO_DESTROY) != 0u) {
+    if (!rec->destroyed && rec->mutation_seq == seq && (rec->flags & LNV_ANIM_AUTO_DESTROY) != 0u) {
         anim_schedule_destroy(driver, rec);
     }
     anim_flush_pending(driver);
@@ -827,6 +837,7 @@ LnvResult lnv_anim_seek(LnvAnimDriver *driver, LnvAnim anim, int64_t local_time_
     if ((rec->flags & LNV_ANIM_ABSOLUTE_CLOCK) != 0u) return LNV_ERR_UNSUPPORTED;
 
     saved_state = rec->state;
+    rec->mutation_seq++;
     rec->local_ns = (double)local_time_ns;
     anim_evaluate_rec(driver, rec, &dummy_u, &dummy_c);
     /* Preserve PAUSED/IDLE state when scrubbing a paused animation. */
@@ -869,6 +880,7 @@ LnvResult lnv_anim_retarget(LnvAnimDriver *driver, LnvAnim anim, const LnvAnimVa
     if (new_to->type != rec->value_type) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
+    rec->mutation_seq++;
 
     if ((rec->flags & LNV_ANIM_SPRING) != 0u) {
         uint32_t k, nch = lnv_anim_value_channels_(rec->value_type);
@@ -1014,7 +1026,9 @@ LnvResult lnv_anim_driver_step_clock(LnvAnimDriver *driver, LnvAnimClock clock, 
     for (i = 0u; i < count; ++i) {
         AnimRec_ *rec = (AnimRec_ *)lnv_handle_table_get(&driver->anims, driver->step_handles[i]);
         bool do_update = false, do_complete = false;
+        uint32_t seq;
         if (rec == NULL || rec->destroyed) continue;
+        seq = rec->mutation_seq;
 
         if ((rec->flags & LNV_ANIM_ABSOLUTE_CLOCK) != 0u) {
             rec->local_ns = (double)(eff_time_ns - rec->start_time_ns) * (double)rec->speed;
@@ -1036,9 +1050,11 @@ LnvResult lnv_anim_driver_step_clock(LnvAnimDriver *driver, LnvAnimClock clock, 
         if (do_update && !rec->destroyed) {
             anim_fire_cb(driver, rec, rec->on_update, rec->state);
         }
-        if (do_complete && !rec->destroyed) {
+        /* Skip the stale completion if on_update replayed, cancelled, finished, sought or retargeted
+         * this animation (same rule as tl_deliver_step_). */
+        if (do_complete && !rec->destroyed && rec->mutation_seq == seq) {
             anim_fire_cb(driver, rec, rec->on_complete, LNV_ANIM_STATE_FINISHED);
-            if (!rec->destroyed && (rec->flags & LNV_ANIM_AUTO_DESTROY) != 0u) {
+            if (!rec->destroyed && rec->mutation_seq == seq && (rec->flags & LNV_ANIM_AUTO_DESTROY) != 0u) {
                 anim_schedule_destroy(driver, rec);
             }
         }
