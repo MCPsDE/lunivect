@@ -102,7 +102,7 @@
   - **WebGL 2.0**：核心同样缺失两者，合并由草案扩展 [`WEBGL_draw_instanced_base_vertex_base_instance`][webgl-bvbi] 提供。
 - **模拟可行性精析**：
   1. **`first_instance` 可以完整后端内部模拟（非阻塞）**：
-     - 查阅 [`GL_EXT_base_instance`][ext-base-inst] 规范原文，`<baseinstance>` 仅偏移 `glVertexAttribDivisor > 0` 的实例属性缓冲读取位置，**不影响 `gl_InstanceID`**（`gl_InstanceID` 始终从 `0` 开始）。这与 HLSL `SV_InstanceID`（D3D11/D3D12/Metal）一致。
+     - 查阅 [`GL_EXT_base_instance`][ext-base-inst] 规范原文，`<baseinstance>` 仅偏移 `glVertexAttribDivisor > 0` 的实例属性缓冲读取位置，**不影响 `gl_InstanceID`**（`gl_InstanceID` 始终从 `0` 开始）。但既有 D3D11 / Vulkan / Metal 三后端在 `first_instance != 0`（及 `base_vertex != 0`）时对 `SV_InstanceID` / `SV_VertexID` 的实际语义**待实测**（MSL `[[instance_id]]` 规范包含 base instance；`tools/shaderc/shaderc.py` 当前未向 DXC 传 `-fvk-support-nonzero-base-instance`，SPIR-V `InstanceIndex` 包含 `firstInstance`），见 §5.3 **B-10**。
      - 因此在无扩展的 GLES 3.0 / WebGL 2.0 上，后端在发射绘制前只需将管线中所有 `LNV_GPU_STEP_INSTANCE` 槽位对应的属性指针改为 `vb_offset + (uint64_t)first_instance * stride + attr.offset`，再调 `glDrawArraysInstanced` / `glDrawElementsInstanced` 即可得到与原生完全等价的像素与内存语义。
      - 这一点对 Render2D 至关重要：`src/render2d/render2d.c:1978, 1984` 的每个实例化批次都传入非零 `first_instance = item_gpu_off[i]`（且 `render2d.hlsl` / `render2d_yuv.hlsl` 不使用 `SV_InstanceID`）。模拟开销仅在 `first_instance` 变化时多调 4–8 次 `glVertexAttribPointer`。
   2. **`base_vertex` 无法在无扩展 GLES 3.0 / WebGL 2.0 上完整模拟（构成 B-06 阻塞）**：
@@ -290,7 +290,7 @@
 ### 5.1 总体判断
 
 - **D3D12 后端**：**0 项阻塞**（仅 `LNV_GPU_FORMAT_COUNT` 冻结会在未来 Phase 6 补齐 3D 深度/模板格式时触发 B-03）。现有 `gpu.h` 的资源模型、绑定槽位、拷贝对齐（256/512）、帧号/时间戳、自动屏障、DXIL 枚举均与 D3D12 高度契合，无需在 1.0 冻结前因 D3D12 改动公共语义。
-- **OpenGL ES 3.0（及 WebGL 2.0）后端**：共识别出 **7 项必须在 1.0 冻结前明确处置的阻塞项（B-01 至 B-07）** 与 **2 项建议顺带澄清的文档契约项（B-08、B-09）**。它们均可通过**极小、无架构返工的 1.0 前增补或注释收紧**彻底消除，避免 1.0 冻结后被迫破坏 ABI。
+- **OpenGL ES 3.0（及 WebGL 2.0）后端**：共识别出 **7 项必须在 1.0 冻结前明确处置的阻塞项（B-01 至 B-07）** 与 **3 项待澄清/待实测项（B-08、B-09、B-10，其中 B-10 涉及现有 D3D11/Vulkan/Metal 三后端）**。它们均可通过**极小、无架构返工的 1.0 前增补或注释收紧**彻底消除，避免 1.0 冻结后被迫破坏 ABI。
 
 ### 5.2 阻塞项汇总与最小修改方案
 
@@ -301,15 +301,18 @@
 | **B-03** | 公开 `*_COUNT` 哨兵宏被 `specs/abi-1.0.json` 锁死（`gpu.h:96, 122, 128, 570, 618`、`core/native.h:27`） | 1.x 追加 `LNV_GPU_SHADER_GLSL_ES3`、3D 深度/模板格式或 Web Canvas surface 时，修改 `*_COUNT` 破坏常量 ABI 冻结，不修改则校验与文档失真 | 1.0 冻结前将 `LNV_GPU_FORMAT_COUNT`、`LNV_GPU_SHADER_FORMAT_COUNT`、`LNV_GPU_PRESENT_MODE_COUNT`、`LNV_GPU_VERTEX_FORMAT_COUNT`、`LNV_GPU_BLEND_FACTOR_COUNT`、`LNV_NATIVE_SURFACE_KIND_COUNT` 迁至内部头（与无 `LNV_GPU_BACKEND_COUNT` 统一）；可选同步预留 `LNV_GPU_BACKEND_GLES3 = 5u` 与 `LNV_GPU_SHADER_GLSL_ES3 = 6u`（按 OQ-6 返 `LNV_ERR_NOT_IMPLEMENTED`） | 必须在 1.0 冻结前移除，并同步刷新 `abi-1.0.json`（1.0 发布前允许） |
 | **B-04** | 多颜色目标独立混合/写掩码（`gpu.h:642-646, 660`） | GLES 3.0 核心 `glBlend*`/`glColorMask` 为全局状态，无 `GL_EXT_draw_buffers_indexed` / GLES 3.2 时无法为 MRT 各目标设不同混合或写掩码 | 在 `lnv_gpu_pipeline_create` 注释明确：设备不支持 `independent_blend` 时，若 `color_target_count > 1` 且各 `color_targets[i]` 的 `blend` 或 `write_mask` 不一致，返回 `LNV_ERR_UNSUPPORTED`（单目标或多目标一致时直接工作）；能力位经 B-07 暴露 | 仅文档 + 校验语义，零破坏 |
 | **B-05** | 静态上限常量超过 GLES 3.0 最低保证（`gpu.h:62, 525-527`） | `MAX_UNIFORM_SIZE = 65536` > 16 KiB、`MAX_UNIFORM_SLOTS = 14` > 12、`MAX_TEXTURE_SLOTS = 64` > 16（且合并采样器消耗组合单元） | 在 `gpu.h` 注释明确 `LNV_GPU_MAX_*` 为 API 声明上限，受运行时设备能力约束，超限时 `shader_create`/`pipeline_create` 允许返回 `LNV_ERR_LIMIT_EXCEEDED` 或 `LNV_ERR_UNSUPPORTED`；实际设备上限经 B-07 暴露 | 仅文档 + 能力查询，零破坏 |
-| **B-06** | `cmd_draw_indexed` 的 `base_vertex`（`gpu.h:788`） | GLES 3.0 / WebGL 2 核心无 `base_vertex`；负 `base_vertex` 与 `gl_VertexID` 无法通用软件模拟（`first_instance` 可完整模拟，非阻塞） | 在 `lnv_gpu_cmd_draw_indexed` 注释明确：`base_vertex != 0` 需要设备具备 `draw_base_vertex` 能力（否则置命令缓冲错误为 `LNV_ERR_UNSUPPORTED`）；同时注明 `SV_InstanceID` 始终从 0 开始，不受 `first_instance` 影响 | 仅文档 + 能力位，零破坏 |
+| **B-06** | `cmd_draw_indexed` 的 `base_vertex`（`gpu.h:788`） | GLES 3.0 / WebGL 2 核心无 `base_vertex`；负 `base_vertex` 与 `gl_VertexID` 无法通用软件模拟（`first_instance` 可完整模拟，非阻塞） | 在 `lnv_gpu_cmd_draw_indexed` 注释明确：`base_vertex != 0` 需要设备具备 `draw_base_vertex` 能力（否则置命令缓冲错误为 `LNV_ERR_UNSUPPORTED`）；`SV_VertexID` / `SV_InstanceID` 跨后端语义见 B-10，先实测再固定 | 仅文档 + 能力位，零破坏 |
 | **B-07** | `LnvGpuCaps` 为固定布局无 `size`（`gpu.h:156-180`、`RFC-0021 §4.2`） | 上述 B-04/B-05/B-06 及未来 3D（`clip_control_zero_to_one`、`max_anisotropy`、`max_element_index` 等）需暴露新能力位与设备上限，1.0 冻结后不能改 `LnvGpuCaps` 布局 | **二选一请架构师定案**：<br>• **方案 A（推荐，遵循 RFC-0021）**：保持 `LnvGpuCaps` 冻结不变，1.0 前补 B-01 `lnv_gpu_device_format_features` + B-02 `lnv_gpu_swapchain_format`，其余扩展能力留 1.x 新增带 `uint32_t size` 的第 ② 类输出结构 `LnvGpuCapsEx` + `lnv_gpu_device_caps_ex`；<br>• **方案 B**：趁 1.0 未冻结，在 `LnvGpuCaps` 末尾一次性追加 `uint64_t feature_flags` 与 `max_uniform_buffer_size` / `max_uniform_buffers_per_stage` / `max_sampled_textures_per_stage` / `preferred_swapchain_format`（需同步更新 `abi-1.0.json` 与 `test_abi_layout.c`） | 方案 A 与 `RFC-0021` 100% 一致；方案 B 需小幅刷新 1.0 布局锁 |
 
-### 5.3 建议顺带澄清的非阻塞文档项（无 ABI 变更）
+### 5.3 建议顺带澄清与待实测项（无结构布局变更）
 
 - **B-08（WebGL 2 缓冲混绑）**：在 `LnvGpuBufferDesc::usage` 注释中补充：WebGL 2.0 后端下将 `LNV_GPU_BUFFER_VERTEX | LNV_GPU_BUFFER_INDEX` 组合在同一 `GPU` 缓冲上可能产生额外内部拷贝开销（或允许返回 `LNV_ERR_UNSUPPORTED`）；`LnvGpuTransient` 的多用途语义仍由后端内部保证。
 - **B-09（`LnvGpuSamplerDesc::max_anisotropy` 与 `lnv_gpu_device_recover`）**：
   - 在 `gpu.h:505` 注释明确：设备不支持各向异性过滤时，`max_anisotropy > 1` 静默钳位至设备上限（无扩展时为 `1`），不报错；
   - 在 `gpu.h:234` `lnv_gpu_device_recover` 注释明确：除 `LNV_ERR_DEVICE_LOST` 外，当底层平台采用异步恢复（如 WebGL 2）或驱动尚未重置完成时，允许返回 `LNV_ERR_BUSY` 提示调用方稍后重试。
+- **B-10（`SV_VertexID` / `SV_InstanceID` 在非零偏移时的跨后端语义，待实测）**：
+  - 问题：MSL `[[instance_id]]` 规范包含 base instance；`tools/shaderc/shaderc.py` 当前调 DXC 未传 `-fvk-support-nonzero-base-instance`，SPIR-V `InstanceIndex` 包含 `firstInstance`；`first_vertex` / `base_vertex` 对 `SV_VertexID` 的跨后端行为也需核实。现有 Render2D 内置着色器不读 `SV_InstanceID` 且仅用于全屏/固定 0..3 顶点，尚未暴露，但公共 `gpu.h` 用户着色器会触发。
+  - 处置：先在 D3D11、Vulkan、Metal 上新增跨后端读回测试，覆盖 `first_vertex != 0`、`base_vertex != 0`、`first_instance != 0` 三种情况；核对当前锁定版本的 DXC 与 SPIRV-Cross 参数后统一对齐语义（如对齐 D3D 语义：两 ID 均不含起始偏移），并将最终契约写入 `lnv_gpu_cmd_draw` 与 `lnv_gpu_cmd_draw_indexed` 注释。
 
 ---
 
