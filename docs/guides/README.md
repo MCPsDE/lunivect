@@ -12,7 +12,7 @@
 | 3 | [UI 控件、主题与无障碍](03-ui-and-themes.md) | 保留模式节点树、8 层属性与动画、内置主题/密度、20 种内置控件、自定义控件（C99 指定初始化器）、命令与弹出层、`ListView` 虚拟化 | [`examples/hello-ui/`](../../examples/hello-ui/) · [`apps/gallery/`](../../apps/gallery/) |
 | 4 | [Layout 声明式布局与工具链](04-layout-workflow.md) | `.lnvl` 语法（Lua 5.4 子集）、附加属性、`Component`/`Theme`/`Repeat`/`when`、`LnvStore` 绑定、`layoutc` 与 `lnvl-ls` | [`examples/layout-demo/`](../../examples/layout-demo/) |
 | 5 | [Audio 音频播放与时钟同步](05-audio-and-clocks.md) | `SHARED`/`EXCLUSIVE`/`BITPERFECT` 模式、音频线程铁律、总线/EQ/限幅/频谱抽头、`LnvClockMap` 与 `@stability experimental` 边界 | [`apps/player-demo/`](../../apps/player-demo/) |
-| 6 | [嵌入既有 D3D11 / Vulkan / Metal 引擎](06-embedding.md) | 导入宿主 GPU 设备与纹理、`LnvPlatformHostServices`、帧内录制与设备丢失恢复、稳态零分配约定 | [`examples/embed-d3d11/`](../../examples/embed-d3d11/) · [`examples/embed-vulkan/`](../../examples/embed-vulkan/) · [`examples/embed-ui/`](../../examples/embed-ui/) |
+| 6 | [嵌入既有 D3D11 / Vulkan / Metal 引擎](06-embedding.md) | 导入宿主 GPU 设备与纹理、`LnvUiHostServices`、帧内录制与设备丢失恢复、稳态零分配约定 | [`examples/embed-d3d11/`](../../examples/embed-d3d11/) · [`examples/embed-vulkan/`](../../examples/embed-vulkan/) · [`examples/embed-ui/`](../../examples/embed-ui/) |
 
 ## 延伸阅读
 
