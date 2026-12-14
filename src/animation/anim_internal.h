@@ -7,6 +7,8 @@
 
 #include "lunivect/animation.h"
 
+#include <math.h>
+
 #if defined(__cplusplus)
 #  define ANIM_ALIGNOF(T) alignof(T)
 #else
@@ -33,6 +35,22 @@ LNV_INLINE bool lnv_anim_is_reverse_iter_(LnvAnimDirection dir, uint64_t iter)
     case LNV_ANIM_DIR_ALTERNATE_REVERSE: return (iter & 1u) == 0u;
     default:                             return false;
     }
+}
+
+/* ---- Saturating time arithmetic -------------------------------------------------------------- */
+
+/* Scheduling deadline `base + ceil(off_ns)`, saturated to INT64_MAX: for extreme (but accepted)
+ * delay / speed / start_time values `off_ns` exceeds the int64 range, and converting it or adding it
+ * directly would be undefined behaviour. */
+LNV_INLINE int64_t lnv_anim_deadline_after_(int64_t base, double off_ns)
+{
+    double c;
+    int64_t off;
+    if (!(off_ns > 0.0)) return base; /* also NaN */
+    c = ceil(off_ns);
+    if (c >= 9223372036854775808.0) return INT64_MAX; /* 2^63 */
+    off = (int64_t)c;
+    return (base > INT64_MAX - off) ? INT64_MAX : base + off;
 }
 
 /* ---- Compiled Storyboard asset (anim_storyboard.c) ------------------------------------------ */

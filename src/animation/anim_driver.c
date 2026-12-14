@@ -1113,11 +1113,11 @@ int64_t lnv_anim_driver_next_deadline_ns(const LnvAnimDriver *driver, LnvAnimClo
             int64_t deadline;
             if ((rec->flags & LNV_ANIM_ABSOLUTE_CLOCK) != 0u) {
                 double off = (double)eff_delay / (double)rec->speed;
-                deadline = rec->start_time_ns + (int64_t)ceil(off);
+                deadline = lnv_anim_deadline_after_(rec->start_time_ns, off);
             } else {
                 int64_t base = rec->anchored ? rec->last_sample_time_ns : (cs->has_time ? cs->last_time_ns : 0);
                 double wall_rem = rem_local > 0.0 ? (rem_local / (double)rec->speed) : 0.0;
-                deadline = base + (int64_t)ceil(wall_rem);
+                deadline = lnv_anim_deadline_after_(base, wall_rem);
             }
             if (deadline < earliest) earliest = deadline;
         }
