@@ -1909,6 +1909,74 @@ static void test_a11y_gallery_client_automation(void)
     lnv_context_destroy(ctx);
 }
 
+/* ---- Provider lifetime: a lookup must not revive a provider whose count reached zero ------------- */
+
+struct ReleaseLookupProbe {
+    LnvA11yWin32Bridge *bridge;
+    IRawElementProviderFragment *root_frag;
+    uint32_t hits;
+    bool revived;
+};
+
+static void release_lookup_hook(void *user, IRawElementProviderFragment *dying)
+{
+    ReleaseLookupProbe *p = static_cast<ReleaseLookupProbe *>(user);
+    IRawElementProviderFragment *again = nullptr;
+    lnv_a11y_win32_set_release_hook_for_test_(p->bridge, nullptr, nullptr);
+    p->hits++;
+    /* What a lookup on another thread can do between the final Release() and unlink_provider(). */
+    if (SUCCEEDED(p->root_frag->Navigate(NavigateDirection_FirstChild, &again)) && again != nullptr) {
+        if (again == dying) {
+            p->revived = true; /* keep the stolen reference: releasing it would destroy the provider twice */
+        } else {
+            again->Release();
+        }
+    }
+}
+
+static void test_a11y_provider_release_lookup(void)
+{
+    HRESULT co_hr = OleInitialize(nullptr);
+    LNV_REQUIRE(co_hr == S_OK || co_hr == S_FALSE);
+    LnvContext *ctx = nullptr;
+    LnvGpuDevice *dev = nullptr;
+    LnvRender2D *r2d = nullptr;
+    LnvUi *ui = nullptr;
+    LNV_REQUIRE(create_headless_ui(&ctx, &dev, &r2d, &ui) == LNV_OK);
+    LnvNode btn = {0u};
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_BUTTON, &btn));
+    LNV_CHECK_OK(lnv_node_set_string(ui, btn, LNV_PROP_ACCESSIBLE_NAME, "Short-lived"));
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), btn));
+    HWND hwnd = create_test_hwnd(20, 20, 200, 120, false);
+    LNV_REQUIRE(hwnd != nullptr);
+    LnvA11yWin32Bridge *bridge = nullptr;
+    LNV_REQUIRE(lnv_a11y_win32_create(ui, hwnd, &bridge) == LNV_OK);
+
+    IRawElementProviderFragmentRoot *root_prov = nullptr;
+    IRawElementProviderFragment *root_frag = nullptr;
+    IRawElementProviderFragment *btn_frag = nullptr;
+    LNV_REQUIRE(SUCCEEDED(lnv_a11y_win32_get_root_provider_for_test_(bridge, &root_prov)));
+    LNV_REQUIRE(SUCCEEDED(root_prov->QueryInterface(IID_IRawElementProviderFragment,
+                                                    reinterpret_cast<void **>(&root_frag))));
+    LNV_REQUIRE(SUCCEEDED(root_frag->Navigate(NavigateDirection_FirstChild, &btn_frag)) && btn_frag != nullptr);
+    LNV_CHECK_EQ_U64(lnv_a11y_win32_live_provider_count_for_test_(bridge), 2u);
+
+    ReleaseLookupProbe probe = {bridge, root_frag, 0u, false};
+    lnv_a11y_win32_set_release_hook_for_test_(bridge, release_lookup_hook, &probe);
+    btn_frag->Release(); /* the only reference */
+    lnv_a11y_win32_set_release_hook_for_test_(bridge, nullptr, nullptr);
+    LNV_CHECK_EQ_INT(static_cast<int>(probe.hits), 1);
+    LNV_CHECK(!probe.revived);
+    LNV_CHECK_EQ_U64(lnv_a11y_win32_live_provider_count_for_test_(bridge), 1u);
+
+    root_frag->Release();
+    root_prov->Release();
+    lnv_a11y_win32_destroy(bridge);
+    destroy_headless_ui(ctx, dev, r2d, ui);
+    DestroyWindow(hwnd);
+    OleUninitialize();
+}
+
 } /* anonymous namespace */
 
 extern "C" {
@@ -1920,6 +1988,7 @@ LNV_TEST_SUITE(a11y_win32) = {
     {"a11y.win32.text_units_and_password", test_a11y_text_units_and_password},
     {"a11y.win32.dpi_150_virtual_and_dynamic_destroy", test_a11y_dpi_150_virtual_and_dynamic_destroy},
     {"a11y.win32.gallery_client_automation", test_a11y_gallery_client_automation},
+    {"a11y.win32.provider_release_lookup", test_a11y_provider_release_lookup},
 };
 LNV_TEST_SUITE_COUNT(a11y_win32);
 

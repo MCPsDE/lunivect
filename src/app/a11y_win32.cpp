@@ -197,6 +197,10 @@ struct A11yBridgeCore {
     A11yNodeProvider *live_head;
     A11yNodeProvider *live_tail;
     uint32_t          live_count;
+    /* lnv_a11y_win32_set_release_hook_for_test_: runs after a node provider's count reached zero,
+     * before it is destroyed. Guarded by `lock`. */
+    void (*release_hook_for_test)(void *user, IRawElementProviderFragment *dying);
+    void             *release_hook_user_for_test;
 
     void add_ref() { InterlockedIncrement(&ref_count); }
     void release()
@@ -947,6 +951,17 @@ public:
 
     LnvSemanticId effective_id(LnvUi *ui) const { return is_root_ ? lnv_ui_semantic_root(ui) : id_; }
 
+    /* AddRef unless the count already reached zero. A provider at zero stays in the live list until
+     * the thread that released it reaches unlink_provider; it must not be handed out again then. */
+    bool try_add_ref()
+    {
+        for (;;) {
+            LONG c = InterlockedCompareExchange(&ref_count_, 0, 0);
+            if (c <= 0) return false;
+            if (InterlockedCompareExchange(&ref_count_, c + 1, c) == c) return true;
+        }
+    }
+
     /* ---- IUnknown ----------------------------------------------------------------------------- */
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppv) override
     {
@@ -991,6 +1006,11 @@ public:
     {
         LONG n = InterlockedDecrement(&ref_count_);
         if (n == 0) {
+            AcquireSRWLockShared(&core_->lock);
+            void (*hook)(void *, IRawElementProviderFragment *) = core_->release_hook_for_test;
+            void *hook_user = core_->release_hook_user_for_test;
+            ReleaseSRWLockShared(&core_->lock);
+            if (hook != nullptr) hook(hook_user, static_cast<IRawElementProviderFragment *>(this));
             delete this;
             return 0u;
         }
@@ -2038,8 +2058,7 @@ A11yNodeProvider *A11yBridgeCore::find_existing(LnvSemanticId id, bool is_root)
     AcquireSRWLockShared(&lock);
     for (A11yNodeProvider *it = live_head; it != nullptr; it = it->next_) {
         if (!it->disconnected_ && it->is_root_ == is_root &&
-            (is_root || (it->id_.node.id == id.node.id && it->id_.sub_id == id.sub_id))) {
-            it->AddRef();
+            (is_root || (it->id_.node.id == id.node.id && it->id_.sub_id == id.sub_id)) && it->try_add_ref()) {
             ReleaseSRWLockShared(&lock);
             return it;
         }
@@ -2068,7 +2087,7 @@ void A11yBridgeCore::disconnect_matching_node(LnvSemanticId id)
         if (it->disconnected_ || it->is_root_) continue;
         if (it->id_.node.id == id.node.id && (id.sub_id == 0u || it->id_.sub_id == id.sub_id)) {
             it->disconnected_ = true;
-            it->AddRef();
+            if (!it->try_add_ref()) continue; /* being destroyed by the thread that released it */
             if (count == cap) {
                 uint32_t ncap = cap * 2u;
                 A11yNodeProvider **nb = static_cast<A11yNodeProvider **>(
@@ -2361,8 +2380,7 @@ void lnv_a11y_win32_destroy(LnvA11yWin32Bridge *bridge)
             if (snapshot != nullptr) {
                 for (A11yNodeProvider *it = core->live_head; it != nullptr && count < cap; it = it->next_) {
                     it->disconnected_ = true;
-                    it->AddRef();
-                    snapshot[count++] = it;
+                    if (it->try_add_ref()) snapshot[count++] = it; /* else being destroyed by its releaser */
                 }
             } else {
                 for (A11yNodeProvider *it = core->live_head; it != nullptr; it = it->next_) {
@@ -2415,6 +2433,17 @@ void lnv_a11y_win32_set_scale_override_for_test_(LnvA11yWin32Bridge *bridge, flo
     if (bridge == NULL || bridge->core == NULL) return;
     AcquireSRWLockExclusive(&bridge->core->lock);
     bridge->core->scale_override = scale;
+    ReleaseSRWLockExclusive(&bridge->core->lock);
+}
+
+void lnv_a11y_win32_set_release_hook_for_test_(LnvA11yWin32Bridge *bridge,
+                                               void (*fn)(void *user, IRawElementProviderFragment *dying),
+                                               void *user)
+{
+    if (bridge == NULL || bridge->core == NULL) return;
+    AcquireSRWLockExclusive(&bridge->core->lock);
+    bridge->core->release_hook_for_test = fn;
+    bridge->core->release_hook_user_for_test = fn != NULL ? user : NULL;
     ReleaseSRWLockExclusive(&bridge->core->lock);
 }
 
