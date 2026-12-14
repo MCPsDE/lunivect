@@ -372,6 +372,36 @@ static void test_app_args(void)
     lnv_context_destroy(ctx);
 }
 
+/* lnv_app_create retains desc->theme before it allocates the frame statistics; when that allocation
+ * fails the reference must be dropped again, or the caller's last release leaves the theme alive. */
+static void test_app_create_oom_theme(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvTheme *theme = NULL;
+    LnvAppDesc d = lnv_app_desc_default();
+    LnvApp *app = (LnvApp *)(uintptr_t)1;
+    LnvAllocStats st;
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tr, NULL) == LNV_OK);
+    cd.allocator = &tr.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_theme_create_builtin(ctx, LNV_BUILTIN_THEME_LIGHT, NULL, &theme) == LNV_OK);
+    d.callbacks.frame = null_frame;
+    d.theme = theme;
+    /* The LnvApp block itself succeeds; the frame statistics array is the first allocation to fail. */
+    lnv_tracking_allocator_fail_after(&tr, 1);
+    LNV_CHECK_EQ_INT(lnv_app_create(ctx, &d, &app), LNV_ERR_OUT_OF_MEMORY);
+    lnv_tracking_allocator_fail_after(&tr, -1);
+    LNV_CHECK(app == NULL);
+    lnv_theme_release(theme);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tr, &st);
+    LNV_CHECK_EQ_U64(st.live_count, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 /* ==== conformance.app ============================================================================ */
 
 static void test_modes_requests_animation(void)
@@ -1215,6 +1245,7 @@ static void test_ui_frame_overlay(void)
 
 LNV_TEST_SUITE(app) = {
     {"app.args", test_app_args},
+    {"app.oom.create_theme", test_app_create_oom_theme},
     {"conformance.app.modes_requests_animation", test_modes_requests_animation},
     {"conformance.app.resize_follows", test_resize_follows},
     {"conformance.app.destroy_in_callbacks", test_destroy_in_callbacks},

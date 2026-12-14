@@ -846,6 +846,7 @@ LnvResult lnv_app_create(LnvContext *ctx, const LnvAppDesc *desc, LnvApp **out_a
         if (app->stats != NULL) {
             lnv_free(app->allocator, app->stats, (size_t)app->stats_cap * sizeof(LnvFrameStats), LNV_ALIGNOF(LnvFrameStats));
         }
+        lnv_theme_release(app->user_theme);
         lnv_free(app->allocator, app, sizeof(LnvApp), LNV_ALIGNOF(LnvApp));
         return lnv_context_fail(ctx, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory (%u frame statistics)", fn,
                                 (unsigned)desc->frame_stats_capacity);
