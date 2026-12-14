@@ -184,7 +184,7 @@
 | T4S-RFC-01 | `RFC-0021`：宿主接口表演进机制（`TD-004`）与 1.0 C ABI 规则 | T4S-SPEC-01 | done (CI)（PR #178，Accepted） |
 | T4S-ADR-01 | `ADR-0018`：1.0 ABI 门禁工具、静态安装依赖（`KI-024`）与 SDK/合并发行版方案 | T4S-SPEC-01 | done (CI)（PR #180，Accepted） |
 | T4S-API-01 | 1.0 范围模块公共 API 审阅、冻结、`@stability` 标注、OQ-6/OQ-7 与 `TD-004`/`TD-017` | T4S-SPEC-01, T4S-RFC-01 | done (CI)（PR #182、#184、#185、#188） |
-| T4S-GPU-01 | GPU API（`gpu.h`）后端适配审查：D3D12 与 OpenGL ES 3.0（含 WebGL 2.0 差异） | T4S-API-01 | in progress (Neon, 2026-12-14；PR #216 B-01–B-10 已定案，复核中) |
+| T4S-GPU-01 | GPU API（`gpu.h`）后端适配审查：D3D12 与 OpenGL ES 3.0（含 WebGL 2.0 差异） | T4S-API-01 | done (CI)（PR #216，2026-12-14；审查报告 `docs/rendering/04-backend-fit-d3d12-gles3.md`，B-01–B-10 定案见 PR #216 评论与 RFC-0022） |
 | T4S-ABI-01 | 1.0 C ABI 兼容性基线与 CI 门禁 | T4S-ADR-01, T4S-API-01 | done (CI)（PR #186、#194） |
 | T4S-MAC-01 | macOS `Core Text` 系统字体发现与 `CFStringTokenizer` SA 断行 | — | done (CI)（PR #203、#208；Apple Silicon 真机目视归 `TR-VAL-01`） |
 | T4S-MAC-02 | macOS Tier 1 能力补齐（APFS 大小写、Core 线程 CI、反证检查与 CI 对齐） | T4S-MAC-01 | done (CI)（PR #204；Apple Silicon 真机 Metal 验证归 `TR-VAL-01`） |
