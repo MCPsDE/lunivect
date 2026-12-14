@@ -125,7 +125,8 @@ static void lnv_store_val_free_(const LnvAllocator *alloc, LnvStoreVal_ *sv)
     uint32_t i;
     if (sv == NULL) return;
     if (sv->type == LNV_VALUE_STRING) {
-        lnv_uival_strfree_(alloc, sv->u.str.ptr);
+        /* Allocated by lnv_uival_strdup_ with len + 1 bytes; the text may contain NUL bytes, so not strlen(). */
+        if (sv->u.str.ptr != NULL) lnv_free(alloc, sv->u.str.ptr, (size_t)sv->u.str.len + 1u, 1u);
         sv->u.str.ptr = NULL;
         sv->u.str.len = 0u;
     } else if (sv->type == LNV_VALUE_BRUSH) {

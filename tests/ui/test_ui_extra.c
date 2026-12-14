@@ -236,6 +236,46 @@ static LnvResult half_scale_convert(void *user, const LnvValue *in, LnvValue *ou
     return LNV_OK;
 }
 
+/* [10#8] Store strings are validated as UTF-8 only, so they may contain NUL bytes. They must be freed with the
+   size they were allocated with (the tracking allocator panics otherwise), not with strlen() + 1. */
+static void test_store_string_with_nul_bytes(void)
+{
+    LnvTrackingAllocator tracker;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvStore *st = NULL;
+    LnvValue v, out;
+
+    lnv_tracking_allocator_init(&tracker, NULL);
+    cd.allocator = &tracker.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &st) == LNV_OK);
+
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_STRING;
+    v.u.str.ptr = "a\0b";
+    v.u.str.len = 3u;
+    LNV_CHECK_OK(lnv_store_set(st, "text", &v));
+    memset(&out, 0, sizeof(out));
+    LNV_CHECK_OK(lnv_store_get(st, "text", &out));
+    LNV_CHECK(out.type == LNV_VALUE_STRING && out.u.str.len == 3u && memcmp(out.u.str.ptr, "a\0b", 3u) == 0);
+
+    v.u.str.ptr = "xyz"; /* replaces (frees) the value above */
+    LNV_CHECK_OK(lnv_store_set(st, "text", &v));
+    v.u.str.ptr = "\0\0";
+    v.u.str.len = 2u;
+    LNV_CHECK_OK(lnv_store_set(st, "text", &v)); /* freed by lnv_store_destroy */
+
+    lnv_store_destroy(st);
+    lnv_context_destroy(ctx);
+    {
+        LnvAllocStats stats;
+        lnv_tracking_allocator_stats(&tracker, &stats);
+        LNV_CHECK_EQ_U64(stats.live_count, 0u);
+    }
+    lnv_tracking_allocator_destroy(&tracker);
+}
+
 static void test_binding_batching_two_way_converter_and_clear(void)
 {
     LnvContext *ctx = NULL;
@@ -1323,6 +1363,7 @@ static void test_rfc0015_paths_handlers_and_array_store(void)
 
 LNV_TEST_SUITE(ui_binding) = {
     {"ui.binding.store_paths_prefix_and_limits", test_store_paths_prefix_and_limits},
+    {"ui.binding.store_string_with_nul_bytes", test_store_string_with_nul_bytes},
     {"ui.binding.one_way_batching_two_way_converter_and_clear", test_binding_batching_two_way_converter_and_clear},
     {"ui.binding.rfc0015_paths_handlers_and_array_store", test_rfc0015_paths_handlers_and_array_store},
 };
