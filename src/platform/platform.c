@@ -159,6 +159,13 @@ static bool lnv_platform_pop_(LnvPlatform *p, LnvEvent *out)
     return false;
 }
 
+/* now + timeout_ns for timeout_ns > 0, saturated at INT64_MAX (a plain sum overflows, undefined,
+ * for timeouts near INT64_MAX; such a deadline is never reached, like an infinite wait). */
+static int64_t lnv_platform_deadline_(int64_t now, int64_t timeout_ns)
+{
+    return timeout_ns > INT64_MAX - now ? INT64_MAX : now + timeout_ns;
+}
+
 /* ==== Wake (backends without their own wait) ===================================================== */
 
 void lnv_platform_signal_wake_(LnvPlatform *p)
@@ -171,7 +178,7 @@ void lnv_platform_signal_wake_(LnvPlatform *p)
 
 void lnv_platform_wait_wake_(LnvPlatform *p, int64_t timeout_ns)
 {
-    int64_t deadline = timeout_ns > 0 ? lnv_time_now_ns() + timeout_ns : 0;
+    int64_t deadline = timeout_ns > 0 ? lnv_platform_deadline_(lnv_time_now_ns(), timeout_ns) : 0;
     lnv_mutex_lock(&p->wake_mutex);
     while (!p->wake_flag && timeout_ns != 0) {
         if (timeout_ns < 0) {
@@ -350,7 +357,7 @@ bool lnv_platform_wait_event(LnvPlatform *platform, int64_t timeout_ns, LnvEvent
     if (lnv_platform_enter_(platform, "lnv_platform_wait_event") != LNV_OK) return false;
     if (lnv_platform_pop_(platform, out)) return true;
     if (platform->in_live) return false;   /* inside a modal loop: no nested pump, no waiting */
-    deadline =timeout_ns > 0 ? lnv_time_now_ns() + timeout_ns : 0;
+    deadline = timeout_ns > 0 ? lnv_platform_deadline_(lnv_time_now_ns(), timeout_ns) : 0;
     platform->woken = false;
     for (;;) {
         int64_t left = timeout_ns < 0 ? -1 : 0;

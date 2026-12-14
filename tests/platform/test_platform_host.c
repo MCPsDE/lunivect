@@ -390,6 +390,28 @@ static void test_host_leak_report(void)
     lnv_context_destroy(f.ctx);
 }
 
+/* T5-QA-01 (Gemini [06] platform.c:174,353, backend_sdl3.c:505): now + timeout_ns overflowed (signed,
+ * undefined) for timeouts near INT64_MAX. Such a timeout must wait like an infinite one. */
+static void test_host_wait_huge_timeout(void)
+{
+    HostFx f;
+    LnvEvent got;
+    LnvThread *t = NULL;
+    WakeArgs args;
+    int64_t t0;
+    LNV_REQUIRE(hfx_init(&f, true));
+    args.p = f.p;
+    LNV_REQUIRE(lnv_thread_create(NULL, wake_later, &args, "waker", &t) == LNV_OK);
+    t0 = lnv_time_now_ns();
+    LNV_CHECK(!lnv_platform_wait_event(f.p, INT64_MAX, &got));
+    LNV_CHECK(lnv_time_now_ns() - t0 >= 20 * LNV_NS_PER_MS);   /* waited for the wake, did not return at once */
+    lnv_thread_join(t);
+    LNV_REQUIRE(lnv_thread_create(NULL, wake_later, &args, "waker", &t) == LNV_OK);
+    LNV_CHECK(!lnv_platform_wait_event(f.p, INT64_MAX - 1, &got));
+    lnv_thread_join(t);
+    hfx_destroy(&f);
+}
+
 static void test_platform_create_args(void)
 {
     LnvContext *ctx = NULL;
@@ -765,6 +787,7 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.events", test_host_events},
     {"platform.host.wait_and_threads", test_host_wait_and_threads},
     {"platform.host.leak_report", test_host_leak_report},
+    {"platform.host.wait_huge_timeout", test_host_wait_huge_timeout},
     {"platform.host.create_args", test_platform_create_args},
     {"platform.host.open_url_and_hit_test", test_host_open_url_and_hit_test},
     {"platform.host.raw_input", test_host_raw_input},

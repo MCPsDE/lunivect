@@ -500,7 +500,7 @@ static void lnv_sdl_pump(LnvPlatform *p, int64_t timeout_ns)
     if (timeout_ns != 0 && lnv_platform_queue_empty_(p)) {
         Sint32 ms = -1;
         if (timeout_ns > 0) {
-            int64_t m = (timeout_ns + 999999) / 1000000;
+            int64_t m = timeout_ns / 1000000 + (timeout_ns % 1000000 != 0);   /* round up without overflow */
             ms = m > INT_MAX ? INT_MAX : (Sint32)m;
         }
         if (SDL_WaitEventTimeout(&e, ms)) lnv_sdl_translate_(p, &e);
