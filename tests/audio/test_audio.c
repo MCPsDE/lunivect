@@ -613,6 +613,52 @@ static void test_core_qa_bus_destroy_releases_taps(void)
     LNV_CHECK_EQ_U64(lnv_atomic_load_u64(&ast.live_bytes, LNV_ORDER_RELAXED), 0u);
 }
 
+/* [13#12] A seek_reset that fails with LNV_ERR_BUSY must not drop the stream's EOS mark. */
+static void test_core_qa_seek_reset_busy_keeps_eos(void)
+{
+    TestAllocState_ ast;
+    LnvAllocator alloc;
+    LnvContext *ctx = make_test_ctx_(&ast, &alloc);
+    LnvAudioEngineDesc ed = lnv_audio_engine_desc_default();
+    LnvAudioEngine *eng = NULL;
+    LnvAudioOutputDesc od = lnv_audio_output_desc_default();
+    LnvAudioOutput *out;
+    LnvAudioStream s;
+    float pcm[64 * 2];
+    float out_pcm[64 * 2];
+    uint32_t written = 0u;
+    uint32_t pushed = 0u;
+
+    LNV_CHECK(ctx != NULL);
+    memset(pcm, 0, sizeof(pcm));
+    ed.flags = LNV_AUDIO_ENGINE_OFFLINE;
+    LNV_CHECK_EQ_INT(lnv_audio_engine_create(ctx, &ed, &eng), LNV_OK);
+    out = qa_open_offline_(eng, &od);
+    s = qa_stream_f32_(out, 48000u, 2u);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(out, s, pcm, 64u, &written), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_mark_eos(out, s), LNV_OK);
+
+    /* Fill the owner -> RT command ring (no render in between). */
+    while (pushed < 4u * LNV_AUDIO_CMD_RING_CAP && lnv_audio_stream_set_muted(out, s, false) == LNV_OK) {
+        pushed++;
+    }
+    LNV_CHECK(pushed < 4u * LNV_AUDIO_CMD_RING_CAP);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_seek_reset(out, s, 0), LNV_ERR_BUSY);
+    /* EOS still marked: further writes are refused. */
+    LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(out, s, pcm, 16u, &written), LNV_ERR_PRECONDITION);
+
+    /* After the ring drains, the seek goes through and clears EOS. */
+    LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(out, out_pcm, 64u), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_seek_reset(out, s, 0), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(out, s, pcm, 16u, &written), LNV_OK);
+    LNV_CHECK_EQ_INT(written, 16u);
+
+    lnv_audio_output_close(out);
+    lnv_audio_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    LNV_CHECK_EQ_U64(lnv_atomic_load_u64(&ast.live_bytes, LNV_ORDER_RELAXED), 0u);
+}
+
 LNV_TEST_SUITE(audio_core) = {
     { "audio.core.lifecycle_and_modes", test_core_lifecycle_and_modes },
     { "audio.core.real_backend_smoke", test_core_real_backend_smoke },
@@ -621,6 +667,7 @@ LNV_TEST_SUITE(audio_core) = {
     { "audio.core.qa_close_inside_on_event", test_core_qa_close_inside_on_event },
     { "audio.core.qa_nan_to_integer_pcm", test_core_qa_nan_to_integer_pcm },
     { "audio.core.qa_bus_destroy_releases_taps", test_core_qa_bus_destroy_releases_taps },
+    { "audio.core.qa_seek_reset_busy_keeps_eos", test_core_qa_seek_reset_busy_keeps_eos },
 };
 LNV_TEST_SUITE_COUNT(audio_core);
 

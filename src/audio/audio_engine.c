@@ -1535,6 +1535,7 @@ LnvResult lnv_audio_stream_seek_reset(LnvAudioOutput *output, LnvAudioStream str
     LnvAudioStreamRt_ *rt;
     LnvAudioCmd_ cmd;
     uint64_t flush_to;
+    uint64_t prev_eos;
     uint32_t new_gen;
 
     if (output == NULL || stream.id == 0u || content_ns < 0) return LNV_ERR_INVALID_ARGUMENT;
@@ -1544,7 +1545,8 @@ LnvResult lnv_audio_stream_seek_reset(LnvAudioOutput *output, LnvAudioStream str
 
     /* RFC-0012 §2.2 race-free seek: latch current write_pos BEFORE feeder pushes new-position frames. */
     flush_to = lnv_atomic_load_u64(&rt->write_pos, LNV_ORDER_ACQUIRE);
-    lnv_atomic_store_u64(&rt->eos_write_pos, UINT64_MAX, LNV_ORDER_RELEASE);
+    /* EOS must be cleared before the RT thread can see SEEK_FLUSH; restored below if the post fails. */
+    prev_eos = lnv_atomic_exchange_u64(&rt->eos_write_pos, UINT64_MAX, LNV_ORDER_ACQ_REL);
 
     /* Owner-only monotonic seek generation; NEVER writes RT-owned snap_seq / snap_* fields! */
     new_gen = rt->owner_seek_gen_counter + 1u;
@@ -1556,7 +1558,10 @@ LnvResult lnv_audio_stream_seek_reset(LnvAudioOutput *output, LnvAudioStream str
     cmd.u64_arg = flush_to;
     cmd.i64_arg = content_ns;
     cmd.u32_arg = new_gen;
-    if (!lnv_spsc_ring_push(&output->cmd_ring, &cmd)) return LNV_ERR_BUSY;
+    if (!lnv_spsc_ring_push(&output->cmd_ring, &cmd)) {
+        lnv_atomic_store_u64(&rt->eos_write_pos, prev_eos, LNV_ORDER_RELEASE);
+        return LNV_ERR_BUSY;
+    }
 
     rt->owner_seek_gen_counter = new_gen;
     rt->owner_has_pending_seek = true;
