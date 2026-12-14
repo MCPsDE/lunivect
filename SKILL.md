@@ -135,7 +135,7 @@ Layout v1 (`.lnvl`, `specs/layout.ebnf`, `RFC-0015`) is a **strict, zero-runtime
 - **Thickness / CornerRadii**: number (`8`), 2-tuple (`{ 8, 12 }` = vertical/horizontal), 4-tuple (`{ top, right, bottom, left }`), or named table (`{ left = 8, top = 4, right = 8, bottom = 4 }`).
 - **Colors**: `"#RGB"`, `"#RGBA"`, `"#RRGGBB"`, `"#RRGGBBAA"`, or `{ r, g, b, a }` (`0..255`).
 - **7 Intrinsics**:
-  - `bind "expr"` or `bind { "expr", mode = "twoway", fallback = "N/A" }` — reactive bytecode binding (whitelisted pure functions: `if`, `fmt`, `len`, `upper`, `lower`, `trim`, `min`, `max`, `clamp`, `abs`, `floor`, `ceil`, `round`, `bytes`; operators: `+ - * / % == != < <= > >= and or not ..`; paths up to 16 segments / 256 B; at most 1 dynamic subscript `tracks[idx].title`).
+  - `bind "expr"` or `bind { "expr", mode = "twoway", fallback = "N/A" }` — reactive bytecode binding (whitelisted pure functions: `if`, `fmt`, `len`, `upper`, `lower`, `trim`, `clamp`, `min`, `max`, `round`, `floor`, `ceil`, `time`, `bytes`; operators: `+ - * / % == != < <= > >= and or not ..`; paths up to 16 segments / 256 B; at most 1 dynamic subscript `tracks[idx].title`).
   - `res "res://icons/play.svg"` — normalized resource URI (`..` and `\` forbidden).
   - `theme "color.accent"` — theme token reference.
   - `tr("key", arg0, ...)` — localization key with optional static/bound args.
@@ -999,7 +999,7 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | `audio` | `lunivect/audio.h` | 46 | 36 |
 | `core` | `lunivect/config.h`, `lunivect/core.h`, `lunivect/core/alloc.h`, `lunivect/core/atomic.h`, `lunivect/core/base.h`, `lunivect/core/containers.h`, `lunivect/core/context.h`, `lunivect/core/diag.h`, `lunivect/core/event.h`, `lunivect/core/fs.h`, `lunivect/core/job.h`, `lunivect/core/log.h`, `lunivect/core/math.h`, `lunivect/core/memory.h`, `lunivect/core/native.h`, `lunivect/core/overflow.h`, `lunivect/core/pak.h`, `lunivect/core/path.h`, `lunivect/core/text.h`, `lunivect/core/thread.h`, `lunivect/core/time.h` | 233 | 89 |
 | `game2d` | `lunivect/game2d.h` | 81 | 36 |
-| `gpu` | `lunivect/backend/gpu.h`, `lunivect/gpu.h`, `lunivect/gpu_d3d11.h`, `lunivect/gpu_metal.h`, `lunivect/gpu_vulkan.h` | 82 | 75 |
+| `gpu` | `lunivect/backend/gpu.h`, `lunivect/gpu.h`, `lunivect/gpu_d3d11.h`, `lunivect/gpu_metal.h`, `lunivect/gpu_vulkan.h` | 84 | 77 |
 | `image` | `lunivect/image.h` | 5 | 6 |
 | `layout` | `lunivect/layout.h` | 15 | 11 |
 | `media` | `lunivect/media.h`, `lunivect/media_ui.h` | 66 | 57 |

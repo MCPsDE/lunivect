@@ -150,21 +150,37 @@ static void g2d_asset_destroy_rec_(LnvG2dAssets *a, G2dAssetRec_ *rec)
     }
 }
 
-static void g2d_asset_add_group_ref_(G2dAssetRec_ *rec, uint32_t scene_group)
+/*
+ * Reference bookkeeping. `refcount` counts every reference; `groups[]` records how many of them
+ * belong to each non-zero scene group. The difference is the global references (scene group 0 or
+ * lnv_g2d_assets_retain). Invariant: the sum of group references never exceeds `refcount`, so
+ * lnv_g2d_assets_unload_group can never drop references that something else still holds.
+ */
+static uint32_t g2d_asset_group_refs_(const G2dAssetRec_ *rec)
+{
+    uint32_t i, sum = 0u;
+    for (i = 0u; i < rec->group_count; ++i) sum += rec->groups[i].refs;
+    return sum;
+}
+
+/* Tag one new reference with `scene_group`. Fails (changing nothing) when the asset is already
+ * tagged with G2D_MAX_ASSET_GROUPS other groups: an untagged reference would never be released by
+ * lnv_g2d_assets_unload_group and would keep the asset alive until lnv_g2d_assets_destroy. */
+static LnvResult g2d_asset_add_group_ref_(G2dAssetRec_ *rec, uint32_t scene_group)
 {
     uint32_t i;
-    if (scene_group == 0u) return;
+    if (scene_group == 0u) return LNV_OK;
     for (i = 0u; i < rec->group_count; ++i) {
         if (rec->groups[i].group == scene_group) {
             rec->groups[i].refs += 1u;
-            return;
+            return LNV_OK;
         }
     }
-    if (rec->group_count < G2D_MAX_ASSET_GROUPS) {
-        rec->groups[rec->group_count].group = scene_group;
-        rec->groups[rec->group_count].refs = 1u;
-        rec->group_count += 1u;
-    }
+    if (rec->group_count >= G2D_MAX_ASSET_GROUPS) return LNV_ERR_LIMIT_EXCEEDED;
+    rec->groups[rec->group_count].group = scene_group;
+    rec->groups[rec->group_count].refs = 1u;
+    rec->group_count += 1u;
+    return LNV_OK;
 }
 
 LnvResult lnv_g2d_assets_create(LnvContext *ctx, LnvRender2D *render2d, const LnvFileSystem *fs,
@@ -252,8 +268,10 @@ LnvResult lnv_g2d_assets_load_async(LnvG2dAssets *assets, const char *path,
     while (lnv_handle_table_next(&assets->table, &cur, &h, &p)) {
         G2dAssetRec_ *ex = (G2dAssetRec_ *)p;
         if (ex->kind == kind && ex->path_len == plen && memcmp(ex->path, path, plen) == 0) {
+            if (ex->refcount == UINT32_MAX) return LNV_ERR_LIMIT_EXCEEDED;
+            r = g2d_asset_add_group_ref_(ex, scene_group);
+            if (r != LNV_OK) return r;
             ex->refcount += 1u;
-            g2d_asset_add_group_ref_(ex, scene_group);
             out_asset->id = h;
             return LNV_OK;
         }
@@ -278,7 +296,7 @@ LnvResult lnv_g2d_assets_load_async(LnvG2dAssets *assets, const char *path,
     rec->state = LNV_G2D_ASSET_LOADING;
     rec->error = LNV_OK;
     rec->refcount = 1u;
-    g2d_asset_add_group_ref_(rec, scene_group);
+    (void)g2d_asset_add_group_ref_(rec, scene_group);   /* a new record has no groups: cannot fail */
 
     task->path = (char *)lnv_alloc(assets->alloc, plen + 1u, 1u);
     if (task->path == NULL) {
@@ -328,6 +346,13 @@ void lnv_g2d_assets_release(LnvG2dAssets *assets, LnvG2dAsset asset)
     if (rec == NULL) return;
     if (rec->refcount > 1u) {
         rec->refcount -= 1u;
+        /* Global references are released first. When none is left, the released reference was a
+         * scene group's: untag it so that unload_group does not release it a second time. */
+        if (g2d_asset_group_refs_(rec) > rec->refcount) {
+            G2dGroupRef_ *g = &rec->groups[rec->group_count - 1u];
+            g->refs -= 1u;
+            if (g->refs == 0u) rec->group_count -= 1u;
+        }
         return;
     }
     g2d_asset_destroy_rec_(assets, rec);

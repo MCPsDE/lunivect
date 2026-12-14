@@ -225,6 +225,14 @@ static bool lnv_setup(Lnv *l, Host *h)
     return lnv_import_target(l, h);
 }
 
+static bool lnv_failed(const Lnv *l, const char *what, LnvResult r)
+{
+    fprintf(stderr, "embed-d3d11: %s: %s: %s\n", what, lnv_result_name(r), lnv_context_last_error(l->ctx));
+    return false;
+}
+
+/* Draw the quad inside a Lunivect frame. On failure it reports the error and still closes the frame
+ * it opened, so the next lnv_gpu_begin_frame can succeed. */
 static bool lnv_draw(Lnv *l, uint32_t width, uint32_t height, double seconds)
 {
     LnvGpuCommandBuffer *cmd = NULL;
@@ -233,9 +241,12 @@ static bool lnv_draw(Lnv *l, uint32_t width, uint32_t height, double seconds)
     LnvGpuTransient vt;
     Params p;
     double turns = seconds * 0.25;
-    if (lnv_gpu_begin_frame(l->dev, NULL) != LNV_OK) return false;
-    if (lnv_gpu_acquire_command_buffer(l->dev, &cmd) != LNV_OK) return false;
-    if (lnv_gpu_frame_alloc(l->dev, sizeof(g_quad), 16, &vt) != LNV_OK) return false;
+    LnvResult r = lnv_gpu_begin_frame(l->dev, NULL);
+    if (r != LNV_OK) return lnv_failed(l, "lnv_gpu_begin_frame", r);
+    r = lnv_gpu_acquire_command_buffer(l->dev, &cmd);
+    if (r != LNV_OK) goto fail;
+    r = lnv_gpu_frame_alloc(l->dev, sizeof(g_quad), 16, &vt);
+    if (r != LNV_OK) goto fail;
     memcpy(vt.data, g_quad, sizeof(g_quad));
     p.xform[0] = (float)cos(turns * 6.283185307179586);
     p.xform[1] = (float)sin(turns * 6.283185307179586);
@@ -254,8 +265,16 @@ static bool lnv_draw(Lnv *l, uint32_t width, uint32_t height, double seconds)
     lnv_gpu_cmd_push_uniforms(cmd, 0, 0, &p, sizeof(p));
     lnv_gpu_cmd_draw(cmd, 6, 1, 0, 0);
     lnv_gpu_cmd_end_render_pass(cmd);
-    if (lnv_gpu_submit(l->dev, cmd) != LNV_OK) return false;
-    return lnv_gpu_end_frame(l->dev) == LNV_OK;
+    r = lnv_gpu_submit(l->dev, cmd);
+    if (r != LNV_OK) goto fail;
+    r = lnv_gpu_end_frame(l->dev);
+    if (r != LNV_OK) return lnv_failed(l, "lnv_gpu_end_frame", r);
+    return true;
+
+fail:
+    (void)lnv_failed(l, "recording the frame", r);
+    (void)lnv_gpu_end_frame(l->dev);   /* close the frame; an unsubmitted command buffer is discarded */
+    return false;
 }
 
 int main(int argc, char **argv)
@@ -326,8 +345,7 @@ int main(int argc, char **argv)
         /* Lunivect draws on the host's device and context */
         QueryPerformanceCounter(&now);
         if (!lnv_draw(&l, h.width, h.height, (double)(now.QuadPart - t0.QuadPart) / (double)freq.QuadPart)) {
-            fprintf(stderr, "embed-d3d11: Lunivect frame failed: %s\n", lnv_context_last_error(l.ctx));
-            ok = false;
+            ok = false;   /* lnv_draw printed the error */
             break;
         }
         host_capture(&h, &after);

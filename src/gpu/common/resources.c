@@ -368,6 +368,15 @@ LnvResult lnv_gpu_texture_create(LnvGpuDevice *device, const LnvGpuTextureDesc *
     if ((d.usage & LNV_GPU_TEXTURE_RENDER_TARGET) && !info->renderable) {
         return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: %s cannot be a render target", fn, info->name);
     }
+    {
+        LnvGpuFormatFeatures ff = lnv_gpu_device_format_features(device, d.format);
+        if ((d.usage & LNV_GPU_TEXTURE_SAMPLED) && !(ff & LNV_GPU_FORMAT_FEATURE_SAMPLED)) {
+            return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: %s cannot be sampled on this device", fn, info->name);
+        }
+        if ((d.usage & LNV_GPU_TEXTURE_RENDER_TARGET) && !(ff & LNV_GPU_FORMAT_FEATURE_RENDER_TARGET)) {
+            return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: %s cannot be a render target on this device", fn, info->name);
+        }
+    }
     if (lnv_gpu_texture_bytes_overflow_(d.width, d.height, d.mip_levels, d.array_layers, info->bytes_per_pixel)) {
         return lnv_gpu_fail_(device, LNV_ERR_OVERFLOW, "%s: texture byte size overflows", fn);
     }
@@ -548,6 +557,12 @@ LnvResult lnv_gpu_sampler_create(LnvGpuDevice *device, const LnvGpuSamplerDesc *
                                   d.mip_filter != LNV_GPU_FILTER_LINEAR)) {
         return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: anisotropic filtering needs LINEAR min, mag and mip filters", fn);
     }
+    /* RFC-0022 B-09: silently clamp to device max_anisotropy (1 when ANISOTROPY feature is absent). */
+    {
+        uint32_t max_aniso = (device->caps.features & LNV_GPU_FEATURE_ANISOTROPY) ? device->caps.max_anisotropy : 1u;
+        if (max_aniso < 1u) max_aniso = 1u;
+        if (d.max_anisotropy > max_aniso) d.max_anisotropy = max_aniso;
+    }
     r = lnv_handle_table_create(&device->samplers, &id, &payload);
     if (r != LNV_OK) return lnv_gpu_fail_(device, r, "%s: %s", fn, lnv_result_description(r));
     rec = (LnvGpuSamplerRec_ *)payload;
@@ -617,8 +632,8 @@ void lnv_gpu_shader_code_release_(LnvGpuDevice *dev, LnvGpuShaderCode_ *code)
 
 static const char *lnv_gpu_shader_format_name_(LnvGpuShaderFormat f)
 {
-    static const char *const names[LNV_GPU_SHADER_FORMAT_COUNT] = {"none", "DXBC", "SPIR-V", "MSL", "DXIL", "metallib"};
-    return f < LNV_GPU_SHADER_FORMAT_COUNT ? names[f] : "unknown";
+    static const char *const names[LNV_GPU_SHADER_FORMAT_COUNT_] = {"none", "DXBC", "SPIR-V", "MSL", "DXIL", "metallib"};
+    return f < LNV_GPU_SHADER_FORMAT_COUNT_ ? names[f] : "unknown";
 }
 
 static const char *lnv_gpu_binding_kind_text_(uint32_t kind)
@@ -700,43 +715,70 @@ LnvResult lnv_gpu_shader_create(LnvGpuDevice *device, const LnvGpuShaderDesc *de
         return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: binding_count %u (max %u) without bindings array", fn,
                              (unsigned)d.binding_count, (unsigned)LNV_GPU_MAX_SHADER_BINDINGS);
     }
-    for (i = 0; i < d.binding_count; ++i) {
-        const LnvGpuBindingDecl *b = &d.bindings[i];
-        if (b->group >= LNV_GPU_MAX_BIND_GROUPS || b->binding >= LNV_GPU_MAX_BINDINGS_PER_GROUP) {
-            return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: binding (%u, %u) is outside %u groups x %u bindings", fn,
-                                 (unsigned)b->group, (unsigned)b->binding, (unsigned)LNV_GPU_MAX_BIND_GROUPS,
-                                 (unsigned)LNV_GPU_MAX_BINDINGS_PER_GROUP);
-        }
-        if (b->kind < LNV_GPU_BINDING_UNIFORM_BUFFER || b->kind > LNV_GPU_BINDING_TEXTURE_ARRAY) {
-            return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: binding (%u, %u) has an unknown kind", fn,
-                                 (unsigned)b->group, (unsigned)b->binding);
-        }
-        if (b->min_size > LNV_GPU_MAX_UNIFORM_SIZE) {
-            return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: binding (%u, %u) min_size exceeds 64 KiB", fn,
-                                 (unsigned)b->group, (unsigned)b->binding);
-        }
-        {
-            uint32_t limit = b->kind == LNV_GPU_BINDING_UNIFORM_BUFFER ? LNV_GPU_MAX_UNIFORM_SLOTS
-                           : (b->kind == LNV_GPU_BINDING_TEXTURE || b->kind == LNV_GPU_BINDING_TEXTURE_ARRAY)
-                               ? LNV_GPU_MAX_TEXTURE_SLOTS
-                               : LNV_GPU_MAX_SAMPLER_SLOTS;
-            if (b->slot >= limit) {
-                return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: binding (%u, %u) uses slot %u; %ss have %u slots", fn,
-                                     (unsigned)b->group, (unsigned)b->binding, (unsigned)b->slot,
-                                     lnv_gpu_binding_kind_text_(b->kind), (unsigned)limit);
+    {
+        uint32_t n_ubo = 0u, n_tex = 0u, n_smp = 0u;
+        for (i = 0; i < d.binding_count; ++i) {
+            const LnvGpuBindingDecl *b = &d.bindings[i];
+            if (b->group >= LNV_GPU_MAX_BIND_GROUPS || b->binding >= LNV_GPU_MAX_BINDINGS_PER_GROUP) {
+                return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: binding (%u, %u) is outside %u groups x %u bindings", fn,
+                                     (unsigned)b->group, (unsigned)b->binding, (unsigned)LNV_GPU_MAX_BIND_GROUPS,
+                                     (unsigned)LNV_GPU_MAX_BINDINGS_PER_GROUP);
             }
-        }
-        for (j = 0; j < i; ++j) {
-            if (d.bindings[j].group == b->group && d.bindings[j].binding == b->binding) {
-                return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: binding (%u, %u) is declared twice", fn,
+            if (b->kind < LNV_GPU_BINDING_UNIFORM_BUFFER || b->kind > LNV_GPU_BINDING_TEXTURE_ARRAY) {
+                return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: binding (%u, %u) has an unknown kind", fn,
                                      (unsigned)b->group, (unsigned)b->binding);
             }
-            if (lnv_gpu_slot_class_(d.bindings[j].kind) == lnv_gpu_slot_class_(b->kind) && d.bindings[j].slot == b->slot) {
-                return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: bindings (%u, %u) and (%u, %u) both use %s slot %u", fn,
-                                     (unsigned)d.bindings[j].group, (unsigned)d.bindings[j].binding, (unsigned)b->group,
-                                     (unsigned)b->binding, lnv_gpu_binding_kind_text_(lnv_gpu_slot_class_(b->kind)),
-                                     (unsigned)b->slot);
+            if (b->min_size > LNV_GPU_MAX_UNIFORM_SIZE) {
+                return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: binding (%u, %u) min_size exceeds 64 KiB", fn,
+                                     (unsigned)b->group, (unsigned)b->binding);
             }
+            if (b->kind == LNV_GPU_BINDING_UNIFORM_BUFFER && b->min_size > device->caps.max_uniform_block_size) {
+                return lnv_gpu_fail_(device, LNV_ERR_LIMIT_EXCEEDED,
+                                     "%s: binding (%u, %u) min_size %u exceeds device max_uniform_block_size %u", fn,
+                                     (unsigned)b->group, (unsigned)b->binding, (unsigned)b->min_size,
+                                     (unsigned)device->caps.max_uniform_block_size);
+            }
+            {
+                uint32_t limit = b->kind == LNV_GPU_BINDING_UNIFORM_BUFFER ? LNV_GPU_MAX_UNIFORM_SLOTS
+                               : (b->kind == LNV_GPU_BINDING_TEXTURE || b->kind == LNV_GPU_BINDING_TEXTURE_ARRAY)
+                                   ? LNV_GPU_MAX_TEXTURE_SLOTS
+                                   : LNV_GPU_MAX_SAMPLER_SLOTS;
+                if (b->slot >= limit) {
+                    return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: binding (%u, %u) uses slot %u; %ss have %u slots", fn,
+                                         (unsigned)b->group, (unsigned)b->binding, (unsigned)b->slot,
+                                         lnv_gpu_binding_kind_text_(b->kind), (unsigned)limit);
+                }
+            }
+            if (b->kind == LNV_GPU_BINDING_UNIFORM_BUFFER) n_ubo++;
+            else if (b->kind == LNV_GPU_BINDING_TEXTURE || b->kind == LNV_GPU_BINDING_TEXTURE_ARRAY) n_tex++;
+            else if (b->kind == LNV_GPU_BINDING_SAMPLER) n_smp++;
+            for (j = 0; j < i; ++j) {
+                if (d.bindings[j].group == b->group && d.bindings[j].binding == b->binding) {
+                    return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: binding (%u, %u) is declared twice", fn,
+                                         (unsigned)b->group, (unsigned)b->binding);
+                }
+                if (lnv_gpu_slot_class_(d.bindings[j].kind) == lnv_gpu_slot_class_(b->kind) && d.bindings[j].slot == b->slot) {
+                    return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: bindings (%u, %u) and (%u, %u) both use %s slot %u", fn,
+                                         (unsigned)d.bindings[j].group, (unsigned)d.bindings[j].binding, (unsigned)b->group,
+                                         (unsigned)b->binding, lnv_gpu_binding_kind_text_(lnv_gpu_slot_class_(b->kind)),
+                                         (unsigned)b->slot);
+                }
+            }
+        }
+        if (n_ubo > device->caps.max_uniform_blocks_per_stage) {
+            return lnv_gpu_fail_(device, LNV_ERR_LIMIT_EXCEEDED,
+                                 "%s: shader declares %u uniform blocks, exceeding device limit %u", fn,
+                                 (unsigned)n_ubo, (unsigned)device->caps.max_uniform_blocks_per_stage);
+        }
+        if (n_tex > device->caps.max_sampled_textures_per_stage) {
+            return lnv_gpu_fail_(device, LNV_ERR_LIMIT_EXCEEDED,
+                                 "%s: shader declares %u sampled textures, exceeding device limit %u", fn,
+                                 (unsigned)n_tex, (unsigned)device->caps.max_sampled_textures_per_stage);
+        }
+        if (n_smp > device->caps.max_samplers_per_stage) {
+            return lnv_gpu_fail_(device, LNV_ERR_LIMIT_EXCEEDED,
+                                 "%s: shader declares %u samplers, exceeding device limit %u", fn,
+                                 (unsigned)n_smp, (unsigned)device->caps.max_samplers_per_stage);
         }
     }
     if (d.entry_point == NULL) d.entry_point = "main";
@@ -803,13 +845,35 @@ static LnvResult lnv_gpu_merge_layout_(LnvGpuDevice *dev, LnvGpuLayout_ *layout,
     return LNV_OK;
 }
 
+static uint32_t lnv_gpu_norm_write_mask_(uint32_t mask)
+{
+    if (mask == 0u) return LNV_GPU_WRITE_R | LNV_GPU_WRITE_G | LNV_GPU_WRITE_B | LNV_GPU_WRITE_A;
+    return mask;
+}
+
+static bool lnv_gpu_blend_equal_(const LnvGpuColorTarget *a, const LnvGpuColorTarget *b)
+{
+    if (lnv_gpu_norm_write_mask_(a->write_mask) != lnv_gpu_norm_write_mask_(b->write_mask)) return false;
+    if (a->blend.enabled != b->blend.enabled) return false;
+    if (!a->blend.enabled) return true;
+    return a->blend.src_color == b->blend.src_color && a->blend.dst_color == b->blend.dst_color &&
+           a->blend.color_op == b->blend.color_op && a->blend.src_alpha == b->blend.src_alpha &&
+           a->blend.dst_alpha == b->blend.dst_alpha && a->blend.alpha_op == b->blend.alpha_op;
+}
+
 static LnvResult lnv_gpu_check_blend_(LnvGpuDevice *dev, uint32_t i, const LnvGpuColorTarget *t)
 {
     static const char fn[] = "lnv_gpu_pipeline_create";
     const LnvGpuFormatInfo *info = lnv_gpu_format_info(t->format);
+    LnvGpuFormatFeatures ff;
     if (info == NULL || !info->renderable) {
         return lnv_gpu_fail_(dev, LNV_ERR_INVALID_ARGUMENT, "%s: color target %u has format %s, which is not renderable", fn,
                              (unsigned)i, lnv_gpu_format_name_(t->format));
+    }
+    ff = lnv_gpu_device_format_features(dev, t->format);
+    if (!(ff & LNV_GPU_FORMAT_FEATURE_RENDER_TARGET)) {
+        return lnv_gpu_fail_(dev, LNV_ERR_UNSUPPORTED, "%s: color target %u format %s is not renderable on this device", fn,
+                             (unsigned)i, info->name);
     }
     if ((t->write_mask & ~(uint32_t)0x1Fu) != 0 ||
         ((t->write_mask & LNV_GPU_WRITE_NONE) && (t->write_mask & ~LNV_GPU_WRITE_NONE) != 0)) {
@@ -821,8 +885,12 @@ static LnvResult lnv_gpu_check_blend_(LnvGpuDevice *dev, uint32_t i, const LnvGp
         return lnv_gpu_fail_(dev, LNV_ERR_INVALID_ARGUMENT, "%s: color target %u enables blending but %s is not blendable", fn,
                              (unsigned)i, info->name);
     }
-    if (t->blend.src_color >= LNV_GPU_BLEND_FACTOR_COUNT || t->blend.dst_color >= LNV_GPU_BLEND_FACTOR_COUNT ||
-        t->blend.src_alpha >= LNV_GPU_BLEND_FACTOR_COUNT || t->blend.dst_alpha >= LNV_GPU_BLEND_FACTOR_COUNT ||
+    if (!(ff & LNV_GPU_FORMAT_FEATURE_BLENDABLE)) {
+        return lnv_gpu_fail_(dev, LNV_ERR_UNSUPPORTED, "%s: color target %u enables blending but %s is not blendable on this device", fn,
+                             (unsigned)i, info->name);
+    }
+    if (t->blend.src_color >= LNV_GPU_BLEND_FACTOR_COUNT_ || t->blend.dst_color >= LNV_GPU_BLEND_FACTOR_COUNT_ ||
+        t->blend.src_alpha >= LNV_GPU_BLEND_FACTOR_COUNT_ || t->blend.dst_alpha >= LNV_GPU_BLEND_FACTOR_COUNT_ ||
         t->blend.color_op > LNV_GPU_BLEND_OP_MAX || t->blend.alpha_op > LNV_GPU_BLEND_OP_MAX) {
         return lnv_gpu_fail_(dev, LNV_ERR_INVALID_ARGUMENT, "%s: color target %u has an unknown blend factor or operation", fn,
                              (unsigned)i);
@@ -906,6 +974,15 @@ LnvResult lnv_gpu_pipeline_create(LnvGpuDevice *device, const LnvGpuPipelineDesc
     for (i = 0; i < d.color_target_count; ++i) {
         r = lnv_gpu_check_blend_(device, i, &d.color_targets[i]);
         if (r != LNV_OK) return r;
+    }
+    if (d.color_target_count > 1u && !(device->caps.features & LNV_GPU_FEATURE_INDEPENDENT_BLEND)) {
+        for (i = 1u; i < d.color_target_count; ++i) {
+            if (!lnv_gpu_blend_equal_(&d.color_targets[0], &d.color_targets[i])) {
+                return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED,
+                                     "%s: color target %u blend/write_mask differs from target 0 but device lacks INDEPENDENT_BLEND",
+                                     fn, (unsigned)i);
+            }
+        }
     }
     if (d.sample_count == 0) d.sample_count = 1;
     if (d.sample_count != 1) return lnv_gpu_fail_(device, LNV_ERR_NOT_IMPLEMENTED, "%s: multisampling is not implemented in 1.0", fn);

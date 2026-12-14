@@ -197,7 +197,14 @@ int main(int argc, char **argv)
         lnv_tracking_allocator_destroy(&tracker);
         return 1;
     }
-    lnv_gpu_device_caps(dev, &caps);
+    caps = lnv_gpu_caps_init();
+    if (lnv_gpu_device_caps(dev, &caps) != LNV_OK) {
+        fprintf(stderr, "bench-render2d: lnv_gpu_device_caps failed\n");
+        lnv_gpu_device_destroy(dev);
+        lnv_context_destroy(ctx);
+        lnv_tracking_allocator_destroy(&tracker);
+        return 1;
+    }
     if (caps.timestamp_queries && lnv_gpu_set_timing(dev, true) == LNV_OK) {
         timing_enabled = true;
     }

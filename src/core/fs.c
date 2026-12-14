@@ -259,43 +259,82 @@ static LnvResult lnv_fs_native_seek_(void *user, LnvFile *file, uint64_t offset)
     return LNV_OK;
 }
 
-/*
- * Resource names are case-sensitive everywhere (see LnvDirFileSystem). NTFS is not, so compare
- * the end of the file's final path, as stored on disk, with the requested relative path. Any
- * difference means the request only worked because of case folding, an 8.3 alias or a link.
- */
-static LnvResult lnv_fs_check_exact_name_(HANDLE h, const char *rel, size_t rel_len)
+/* The final path of `h` (FILE_NAME_NORMALIZED, DOS volume name). *out_path is `stack_buf` or an
+ * allocation of *out_cap WCHARs from the default allocator, which the caller frees even on error. */
+static LnvResult lnv_fs_final_path_(HANDLE h, WCHAR *stack_buf, DWORD stack_cap, WCHAR **out_path, DWORD *out_cap,
+                                    DWORD *out_len)
 {
-    const LnvAllocator *a = lnv_default_allocator();
-    WCHAR final_stack[1024];
-    WCHAR rel_w[LNV_PATH_MAX_BYTES + 1u];
-    WCHAR *final_path = final_stack;
-    DWORD flags = FILE_NAME_NORMALIZED | VOLUME_NAME_DOS, n, cap = (DWORD)LNV_ARRAY_COUNT(final_stack);
-    size_t wlen = 0, i;
-    LnvResult r = LNV_OK;
-    if (lnv_utf8_to_utf16(rel, rel_len, (uint16_t *)rel_w, LNV_ARRAY_COUNT(rel_w), &wlen) != LNV_OK) {
+    const DWORD flags = FILE_NAME_NORMALIZED | VOLUME_NAME_DOS;
+    WCHAR *p = stack_buf;
+    DWORD cap = stack_cap;
+    DWORD n = GetFinalPathNameByHandleW(h, p, cap, flags);
+    if (n >= cap) {   /* too small: n is the required size including the terminator */
+        cap = n;
+        p = (WCHAR *)lnv_alloc_array(lnv_default_allocator(), cap, sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
+        if (p == NULL) {
+            *out_path = stack_buf;
+            *out_cap = stack_cap;
+            *out_len = 0;
+            return LNV_ERR_OUT_OF_MEMORY;
+        }
+        n = GetFinalPathNameByHandleW(h, p, cap, flags);
+        if (n >= cap) n = 0;
+    }
+    *out_path = p;
+    *out_cap = cap;
+    *out_len = n;
+    /* Fail closed (KI-012): volumes/drivers that do not support GetFinalPathNameByHandleW
+     * (e.g. some network or virtual drives) cannot be verified for exact casing or links. */
+    return n == 0 ? LNV_ERR_IO : LNV_OK;
+}
+
+static void lnv_fs_final_path_free_(WCHAR *path, const WCHAR *stack_buf, DWORD cap)
+{
+    if (path != stack_buf) lnv_free(lnv_default_allocator(), path, (size_t)cap * sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
+}
+
+/*
+ * Resource names are case-sensitive everywhere (see LnvDirFileSystem). NTFS is not, and links and
+ * junctions under the root can lead anywhere, so the file's final path, as stored on disk, must be
+ * exactly the root's own final path, a separator and the requested relative path. Any difference
+ * means the request only worked because of case folding, an 8.3 alias or a link (KI-008, KI-080).
+ * The root itself may be reached through a link: its final path is resolved on every open.
+ */
+static LnvResult lnv_fs_check_exact_name_(HANDLE h, const char *root, size_t root_len, const char *rel,
+                                          size_t rel_len)
+{
+    WCHAR file_stack[1024], root_stack[512];
+    WCHAR rel_w[LNV_PATH_MAX_BYTES + 1u], root_w[LNV_PATH_MAX_BYTES + 1u];
+    WCHAR *file_path = file_stack, *root_path = root_stack;
+    DWORD file_cap = (DWORD)LNV_ARRAY_COUNT(file_stack), root_cap = (DWORD)LNV_ARRAY_COUNT(root_stack);
+    DWORD n = 0, rn = 0;
+    size_t wlen = 0, root_wlen = 0, sep, i;
+    HANDLE root_h;
+    LnvResult r;
+    if (lnv_utf8_to_utf16(rel, rel_len, (uint16_t *)rel_w, LNV_ARRAY_COUNT(rel_w), &wlen) != LNV_OK ||
+        lnv_utf8_to_utf16(root, root_len, (uint16_t *)root_w, LNV_ARRAY_COUNT(root_w) - 1u, &root_wlen) != LNV_OK) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
+    root_w[root_wlen] = 0;
     for (i = 0; i < wlen; ++i) {
         if (rel_w[i] == L'/') rel_w[i] = L'\\';
     }
-    n = GetFinalPathNameByHandleW(h, final_path, cap, flags);
-    if (n >= cap) {   /* too small: n is the required size including the terminator */
-        cap = n;
-        final_path = (WCHAR *)lnv_alloc_array(a, cap, sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
-        if (final_path == NULL) return LNV_ERR_OUT_OF_MEMORY;
-        n = GetFinalPathNameByHandleW(h, final_path, cap, flags);
-        if (n >= cap) n = 0;
+    root_h = CreateFileW(root_w, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                         OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (root_h == INVALID_HANDLE_VALUE) return lnv_fs_win_error_(GetLastError());
+    r = lnv_fs_final_path_(root_h, root_stack, root_cap, &root_path, &root_cap, &rn);
+    (void)CloseHandle(root_h);
+    if (r == LNV_OK) r = lnv_fs_final_path_(h, file_stack, file_cap, &file_path, &file_cap, &n);
+    if (r == LNV_OK) {
+        sep = root_path[rn - 1u] == L'\\' ? 0u : 1u;   /* a drive root ends in a separator */
+        if ((size_t)n != (size_t)rn + sep + wlen || memcmp(file_path, root_path, (size_t)rn * sizeof(WCHAR)) != 0 ||
+            (sep != 0u && file_path[rn] != L'\\') ||
+            memcmp(file_path + rn + sep, rel_w, wlen * sizeof(WCHAR)) != 0) {
+            r = LNV_ERR_NOT_FOUND;
+        }
     }
-    if (n == 0) {
-        /* Fail closed (KI-012): volumes/drivers that do not support GetFinalPathNameByHandleW
-         * (e.g. some network or virtual drives) cannot be verified for exact casing or links. */
-        r = LNV_ERR_IO;
-    } else if ((size_t)n <= wlen || final_path[(size_t)n - wlen - 1u] != L'\\' ||
-               memcmp(final_path + ((size_t)n - wlen), rel_w, wlen * sizeof(WCHAR)) != 0) {
-        r = LNV_ERR_NOT_FOUND;
-    }
-    if (final_path != final_stack) lnv_free(a, final_path, (size_t)cap * sizeof(WCHAR), LNV_ALIGNOF(WCHAR));
+    lnv_fs_final_path_free_(file_path, file_stack, file_cap);
+    lnv_fs_final_path_free_(root_path, root_stack, root_cap);
     return r;
 }
 
@@ -632,7 +671,7 @@ static LnvResult lnv_fs_dir_open_(void *user, const char *path, LnvFile **out_fi
         memcpy(full + fs->root_len_ + 1u, rel, rel_len + 1u);
         r = lnv_fs_native_open_(NULL, full, out_file);
         if (r == LNV_OK) {
-            r = lnv_fs_check_exact_name_((HANDLE)(void *)*out_file, rel, rel_len);
+            r = lnv_fs_check_exact_name_((HANDLE)(void *)*out_file, fs->root_, fs->root_len_, rel, rel_len);
             if (r != LNV_OK) {
                 lnv_fs_native_close_(NULL, *out_file);
                 *out_file = NULL;

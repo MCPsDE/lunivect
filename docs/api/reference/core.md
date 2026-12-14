@@ -182,13 +182,17 @@ After `count` more successful allocations every allocation fails; count < 0 disa
 typedef void (*LnvLeakFn)(void *user, const void *ptr, size_t size, uint64_t sequence);
 ```
 
+Called on the thread that calls lnv_tracking_allocator_report, without the allocator's lock held:
+ it may use the allocator. `ptr` identifies the block; another thread may free it meanwhile.
+
 #### `lnv_tracking_allocator_report`
 
 ```c
 LNV_API uint64_t lnv_tracking_allocator_report(LnvTrackingAllocator *t, LnvLeakFn fn, void *user);
 ```
 
-Calls `fn` for every live block (oldest first is not guaranteed). @return number of live blocks.
+Calls `fn` for every block live when the report starts and still live when reached (newest first;
+ blocks allocated during the report are skipped). @return number of blocks reported.
 
 ## `lunivect/core/atomic.h`
 
@@ -814,7 +818,8 @@ Consumer only. @return false if empty. [realtime-safe]
 LNV_API size_t lnv_spsc_ring_count(LnvSpscRing *r);
 ```
 
-Approximate number of queued elements.
+Approximate number of queued elements, 0 to capacity. Any thread; exact only on the producer or
+ consumer thread while the other side is idle. [realtime-safe]
 
 #### `lnv_spsc_ring_capacity`
 
@@ -2841,7 +2846,6 @@ typedef uint32_t LnvNativeSurfaceKind;
 #define LNV_NATIVE_SURFACE_WAYLAND 5u   /* display = wl_display*, window = wl_surface* */
 #define LNV_NATIVE_SURFACE_XLIB 6u      /* display = Display*, window_id = Window */
 #define LNV_NATIVE_SURFACE_XCB 7u       /* display = xcb_connection_t*, window_id = xcb_window_t */
-#define LNV_NATIVE_SURFACE_KIND_COUNT 8u
 ```
 
 #### `LnvNativeSurface`

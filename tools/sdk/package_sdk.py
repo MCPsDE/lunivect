@@ -31,6 +31,7 @@ import json
 import os
 import pathlib
 import platform
+import posixpath
 import re
 import shutil
 import stat
@@ -69,8 +70,10 @@ class SdkPackageError(RuntimeError):
 
 def read_project_version(repo_root: pathlib.Path) -> str:
     cmake = (repo_root / "CMakeLists.txt").read_text(encoding="utf-8")
-    m = re.search(r"project\(Lunivect\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)", cmake)
-    return m.group(1) if m else "0.0.0"
+    m = re.search(r"project\s*\(\s*Lunivect\s+VERSION\s+([0-9]+\.[0-9]+\.[0-9]+)", cmake)
+    if not m:
+        raise SdkPackageError("could not find 'project(Lunivect VERSION X.Y.Z)' in CMakeLists.txt")
+    return m.group(1)
 
 
 def detect_platform() -> str:
@@ -105,7 +108,7 @@ def resolve_format(fmt: str, plat: str) -> str:
 
 
 def infer_installed_modules(prefix: pathlib.Path) -> list[str]:
-    """Infer enabled Lunivect modules from installed static libraries under lib*/."""
+    """Infer enabled Lunivect modules from installed static libraries or CMake target configs."""
     found = set()
     for lib_dir in sorted(prefix.glob("lib*")):
         if not lib_dir.is_dir():
@@ -116,7 +119,34 @@ def infer_installed_modules(prefix: pathlib.Path) -> list[str]:
                 if name in (f"liblunivect_{mod}.a", f"lunivect_{mod}.lib"):
                     found.add(mod)
     if not found:
-        return ["core"]
+        # Shared-only prefix: inspect CMake exported targets/config before giving up.
+        cmake_names = {
+            "core": ("Lunivect::Core", "lunivect_core"),
+            "gpu": ("Lunivect::Gpu", "lunivect_gpu"),
+            "render2d": ("Lunivect::Render2D", "lunivect_render2d"),
+            "platform": ("Lunivect::Platform", "lunivect_platform"),
+            "image": ("Lunivect::Image", "lunivect_image"),
+            "text": ("Lunivect::Text", "lunivect_text"),
+            "animation": ("Lunivect::Animation", "lunivect_animation"),
+            "ui": ("Lunivect::UI", "lunivect_ui"),
+            "layout": ("Lunivect::Layout", "lunivect_layout"),
+            "app": ("Lunivect::App", "lunivect_app"),
+            "audio": ("Lunivect::Audio", "lunivect_audio"),
+            "media": ("Lunivect::Media", "lunivect_media"),
+            "game2d": ("Lunivect::Game2D", "lunivect_game2d"),
+        }
+        for cfg in sorted(prefix.glob("lib*/cmake/Lunivect/*.cmake")):
+            if not cfg.is_file():
+                continue
+            txt = cfg.read_text(encoding="utf-8", errors="replace")
+            for mod, needles in cmake_names.items():
+                if any(n in txt for n in needles):
+                    found.add(mod)
+    if not found:
+        raise SdkPackageError(
+            "cannot infer enabled modules from installed prefix (no static module libraries or "
+            "Lunivect::<Component> CMake targets found); pass --modules explicitly"
+        )
     return [m for m in KNOWN_MODULES if m in found]
 
 
@@ -125,6 +155,8 @@ def sha256_bytes(data: bytes) -> str:
 
 
 def is_executable_entry(rel_posix: str, src_path: pathlib.Path | None) -> bool:
+    """Deterministic cross-OS executable bit rule (never depends on host filesystem mode bits)."""
+    _ = src_path
     parts = rel_posix.split("/")
     name = parts[-1]
     suffix = pathlib.PurePosixPath(name).suffix.lower()
@@ -134,29 +166,64 @@ def is_executable_entry(rel_posix: str, src_path: pathlib.Path | None) -> bool:
         return True
     if ".so." in name:
         return True
-    if src_path is not None and os.name != "nt":
-        try:
-            st = os.lstat(src_path)
-            if stat.S_ISREG(st.st_mode) and (st.st_mode & stat.S_IXUSR):
-                return True
-        except OSError:
-            pass
     return False
+
+
+_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:")
+
+
+def _validate_archive_rel_path(rel: str, label: str = "archive entry") -> None:
+    if not rel or "\x00" in rel or "\\" in rel or rel.startswith("/") or _DRIVE_PREFIX_RE.match(rel):
+        raise SdkPackageError(f"unsafe {label} path: {rel!r}")
+    for seg in rel.split("/"):
+        if seg in ("", ".", ".."):
+            raise SdkPackageError(f"unsafe {label} path segment in {rel!r}")
+
+
+def _validate_symlink_target_posix(rel_posix: str, raw_target: str, symlinks: dict[str, str] | None = None) -> str:
+    if not raw_target or "\x00" in raw_target:
+        raise SdkPackageError(f"empty or NUL symlink target: {rel_posix} -> {raw_target!r}")
+    target_posix = raw_target.replace("\\", "/")
+    if target_posix.startswith("/") or _DRIVE_PREFIX_RE.match(target_posix):
+        raise SdkPackageError(f"absolute or drive-qualified symlink not allowed: {rel_posix} -> {raw_target!r}")
+    cur = rel_posix
+    seen = {cur}
+    cur_target = target_posix
+    for _ in range(32):
+        joined = posixpath.join(posixpath.dirname(cur), cur_target)
+        norm = posixpath.normpath(joined)
+        if norm == ".." or norm.startswith("../") or norm.startswith("/") or _DRIVE_PREFIX_RE.match(norm):
+            raise SdkPackageError(f"symlink escapes SDK prefix/archive: {rel_posix} -> {raw_target!r}")
+        if symlinks is None or norm not in symlinks:
+            return target_posix
+        if norm in seen:
+            raise SdkPackageError(f"symlink cycle inside archive: {rel_posix} -> {raw_target!r}")
+        seen.add(norm)
+        cur = norm
+        nxt = symlinks[norm]
+        if not nxt or "\x00" in nxt:
+            raise SdkPackageError(f"invalid chained symlink target: {norm} -> {nxt!r}")
+        cur_target = nxt.replace("\\", "/")
+        if cur_target.startswith("/") or _DRIVE_PREFIX_RE.match(cur_target):
+            raise SdkPackageError(f"absolute chained symlink target: {norm} -> {nxt!r}")
+    raise SdkPackageError(f"symlink chain too deep: {rel_posix} -> {raw_target!r}")
 
 
 def validate_symlink_within(prefix: pathlib.Path, link_path: pathlib.Path) -> str:
     target = os.readlink(link_path)
-    if os.path.isabs(target) or target.startswith(("/", "\\")):
+    rel_posix = link_path.relative_to(prefix).as_posix()
+    target_posix = _validate_symlink_target_posix(rel_posix, target)
+    if os.path.isabs(target):
         raise SdkPackageError(f"absolute symlink not allowed in SDK prefix: {link_path} -> {target}")
-    resolved = (link_path.parent / target).resolve()
+    resolved = (link_path.parent / target_posix).resolve()
     prefix_resolved = prefix.resolve()
     try:
         resolved.relative_to(prefix_resolved)
     except ValueError as exc:
         raise SdkPackageError(
-            f"symlink escapes SDK prefix: {link_path.relative_to(prefix)} -> {target}"
+            f"symlink escapes SDK prefix: {rel_posix} -> {target}"
         ) from exc
-    return target.replace("\\", "/")
+    return target_posix
 
 
 def validate_prefix(prefix: pathlib.Path, plat: str) -> dict[str, pathlib.Path]:
@@ -407,19 +474,33 @@ def verify_archive(archive_path: pathlib.Path) -> tuple[int, int]:
 
     files: dict[str, bytes] = {}
     symlinks: dict[str, str] = {}
+    seen_lower: dict[str, str] = {}
     roots = set()
+
+    def register_rel(raw_full: str) -> str:
+        if "\\" in raw_full or "\x00" in raw_full or raw_full.startswith("/") or _DRIVE_PREFIX_RE.match(raw_full):
+            raise SdkPackageError(f"unsafe archive member path: {raw_full!r}")
+        parts = raw_full.split("/", 1)
+        if len(parts) != 2 or parts[0] in ("", ".", "..") or not parts[1]:
+            raise SdkPackageError(f"unexpected archive entry outside SDK root: {raw_full!r}")
+        roots.add(parts[0])
+        rel = parts[1]
+        _validate_archive_rel_path(rel)
+        low = rel.lower()
+        if low in seen_lower:
+            raise SdkPackageError(f"duplicate or case-colliding archive entry: {rel!r} vs {seen_lower[low]!r}")
+        seen_lower[low] = rel
+        return rel
 
     name_lower = archive_path.name.lower()
     if name_lower.endswith(".zip"):
         with zipfile.ZipFile(archive_path, mode="r") as zf:
             for zi in zf.infolist():
                 if zi.is_dir():
+                    if "\\" in zi.filename or ".." in zi.filename.split("/"):
+                        raise SdkPackageError(f"unsafe zip directory entry: {zi.filename!r}")
                     continue
-                parts = zi.filename.split("/", 1)
-                if len(parts) != 2 or not parts[0] or not parts[1]:
-                    raise SdkPackageError(f"unexpected zip entry outside SDK root: {zi.filename}")
-                roots.add(parts[0])
-                rel = parts[1]
+                rel = register_rel(zi.filename)
                 mode = (zi.external_attr >> 16) & 0o170000
                 if mode == stat.S_IFLNK:
                     symlinks[rel] = zf.read(zi).decode("utf-8")
@@ -429,12 +510,10 @@ def verify_archive(archive_path: pathlib.Path) -> tuple[int, int]:
         with tarfile.open(archive_path, mode="r:gz") as tf:
             for ti in tf.getmembers():
                 if ti.isdir():
+                    if "\\" in ti.name or ".." in ti.name.split("/"):
+                        raise SdkPackageError(f"unsafe tar directory entry: {ti.name!r}")
                     continue
-                parts = ti.name.split("/", 1)
-                if len(parts) != 2 or not parts[0] or not parts[1]:
-                    raise SdkPackageError(f"unexpected tar entry outside SDK root: {ti.name}")
-                roots.add(parts[0])
-                rel = parts[1]
+                rel = register_rel(ti.name)
                 if ti.issym():
                     symlinks[rel] = ti.linkname
                 elif ti.isfile():
@@ -463,13 +542,9 @@ def verify_archive(archive_path: pathlib.Path) -> tuple[int, int]:
     if sbom_obj.get("spdxVersion") != "SPDX-2.3":
         raise SdkPackageError(f"unexpected SBOM spdxVersion: {sbom_obj.get('spdxVersion')!r}")
 
-    # Verify symlinks stay inside archive root.
+    # Verify symlinks (including chains) stay inside archive root across POSIX and Windows.
     for rel, target in symlinks.items():
-        if target.startswith("/") or target.startswith("\\"):
-            raise SdkPackageError(f"absolute symlink inside archive: {rel} -> {target}")
-        norm = os.path.normpath(f"{os.path.dirname(rel)}/{target}").replace("\\", "/")
-        if norm.startswith("..") or norm == "..":
-            raise SdkPackageError(f"escaping symlink inside archive: {rel} -> {target}")
+        _validate_symlink_target_posix(rel, target, symlinks=symlinks)
 
     # Verify SHA256SUMS.txt matches every regular file 1-to-1.
     listed: dict[str, str] = {}
