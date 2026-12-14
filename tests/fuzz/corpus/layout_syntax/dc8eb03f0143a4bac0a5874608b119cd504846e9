@@ -1,0 +1,2 @@
+--! lnvl 1
+{ Library; { Component; name = "Tex,t\x00"; { Text; }; }; }

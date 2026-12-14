@@ -1,0 +1,7 @@
+ï»¿--! ÿÿÿmlnelseiftext--[[ multi-line
+     comme,nt with [=[(nested ]] delimietrs ]]
+Column {
+ ÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿ   ÿÿÿÿÿÿÿÿÿÿÿÿÿ   -- line comment
+  elsef  id = "bom_doc";
+    t nil;
+}
