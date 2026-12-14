@@ -439,7 +439,9 @@ Query the usages supported for `format` on `device` (RFC-0022 B-01).
 The feature table is fixed at device creation and refreshed only on device recovery.
 @return Bitmask of LNV_GPU_FORMAT_FEATURE_*, or 0 if `device` is NULL or `format` is unknown/unsupported.
 @ownership Borrows `device`.
-@thread any-thread
+@thread any-thread (reads an immutable per-generation snapshot published atomically; after device
+        recovery, other threads may still observe the previous generation's snapshot until
+        synchronized with the owner thread)
 @stability stable
 
 #### `lnv_gpu_backend_name`
@@ -612,7 +614,9 @@ and writes back the actual byte count to `out_caps->size`.
 @return LNV_OK, or LNV_ERR_INVALID_ARGUMENT (writes 0 bytes if `device` or `out_caps` is NULL, or
         `out_caps->size < LNV_GPU_CAPS_SIZE_1_0`).
 @ownership Borrows `device` and `out_caps`.
-@thread any-thread (caps are immutable for the lifetime of a device generation)
+@thread any-thread (reads an immutable per-generation snapshot published atomically; after device
+        recovery, other threads may still observe the previous generation's snapshot until
+        synchronized with the owner thread)
 @stability stable
 
 #### `lnv_gpu_device_backend`

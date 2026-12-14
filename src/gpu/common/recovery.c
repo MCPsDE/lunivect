@@ -256,8 +256,10 @@ LnvResult lnv_gpu_device_rebuild_(LnvGpuDevice *dev, const void *import, const c
     lnv_gpu_backend_begin_(dev);
     r = lnv_gpu_recreate_objects_(dev, &kind);
     if (r == LNV_OK) {
-        dev->caps = caps;
-        lnv_gpu_populate_format_features_(dev);
+        r = lnv_gpu_publish_caps_snapshot_(dev, &caps);
+        if (r != LNV_OK) kind = "caps snapshot";
+    }
+    if (r == LNV_OK) {
         r = lnv_gpu_timing_recreate_(dev);
         if (r != LNV_OK) kind = "timing queries";
     }

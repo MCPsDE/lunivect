@@ -598,6 +598,7 @@ static LnvResult lnv_gpu_check_backend_(LnvContext *ctx, const LnvGpuBackendInte
 static void lnv_gpu_device_free_(LnvGpuDevice *dev)
 {
     uint32_t i;
+    LnvGpuCapsSnapshot_ *snap;
     lnv_handle_table_destroy(&dev->buffers);
     lnv_handle_table_destroy(&dev->textures);
     lnv_handle_table_destroy(&dev->samplers);
@@ -609,6 +610,12 @@ static void lnv_gpu_device_free_(LnvGpuDevice *dev)
     lnv_vec_destroy(&dev->pending);
     lnv_vec_destroy(&dev->scratch);
     lnv_arena_destroy(&dev->frame_arena);
+    snap = (LnvGpuCapsSnapshot_ *)lnv_atomic_load_ptr(&dev->caps_snapshot, LNV_ORDER_RELAXED);
+    while (snap != NULL) {
+        LnvGpuCapsSnapshot_ *prev = snap->prev;
+        lnv_free(dev->allocator, snap, sizeof(LnvGpuCapsSnapshot_), LNV_ALIGNOF(LnvGpuCapsSnapshot_));
+        snap = prev;
+    }
     lnv_free(dev->allocator, dev, sizeof(LnvGpuDevice), LNV_ALIGNOF(LnvGpuDevice));
 }
 
@@ -639,13 +646,17 @@ void lnv_gpu_finalize_caps_(const LnvGpuBackendInterface *be, LnvGpuCaps *caps)
     }
 }
 
-void lnv_gpu_populate_format_features_(LnvGpuDevice *dev)
+LnvResult lnv_gpu_publish_caps_snapshot_(LnvGpuDevice *dev, const LnvGpuCaps *caps)
 {
+    LnvGpuCapsSnapshot_ *snap;
     LnvGpuFormat f;
-    memset(dev->format_features, 0, sizeof(dev->format_features));
+    snap = (LnvGpuCapsSnapshot_ *)lnv_alloc(dev->allocator, sizeof(LnvGpuCapsSnapshot_), LNV_ALIGNOF(LnvGpuCapsSnapshot_));
+    if (snap == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    memset(snap, 0, sizeof(*snap));
+    snap->caps = *caps;
     for (f = 1u; f < LNV_GPU_FORMAT_COUNT_; ++f) {
         if (dev->be->format_features != NULL) {
-            dev->format_features[f] = dev->be->format_features(dev->be_self, f);
+            snap->format_features[f] = dev->be->format_features(dev->be_self, f);
         } else {
             const LnvGpuFormatInfo *info = lnv_gpu_format_info(f);
             LnvGpuFormatFeatures bits = 0u;
@@ -657,13 +668,17 @@ void lnv_gpu_populate_format_features_(LnvGpuDevice *dev)
                 if (dev->be->swapchain_create != NULL && lnv_gpu_swapchain_format_ok_(f)) {
                     bits |= LNV_GPU_FORMAT_FEATURE_SWAPCHAIN;
                 }
-                if (info->renderable && dev->caps.max_msaa_samples > 1u) {
+                if (info->renderable && snap->caps.max_msaa_samples > 1u) {
                     bits |= LNV_GPU_FORMAT_FEATURE_MSAA;
                 }
             }
-            dev->format_features[f] = bits;
+            snap->format_features[f] = bits;
         }
     }
+    snap->prev = (LnvGpuCapsSnapshot_ *)lnv_atomic_load_ptr(&dev->caps_snapshot, LNV_ORDER_RELAXED);
+    lnv_atomic_store_ptr(&dev->caps_snapshot, snap, LNV_ORDER_RELEASE);
+    dev->caps = snap->caps;
+    return LNV_OK;
 }
 
 #define LNV_GPU_MAX_HANDLES (1u << 20)
@@ -699,8 +714,11 @@ LnvResult lnv_gpu_device_create_custom(LnvContext *ctx, const LnvGpuDeviceDesc *
     dev->allocator = a;
     dev->be = backend;
     dev->be_self = backend_self;
-    dev->caps = caps;
-    lnv_gpu_populate_format_features_(dev);
+    r = lnv_gpu_publish_caps_snapshot_(dev, &caps);
+    if (r != LNV_OK) {
+        lnv_gpu_device_free_(dev);
+        return lnv_context_fail(ctx, r, "lnv_gpu_device_create_custom: out of memory");
+    }
     dev->frames_in_flight = d.frames_in_flight != 0 ? d.frames_in_flight : 2u;
     dev->ring_size = d.upload_ring_size != 0 ? (uint64_t)d.upload_ring_size : LNV_GPU_UPLOAD_DEFAULT_RING;
 
@@ -805,12 +823,14 @@ LNV_STATIC_ASSERT(sizeof(LnvGpuCaps) - LNV_GPU_CAPS_SIZE_1_0 < LNV_ALIGNOF(LnvGp
 
 LnvResult lnv_gpu_device_caps(const LnvGpuDevice *device, LnvGpuCaps *out_caps)
 {
+    const LnvGpuCapsSnapshot_ *snap;
     LnvGpuCaps full;
     uint32_t n;
     if (device == NULL || out_caps == NULL || out_caps->size < LNV_GPU_CAPS_SIZE_1_0) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
-    full = device->caps;
+    snap = (const LnvGpuCapsSnapshot_ *)lnv_atomic_load_ptr(&device->caps_snapshot, LNV_ORDER_ACQUIRE);
+    full = snap->caps;
     n = out_caps->size < (uint32_t)sizeof(full) ? out_caps->size : (uint32_t)sizeof(full);
     full.size = n;
     memcpy(out_caps, &full, n);
@@ -819,13 +839,18 @@ LnvResult lnv_gpu_device_caps(const LnvGpuDevice *device, LnvGpuCaps *out_caps)
 
 LnvGpuFormatFeatures lnv_gpu_device_format_features(const LnvGpuDevice *device, LnvGpuFormat format)
 {
+    const LnvGpuCapsSnapshot_ *snap;
     if (device == NULL || format == LNV_GPU_FORMAT_UNDEFINED || format >= LNV_GPU_FORMAT_COUNT_) return 0u;
-    return device->format_features[format];
+    snap = (const LnvGpuCapsSnapshot_ *)lnv_atomic_load_ptr(&device->caps_snapshot, LNV_ORDER_ACQUIRE);
+    return snap->format_features[format];
 }
 
 LnvGpuBackend lnv_gpu_device_backend(const LnvGpuDevice *device)
 {
-    return device != NULL ? device->caps.backend : LNV_GPU_BACKEND_AUTO;
+    const LnvGpuCapsSnapshot_ *snap;
+    if (device == NULL) return LNV_GPU_BACKEND_AUTO;
+    snap = (const LnvGpuCapsSnapshot_ *)lnv_atomic_load_ptr(&device->caps_snapshot, LNV_ORDER_ACQUIRE);
+    return snap->caps.backend;
 }
 
 LnvContext *lnv_gpu_device_context(const LnvGpuDevice *device)

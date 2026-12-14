@@ -29,8 +29,6 @@
 #include "lunivect/core/context.h"
 #include "lunivect/core/native.h"
 
-#include <string.h>
-
 LNV_EXTERN_C_BEGIN
 
 /* ==== Objects ================================================================================ */
@@ -126,7 +124,9 @@ LNV_API const LnvGpuFormatInfo *lnv_gpu_format_info(LnvGpuFormat format);
  * The feature table is fixed at device creation and refreshed only on device recovery.
  * @return Bitmask of LNV_GPU_FORMAT_FEATURE_*, or 0 if `device` is NULL or `format` is unknown/unsupported.
  * @ownership Borrows `device`.
- * @thread any-thread
+ * @thread any-thread (reads an immutable per-generation snapshot published atomically; after device
+ *         recovery, other threads may still observe the previous generation's snapshot until
+ *         synchronized with the owner thread)
  * @stability stable
  */
 LNV_API LnvGpuFormatFeatures lnv_gpu_device_format_features(const LnvGpuDevice *device, LnvGpuFormat format);
@@ -231,8 +231,11 @@ typedef struct LnvGpuCaps {
 
 LNV_INLINE LnvGpuCaps lnv_gpu_caps_init(void)
 {
-    LnvGpuCaps c;
-    memset(&c, 0, sizeof(c));
+#ifdef __cplusplus
+    LnvGpuCaps c = {};
+#else
+    LnvGpuCaps c = {0};
+#endif
     c.size = (uint32_t)sizeof(LnvGpuCaps);
     return c;
 }
@@ -263,7 +266,9 @@ LNV_API void lnv_gpu_device_destroy(LnvGpuDevice *device);
  * @return LNV_OK, or LNV_ERR_INVALID_ARGUMENT (writes 0 bytes if `device` or `out_caps` is NULL, or
  *         `out_caps->size < LNV_GPU_CAPS_SIZE_1_0`).
  * @ownership Borrows `device` and `out_caps`.
- * @thread any-thread (caps are immutable for the lifetime of a device generation)
+ * @thread any-thread (reads an immutable per-generation snapshot published atomically; after device
+ *         recovery, other threads may still observe the previous generation's snapshot until
+ *         synchronized with the owner thread)
  * @stability stable
  */
 LNV_API LnvResult lnv_gpu_device_caps(const LnvGpuDevice *device, LnvGpuCaps *out_caps);
