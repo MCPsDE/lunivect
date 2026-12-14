@@ -408,6 +408,77 @@ static void test_g2d_collision_and_grid(void)
 
 /* ==== 5. Headless GPU Rendering & Steady-State Zero Allocation (1k Sprites + TileMap + 2k Particles) */
 
+/* Parent allocator that refuses any single request above 64 MiB, so tests can ask for absurd
+ * sizes without the sanitizer runtime trying to satisfy them. */
+static void *g2d_small_alloc_(void *user, size_t size, size_t align)
+{
+    (void)user;
+    if (size > ((size_t)64u << 20)) return NULL;
+    return lnv_default_allocator()->alloc(lnv_default_allocator()->user, size, align);
+}
+static void *g2d_small_realloc_(void *user, void *ptr, size_t old_size, size_t new_size, size_t align)
+{
+    (void)user;
+    if (new_size > ((size_t)64u << 20)) return NULL;
+    return lnv_default_allocator()->realloc(lnv_default_allocator()->user, ptr, old_size, new_size, align);
+}
+static void g2d_small_free_(void *user, void *ptr, size_t size, size_t align)
+{
+    (void)user;
+    lnv_default_allocator()->free(lnv_default_allocator()->user, ptr, size, align);
+}
+static const LnvAllocator g2d_small_allocator_ = {
+    (uint32_t)sizeof(LnvAllocator), g2d_small_alloc_, g2d_small_realloc_, g2d_small_free_, NULL
+};
+
+/* T5-QA-01 (Gemini [14] g2d_collision.c lnv_g2d_grid_create): initial_bodies * 4 wrapped in 32 bits,
+ * the map size was truncated to 32 bits, and the out-of-memory path freed `bodies` with size 0. */
+static void test_g2d_grid_create_limits(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContext *ctx;
+    LnvG2dSpatialGrid *grid = NULL;
+    LnvG2dGridDesc gd;
+    int64_t n;
+    LnvResult r;
+
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tr, &g2d_small_allocator_) == LNV_OK);
+    {
+        LnvContextDesc cd = lnv_context_desc_default();
+        cd.allocator = &tr.iface;
+        ctx = NULL;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    }
+    memset(&gd, 0, sizeof(gd));
+    gd.size = (uint32_t)sizeof(gd);
+    gd.cell_size = 32.0f;
+
+    /* Every allocation failure point: an error, no leak, no mismatched free. */
+    gd.initial_bodies = 8u;
+    for (n = 0; n < 16; ++n) {
+        lnv_tracking_allocator_fail_after(&tr, n);
+        r = lnv_g2d_grid_create(ctx, &gd, &grid);
+        lnv_tracking_allocator_fail_after(&tr, -1);
+        if (r == LNV_OK) {
+            lnv_g2d_grid_destroy(grid);
+            break;
+        }
+        LNV_CHECK_EQ_INT(r, LNV_ERR_OUT_OF_MEMORY);
+        LNV_CHECK(grid == NULL);
+    }
+    LNV_CHECK(n < 16);
+
+    /* Sizes whose arithmetic wraps are refused up front, not allocated with wrapped sizes. */
+    gd.initial_bodies = 0x40000000u;   /* * 4 == 0 in 32 bits */
+    LNV_CHECK_EQ_INT(lnv_g2d_grid_create(ctx, &gd, &grid), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK(grid == NULL);
+    gd.initial_bodies = 0x80000001u;   /* next_pow2(* 2) == 2^33, truncated to 0 */
+    LNV_CHECK_EQ_INT(lnv_g2d_grid_create(ctx, &gd, &grid), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK(grid == NULL);
+
+    g2d_destroy_ctx_(ctx, &tr);
+}
+
 static void test_g2d_render_and_zero_alloc(void)
 {
     LnvTrackingAllocator g2d_tr;
@@ -1398,6 +1469,7 @@ LNV_TEST_SUITE(game2d) = {
     {"game2d.input", test_g2d_input},
     {"game2d.camera", test_g2d_camera},
     {"game2d.collision_and_grid", test_g2d_collision_and_grid},
+    {"game2d.grid_create_limits", test_g2d_grid_create_limits},
     {"game2d.render_and_zero_alloc", test_g2d_render_and_zero_alloc},
     {"game2d.assets", test_g2d_assets},
     {"game2d.assets_refcounts", test_g2d_assets_refcounts},

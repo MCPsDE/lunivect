@@ -879,7 +879,7 @@ LNV_API bool lnv_g2d_raycast_shape(const LnvG2dShape *shape, LnvG2dTransform2D t
 typedef struct LnvG2dGridDesc {
     uint32_t size;           /* = sizeof(LnvG2dGridDesc) */
     float    cell_size;      /* > 0.0f */
-    uint32_t initial_bodies; /* 0 = 256 */
+    uint32_t initial_bodies; /* 0 = 256; at most 2^24 */
     uint32_t bucket_count;   /* power of two; 0 = 1024 */
 } LnvG2dGridDesc;
 
@@ -888,7 +888,8 @@ typedef struct LnvG2dGridDesc {
  *
  * @thread owner-thread (queries are read-only safe when not mutating)
  * @ownership Caller owns `*out_grid`; release with lnv_g2d_grid_destroy. `ctx` must outlive grid.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_OUT_OF_MEMORY.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED (initial_bodies above 2^24),
+ *         or LNV_ERR_OUT_OF_MEMORY.
  * @stability experimental
  */
 LNV_API LnvResult lnv_g2d_grid_create(LnvContext *ctx, const LnvG2dGridDesc *desc,
