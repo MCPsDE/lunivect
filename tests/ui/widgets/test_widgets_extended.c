@@ -1458,6 +1458,22 @@ static void test_list_view_insert_count_overflow(void)
     lnv_context_destroy(ctx);
 }
 
+/* [28#17] The ListView functions return LNV_ERR_INVALID_ARGUMENT for a NULL `ui` instead of reading through it. */
+static void test_list_view_null_ui(void)
+{
+    LnvNode lv = {1u};
+    uint32_t idx = 0u;
+    LnvListViewDelegate del = lnv_list_view_delegate_default();
+    LNV_CHECK_EQ_INT(lnv_list_view_set_model(NULL, lv, NULL), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_list_view_set_delegate(NULL, lv, &del), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_list_view_scroll_to_index(NULL, lv, 0u, LNV_LIST_SCROLL_START, false), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_list_view_set_selection(NULL, lv, &idx, 1u), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_list_view_clear_selection(NULL, lv), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(!lnv_list_view_is_selected(NULL, lv, 0u));
+    LNV_CHECK_EQ_U64(lnv_list_view_selected_count(NULL, lv), 0u);
+    LNV_CHECK_EQ_U64(lnv_list_view_focused_index(NULL, lv), LNV_LIST_NO_INDEX);
+}
+
 LNV_TEST_SUITE(ui_widgets_extended) = {
     {"ui.widgets.extended.list_view_registration_and_semantics", test_list_view_registration_and_semantics},
     {"ui.widgets.extended.list_view_tier1_zero_alloc_scroll", test_list_view_tier1_zero_alloc_scroll},
@@ -1467,5 +1483,6 @@ LNV_TEST_SUITE(ui_widgets_extended) = {
     {"ui.widgets.extended.split_view_layout_drag_collapse_rtl_and_keys", test_split_view_layout_drag_collapse_rtl_and_keys},
     {"ui.widgets.extended.list_view_move_immediate_semantics_and_var_anchor", test_list_view_move_immediate_semantics_and_var_anchor},
     {"ui.widgets.extended.list_view_insert_count_overflow", test_list_view_insert_count_overflow},
+    {"ui.widgets.extended.list_view_null_ui", test_list_view_null_ui},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_extended);

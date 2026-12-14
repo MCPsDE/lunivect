@@ -2246,6 +2246,7 @@ LnvResult lnv_list_view_set_model(LnvUi *ui, LnvNode list_view, LnvListModel *mo
     LnvUiNode_ *n = NULL;
     LnvUiListViewState_ *st = NULL;
     LnvResult r;
+    LNV_VERIFY_ARG(ui != NULL);
     r = lnv_ui_check_mutable_(ui, "lnv_list_view_set_model");
     if (r != LNV_OK) return r;
     r = lnv_wlv_get_state_(ui, list_view, "lnv_list_view_set_model", &n, &st);
@@ -2299,6 +2300,7 @@ LnvResult lnv_list_view_set_delegate(LnvUi *ui, LnvNode list_view, const LnvList
     LnvUiNode_ *n = NULL;
     LnvUiListViewState_ *st = NULL;
     LnvResult r;
+    LNV_VERIFY_ARG(ui != NULL);
     r = lnv_ui_check_mutable_(ui, "lnv_list_view_set_delegate");
     if (r != LNV_OK) return r;
     r = lnv_wlv_get_state_(ui, list_view, "lnv_list_view_set_delegate", &n, &st);
@@ -2331,6 +2333,7 @@ LnvResult lnv_list_view_scroll_to_index(LnvUi *ui, LnvNode list_view, uint32_t i
     LnvResult r;
     double fixed_ext, est, gap, row_top, row_ext, vp, target, total, max_s;
 
+    LNV_VERIFY_ARG(ui != NULL);
     r = lnv_ui_check_mutable_(ui, "lnv_list_view_scroll_to_index");
     if (r != LNV_OK) return r;
     r = lnv_wlv_get_state_(ui, list_view, "lnv_list_view_scroll_to_index", &n, &st);
@@ -2383,6 +2386,7 @@ LnvResult lnv_list_view_set_selection(LnvUi *ui, LnvNode list_view, const uint32
     uint32_t mode, i;
     LnvResult r;
 
+    LNV_VERIFY_ARG(ui != NULL);
     r = lnv_ui_check_mutable_(ui, "lnv_list_view_set_selection");
     if (r != LNV_OK) return r;
     r = lnv_wlv_get_state_(ui, list_view, "lnv_list_view_set_selection", &n, &st);
@@ -2445,6 +2449,7 @@ LnvResult lnv_list_view_clear_selection(LnvUi *ui, LnvNode list_view)
     LnvUiListViewState_ *st = NULL;
     LnvResult r;
     bool had;
+    LNV_VERIFY_ARG(ui != NULL);
     r = lnv_ui_check_mutable_(ui, "lnv_list_view_clear_selection");
     if (r != LNV_OK) return r;
     r = lnv_wlv_get_state_(ui, list_view, "lnv_list_view_clear_selection", NULL, &st);
