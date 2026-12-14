@@ -752,6 +752,95 @@ static void test_media_player_seek_while_playing_no_future_drain(void)
 #endif
 }
 
+/* ---- T5-QA-01 regression tests -------------------------------------------------------------- */
+
+/* [12#2][27#1] With the background worker (no LNV_MEDIA_PLAYER_MANUAL), a seek runs on the worker
+   thread, but lnv_audio_stream_seek_reset is owner-thread only: the stream must still be reset, i.e.
+   the up to 200 ms of pre-seek audio queued in the stream is discarded and the first audio rendered
+   after the seek comes from the target. */
+static void test_media_player_qa_threaded_seek_resets_audio(void)
+{
+#if !defined(LNV_HAS_AUDIO)
+    printf("  SKIP media.player.qa_threaded_seek_resets_audio: LNV_HAS_AUDIO=OFF\n");
+#else
+    LnvContext *ctx = NULL;
+    LnvAudioEngineDesc ed = lnv_audio_engine_desc_default();
+    LnvAudioEngine *eng = NULL;
+    LnvAudioOutputDesc od = lnv_audio_output_desc_default();
+    LnvAudioOutput *out = NULL;
+    LnvMediaSource *src = NULL;
+    LnvMediaPlayerDesc pd;
+    LnvMediaPlayer *player = NULL;
+    LnvMediaPlayerEvent ev;
+    LnvMediaPosition pos;
+    size_t wav_sz = 0u;
+    uint8_t *wav = mp_make_test_wav_(48000u, 96000u, &wav_sz); /* 2 s */
+    float render_buf[1024u * 2u];
+    float first = 0.0f;
+    bool seek_done = false;
+    uint32_t f;
+    int i;
+
+    LNV_REQUIRE(wav != NULL);
+    for (f = 0u; f < 96000u; ++f) { /* ramp: s16 = frame / 8 on both channels */
+        int16_t v = (int16_t)(f / 8u);
+        wav[44u + f * 4u + 0u] = (uint8_t)(v & 0xFF);
+        wav[44u + f * 4u + 1u] = (uint8_t)((v >> 8) & 0xFF);
+        wav[44u + f * 4u + 2u] = (uint8_t)(v & 0xFF);
+        wav[44u + f * 4u + 3u] = (uint8_t)((v >> 8) & 0xFF);
+    }
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    ed.flags |= LNV_AUDIO_ENGINE_OFFLINE;
+    LNV_REQUIRE(lnv_audio_engine_create(ctx, &ed, &eng) == LNV_OK);
+    od.mode = LNV_AUDIO_MODE_STANDARD;
+    od.spec.format = LNV_AUDIO_FMT_F32;
+    od.spec.channels = 2u;
+    od.spec.sample_rate = 48000u;
+    LNV_REQUIRE(lnv_audio_output_open(eng, &od, &out) == LNV_OK);
+    LNV_REQUIRE(lnv_media_source_open_memory(ctx, wav, wav_sz, NULL, &src) == LNV_OK);
+
+    memset(&pd, 0, sizeof(pd));
+    pd.size = (uint32_t)sizeof(pd);
+    pd.audio_output = out; /* threaded: no LNV_MEDIA_PLAYER_MANUAL */
+    LNV_REQUIRE(lnv_media_player_create(ctx, &pd, &player) == LNV_OK);
+    LNV_REQUIRE(lnv_media_player_open(player, src) == LNV_OK);
+    LNV_REQUIRE(lnv_media_player_play(player) == LNV_OK);
+    for (i = 0; i < 10; ++i) {
+        lnv_sleep_ns(2000000ULL);
+        LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(out, render_buf, 1024u), LNV_OK);
+    }
+
+    LNV_REQUIRE(lnv_media_player_seek(player, 1500000000LL, LNV_MEDIA_SEEK_EXACT) == LNV_OK);
+    for (i = 0; i < 5000 && !seek_done; ++i) {
+        while (lnv_media_player_poll_event(player, &ev)) {
+            if (ev.type == LNV_MEDIA_EVENT_SEEK_COMPLETED) seek_done = true;
+        }
+        if (!seek_done) lnv_sleep_ns(1000000ULL);
+    }
+    LNV_REQUIRE(seek_done);
+    /* First non-silent audio after the seek (the owner services the player in position()). */
+    for (i = 0; i < 2000; ++i) {
+        LNV_CHECK_EQ_INT(lnv_media_player_position(player, &pos), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(out, render_buf, 64u), LNV_OK);
+        if (render_buf[0] != 0.0f) {
+            first = render_buf[0];
+            break;
+        }
+        lnv_sleep_ns(1000000ULL);
+    }
+    /* 1.5 s -> 9000 (0.27 FS); pre-seek audio is below 0.45 s -> under 2700 (0.083 FS). The bound
+       leaves room for a centre pan law of up to -3 dB. */
+    LNV_CHECK(first > 0.16f);
+
+    lnv_media_player_destroy(player);
+    lnv_media_source_destroy(src);
+    lnv_audio_output_close(out);
+    lnv_audio_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    free(wav);
+#endif
+}
+
 LNV_TEST_SUITE(media_player) = {
     {"media.player.manual_playback_and_loop", test_media_player_manual_playback_and_loop},
     {"media.player.seek_and_scrub", test_media_player_seek_and_scrub},
@@ -759,5 +848,6 @@ LNV_TEST_SUITE(media_player) = {
     {"media.player.device_lost_recovery", test_media_player_device_lost_recovery},
     {"media.player.threaded_playback_and_trim", test_media_player_threaded_playback_and_trim},
     {"media.player.seek_while_playing_no_future_drain", test_media_player_seek_while_playing_no_future_drain},
+    {"media.player.qa_threaded_seek_resets_audio", test_media_player_qa_threaded_seek_resets_audio},
 };
 LNV_TEST_SUITE_COUNT(media_player);
