@@ -252,22 +252,25 @@ LNV_INLINE LnvGpuCaps lnv_gpu_caps_init(void)
    - **Android 生态覆盖实查（2026-12-14 核对）**：
      - Khronos Vulkan Hardware Database（`vulkan.gpuinfo.org` Android Vulkan 1.1+）：`shaderDrawParameters` 支持率为 **99.89%**（仅 **0.11%** 不支持；出处：<https://vulkan.gpuinfo.org/listfeaturescore11.php?platform=android>）；
      - Khronos Android Baseline Profile **`VP_ANDROID_baseline_2022`** 明确要求 `"VkPhysicalDeviceShaderDrawParametersFeatures": { "shaderDrawParameters": true }`（出处：<https://raw.githubusercontent.com/KhronosGroup/Vulkan-Profiles/main/profiles/VP_ANDROID_baseline_2022.json>）；更早的 **`VP_ANDROID_baseline_2021`** 未将其列为必需（出处：<https://raw.githubusercontent.com/KhronosGroup/Vulkan-Profiles/main/profiles/VP_ANDROID_baseline_2021.json>）；
-   - **不支持 `shaderDrawParameters` 的 Vulkan 设备处置规则（0.11% 老设备）**：
+   - **不支持 `shaderDrawParameters` 的 Vulkan 设备处置规则（0.11% 老设备及桌面老驱动）**：
      - `src/gpu/vulkan/vulkan.c` 在设备创建时查询 `VkPhysicalDeviceShaderDrawParametersFeatures::shaderDrawParameters`，若支持则启用（`d->shader_draw_parameters = true`），**不强制拒绝设备创建**；
-     - 当 `d->shader_draw_parameters == false` 时，在 `vulkan.c` 的 `shader_create` 中扫描传入 SPIR-V 指令头的 `OpCapability`：若模块声明了 `DrawParameters (4427)`（即使用了 `SV_VertexID`/`SV_InstanceID` 且经 `-fvk-support-nonzero-base-*` 编译），**在加载着色器时直接返回 `LNV_ERR_UNSUPPORTED` 并记录清晰诊断**（绝不送入 `vkCreateShaderModule` 引发未定义行为或验证层错误）；不使用 `SV_VertexID`/`SV_InstanceID` 的着色器不含能力 `4427`，仍可正常加载；
-     - 在 Phase 7（`ADR-0020`）的 Android `LNV_GPU_BACKEND_AUTO` 后端选择策略中，若 Vulkan 设备缺少 `shaderDrawParameters`（会影响内置 Render2D `vs_main` 使用的 `SV_VertexID`），自动回退至 OpenGL ES 3.0 后端，保证全量 UI / Render2D 正常工作且无需在每个生成着色器头中存双份 SPIR-V。
+     - 当 `d->shader_draw_parameters == false` 时，在 `vulkan.c` 的 `shader_create` 中扫描传入 SPIR-V 指令头的 `OpCapability`：若模块声明了 `DrawParameters (4427)`（即开启了 `-fvk-support-nonzero-base-*` 且使用了 `SV_VertexID`/`SV_InstanceID` 的着色器），**在加载着色器时直接返回 `LNV_ERR_UNSUPPORTED` 并记录清晰诊断**（绝不送入 `vkCreateShaderModule` 引发未定义行为或验证层错误）；不含能力 `4427` 的着色器（包括全部内置 Render2D/YUV/Custom 着色器）仍可正常加载；
+     - **与 UI/Render2D 解耦**：因下述按着色器开关规则保证全部内置着色器不带 `DrawParameters` 能力，UI 渲染不依赖 `shaderDrawParameters`（桌面老驱动与老 Android 设备的 Vulkan 路径均可正常绘制 UI）；回退仅对读取了 `SV_VertexID`/`SV_InstanceID` 的用户着色器有意义，Android 上缺少 `shaderDrawParameters` 时 `AUTO` 是否回退至 GLES 3.0 交由 `ADR-0020` 决定。
 4. **GLES 300 实测关键发现（留供 `ADR-0020`）**：
    - 将含 `BaseInstance`/`BaseVertex` 的 SPIR-V 传给 `spirv-cross --es --version 300` 会直接报错：`BaseInstance/BaseVertex not supported in ES profile`；
    - 而当输入 SPIR-V 不带这两个参数时，`spirv-cross --es --version 300 --no-support-nonzero-baseinstance` 可正常生成 ESSL 300，且 GLES 3.0 核心的 `gl_InstanceID` 本身即从 `0` 开始（与 D3D 语义天然一致）。因此 `ADR-0020` 在 Phase 7 接入 GLSL ES 300 输出时，将为 GLES 单独保留一份不带 `-fvk-support-nonzero-base-*` 的中间 SPIR-V。
 
-#### 落地步骤（严格“先实测，再改参”）
+#### 按着色器开关规则与落地步骤（严格“先实测，再改参”）
 
 1. **第 1 步（实测基线）**：在 `T6-GPU-01` 中先新增跨后端测试 `gpu.<backend>.draw_system_ids`，在 D3D11（WARP）、Vulkan（lavapipe）、Metal（Paravirtual）上分别读回 `SV_VertexID` 与 `SV_InstanceID`，覆盖三组非零偏移：`first_vertex = 3`、`base_vertex = 4`、`first_instance = 5`，记录改动前的三后端实际输出；
-2. **第 2 步（工具链与后端对齐）**：以实测确认为准，统一对齐 **D3D 语义**（`SV_VertexID` 在非索引绘制中从 `0` 开始不含 `first_vertex`，在索引绘制中等于原始索引值不含 `base_vertex`；`SV_InstanceID` 从 `0` 开始不含 `first_instance`）：
-   - 在 `src/gpu/vulkan/vulkan.c` 启用 `shaderDrawParameters`（并验证 lavapipe 与 RTX 4070 支持）；
-   - 在 `tools/shaderc/shaderc.py` 的 `DXC_ARGS` 加入 `-fvk-support-nonzero-base-instance` 与 `-fvk-support-nonzero-base-vertex`（仅对真正使用 `SV_VertexID`/`SV_InstanceID` 的着色器产生 `DrawParameters` 能力，重新生成内置着色器头）；
-   - 重跑三后端 `gpu.<backend>.draw_system_ids` 确认全部逐像素一致；
-3. **第 3 步（固定契约）**：将确认后的 `SV_VertexID` / `SV_InstanceID` 语义写入 `include/lunivect/gpu.h` 中 `lnv_gpu_cmd_draw` 与 `lnv_gpu_cmd_draw_indexed` 的公共注释。
+2. **第 2 步（工具链按着色器开关与后端对齐）**：以实测确认为准，统一对齐 **D3D 语义**（`SV_VertexID` 在非索引绘制中从 `0` 开始不含 `first_vertex`，在索引绘制中等于原始索引值不含 `base_vertex`；`SV_InstanceID` 从 `0` 开始不含 `first_instance`）：
+   - 在 `src/gpu/vulkan/vulkan.c` 查询并启用 `shaderDrawParameters`（支持时开启，不支持时按上述规则在 `shader_create` 拒绝含 `DrawParameters (4427)` 能力的 SPIR-V）；
+   - **`tools/shaderc/shaderc.py` 将 `-fvk-support-nonzero-base-instance` 与 `-fvk-support-nonzero-base-vertex` 改为按着色器可配置开关**（`.shader.json` 字段如 `"nonzero_base_ids": true/false` 及命令行开关 `--no-nonzero-base-ids`）：
+     - **内置着色器（Render2D `render2d.hlsl`、YUV `render2d_yuv.hlsl`、自定义着色器模板 `render2d_custom.hlsli`）一律关闭（不传这两个参数）**，确保生成的内置 SPIR-V **不带 `OpCapability DrawParameters (4427)`**（Render2D 只传非零 `first_instance` 且从不读 `SV_InstanceID`，`first_vertex` 与 `base_vertex` 恒为 0，偏移为 0 时 `SV_VertexID` 行为完全一致），从而保证全部 UI 在无 `shaderDrawParameters` 的 Vulkan 设备上正常渲染；
+     - **用户通过 `shaderc` 编译的自定义着色器默认开启**（获得跨 D3D11/D3D12/Vulkan/Metal 一致的 D3D 语义），同时提供显式关闭开关供不依赖非零起始偏移且希望兼容无 `shaderDrawParameters` 设备的场景选用；
+   - **Render2D 防回归断言**：在 `src/render2d/render2d.c` 所有提交绘制处添加 Debug 断言，确保 `first_vertex == 0u` 且 `base_vertex == 0`，防止后续改动悄悄引入非零顶点偏移破坏内置着色器的假设；
+   - 重跑三后端 `gpu.<backend>.draw_system_ids` 确认全部逐像素一致，并校验全部内置着色器 SPIR-V 不含 `OpCapability DrawParameters (4427)`；
+3. **第 3 步（固定契约）**：将确认后的 `SV_VertexID` / `SV_InstanceID` 语义（含 `shaderc` 开关说明）写入 `include/lunivect/gpu.h` 中 `lnv_gpu_cmd_draw` 与 `lnv_gpu_cmd_draw_indexed` 的公共注释。
 
 ---
 
@@ -650,7 +653,7 @@ LNV_API void lnv_gpu_cmd_copy_texture(LnvGpuCommandBuffer *cmd,
 | **B-06** | `gpu.common.base_vertex_gate` | 测试后端关 `DRAW_BASE_VERTEX`：`base_vertex == 0` 正常，`base_vertex != 0` 置命令缓冲错 `LNV_ERR_UNSUPPORTED` |
 | **B-07** | `gpu.common.caps_size_compat` | **（必测，OQ-1 方案 B）**：① `device == NULL`、`out_caps == NULL` 或 `out_caps->size < LNV_GPU_CAPS_SIZE_1_0`（含 `size == 0`）均返回 `LNV_ERR_INVALID_ARGUMENT` 且验证哨兵字节证实写入 0 字节；② 模拟 1.1 扩展结构场景（传入较小旧 `LNV_GPU_CAPS_SIZE_1_0`），前后置哨兵字节，证实仅写 `min(caller_size, sizeof(LnvGpuCaps))` 字节、尾部哨兵零破坏且写回 `out_caps->size`；③ 传入更大 `size`（`sizeof + 32`）且尾部预填 `0xAA`，证实库仅写前 `sizeof(LnvGpuCaps)` 字节、**尾部 `0xAA` 哨兵保持原样不被清零**且写回 `out_caps->size = sizeof(LnvGpuCaps)`（证明即使未初始化大垃圾 `size` 也不会越界写） |
 | **B-09** | `gpu.common.aniso_clamp_and_recover_busy` | 模拟 `max_anisotropy == 1` 设备传 `max_anisotropy = 16` 静默成功；模拟 `device_recover` 首次返回 `LNV_ERR_BUSY` 后重试返回 `LNV_OK` |
-| **B-10** | `gpu.<be>.draw_system_ids`、`gpu.vulkan.no_draw_parameters_reject` | **先实测再对齐**：在 D3D11/Vulkan/Metal 上用着色器输出 `(SV_VertexID, SV_InstanceID)` 到回读纹理，分别测试 `first_vertex = 3`、`base_vertex = 4`、`first_instance = 5` 三种情况；对齐 `shaderc` 与 Vulkan `shaderDrawParameters` 后三后端逐像素一致；另测模拟 `shader_draw_parameters == false` 时，含 `OpCapability DrawParameters (4427)` 的 SPIR-V 在 `shader_create` 返回 `LNV_ERR_UNSUPPORTED`，不含该能力的着色器正常创建 |
+| **B-10** | `gpu.<be>.draw_system_ids`、`gpu.vulkan.no_draw_parameters_reject` | **先实测再对齐**：在 D3D11/Vulkan/Metal 上用着色器输出 `(SV_VertexID, SV_InstanceID)` 到回读纹理，分别测试 `first_vertex = 3`、`base_vertex = 4`、`first_instance = 5` 三种情况；对齐 `shaderc`（按着色器开关：用户默认开、内置着色器一律关）与 Vulkan `shaderDrawParameters` 后三后端逐像素一致；另测模拟 `shader_draw_parameters == false` 时，含 `OpCapability DrawParameters (4427)` 的用户 SPIR-V 在 `shader_create` 返回 `LNV_ERR_UNSUPPORTED`，而全部内置 Render2D/YUV/Custom 着色器不含能力 `4427` 可正常加载绘制，且 Render2D 提交绘制处含 `first_vertex == 0` / `base_vertex == 0` Debug 断言 |
 
 ### 6.2 Phase 6 3D 与计算 RHI 扩展测试
 
