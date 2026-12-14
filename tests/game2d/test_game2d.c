@@ -1605,6 +1605,98 @@ static void test_g2d_sfx_pool(void)
 #endif
 }
 
+/* T5-QA-01 (Gemini [14] g2d_sfx.c:92,262-269): clips of up to 30 s were accepted, but each voice's
+ * ring holds 500 ms and lnv_g2d_sfx_play writes the clip once, then marks end of stream: longer
+ * clips were cut off silently. An accepted clip must play in full; a longer one is refused. */
+static uint32_t g2d_sfx_audible_frames_(LnvAudioOutput *out, uint32_t max_frames)
+{
+    static float buf[1024u * 2u];
+    uint32_t done = 0u, audible = 0u;
+    while (done < max_frames) {
+        uint32_t j;
+        if (lnv_audio_output_render_offline(out, buf, 1024u) != LNV_OK) break;
+        for (j = 0u; j < 1024u; ++j) {
+            if (fabsf(buf[j * 2u]) > 0.05f) ++audible;
+        }
+        (void)lnv_audio_output_poll(out);
+        done += 1024u;
+    }
+    return audible;
+}
+
+static void test_g2d_sfx_clip_length(void)
+{
+#if defined(LNV_HAS_AUDIO)
+    LnvTrackingAllocator tr;
+    LnvContext *ctx = g2d_make_ctx_(&tr);
+    LnvAudioEngineDesc ed = lnv_audio_engine_desc_default();
+    LnvAudioOutputDesc od = lnv_audio_output_desc_default();
+    LnvAudioChainInfo ci;
+    LnvAudioEngine *eng = NULL;
+    LnvAudioOutput *out = NULL;
+    LnvG2dSfxPool *pool = NULL;
+    LnvG2dSfx sfx = {0u};
+    LnvAudioSpec sp;
+    float *pcm;
+    uint32_t rate, i, frames;
+    LnvResult r;
+
+    LNV_REQUIRE(ctx != NULL);
+    ed.flags = LNV_AUDIO_ENGINE_OFFLINE;
+    LNV_CHECK_OK(lnv_audio_engine_create(ctx, &ed, &eng));
+    od.mode = LNV_AUDIO_MODE_STANDARD;
+    LNV_CHECK_OK(lnv_audio_output_open(eng, &od, &out));
+    LNV_CHECK_OK(lnv_g2d_sfx_pool_create(ctx, out, 2u, &pool));
+    memset(&ci, 0, sizeof(ci));
+    LNV_CHECK_OK(lnv_audio_output_chain_info(out, &ci));
+    rate = ci.device_spec.sample_rate != 0u ? ci.device_spec.sample_rate : 48000u;
+
+    /* A 2 s constant-level mono clip at the output rate. */
+    pcm = (float *)malloc((size_t)rate * 2u * sizeof(float));
+    LNV_REQUIRE(pcm != NULL);
+    for (i = 0u; i < rate * 2u; ++i) pcm[i] = 0.5f;
+    sp.format = LNV_AUDIO_FMT_F32;
+    sp.sample_rate = rate;
+    sp.channels = 1u;
+    sp.valid_bits = 32u;
+
+    /* The longest clip a voice can hold (500 ms) is accepted and plays in full. */
+    frames = rate / 2u;
+    LNV_CHECK_OK(lnv_g2d_sfx_load_pcm(pool, &sp, pcm, frames, &sfx));
+    LNV_CHECK_OK(lnv_g2d_sfx_play(pool, sfx, 1.0f, 0.0f));
+    LNV_CHECK_EQ_U64(g2d_sfx_audible_frames_(out, frames + 4096u), frames);
+    lnv_g2d_sfx_destroy(pool, sfx);
+
+    /* A 2 s clip: refused, or else it must play in full (it used to stop after 500 ms). */
+    frames = rate * 2u;
+    r = lnv_g2d_sfx_load_pcm(pool, &sp, pcm, frames, &sfx);
+    if (r == LNV_OK) {
+        LNV_CHECK_OK(lnv_g2d_sfx_play(pool, sfx, 1.0f, 0.0f));
+        LNV_CHECK_EQ_U64(g2d_sfx_audible_frames_(out, frames + 4096u), frames);
+        lnv_g2d_sfx_destroy(pool, sfx);
+    } else {
+        LNV_CHECK_EQ_INT(r, LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_U64(sfx.id, 0u);
+    }
+    /* Resampling counts too: 0.5 s at a quarter of the rate becomes 2 s at the output rate. */
+    sp.sample_rate = rate / 4u;
+    r = lnv_g2d_sfx_load_pcm(pool, &sp, pcm, rate / 2u, &sfx);
+    if (r == LNV_OK) {
+        LNV_CHECK_OK(lnv_g2d_sfx_play(pool, sfx, 1.0f, 0.0f));
+        LNV_CHECK_EQ_U64(g2d_sfx_audible_frames_(out, rate * 2u + 4096u), rate * 2u);
+        lnv_g2d_sfx_destroy(pool, sfx);
+    } else {
+        LNV_CHECK_EQ_INT(r, LNV_ERR_LIMIT_EXCEEDED);
+    }
+
+    free(pcm);
+    lnv_g2d_sfx_pool_destroy(pool);
+    lnv_audio_output_close(out);
+    lnv_audio_engine_destroy(eng);
+    g2d_destroy_ctx_(ctx, &tr);
+#endif
+}
+
 LNV_TEST_SUITE(game2d) = {
     {"game2d.loop", test_g2d_loop},
     {"game2d.input", test_g2d_input},
@@ -1620,5 +1712,6 @@ LNV_TEST_SUITE(game2d) = {
     {"game2d.atlas_grid_coords", test_g2d_atlas_grid_coords},
     {"game2d.assets_pak", test_g2d_assets_pak_integration},
     {"game2d.sfx_pool", test_g2d_sfx_pool},
+    {"game2d.sfx_clip_length", test_g2d_sfx_clip_length},
 };
 LNV_TEST_SUITE_COUNT(game2d);

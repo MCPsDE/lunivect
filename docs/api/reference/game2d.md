@@ -1539,10 +1539,13 @@ LNV_API LnvResult lnv_g2d_sfx_load_pcm(LnvG2dSfxPool *pool, const LnvAudioSpec *
 ```
 
 Copy short interleaved PCM frames (F32 or S16, 1 or 2 channels) into `pool` for low-latency playback.
+A clip must fit one voice's pre-allocated ring (at least 500 ms after resampling to the output rate),
+because lnv_g2d_sfx_play writes it once; stream longer sounds with LnvAudioStream instead.
 
 @thread owner-thread
 @ownership Copies `pcm`; handle owned by `pool`, release with lnv_g2d_sfx_destroy.
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED, LNV_ERR_LIMIT_EXCEEDED (the clip is
+        longer than a voice's ring), or LNV_ERR_OUT_OF_MEMORY.
 @stability experimental
 
 #### `lnv_g2d_sfx_destroy`
