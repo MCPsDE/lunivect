@@ -1007,11 +1007,14 @@ LNV_API void lnv_g2d_assets_destroy(LnvG2dAssets *assets);
 
 /**
  * Queue or deduplicate an asynchronous load for `(path, kind)`, incrementing refcount and tagging
- * the asset with `scene_group` (`0` = global).
+ * the asset with `scene_group` (`0` = global). One asset can be tagged with at most 16 distinct
+ * non-zero scene groups at a time.
  *
  * @thread owner-thread
- * @ownership Handle owned by `assets`; release with lnv_g2d_assets_release or lnv_g2d_assets_unload_group.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (IMAGE without LNV_HAS_IMAGE), or LNV_ERR_OUT_OF_MEMORY.
+ * @ownership Handle owned by `assets`; release each reference once, with lnv_g2d_assets_release or
+ *            (for a non-zero `scene_group`) lnv_g2d_assets_unload_group, never both.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_UNSUPPORTED (IMAGE without LNV_HAS_IMAGE),
+ *         LNV_ERR_LIMIT_EXCEEDED (the asset is already tagged with 16 other scene groups), or LNV_ERR_OUT_OF_MEMORY.
  * @stability experimental
  */
 LNV_API LnvResult lnv_g2d_assets_load_async(LnvG2dAssets *assets, const char *path,
@@ -1030,6 +1033,9 @@ LNV_API LnvResult lnv_g2d_assets_retain(LnvG2dAssets *assets, LnvG2dAsset asset)
 
 /**
  * Decrement the reference count of `asset`, destroying its data/image once refcount reaches 0.
+ * Global references (scene group 0 or lnv_g2d_assets_retain) are released first; once none is
+ * left, the released reference is removed from a scene group so that lnv_g2d_assets_unload_group
+ * does not release it again.
  *
  * @thread owner-thread
  * @ownership Releases one reference in `assets`.

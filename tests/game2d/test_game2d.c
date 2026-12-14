@@ -787,6 +787,112 @@ static void test_g2d_assets(void)
     lnv_context_destroy(gpu_ctx);
 }
 
+/* Shared headless GPU + Render2D for tests that only need a valid LnvRender2D. */
+typedef struct G2dGpu_ {
+    LnvContext *ctx;
+    LnvGpuDevice *dev;
+    LnvRender2D *r2d;
+} G2dGpu_;
+
+static bool g2d_gpu_open_(G2dGpu_ *g, const char *test_name)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+    LnvResult r;
+    memset(g, 0, sizeof(*g));
+    if (lnv_context_create(&cd, &g->ctx) != LNV_OK) return false;
+    dd.backend = g2d_pick_backend_();
+    r = lnv_gpu_device_create(g->ctx, &dd, &g->dev);
+    if (r != LNV_OK) {
+        printf("  SKIP %s: no headless GPU (%s)\n", test_name, lnv_result_name(r));
+        lnv_context_destroy(g->ctx);
+        return false;
+    }
+    if (lnv_render2d_create(g->dev, NULL, &g->r2d) != LNV_OK) {
+        lnv_gpu_device_destroy(g->dev);
+        lnv_context_destroy(g->ctx);
+        return false;
+    }
+    return true;
+}
+
+static void g2d_gpu_close_(G2dGpu_ *g)
+{
+    lnv_gpu_wait_idle(g->dev);
+    lnv_render2d_destroy(g->r2d);
+    lnv_gpu_device_destroy(g->dev);
+    lnv_context_destroy(g->ctx);
+}
+
+static void g2d_assets_wait_(LnvG2dAssets *assets, LnvG2dAsset a)
+{
+    int spin;
+    for (spin = 0; spin < 500; ++spin) {
+        LNV_CHECK_OK(lnv_g2d_assets_poll(assets, 0u, NULL));
+        if (lnv_g2d_assets_state(assets, a, NULL) != LNV_G2D_ASSET_LOADING) return;
+        lnv_sleep_ns(2 * LNV_NS_PER_MS);
+    }
+}
+
+/* T5-QA-01 (Gemini [14] g2d_assets.c): lnv_g2d_assets_release must keep the per-group counts in
+ * step with refcount, or lnv_g2d_assets_unload_group releases a reference twice and destroys an
+ * asset that a global reference still holds; a 17th scene group must not be silently untracked. */
+static void test_g2d_assets_refcounts(void)
+{
+    G2dGpu_ gpu;
+    LnvTrackingAllocator tr;
+    LnvContext *ctx = NULL;
+    LnvDirFileSystem dfs;
+    LnvG2dAssets *assets = NULL;
+    LnvG2dAsset a1 = {0u}, a2 = {0u}, a3 = {0u};
+    const void *bptr = NULL;
+    size_t bsz = 0u;
+    uint32_t g;
+    FILE *fp;
+
+    if (!g2d_gpu_open_(&gpu, "game2d.assets_refcounts")) return;
+    fp = fopen("lnv_g2d_qa_raw.bin", "wb");
+    LNV_REQUIRE(fp != NULL);
+    (void)fwrite("qa", 1u, 2u, fp);
+    fclose(fp);
+    ctx = g2d_make_ctx_(&tr);
+    LNV_REQUIRE(ctx != NULL);
+    LNV_CHECK_OK(lnv_dir_file_system_init(&dfs, "."));
+    LNV_CHECK_OK(lnv_g2d_assets_create(ctx, gpu.r2d, &dfs.iface, &assets));
+
+    /* Two references in group 1; one is released by hand (unambiguously a group-1 reference, as
+     * the asset has no global reference yet); then a global reference is taken. */
+    LNV_CHECK_OK(lnv_g2d_assets_load_async(assets, "lnv_g2d_qa_raw.bin", LNV_G2D_ASSET_RAW_BYTES, 1u, &a1));
+    LNV_CHECK_OK(lnv_g2d_assets_load_async(assets, "lnv_g2d_qa_raw.bin", LNV_G2D_ASSET_RAW_BYTES, 1u, &a2));
+    g2d_assets_wait_(assets, a1);
+    lnv_g2d_assets_release(assets, a2);
+    LNV_CHECK_OK(lnv_g2d_assets_load_async(assets, "lnv_g2d_qa_raw.bin", LNV_G2D_ASSET_RAW_BYTES, 0u, &a3));
+    LNV_CHECK_EQ_U64(a1.id, a3.id);
+    /* Group 1 holds one reference now: unloading it must leave the global reference alive. */
+    lnv_g2d_assets_unload_group(assets, 1u);
+    LNV_CHECK_OK(lnv_g2d_assets_get_bytes(assets, a3, &bptr, &bsz));
+    LNV_CHECK(bsz == 2u);
+    lnv_g2d_assets_release(assets, a3);
+    LNV_CHECK_EQ_INT(lnv_g2d_assets_get_bytes(assets, a3, &bptr, &bsz), LNV_ERR_STALE_HANDLE);
+
+    /* 16 scene groups fit; a 17th is refused instead of being counted without a group. */
+    for (g = 1u; g <= 16u; ++g) {
+        LNV_CHECK_OK(lnv_g2d_assets_load_async(assets, "lnv_g2d_qa_raw.bin", LNV_G2D_ASSET_RAW_BYTES, g, &a1));
+    }
+    LNV_CHECK_EQ_INT(lnv_g2d_assets_load_async(assets, "lnv_g2d_qa_raw.bin", LNV_G2D_ASSET_RAW_BYTES, 17u, &a2),
+                     LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_EQ_U64(a2.id, 0u);
+    g2d_assets_wait_(assets, a1);
+    for (g = 1u; g <= 16u; ++g) lnv_g2d_assets_unload_group(assets, g);
+    /* Every reference was a group reference: the asset is gone once all 16 groups are unloaded. */
+    LNV_CHECK_EQ_INT(lnv_g2d_assets_get_bytes(assets, a1, &bptr, &bsz), LNV_ERR_STALE_HANDLE);
+
+    lnv_g2d_assets_destroy(assets);
+    g2d_destroy_ctx_(ctx, &tr);
+    (void)remove("lnv_g2d_qa_raw.bin");
+    g2d_gpu_close_(&gpu);
+}
+
 /* ==== 7. LnvG2dAssets + lnv_pak_as_file_system Integration (map & seek paths) =========== */
 
 typedef struct G2dPakSpy_ {
@@ -1294,6 +1400,7 @@ LNV_TEST_SUITE(game2d) = {
     {"game2d.collision_and_grid", test_g2d_collision_and_grid},
     {"game2d.render_and_zero_alloc", test_g2d_render_and_zero_alloc},
     {"game2d.assets", test_g2d_assets},
+    {"game2d.assets_refcounts", test_g2d_assets_refcounts},
     {"game2d.assets_pak", test_g2d_assets_pak_integration},
     {"game2d.sfx_pool", test_g2d_sfx_pool},
 };
