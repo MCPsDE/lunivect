@@ -61,7 +61,7 @@ Phase 5–7 的顺序：Phase 6 的 GPU 扩展与 D3D12 先开工（`T4S-GPU-01`
 Phase 4S 不单独发布，已完成的部分计入本节。
 - 1.0 范围模块（`specs/1.0-stable-scope.md` 原范围，加上 Phase 5–7 新增模块）全部 `Stable`；ABI 检查进入 CI 门禁；
 - 全部 fuzz 目标（含 Phase 5–7 新增的解析器，例如 3D 模型导入）满足 G-07 长时 fuzz 标准；
-- 第三方安全审计完成，高危问题清零；许可证审计完成，ADR-0009 Accepted，`LICENSE` 与 `TRADEMARK.md` 发布；
+- 安全审查按免费工具组合完成（长时 fuzz、sanitizer、CodeQL、OpenSSF Scorecard、`SECURITY.md` 报告渠道，见 `DECISIONS.md` 2026-12-14），高危问题清零；许可证审计完成，ADR-0009 Accepted，`LICENSE` 与 `TRADEMARK.md` 发布；
 - 名称/商标核验完成（BRAND.md §9）；
 - Windows x64、Linux x64、macOS arm64 均为 Tier 1；Windows ARM64、Android arm64、iOS arm64 的支持级别由 Phase 7 任务书确定；SDK 与合并发行版按发布方案产出，可复现构建通过；
 - 文档：API 参考、教程、`SKILL.md`、迁移指南齐备。

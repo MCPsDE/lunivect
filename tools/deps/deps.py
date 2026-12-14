@@ -354,7 +354,7 @@ def sbom(root, modules=None, version=None):
         "filesAnalyzed": False,
         "licenseConcluded": "MIT",
         "licenseDeclared": "MIT",
-        "copyrightText": "Copyright (c) 2026 The Lunivect Authors",
+        "copyrightText": "Copyright (c) 2026 cux-rn",
     }]
     relationships = [{
         "spdxElementId": "SPDXRef-DOCUMENT",
