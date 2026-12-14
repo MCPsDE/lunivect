@@ -182,13 +182,17 @@ After `count` more successful allocations every allocation fails; count < 0 disa
 typedef void (*LnvLeakFn)(void *user, const void *ptr, size_t size, uint64_t sequence);
 ```
 
+Called on the thread that calls lnv_tracking_allocator_report, without the allocator's lock held:
+ it may use the allocator. `ptr` identifies the block; another thread may free it meanwhile.
+
 #### `lnv_tracking_allocator_report`
 
 ```c
 LNV_API uint64_t lnv_tracking_allocator_report(LnvTrackingAllocator *t, LnvLeakFn fn, void *user);
 ```
 
-Calls `fn` for every live block (oldest first is not guaranteed). @return number of live blocks.
+Calls `fn` for every block live when the report starts and still live when reached (newest first;
+ blocks allocated during the report are skipped). @return number of blocks reported.
 
 ## `lunivect/core/atomic.h`
 

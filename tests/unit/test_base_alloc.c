@@ -173,9 +173,59 @@ static void test_tracking_fail_injection(void)
     lnv_tracking_allocator_destroy(&t);
 }
 
+/* The report callback may use the allocator it reports on (a log sink that allocates, a stats read). */
+typedef struct ReentrantReport {
+    LnvTrackingAllocator *t;
+    uint64_t calls;
+    uint64_t size_sum;
+    bool alloc_ok;
+} ReentrantReport;
+
+static void reentrant_leak(void *user, const void *ptr, size_t size, uint64_t sequence)
+{
+    ReentrantReport *rr = (ReentrantReport *)user;
+    LnvAllocStats st;
+    void *p;
+    LNV_UNUSED(ptr);
+    LNV_UNUSED(sequence);
+    rr->calls++;
+    rr->size_sum += size;
+    lnv_tracking_allocator_stats(rr->t, &st);
+    p = lnv_alloc(&rr->t->iface, 24, 8);
+    if (p == NULL) rr->alloc_ok = false;
+    lnv_free(&rr->t->iface, p, 24, 8);
+}
+
+static void test_tracking_report_reentrant(void)
+{
+    enum { BLOCKS = 150 };
+    LnvTrackingAllocator t;
+    ReentrantReport rr;
+    void *blocks[BLOCKS];
+    uint64_t expected_sum = 0;
+    int i;
+    LNV_REQUIRE(lnv_tracking_allocator_init(&t, NULL) == LNV_OK);
+    for (i = 0; i < BLOCKS; ++i) {
+        blocks[i] = lnv_alloc(&t.iface, (size_t)i + 1u, 8);
+        LNV_REQUIRE(blocks[i] != NULL);
+        expected_sum += (uint64_t)i + 1u;
+    }
+    memset(&rr, 0, sizeof(rr));
+    rr.t = &t;
+    rr.alloc_ok = true;
+    LNV_CHECK_EQ_U64(lnv_tracking_allocator_report(&t, reentrant_leak, &rr), BLOCKS);
+    LNV_CHECK_EQ_U64(rr.calls, BLOCKS);
+    LNV_CHECK_EQ_U64(rr.size_sum, expected_sum);
+    LNV_CHECK(rr.alloc_ok);
+    for (i = 0; i < BLOCKS; ++i) lnv_free(&t.iface, blocks[i], (size_t)i + 1u, 8);
+    LNV_CHECK_EQ_U64(lnv_tracking_allocator_report(&t, NULL, NULL), 0);
+    lnv_tracking_allocator_destroy(&t);
+}
+
 LNV_TEST_SUITE(alloc) = {
     {"alloc.default_alignment", test_default_alignment},
     {"alloc.tracking", test_tracking},
     {"alloc.tracking_fail_injection", test_tracking_fail_injection},
+    {"alloc.tracking_report_reentrant", test_tracking_report_reentrant},
 };
 LNV_TEST_SUITE_COUNT(alloc);
