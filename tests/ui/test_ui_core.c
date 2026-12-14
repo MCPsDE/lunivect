@@ -1333,6 +1333,78 @@ static void test_reentry_detach_focus_lost(void)
     lnv_context_destroy(ctx);
 }
 
+static LnvNode g_re_anim_trigger; /* its property_changed starts the animations below */
+static LnvNode g_re_anim_targets[64];
+
+static void re_anim_hook(const LnvWidgetSelf *self, LnvPropId prop)
+{
+    LNV_UNUSED(prop);
+    if (g_re_anim_trigger.id != 0u && self->node.id == g_re_anim_trigger.id) {
+        /* Start enough animations to force the UI's animation slot array to grow. */
+        LnvValue to;
+        uint32_t i;
+        g_re_anim_trigger.id = 0u;
+        memset(&to, 0, sizeof(to));
+        to.type = LNV_VALUE_FLOAT;
+        to.u.f = 0.25f;
+        for (i = 0u; i < 64u; ++i) {
+            LNV_CHECK_OK(lnv_node_animate_to(self->ui, g_re_anim_targets[i], LNV_PROP_OPACITY, &to,
+                                             1000 * LNV_NS_PER_MS, lnv_easing_preset(LNV_EASE_LINEAR), NULL));
+        }
+    }
+}
+
+/* [28#3] A FILL_FORWARDS animation completes; the property_changed it triggers starts many new
+   animations, which grows the animation slot array. The completion handler must not write through
+   its old slot pointer afterwards. */
+static void test_reentry_anim_complete_grows_slots(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvWidgetClassId re_id = 0u;
+    LnvNode trigger = {0u};
+    LnvAnimDesc ad;
+    uint32_t i;
+
+    re_reset_globals();
+    memset(&g_re_anim_trigger, 0, sizeof(g_re_anim_trigger));
+    memset(g_re_anim_targets, 0, sizeof(g_re_anim_targets));
+    g_re_prop_hook = re_anim_hook;
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(re_register(ui, &re_id) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, re_id, &trigger) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), trigger) == LNV_OK);
+    for (i = 0u; i < 64u; ++i) {
+        LNV_REQUIRE(lnv_node_create(ui, re_id, &g_re_anim_targets[i]) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), g_re_anim_targets[i]) == LNV_OK);
+    }
+    re_step(ui, 10 * LNV_NS_PER_MS);
+
+    /* from == to: the final frame reports only the completion, not another update. */
+    memset(&ad, 0, sizeof(ad));
+    ad.size = (uint32_t)sizeof(ad);
+    ad.from = lnv_anim_value_f32(0.5f);
+    ad.to = lnv_anim_value_f32(0.5f);
+    ad.duration_ns = 50 * LNV_NS_PER_MS;
+    ad.easing = lnv_easing_preset(LNV_EASE_LINEAR);
+    ad.fill_mode = LNV_ANIM_FILL_FORWARDS;
+    LNV_CHECK_OK(lnv_node_animate(ui, trigger, LNV_PROP_OPACITY, &ad, NULL));
+    re_step(ui, 20 * LNV_NS_PER_MS);
+
+    g_re_anim_trigger = trigger;
+    re_step(ui, 100 * LNV_NS_PER_MS);
+    LNV_CHECK(g_re_anim_trigger.id == 0u);
+    LNV_CHECK_EQ_U64(lnv_node_value_source(ui, trigger, LNV_PROP_OPACITY), LNV_SOURCE_ANIMATION);
+    LNV_CHECK_NEAR(lnv_node_get_float(ui, trigger, LNV_PROP_OPACITY), 0.5f, 1e-5f);
+    re_step(ui, 2000 * LNV_NS_PER_MS);
+    LNV_CHECK_NEAR(lnv_node_get_float(ui, g_re_anim_targets[0], LNV_PROP_OPACITY), 1.0f, 1e-5f);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_core) = {
     {"ui.core.lifecycle_and_threads", test_lifecycle_and_threads},
     {"ui.core.registry_and_callbacks", test_registry_and_callbacks},
@@ -1346,5 +1418,6 @@ LNV_TEST_SUITE(ui_core) = {
     {"ui.core.reentry_destroy_focus_lost", test_reentry_destroy_focus_lost},
     {"ui.core.reentry_move_focus_lost", test_reentry_move_focus_lost},
     {"ui.core.reentry_detach_focus_lost", test_reentry_detach_focus_lost},
+    {"ui.core.reentry_anim_complete_grows_slots", test_reentry_anim_complete_grows_slots},
 };
 LNV_TEST_SUITE_COUNT(ui_core);
