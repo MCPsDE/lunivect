@@ -4269,6 +4269,45 @@ static void test_glyph_outline_sub_pixel_size(void)
     free(ttf);
 }
 
+/* 09#10: lnv_font_collection_create off the engine's owner thread reports LNV_ERR_WRONG_THREAD
+ * like every other owner-thread text call (08-threading.md §5), not LNV_ERR_PRECONDITION. */
+typedef struct QaOffThreadCollection_ {
+    LnvTextEngine *eng;
+    LnvResult r;
+    LnvFontCollection *col;
+} QaOffThreadCollection_;
+
+static void qa_off_thread_collection_fn(void *user)
+{
+    QaOffThreadCollection_ *a = (QaOffThreadCollection_ *)user;
+    LnvFontCollectionDesc fcd;
+    memset(&fcd, 0, sizeof(fcd));
+    fcd.size = (uint32_t)sizeof(fcd);
+    fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    a->col = (LnvFontCollection *)(uintptr_t)1u;
+    a->r = lnv_font_collection_create(a->eng, &fcd, &a->col);
+}
+
+static void test_collection_create_wrong_thread(void)
+{
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvThread *th = NULL;
+    QaOffThreadCollection_ args;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng) == LNV_OK);
+    memset(&args, 0, sizeof(args));
+    args.eng = eng;
+    LNV_REQUIRE(lnv_thread_create(NULL, qa_off_thread_collection_fn, &args, "qa_off_col", &th) == LNV_OK);
+    lnv_thread_join(th);
+    LNV_CHECK_EQ_INT(args.r, LNV_ERR_WRONG_THREAD);
+    LNV_CHECK(args.col == NULL);
+
+    lnv_text_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(text_core) = {
     {"text.engine_validate", test_engine_validate},
     {"text.app_fonts_matching_metrics", test_app_fonts_matching_metrics},
@@ -4299,6 +4338,7 @@ LNV_TEST_SUITE(text_core) = {
     {"text.layout_font_query_float_ranges", test_layout_font_query_float_ranges},
     {"text.color_colrv1_unbounded_bbox", test_color_colrv1_unbounded_bbox},
     {"text.glyph_outline_sub_pixel_size", test_glyph_outline_sub_pixel_size},
+    {"text.collection_create_wrong_thread", test_collection_create_wrong_thread},
 #if defined(_WIN32)
     {"text.win_seguiemj_51_glyphs", test_win_seguiemj_51_glyphs},
 #endif

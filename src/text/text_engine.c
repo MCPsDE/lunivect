@@ -1035,7 +1035,7 @@ LnvResult lnv_font_collection_create(LnvTextEngine *engine, const LnvFontCollect
         return lnv_text_fail_(engine, LNV_ERR_INVALID_ARGUMENT, "lnv_font_collection_create: NULL argument");
     }
     if (lnv_thread_current_id() != engine->owner_thread) {
-        return lnv_text_fail_(engine, LNV_ERR_PRECONDITION,
+        return lnv_text_fail_(engine, LNV_ERR_WRONG_THREAD,
                               "lnv_font_collection_create: must be called on engine owner thread");
     }
     engine_drain_retired_ft(engine);
