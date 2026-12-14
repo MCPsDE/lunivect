@@ -364,6 +364,158 @@ static void test_binding_batching_two_way_converter_and_clear(void)
     lnv_context_destroy(ctx);
 }
 
+/* ---- Re-entrancy regressions (T5-QA-01 [10#2]) ---------------------------------------------- */
+
+#define RE_ACT_NONE 0
+#define RE_ACT_UNSUBSCRIBE 1 /* lnv_ui_unsubscribe(sub) */
+#define RE_ACT_CLEAR 2       /* lnv_node_clear(node, prop): also cancels the binding */
+#define RE_ACT_DESTROY 3     /* lnv_node_destroy(node) */
+
+typedef struct ReBindCtl {
+    LnvUi *ui;
+    LnvNode node;
+    LnvPropId prop;
+    LnvSubscription sub;
+    int action;
+    bool on_to_model; /* run `action` in this conversion direction only */
+    uint32_t calls;
+} ReBindCtl;
+
+static void re_bind_act(ReBindCtl *c)
+{
+    int a = c->action;
+    c->action = RE_ACT_NONE;
+    if (a == RE_ACT_UNSUBSCRIBE) {
+        lnv_ui_unsubscribe(c->ui, c->sub);
+    } else if (a == RE_ACT_CLEAR) {
+        (void)lnv_node_clear(c->ui, c->node, c->prop);
+    } else if (a == RE_ACT_DESTROY) {
+        lnv_node_destroy(c->ui, c->node);
+    }
+}
+
+static LnvResult re_bind_convert(void *user, const LnvValue *in, LnvValue *out, bool to_model)
+{
+    ReBindCtl *c = (ReBindCtl *)user;
+    c->calls++;
+    *out = *in;
+    if (c->action != RE_ACT_NONE && to_model == c->on_to_model) re_bind_act(c);
+    return LNV_OK;
+}
+
+static void re_bind_store_cb(void *user, const char *path)
+{
+    LNV_UNUSED(path);
+    re_bind_act((ReBindCtl *)user);
+}
+
+/* Binding converters and models are user code: they may cancel the binding or destroy the node while
+   the UI is in the middle of applying or writing back a value. */
+static void test_binding_reentry_convert_and_model(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvStore *st = NULL;
+    LnvModel *m;
+    LnvWidgetClassId box_cls = 0u;
+    LnvWidgetClassDesc wd;
+    LnvNode root, n1 = {0u};
+    LnvBindingDesc bd;
+    LnvSubscription sub = {0u};
+    ReBindCtl c;
+    LnvValue v;
+    uint64_t tok = 0u;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &st) == LNV_OK);
+    m = lnv_store_model(st);
+    memset(&wd, 0, sizeof(wd));
+    wd.size = (uint32_t)sizeof(wd);
+    wd.name = "ReBindBox";
+    wd.base = "Control";
+    wd.content = LNV_CONTENT_NONE;
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &wd, &box_cls) == LNV_OK);
+    root = lnv_ui_root(ui);
+    v = p5_val_f32(0.4f);
+    LNV_CHECK_OK(lnv_store_set(st, "alpha", &v));
+
+    memset(&c, 0, sizeof(c));
+    c.ui = ui;
+    c.prop = LNV_PROP_OPACITY;
+    bd = lnv_binding_desc_default();
+    bd.model = m;
+    bd.path = "alpha";
+    bd.mode = LNV_BINDING_TWO_WAY;
+    bd.convert = re_bind_convert;
+    bd.user = &c;
+
+    /* 1. The converter cancels the binding during its own initial pull in lnv_node_bind. */
+    LNV_REQUIRE(lnv_node_create(ui, box_cls, &n1) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, root, n1) == LNV_OK);
+    c.node = n1;
+    c.action = RE_ACT_CLEAR;
+    c.on_to_model = false;
+    LNV_CHECK_OK(lnv_node_bind(ui, n1, LNV_PROP_OPACITY, &bd, &sub));
+    LNV_CHECK_EQ_U64(c.action, RE_ACT_NONE);
+    v = p5_val_f32(0.6f);
+    LNV_CHECK_OK(lnv_store_set(st, "alpha", &v));
+    p5_step(ui, 800.0f, 600.0f, 10 * LNV_NS_PER_MS);
+    /* Cancelled before the first value was applied, and not bound any more. */
+    LNV_CHECK_EQ_U64(lnv_node_value_source(ui, n1, LNV_PROP_OPACITY), LNV_SOURCE_DEFAULT);
+    LNV_CHECK_NEAR(lnv_node_get_float(ui, n1, LNV_PROP_OPACITY), 1.0f, 1e-5f);
+    lnv_ui_unsubscribe(ui, sub); /* stale: no-op */
+
+    /* 2. The converter cancels the binding while writing a value back to the model. */
+    memset(&sub, 0, sizeof(sub));
+    LNV_CHECK_OK(lnv_node_bind(ui, n1, LNV_PROP_OPACITY, &bd, &sub));
+    c.sub = sub;
+    c.action = RE_ACT_UNSUBSCRIBE;
+    c.on_to_model = true;
+    LNV_CHECK_OK(lnv_node_set_float(ui, n1, LNV_PROP_OPACITY, 0.25f));
+    LNV_CHECK_EQ_U64(c.action, RE_ACT_NONE);
+    LNV_CHECK_NEAR(lnv_node_get_float(ui, n1, LNV_PROP_OPACITY), 0.25f, 1e-5f);
+
+    /* 3. Another model subscriber cancels the binding while the model->set write-back runs. */
+    memset(&sub, 0, sizeof(sub));
+    LNV_CHECK_OK(lnv_node_bind(ui, n1, LNV_PROP_OPACITY, &bd, &sub));
+    LNV_CHECK_OK(m->vtbl->subscribe(m, "alpha", re_bind_store_cb, &c, &tok));
+    c.sub = sub;
+    c.action = RE_ACT_UNSUBSCRIBE;
+    LNV_CHECK_OK(lnv_node_set_float(ui, n1, LNV_PROP_OPACITY, 0.75f));
+    LNV_CHECK_EQ_U64(c.action, RE_ACT_NONE);
+    m->vtbl->unsubscribe(m, tok);
+
+    /* 4. The converter destroys the bound node while lnv_ui_update applies a model change. */
+    memset(&sub, 0, sizeof(sub));
+    LNV_CHECK_OK(lnv_node_bind(ui, n1, LNV_PROP_OPACITY, &bd, &sub));
+    c.action = RE_ACT_DESTROY;
+    c.on_to_model = false;
+    v = p5_val_f32(0.9f);
+    LNV_CHECK_OK(lnv_store_set(st, "alpha", &v));
+    p5_step(ui, 800.0f, 600.0f, 20 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(c.action, RE_ACT_NONE);
+    LNV_CHECK(!lnv_node_is_valid(ui, n1));
+    LNV_CHECK_EQ_U64(lnv_node_child_count(ui, root), 0u);
+
+    /* 5. The converter destroys the node during the initial pull of lnv_node_bind. */
+    LNV_REQUIRE(lnv_node_create(ui, box_cls, &n1) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, root, n1) == LNV_OK);
+    c.node = n1;
+    c.action = RE_ACT_DESTROY;
+    c.on_to_model = false;
+    memset(&sub, 0, sizeof(sub));
+    (void)lnv_node_bind(ui, n1, LNV_PROP_OPACITY, &bd, &sub);
+    LNV_CHECK_EQ_U64(c.action, RE_ACT_NONE);
+    LNV_CHECK(!lnv_node_is_valid(ui, n1));
+    p5_step(ui, 800.0f, 600.0f, 30 * LNV_NS_PER_MS);
+
+    lnv_ui_destroy(ui);
+    lnv_store_destroy(st);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 /* ==== Suite 2: Popups / Same-Surface Overlay (RFC-0011 §10) ================================== */
 
 typedef struct PopupCloseLog {
@@ -1325,6 +1477,7 @@ LNV_TEST_SUITE(ui_binding) = {
     {"ui.binding.store_paths_prefix_and_limits", test_store_paths_prefix_and_limits},
     {"ui.binding.one_way_batching_two_way_converter_and_clear", test_binding_batching_two_way_converter_and_clear},
     {"ui.binding.rfc0015_paths_handlers_and_array_store", test_rfc0015_paths_handlers_and_array_store},
+    {"ui.binding.reentry_convert_and_model", test_binding_reentry_convert_and_model},
 };
 LNV_TEST_SUITE_COUNT(ui_binding);
 
