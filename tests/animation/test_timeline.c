@@ -1534,6 +1534,88 @@ static void test_timeline_reentrancy_extsync_reduced_limits_tsan(void)
     tl_fx_destroy(&f);
 }
 
+/* ---- T5-QA-01 regression tests (docs/security/2026-12-14-gemini-triage-audio-media.md) ---------- */
+
+/* Root PARALLEL storyboard: a 100 ms padding group plus a 0-duration group `g0` at offset 50 ms with
+   `rep0` repeats. If `rep1` is not UINT32_MAX, `g0` holds a 0-duration child group with `rep1` repeats
+   that owns the marker; otherwise the marker sits in `g0` itself. */
+static LnvStoryboard *qa_zero_dur_sb_(LnvContext *ctx, uint32_t rep0, uint32_t rep1)
+{
+    LnvStoryboardBuilder *b = NULL;
+    LnvTimelineGroupDesc gd;
+    LnvTimelineMarkerDesc md;
+    LnvStoryboard *sb = NULL;
+    uint32_t g_pad = 0, g0 = 0, g1 = 0;
+
+    LNV_CHECK_EQ_INT(lnv_storyboard_builder_create(ctx, NULL, &b), LNV_OK);
+    tl_init_group_desc(&gd, LNV_TIMELINE_GROUP_ROOT, LNV_TIMELINE_GROUP_PARALLEL);
+    gd.min_duration_ns = MS(100);
+    LNV_CHECK_EQ_INT(lnv_storyboard_builder_add_group(b, &gd, &g_pad), LNV_OK);
+    tl_init_group_desc(&gd, LNV_TIMELINE_GROUP_ROOT, LNV_TIMELINE_GROUP_PARALLEL);
+    gd.offset_ns = MS(50);
+    gd.repeat_count = rep0;
+    LNV_CHECK_EQ_INT(lnv_storyboard_builder_add_group(b, &gd, &g0), LNV_OK);
+    if (rep1 != UINT32_MAX) {
+        tl_init_group_desc(&gd, g0, LNV_TIMELINE_GROUP_PARALLEL);
+        gd.repeat_count = rep1;
+        LNV_CHECK_EQ_INT(lnv_storyboard_builder_add_group(b, &gd, &g1), LNV_OK);
+        tl_init_marker(&md, g1, 0, 7u, "z", 0u);
+    } else {
+        tl_init_marker(&md, g0, 0, 7u, "z", 0u);
+    }
+    LNV_CHECK_EQ_INT(lnv_storyboard_builder_add_marker(b, &md, NULL), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_storyboard_builder_build(b, &sb), LNV_OK);
+    lnv_storyboard_builder_destroy(b);
+    return sb;
+}
+
+/* [13#6] Every cycle of a 0-duration repeating group happens at the same instant, so a step that
+   reaches that instant passes all of them: cycle coalescing (RFC-0016 §6.2.2) must apply instead of
+   visiting each cycle (repeat_count up to 0xFFFFFFFE per group, nested up to 16 levels). */
+static void test_timeline_qa_zero_duration_group_repeat_bounded(void)
+{
+    TlFixture f;
+    LnvStoryboard *sb;
+    LnvTimelineDesc d;
+    LnvTimeline tl = {0};
+    MarkerLog log;
+
+    tl_fx_init(&f);
+
+    /* 1000 cycles of one marker: only the last cycle fires, the other 999 are counted as dropped. */
+    sb = qa_zero_dur_sb_(f.ctx, 999u, UINT32_MAX);
+    memset(&log, 0, sizeof(log));
+    tl_init_desc(&d);
+    d.on_marker = marker_log_cb;
+    d.user = &log;
+    LNV_CHECK_EQ_INT(lnv_timeline_create(f.drv, sb, &d, &tl), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, 0), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, MS(100)), LNV_OK);
+    LNV_CHECK_EQ_INT(log.count, 1u);
+    LNV_CHECK_EQ_INT(log.evs[0].iteration, 999u);
+    LNV_CHECK_EQ_INT(log.evs[0].occurrence_time_ns, MS(50));
+    LNV_CHECK((log.evs[0].flags & LNV_TIMELINE_MARKER_COALESCED) != 0u);
+    LNV_CHECK_EQ_INT(log.evs[0].dropped_count, 999u);
+    lnv_timeline_destroy(f.drv, tl);
+    lnv_storyboard_release(sb);
+
+    /* Maximum finite repeat counts, nested: must finish at once (before the fix: ~1.8e19 visits). */
+    sb = qa_zero_dur_sb_(f.ctx, 0xFFFFFFFEu, 0xFFFFFFFEu);
+    memset(&log, 0, sizeof(log));
+    LNV_CHECK_EQ_INT(lnv_timeline_create(f.drv, sb, &d, &tl), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, MS(200)), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, MS(300)), LNV_OK);
+    LNV_CHECK_EQ_INT(log.count, 1u);
+    LNV_CHECK_EQ_INT(log.evs[0].iteration, 0xFFFFFFFEu);
+    LNV_CHECK_EQ_INT(log.evs[0].occurrence_time_ns, MS(50));
+    LNV_CHECK((log.evs[0].flags & LNV_TIMELINE_MARKER_COALESCED) != 0u);
+    LNV_CHECK_EQ_INT(log.evs[0].dropped_count, UINT32_MAX);
+    lnv_timeline_destroy(f.drv, tl);
+    lnv_storyboard_release(sb);
+
+    tl_fx_destroy(&f);
+}
+
 LNV_TEST_SUITE(anim_timeline) = {
     { "anim.timeline.nesting_and_boundary_pm1ns", test_timeline_nesting_and_boundary_pm1ns },
     { "anim.timeline.cross_refresh_rate_determinism", test_timeline_cross_refresh_rate_determinism },
@@ -1541,5 +1623,6 @@ LNV_TEST_SUITE(anim_timeline) = {
     { "anim.timeline.markers_order_reverse_coalesce_truncate", test_timeline_markers_order_reverse_coalesce_truncate },
     { "anim.timeline.steady_state_zero_alloc", test_timeline_steady_state_zero_alloc },
     { "anim.timeline.reentrancy_extsync_reduced_limits_tsan", test_timeline_reentrancy_extsync_reduced_limits_tsan },
+    { "anim.timeline.qa_zero_duration_group_repeat_bounded", test_timeline_qa_zero_duration_group_repeat_bounded },
 };
 LNV_TEST_SUITE_COUNT(anim_timeline);

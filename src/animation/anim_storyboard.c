@@ -1395,6 +1395,42 @@ static uint64_t sb_count_single_iter_(const SbMarkerVisitCtx_ *vc, uint32_t gid,
     return tmp.counted;
 }
 
+/* Emit (or count) cycle `k` of the 0-duration group `gid` whose instant `occ` lies in the window. */
+static void sb_visit_zero_dur_iter_(SbMarkerVisitCtx_ *vc, uint32_t gid, const SbAffineMap_ *parent_map,
+                                    const SbAffineMap_ *zero_map, int64_t occ, uint32_t k, bool coalesced)
+{
+    const LnvStoryboard *sb = vc->sb;
+    const SbGroup_ *g = &sb->groups[gid];
+    bool rev = lnv_anim_is_reverse_iter_(g->direction, (uint64_t)k);
+    uint32_t mi, ci;
+
+    for (mi = 0u; mi < g->marker_count; ++mi) {
+        const SbMarker_ *m = &sb->markers[sb->group_markers[g->first_marker + mi]];
+        if (vc->count_only) {
+            vc->counted = sb_sat_add_u64_(vc->counted, 1u);
+        } else {
+            LnvTimelineMarkerEvent ev;
+            ev.timeline = vc->tl_handle;
+            ev.marker_index = m->marker_index;
+            ev.parent_group = gid;
+            ev.marker_id = m->marker_id;
+            ev.name = &sb->strings[m->name_offset];
+            ev.payload = m->payload;
+            ev.occurrence_time_ns = occ;
+            ev.iteration = k;
+            ev.flags = 0u;
+            if ((parent_map->droot_dp < 0.0) ^ rev) ev.flags |= LNV_TIMELINE_MARKER_REVERSE;
+            if (coalesced) ev.flags |= LNV_TIMELINE_MARKER_COALESCED;
+            ev.dropped_count = 0u;
+            sb_collector_push_(vc->col, &ev);
+        }
+    }
+    for (ci = 0u; ci < g->child_group_count; ++ci) {
+        uint32_t cgid = sb->group_children[g->first_child_group + ci];
+        sb_visit_group_markers_(vc, cgid, *zero_map, 0.0, 0.0, true, 0, 0, coalesced);
+    }
+}
+
 static void sb_visit_group_markers_(SbMarkerVisitCtx_ *vc, uint32_t gid, SbAffineMap_ parent_map,
                                     double p_lo, double p_hi, bool exact_p, int64_t p_lo_i64,
                                     int64_t p_hi_i64, bool inherited_coalesced)
@@ -1456,41 +1492,37 @@ static void sb_visit_group_markers_(SbMarkerVisitCtx_ *vc, uint32_t gid, SbAffin
         if (!sb_occ_in_window_(vc, occ)) return;
         {
             SbAffineMap_ zero_map;
-            uint32_t k, mi, ci;
-            uint32_t iters = g->repeat_count + 1u; /* finite; 0-dur infinite rejected at build */
+            uint64_t iters = (uint64_t)g->repeat_count + 1u; /* finite; 0-dur infinite rejected at build */
+            SbMarkerVisitCtx_ tmp;
             zero_map.is_exact = parent_map.is_exact;
             zero_map.root_at_0_i64 = occ;
             zero_map.sign_i64 = parent_map.sign_i64;
             zero_map.root_at_0_f64 = (double)occ;
             zero_map.droot_dp = parent_map.droot_dp;
-            for (k = 0u; k < iters; ++k) {
-                bool rev = lnv_anim_is_reverse_iter_(g->direction, (uint64_t)k);
-                for (mi = 0u; mi < g->marker_count; ++mi) {
-                    const SbMarker_ *m = &sb->markers[sb->group_markers[g->first_marker + mi]];
-                    if (vc->count_only) {
-                        vc->counted = sb_sat_add_u64_(vc->counted, 1u);
-                    } else {
-                        LnvTimelineMarkerEvent ev;
-                        ev.timeline = vc->tl_handle;
-                        ev.marker_index = m->marker_index;
-                        ev.parent_group = gid;
-                        ev.marker_id = m->marker_id;
-                        ev.name = &sb->strings[m->name_offset];
-                        ev.payload = m->payload;
-                        ev.occurrence_time_ns = occ;
-                        ev.iteration = k;
-                        ev.flags = 0u;
-                        if ((parent_map.droot_dp < 0.0) ^ rev) ev.flags |= LNV_TIMELINE_MARKER_REVERSE;
-                        if (inherited_coalesced) ev.flags |= LNV_TIMELINE_MARKER_COALESCED;
-                        ev.dropped_count = 0u;
-                        sb_collector_push_(vc->col, &ev);
-                    }
-                }
-                for (ci = 0u; ci < g->child_group_count; ++ci) {
-                    uint32_t cgid = sb->group_children[g->first_child_group + ci];
-                    sb_visit_group_markers_(vc, cgid, zero_map, 0.0, 0.0, true, 0, 0, inherited_coalesced);
-                }
+
+            if (iters == 1u) {
+                sb_visit_zero_dur_iter_(vc, gid, &parent_map, &zero_map, occ, 0u, inherited_coalesced);
+                return;
             }
+            /* Every cycle hits the same markers at the same instant: count one cycle, never loop over
+             * repeat_count (up to 0xFFFFFFFE per group, nested up to LNV_TIMELINE_MAX_DEPTH levels). */
+            tmp = *vc;
+            tmp.count_only = true;
+            tmp.counted = 0u;
+            sb_visit_zero_dur_iter_(&tmp, gid, &parent_map, &zero_map, occ, 0u, false);
+            if (vc->count_only) {
+                vc->counted = sb_sat_add_u64_(vc->counted, sb_sat_mul_u64_(tmp.counted, iters));
+                return;
+            }
+            if (tmp.counted == 0u) return;
+            /* A window containing the instant passes all `iters` complete (0-length) cycles, i.e. more
+             * than one cycle: cycle coalescing (RFC-0016 §6.2.2) fires only the chronologically last
+             * cycle and counts the others as dropped. */
+            vc->col->dropped_total = sb_sat_add_u64_(vc->col->dropped_total,
+                                                     sb_sat_mul_u64_(tmp.counted, iters - 1u));
+            vc->col->any_coalesced = true;
+            sb_visit_zero_dur_iter_(vc, gid, &parent_map, &zero_map, occ,
+                                    (parent_map.droot_dp < 0.0) ? 0u : (uint32_t)(iters - 1u), true);
         }
         return;
     }
