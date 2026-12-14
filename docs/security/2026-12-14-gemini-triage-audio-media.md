@@ -35,7 +35,7 @@
 
 ---
 
-## 2. animation（PR 2，分支 `claude/T5-QA-01-audio-media-2`）
+## 2. animation（PR `#232`，分支 `claude/T5-QA-01-audio-media-2`）
 
 动画测试在 `tests/animation`（CTest `anim.core`），只用公共 API 黑盒测试；时间都是测试直接传给 `lnv_anim_driver_step(_clock)` / `lnv_timeline_sync_clock` 的值，不依赖真实时钟。
 

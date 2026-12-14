@@ -35,7 +35,7 @@
 
 - `13#4` 的修复方式（存在 DSP/Tap 时重开沿用当前设备规格，还是重开后按新设备规格重建 DSP/Tap），见核实记录 §1.1。
 
-## PR 2：animation（分支 `claude/T5-QA-01-audio-media-2`）
+## PR 2：animation（分支 `claude/T5-QA-01-audio-media-2`，PR `#232`）
 
 状态：`in progress`（等待 CI 与审查）。
 
