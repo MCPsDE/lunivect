@@ -115,6 +115,20 @@ static bool lnv_platform_deliver_strings_(LnvPlatform *p, const LnvQueuedEvent_ 
     return true;
 }
 
+/* Pixels per DIP that a window may take from an event. NaN, infinity or absurd values are ignored:
+ * the host backend converts width * scale to int32_t, undefined when the product is out of range. */
+static bool lnv_platform_scale_ok_(float scale)
+{
+    return scale > 0.0f && scale <= 64.0f;
+}
+
+/* Round dip * scale to pixels, saturating: a host may report any positive size. */
+static int32_t lnv_platform_scaled_px_(int32_t dip, float scale)
+{
+    float px = (float)dip * scale + 0.5f;
+    return px < 2147483520.0f ? (int32_t)px : INT32_MAX;   /* largest float below 2^31 */
+}
+
 /* Window state follows the events as they are delivered. */
 static void lnv_platform_apply_window_event_(LnvPlatform *p, const LnvEvent *ev)
 {
@@ -127,12 +141,12 @@ static void lnv_platform_apply_window_event_(LnvPlatform *p, const LnvEvent *ev)
         if (ev->u.window.height > 0) w->height = ev->u.window.height;
         if (ev->u.window.pixel_width > 0) w->pixel_width = ev->u.window.pixel_width;
         if (ev->u.window.pixel_height > 0) w->pixel_height = ev->u.window.pixel_height;
-        if (ev->u.window.scale > 0.0f) w->scale = ev->u.window.scale;
-    } else if (ev->type == LNV_EVENT_WINDOW_SCALE_CHANGED && ev->u.window.scale > 0.0f) {
+        if (lnv_platform_scale_ok_(ev->u.window.scale)) w->scale = ev->u.window.scale;
+    } else if (ev->type == LNV_EVENT_WINDOW_SCALE_CHANGED && lnv_platform_scale_ok_(ev->u.window.scale)) {
         w->scale = ev->u.window.scale;
         if (p->kind == LNV_PLATFORM_BACKEND_HOST) {   /* the host's pixels follow its scale */
-            w->pixel_width = (int32_t)((float)w->width * w->scale + 0.5f);
-            w->pixel_height = (int32_t)((float)w->height * w->scale + 0.5f);
+            w->pixel_width = lnv_platform_scaled_px_(w->width, w->scale);
+            w->pixel_height = lnv_platform_scaled_px_(w->height, w->scale);
         }
     }
 }
@@ -159,6 +173,13 @@ static bool lnv_platform_pop_(LnvPlatform *p, LnvEvent *out)
     return false;
 }
 
+/* now + timeout_ns for timeout_ns > 0, saturated at INT64_MAX (a plain sum overflows, undefined,
+ * for timeouts near INT64_MAX; such a deadline is never reached, like an infinite wait). */
+static int64_t lnv_platform_deadline_(int64_t now, int64_t timeout_ns)
+{
+    return timeout_ns > INT64_MAX - now ? INT64_MAX : now + timeout_ns;
+}
+
 /* ==== Wake (backends without their own wait) ===================================================== */
 
 void lnv_platform_signal_wake_(LnvPlatform *p)
@@ -171,7 +192,7 @@ void lnv_platform_signal_wake_(LnvPlatform *p)
 
 void lnv_platform_wait_wake_(LnvPlatform *p, int64_t timeout_ns)
 {
-    int64_t deadline = timeout_ns > 0 ? lnv_time_now_ns() + timeout_ns : 0;
+    int64_t deadline = timeout_ns > 0 ? lnv_platform_deadline_(lnv_time_now_ns(), timeout_ns) : 0;
     lnv_mutex_lock(&p->wake_mutex);
     while (!p->wake_flag && timeout_ns != 0) {
         if (timeout_ns < 0) {
@@ -350,7 +371,7 @@ bool lnv_platform_wait_event(LnvPlatform *platform, int64_t timeout_ns, LnvEvent
     if (lnv_platform_enter_(platform, "lnv_platform_wait_event") != LNV_OK) return false;
     if (lnv_platform_pop_(platform, out)) return true;
     if (platform->in_live) return false;   /* inside a modal loop: no nested pump, no waiting */
-    deadline =timeout_ns > 0 ? lnv_time_now_ns() + timeout_ns : 0;
+    deadline = timeout_ns > 0 ? lnv_platform_deadline_(lnv_time_now_ns(), timeout_ns) : 0;
     platform->woken = false;
     for (;;) {
         int64_t left = timeout_ns < 0 ? -1 : 0;
@@ -555,7 +576,11 @@ LnvResult lnv_platform_window_native_surface(const LnvPlatformWindow *window, Ln
 
 LnvResult lnv_platform_window_set_title(LnvPlatformWindow *window, const char *title)
 {
+    LnvResult r;
     LNV_VERIFY_ARG(window != NULL && title != NULL);
+    /* Check the thread before touching the window: a call from another thread must change nothing. */
+    r = lnv_platform_enter_(window->platform, "lnv_platform_window_set_title");
+    if (r != LNV_OK) return r;
     lnv_platform_copy_cstr_(window->title, sizeof(window->title), title);
     LNV_PLATFORM_WINDOW_OP_(window, "lnv_platform_window_set_title", window_set_title, title);
 }

@@ -105,7 +105,7 @@ def label_freshness_error(timeline, sha):
     commit timestamp (`committer.date`), NOT by push time, and does not emit a separate event for
     ordinary pushes. A commit authored locally at 10:00, labeled on an older head at 10:05, and
     pushed at 10:10 appears before the label in the timeline. Primary protection against that race
-    is the `unlabel-on-push` job on `pull_request_target: [synchronize]` in
+    is the `unlabel-on-push` job on `pull_request: [synchronize]` in
     `.github/workflows/merge-on-green.yml`, which strips the label immediately on every push."""
     last_label_idx = None
     last_label_ts = None

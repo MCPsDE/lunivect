@@ -16,6 +16,13 @@
 #define LNV_GPU_MAX_SHADER_BINDINGS (LNV_GPU_MAX_BIND_GROUPS * LNV_GPU_MAX_BINDINGS_PER_GROUP)
 #define LNV_GPU_MAX_TIMESTAMPS (2u + 2u * LNV_GPU_MAX_TIMING_SCOPES)
 
+/* Internal enum sentinel counts (removed from public gpu.h in RFC-0022 B-03). */
+#define LNV_GPU_FORMAT_COUNT_ 16u
+#define LNV_GPU_SHADER_FORMAT_COUNT_ 6u
+#define LNV_GPU_PRESENT_MODE_COUNT_ 3u
+#define LNV_GPU_VERTEX_FORMAT_COUNT_ 9u
+#define LNV_GPU_BLEND_FACTOR_COUNT_ 10u
+
 /* Record flags */
 #define LNV_GPU_REC_INTERNAL 0x1u          /* owned by the common layer (upload chunk, swapchain image) */
 #define LNV_GPU_REC_SWAPCHAIN_IMAGE 0x2u
@@ -188,12 +195,22 @@ struct LnvGpuSwapchain {
 };
 
 /* ---- Device ------------------------------------------------------------------------------- */
+/* Immutable per-generation capabilities snapshot published atomically for @thread any-thread readers.
+ * Previous generations stay alive on the `prev` list until lnv_gpu_device_destroy so concurrent
+ * readers never observe torn state or freed memory during device recovery. */
+typedef struct LnvGpuCapsSnapshot_ {
+    LnvGpuCaps caps;
+    LnvGpuFormatFeatures format_features[LNV_GPU_FORMAT_COUNT_];
+    struct LnvGpuCapsSnapshot_ *prev;
+} LnvGpuCapsSnapshot_;
+
 struct LnvGpuDevice {
     LnvContext *ctx;
     const LnvAllocator *allocator;
     const LnvGpuBackendInterface *be;
     void *be_self;
-    LnvGpuCaps caps;
+    LnvGpuCaps caps;              /* owner-thread mirror of the latest published snapshot */
+    LnvAtomicPtr caps_snapshot;   /* const LnvGpuCapsSnapshot_ *, release/acquire for any-thread queries */
     uint32_t frames_in_flight;
     uint64_t ring_size;
 
@@ -278,6 +295,11 @@ LnvResult lnv_gpu_resolve_region_(const LnvGpuTextureDesc *desc, const LnvGpuTex
 
 /* ---- Command buffers (commands.c) ------------------------------------------------------------- */
 void lnv_gpu_cmd_reset_(LnvGpuCommandBuffer *cmd);
+
+/* Populate device->caps defaults/clamps and publish an immutable per-generation snapshot. */
+void lnv_gpu_finalize_caps_(const LnvGpuBackendInterface *be, LnvGpuCaps *caps);
+LnvResult lnv_gpu_publish_caps_snapshot_(LnvGpuDevice *dev, const LnvGpuCaps *caps);
+bool lnv_gpu_swapchain_format_ok_(LnvGpuFormat f);
 
 /* ---- Built-in backends ------------------------------------------------------------------------ */
 /* Backend state of `dev` if it runs on backend `kind`, else NULL. */

@@ -392,6 +392,11 @@ typedef struct LnvPlatformRawInputCaps {
     uint32_t max_capacity;                   /* Always <= LNV_RAW_INPUT_MAX_CAPACITY */
 } LnvPlatformRawInputCaps;
 
+/** Frozen 1.0 minimum byte size of LnvPlatformRawInputCaps (RFC-0021 §4.2, KI-073). Never update when appending fields. */
+#if !defined(LNV_TEST_ALLOW_SIZE_1_0_OVERRIDE_) || !defined(LNV_PLATFORM_RAW_INPUT_CAPS_SIZE_1_0)
+#  define LNV_PLATFORM_RAW_INPUT_CAPS_SIZE_1_0 ((uint32_t)LNV_SIZE_THROUGH(LnvPlatformRawInputCaps, max_capacity))
+#endif
+
 typedef struct LnvRawInputDesc {
     uint32_t size;                           /* = sizeof(LnvRawInputDesc) */
     LnvRawInputDeviceMask devices;           /* Required non-zero bitmask (Phase 4: LNV_RAW_INPUT_KEYBOARD) */
@@ -419,9 +424,12 @@ typedef struct LnvRawInputStats {
 } LnvRawInputStats;
 
 /**
- * Query high-precision raw input capabilities of `platform` (RFC-0018).
- * Caller must set `out_caps->size = sizeof(LnvPlatformRawInputCaps)`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+ * Query high-precision raw input capabilities of `platform` (RFC-0018, RFC-0022 OQ-1 / KI-073).
+ * Caller must set `out_caps->size = sizeof(LnvPlatformRawInputCaps)`. Writes at most
+ * min(out_caps->size, sizeof(LnvPlatformRawInputCaps)) bytes, never touches bytes past that range,
+ * and writes back the actual written byte count into `out_caps->size`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (writes 0 bytes if `out_caps == NULL` or
+ *         `out_caps->size < LNV_PLATFORM_RAW_INPUT_CAPS_SIZE_1_0`), or LNV_ERR_WRONG_THREAD.
  * @ownership Does not retain `out_caps`.
  * @thread platform thread
  * @stability experimental

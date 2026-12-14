@@ -129,6 +129,7 @@ def parse_fuzz_log(text):
     if peak_rss_mb is None or status_peak_rss > peak_rss_mb:
         peak_rss_mb = status_peak_rss
 
+    parsed_stats = (execs is not None) or (final_cov is not None)
     return {
         "init_cov": init_cov if init_cov is not None else 0,
         "init_ft": init_ft if init_ft is not None else 0,
@@ -139,6 +140,7 @@ def parse_fuzz_log(text):
         "peak_rss_mb": peak_rss_mb if peak_rss_mb is not None else 0,
         "rss_start_mb": rss_start_mb if rss_start_mb is not None else 0,
         "rss_end_mb": rss_end_mb if rss_end_mb is not None else 0,
+        "parsed_stats": parsed_stats,
     }
 
 
@@ -395,6 +397,7 @@ def run_one(
     rss_end_mb = 0
     last_rc = 0
     chunks_run = 0
+    any_stats_parsed = False
 
     with (tdir / "fuzz.log").open("w", encoding="utf-8", errors="replace") as log_fh:
         while True:
@@ -426,6 +429,8 @@ def run_one(
             saved_logs.append(chunk_log_name)
 
             stats = parse_fuzz_log(chunk_log)
+            if stats.get("parsed_stats"):
+                any_stats_parsed = True
             if init_cov is None:
                 init_cov = stats["init_cov"]
                 init_ft = stats["init_ft"]
@@ -496,23 +501,72 @@ def run_one(
         "log_files": saved_logs,
         "artifacts": artifacts,
     }
+    if last_rc == 0 and not any_stats_parsed:
+        res["log_parse_error"] = "no libFuzzer execution or coverage stats parsed from log"
     res.update(min_info)
     return res
 
 
+def verify_binary_sanitizers(exe: pathlib.Path, sanitizers_spec: str) -> list:
+    """Verify a built fuzzer binary actually contains requested ASan/UBSan runtime symbols."""
+    spec = sanitizers_spec.lower()
+    need_asan = "address" in spec
+    need_ubsan = "undefined" in spec
+    if not (need_asan or need_ubsan) or not exe.is_file():
+        return []
+    errors = []
+    # Prefer nm/readelf on ELF; fall back to scanning binary bytes for runtime markers.
+    text = ""
+    for tool_cmd in (["nm", "-C", str(exe)], ["readelf", "-sW", str(exe)]):
+        try:
+            proc = subprocess.run(tool_cmd, capture_output=True, text=True, errors="replace", timeout=15)
+            if proc.returncode == 0 and proc.stdout:
+                text = proc.stdout
+                break
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+    if not text:
+        try:
+            raw = exe.read_bytes()
+            if need_asan and b"__asan_init" not in raw and b"asan_init" not in raw:
+                errors.append(f"{exe.name}: missing ASan runtime symbol (__asan_init)")
+            if need_ubsan and b"__ubsan_handle_" not in raw:
+                errors.append(f"{exe.name}: missing UBSan runtime symbol (__ubsan_handle_)")
+            return errors
+        except OSError as exc:
+            return [f"{exe.name}: could not inspect sanitizer instrumentation: {exc}"]
+    if need_asan and "__asan_init" not in text:
+        errors.append(f"{exe.name}: missing ASan runtime symbol (__asan_init)")
+    if need_ubsan and "__ubsan_handle_" not in text:
+        errors.append(f"{exe.name}: missing UBSan runtime symbol (__ubsan_handle_)")
+    return errors
+
+
 def merge_reports(reports):
-    """Overlay later campaign JSON reports onto earlier ones by target name (preserving TARGETS order)."""
+    """Overlay later campaign JSON reports onto earlier ones by target name (preserving TARGETS order).
+    Refuses to merge reports from mismatched OS or sanitizer configurations."""
     if not reports:
         raise ValueError("merge_reports requires at least one report")
     by_target = {}
     base_meta = dict(reports[0]["meta"])
+    base_os = str(base_meta.get("os", "")).strip().lower()
+    base_san = str(base_meta.get("sanitizers", "")).strip().lower()
     commits = []
     wall_total = 0.0
-    for rep in reports:
-        c = rep["meta"].get("commit")
+    for idx, rep in enumerate(reports):
+        m = rep.get("meta")
+        if not isinstance(m, dict):
+            raise ValueError(f"report #{idx} missing 'meta' dict")
+        rep_os = str(m.get("os", "")).strip().lower()
+        rep_san = str(m.get("sanitizers", "")).strip().lower()
+        if rep_os != base_os:
+            raise ValueError(f"cannot merge heterogeneous OS reports: {base_os!r} vs {rep_os!r}")
+        if rep_san != base_san:
+            raise ValueError(f"cannot merge heterogeneous sanitizer reports: {base_san!r} vs {rep_san!r}")
+        c = m.get("commit")
         if c and c not in commits:
             commits.append(c)
-        wall_total += float(rep["meta"].get("wall_sec", 0.0))
+        wall_total += float(m.get("wall_sec", 0.0))
         for row in rep["results"]:
             by_target[row["target"]] = row
 
@@ -532,6 +586,8 @@ def merge_reports(reports):
 
 def g07_verdict(report):
     """Compute strict G-07 release-gate verdict directly from recorded metadata and per-target results."""
+    if not isinstance(report, dict) or not isinstance(report.get("meta"), dict) or not isinstance(report.get("results"), list):
+        return "INCOMPLETE", ["malformed G-07 report (missing 'meta' dict or 'results' list)"]
     meta = report["meta"]
     rows = report["results"]
     reasons = []
@@ -541,15 +597,66 @@ def g07_verdict(report):
         reasons.append(f"non-Linux host ({meta.get('os', 'unknown')})")
     if "address" not in san or "undefined" not in san:
         reasons.append(f"sanitizers missing ASan+UBSan ({meta.get('sanitizers', '')})")
-    if len(rows) < len(TARGETS):
-        reasons.append(f"only {len(rows)}/{len(TARGETS)} targets run")
-    crashed = [r["target"] for r in rows if r.get("exit_code", 0) != 0 or r.get("artifacts")]
+
+    seen_targets = []
+    dups = []
+    for r in rows:
+        t = r.get("target") if isinstance(r, dict) else None
+        if not t:
+            reasons.append("row missing target name")
+            continue
+        if t in seen_targets:
+            dups.append(t)
+        seen_targets.append(t)
+    if dups:
+        reasons.append(f"duplicate target row(s): {', '.join(sorted(set(dups)))}")
+    missing_targets = [t for t in TARGETS if t not in set(seen_targets)]
+    if missing_targets:
+        reasons.append(f"missing {len(missing_targets)}/{len(TARGETS)} required target(s): {', '.join(missing_targets[:5])}")
+
+    crashed = []
+    merge_failed = []
+    parse_failed = []
+    short = []
+    unsat = []
+    for r in rows:
+        if not isinstance(r, dict) or not r.get("target"):
+            continue
+        t = r["target"]
+        if "exit_code" not in r or r["exit_code"] != 0 or r.get("artifacts"):
+            crashed.append(t)
+        if r.get("merge_exit_code", 0) != 0:
+            merge_failed.append(t)
+        if r.get("log_parse_error"):
+            parse_failed.append(t)
+        elapsed = float(r.get("elapsed_sec", 0.0))
+        if elapsed < float(DEFAULT_MIN_SECONDS):
+            short.append(t)
+        # Recompute G-07 saturation strictly against fixed G-07 constants (never blindly trust
+        # `saturated: true` from a relaxed --saturation-max-pct run or zero-exec stub).
+        execs = int(r.get("execs", 0))
+        final_cov = int(r.get("final_cov", 0))
+        tail_pct = r.get("tail_cov_gain_pct")
+        strictly_sat = (
+            bool(r.get("saturated", False))
+            and elapsed >= float(DEFAULT_MIN_SECONDS)
+            and execs > 0
+            and final_cov > 0
+            and isinstance(tail_pct, (int, float))
+            and not isinstance(tail_pct, bool)
+            and float(tail_pct) <= float(DEFAULT_SATURATION_MAX_PCT)
+        )
+        if not strictly_sat:
+            unsat.append(t)
+
     if crashed:
-        reasons.append(f"{len(crashed)} target(s) crashed/timed out: {', '.join(crashed)}")
-    short = [r["target"] for r in rows if float(r.get("elapsed_sec", 0.0)) < float(DEFAULT_MIN_SECONDS)]
+        reasons.append(f"{len(crashed)} target(s) crashed/timed out or missing exit_code: {', '.join(crashed)}")
+    if merge_failed:
+        reasons.append(f"{len(merge_failed)} target(s) failed -merge=1 minimization: {', '.join(merge_failed)}")
+    if parse_failed:
+        reasons.append(f"{len(parse_failed)} target(s) had unparsed libFuzzer stats: {', '.join(parse_failed)}")
     if short:
         reasons.append(f"{len(short)} target(s) below 3600 s minimum")
-    unsat = [r["target"] for r in rows if not r.get("saturated", False)]
     if unsat:
         reasons.append(f"{len(unsat)} target(s) not saturated")
     return ("PASS" if not reasons else "INCOMPLETE"), reasons
@@ -656,6 +763,8 @@ def main(argv=None):
     ap.add_argument("--extra-path", default="")
     ap.add_argument("--compiler", default="clang")
     ap.add_argument("--sanitizers", default="fuzzer-no-link,address,undefined")
+    ap.add_argument("--no-verify-sanitizers", action="store_true",
+                    help="Skip ELF/binary sanitizer symbol check before running (for synthetic test stubs)")
     ap.add_argument("--targets", nargs="*", default=None)
     args = ap.parse_args(argv)
 
@@ -674,6 +783,15 @@ def main(argv=None):
         work_dir = pathlib.Path(args.work_dir).resolve()
         work_dir.mkdir(parents=True, exist_ok=True)
         targets = args.targets if args.targets else TARGETS
+        if not args.no_verify_sanitizers:
+            ext = ".exe" if os.name == "nt" else ""
+            san_errs = []
+            for t in targets:
+                san_errs.extend(verify_binary_sanitizers(bin_dir / f"lnv_fuzz_{t}{ext}", args.sanitizers))
+            if san_errs:
+                for e in san_errs:
+                    print(f"run_campaign: sanitizer check failed: {e}", file=sys.stderr)
+                return 1
         commit = subprocess.check_output(["git", "rev-parse", "--short=12", "HEAD"], cwd=repo, text=True).strip()
 
         wall0 = time.monotonic()
@@ -730,7 +848,13 @@ def main(argv=None):
     out_md.parent.mkdir(parents=True, exist_ok=True)
     out_json.write_bytes((json.dumps(report, indent=2) + "\n").encode("utf-8"))
     out_md.write_bytes(render_markdown(report).encode("utf-8"))
-    failed = [r for r in report["results"] if r.get("exit_code", 0) != 0 or r.get("artifacts")]
+    failed = [
+        r for r in report["results"]
+        if r.get("exit_code", 1) != 0
+        or r.get("artifacts")
+        or r.get("merge_exit_code", 0) != 0
+        or r.get("log_parse_error")
+    ]
     return 1 if failed else 0
 
 

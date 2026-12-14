@@ -536,7 +536,10 @@ void lnv_uiprop_refresh_hot_prop_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry
 
 /* ==== Mutation, Notifications & Inherited Reconciliation ===================================== */
 
-static void lnv_uiprop_notify_widget_(LnvUi *ui, LnvUiNode_ *n, LnvPropId prop_id)
+/* Calls the widget's property_changed callback. Returns false if the callback destroyed the node: `n` is then a
+   DESTROYING record that the next flush reclaims, and the caller must stop using it. This helper does not flush
+   (its callers hold `n` and, in the style pass, the ancestors' records; ui_internal.h, re-entrancy rules). */
+static bool lnv_uiprop_notify_widget_(LnvUi *ui, LnvUiNode_ *n, LnvPropId prop_id)
 {
     const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
     if (cls != NULL && cls->resolved_cb.property_changed != NULL) {
@@ -547,17 +550,20 @@ static void lnv_uiprop_notify_widget_(LnvUi *ui, LnvUiNode_ *n, LnvPropId prop_i
         ui->callback_depth++;
         cls->resolved_cb.property_changed(&self, prop_id);
         ui->callback_depth--;
-        lnv_ui_flush_deferred_destroys_(ui);
+        return lnv_ui_get_node_(ui, self.node) != NULL;
     }
+    return true;
 }
 
-void lnv_uiprop_notify_change_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop)
+bool lnv_uiprop_notify_change_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop)
 {
+    LnvPropId prop_id = prop->id;
     uint32_t d = lnv_uiprop_dirty_from_flags_(prop->flags);
-    if (prop->id == LNV_PROP_ENABLED) d |= LNV_UI_DIRTY_STYLE;
+    if (prop_id == LNV_PROP_ENABLED) d |= LNV_UI_DIRTY_STYLE;
     lnv_ui_mark_node_dirty_(ui, n, d);
-    lnv_uiprop_notify_widget_(ui, n, prop->id);
-    lnv_uisem_on_prop_changed_(ui, n, prop->id);
+    if (!lnv_uiprop_notify_widget_(ui, n, prop_id)) return false;
+    lnv_uisem_on_prop_changed_(ui, n, prop_id);
+    return true;
 }
 
 LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop, LnvValueSource layer,
@@ -567,6 +573,8 @@ LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *p
     LnvUiStoredVal_ incoming;
     LnvResult r;
     bool existed;
+
+    LnvPropId prop_id = prop->id;
 
     if (layer != LNV_SOURCE_LOCAL && layer != LNV_SOURCE_BINDING) return LNV_ERR_INVALID_ARGUMENT;
     r = lnv_uival_validate_(prop, val);
@@ -611,10 +619,12 @@ LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *p
         if (prop->id == LNV_PROP_ENABLED) d |= LNV_UI_DIRTY_STYLE;
         lnv_ui_mark_node_dirty_(ui, n, d);
     }
-    if (notify_widget) lnv_uiprop_notify_widget_(ui, n, prop->id);
-    lnv_uisem_on_prop_changed_(ui, n, prop->id);
+    /* property_changed may destroy the node or grow the registry: use neither `n` nor `prop` after it unless
+       the node is still alive, and then only through `prop_id`. */
+    if (notify_widget && !lnv_uiprop_notify_widget_(ui, n, prop_id)) return LNV_OK;
+    lnv_uisem_on_prop_changed_(ui, n, prop_id);
     if (!ui->in_binding_apply && layer == LNV_SOURCE_LOCAL && (n->flags & LNV_UI_NODE_FLAG_HAS_BINDING) != 0u) {
-        lnv_uibind_on_prop_set_(ui, n->self_handle, prop->id, val);
+        lnv_uibind_on_prop_set_(ui, n->self_handle, prop_id, val);
     }
     return LNV_OK;
 }
@@ -642,7 +652,7 @@ void lnv_uiprop_clear_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop
             d = lnv_uiprop_dirty_from_flags_(prop->flags);
             if (prop->id == LNV_PROP_ENABLED) d |= LNV_UI_DIRTY_STYLE;
             lnv_ui_mark_node_dirty_(ui, n, d);
-            if (notify_widget) lnv_uiprop_notify_widget_(ui, n, prop->id);
+            if (notify_widget && !lnv_uiprop_notify_widget_(ui, n, prop->id)) return;
             lnv_uisem_on_prop_changed_(ui, n, prop->id);
             return;
         }
@@ -696,7 +706,9 @@ LnvResult lnv_node_set(LnvUi *ui, LnvNode node, LnvPropId prop, const LnvValue *
     if (pe == NULL || !lnv_uiprop_is_applicable_(ui, n, pe)) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_set: property %u not applicable to node", (unsigned)prop);
     }
-    return lnv_uiprop_set_own_(ui, n, pe, LNV_SOURCE_LOCAL, value, true);
+    r = lnv_uiprop_set_own_(ui, n, pe, LNV_SOURCE_LOCAL, value, true);
+    lnv_ui_flush_deferred_destroys_(ui);
+    return r;
 }
 
 LnvResult lnv_node_clear(LnvUi *ui, LnvNode node, LnvPropId prop)
@@ -714,9 +726,13 @@ LnvResult lnv_node_clear(LnvUi *ui, LnvNode node, LnvPropId prop)
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_clear: unknown property %u", (unsigned)prop);
     }
     if ((n->flags & LNV_UI_NODE_FLAG_HAS_BINDING) != 0u) {
+        /* Cancelling the binding calls the model's unsubscribe (user code): look `n` and `pe` up again. */
         lnv_uibind_on_prop_cleared_(ui, node, prop);
+        n = lnv_ui_get_node_(ui, node);
+        pe = lnv_uireg_prop_by_id_(ui, prop);
     }
-    lnv_uiprop_clear_own_(ui, n, pe, true);
+    if (n != NULL && pe != NULL) lnv_uiprop_clear_own_(ui, n, pe, true);
+    lnv_ui_flush_deferred_destroys_(ui);
     return LNV_OK;
 }
 

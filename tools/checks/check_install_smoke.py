@@ -13,6 +13,7 @@ SPDX-License-Identifier: MIT
 import argparse
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -93,14 +94,26 @@ def run_consumer(mode, prefix, work_dir, cache, build_type):
 
 def run_negative_config_checks(prefix, cfg_path, work_dir, cache):
     """Verify LunivectConfig.cmake guards: SDL3 version mismatch & missing Fontconfig for static Text."""
-    cfg_text = cfg_path.read_text(encoding="utf-8")
+    cfg_text = cfg_path.read_text(encoding="utf-8").replace("\r\n", "\n")
     extra_args = ["-G", "Ninja"]
     c_compiler = cache.get("CMAKE_C_COMPILER")
     if c_compiler:
         extra_args.append(f"-DCMAKE_C_COMPILER={c_compiler}")
 
-    # 1. Pre-existing SDL3::SDL3-static with wrong version must FATAL_ERROR.
-    if "find_dependency(SDL3 3.4.22 EXACT" in cfg_text and "if(ON)\n    if(NOT TARGET SDL3::SDL3-static)" in cfg_text.replace("\r\n", "\n"):
+    def cache_on(key, default="OFF"):
+        return cache.get(key, default).upper() in ("ON", "TRUE", "1")
+
+    # 1. Pre-existing SDL3::SDL3-static with wrong version must FATAL_ERROR whenever Platform is enabled.
+    sdl_ver_m = re.search(r"find_dependency\(\s*SDL3\s+([0-9]+\.[0-9]+\.[0-9]+)\s+EXACT", cfg_text)
+    sdl_guard_m = re.search(r"if\(\s*(?:ON|TRUE|1)\s*\)\s*\n\s*if\(\s*NOT\s+TARGET\s+SDL3::SDL3-static\s*\)", cfg_text)
+    expect_sdl_guard = cache_on("LNV_ENABLE_PLATFORM", "ON") and not cache_on("LNV_BUILD_SHARED_ONLY", "OFF")
+    if expect_sdl_guard and (sdl_ver_m is None or sdl_guard_m is None):
+        raise RuntimeError(
+            f"{cfg_path}: expected SDL3 EXACT version guard in LunivectConfig.cmake "
+            "(LNV_ENABLE_PLATFORM is ON, cannot silently skip negative check)"
+        )
+    if sdl_ver_m is not None and sdl_guard_m is not None:
+        expected_sdl_ver = sdl_ver_m.group(1)
         src_dir = work_dir / "neg-sdl3-src"
         bld_dir = work_dir / "neg-sdl3-bld"
         src_dir.mkdir(parents=True, exist_ok=True)
@@ -118,15 +131,22 @@ def run_negative_config_checks(prefix, cfg_path, work_dir, cache):
         )
         combined = res.stdout + res.stderr
         norm = " ".join(combined.split())
-        if res.returncode == 0 or "3.4.22" not in norm or "Lunivect::Lunivect" not in norm:
+        if res.returncode == 0 or expected_sdl_ver not in norm or "Lunivect::Lunivect" not in norm:
             raise RuntimeError(
-                f"expected SDL3 version mismatch to FATAL_ERROR mentioning 3.4.22 and Lunivect::Lunivect; "
+                f"expected SDL3 version mismatch to FATAL_ERROR mentioning {expected_sdl_ver} and Lunivect::Lunivect; "
                 f"rc={res.returncode}\n{combined}"
             )
-        print("install smoke: SDL3::SDL3-static version mismatch guard PASS")
+        print(f"install smoke: SDL3::SDL3-static version mismatch guard PASS ({expected_sdl_ver})")
 
-    # 2. When built with Fontconfig (Linux), missing Fontconfig must fail static Text/App with helpful message.
-    if "if(ON)\n    find_package(Fontconfig QUIET)" in cfg_text.replace("\r\n", "\n"):
+    # 2. When built with Fontconfig (Linux + Text), missing Fontconfig must fail static Text/App with helpful message.
+    fc_guard_m = re.search(r"if\(\s*(?:ON|TRUE|1)\s*\)\s*\n\s*find_package\(\s*Fontconfig\s+QUIET\s*\)", cfg_text)
+    expect_fc_guard = sys.platform.startswith("linux") and cache_on("LNV_ENABLE_TEXT", "ON")
+    if expect_fc_guard and fc_guard_m is None:
+        raise RuntimeError(
+            f"{cfg_path}: expected Fontconfig guard in LunivectConfig.cmake on Linux with LNV_ENABLE_TEXT=ON "
+            "(cannot silently skip negative check)"
+        )
+    if fc_guard_m is not None:
         src_dir = work_dir / "neg-fc-src"
         bld_dir = work_dir / "neg-fc-bld"
         src_dir.mkdir(parents=True, exist_ok=True)

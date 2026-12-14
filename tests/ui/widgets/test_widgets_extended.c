@@ -1397,6 +1397,280 @@ static void test_list_view_move_immediate_semantics_and_var_anchor(void)
     lnv_context_destroy(ctx);
 }
 
+/* ==== T5-QA-01 Regressions ================================================================== */
+
+/* [10#1] An INSERT whose count does not fit beside the current row count (a model bug, or more rows than
+   LNV_LIST_MAX_ITEMS) must not wrap the 32-bit row arithmetic and write past the Fenwick arrays: the view
+   re-reads model->count() as for a RESET. */
+static void test_list_view_insert_count_overflow(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode lv = {0u};
+    WxListModel lm;
+    WxDelegateStats ds;
+    LnvListViewDelegate del = lnv_list_view_delegate_default();
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED));
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_LIST_VIEW, &lv));
+    LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), lv));
+
+    memset(&lm, 0, sizeof(lm));
+    lm.base.vtbl = &g_wx_lm_vtbl_with_lookup;
+    lm.count = 10u;
+    memset(&ds, 0, sizeof(ds));
+    ds.variable_heights = true; /* rows differ from the estimate, so the Fenwick arrays exist */
+    del.create_item = wx_del_notext_create;
+    del.bind_item = wx_del_notext_bind;
+    del.unbind_item = wx_del_notext_unbind;
+    del.user = &ds;
+    LNV_CHECK_OK(lnv_node_set_float(ui, lv, LNV_PROP_ITEM_EXTENT, 0.0f));
+    LNV_CHECK_OK(lnv_node_set_float(ui, lv, LNV_PROP_ESTIMATED_ITEM_EXTENT, 32.0f));
+    LNV_CHECK_OK(lnv_list_view_set_delegate(ui, lv, &del));
+    LNV_CHECK_OK(lnv_list_view_set_model(ui, lv, &lm.base));
+    wx_step(ui, 400.0f, 300.0f, 16000000LL);
+    wx_step(ui, 400.0f, 300.0f, 32000000LL);
+
+    /* old_count + count wraps to 5 rows. */
+    wx_lm_notify(&lm, LNV_LIST_CHANGE_INSERT, 5u, UINT32_MAX - 4u);
+    wx_step(ui, 400.0f, 300.0f, 48000000LL);
+    LNV_CHECK_OK(lnv_list_view_scroll_to_index(ui, lv, 9u, LNV_LIST_SCROLL_START, false));
+    LNV_CHECK_EQ_INT(lnv_list_view_scroll_to_index(ui, lv, 10u, LNV_LIST_SCROLL_START, false),
+                     LNV_ERR_INVALID_ARGUMENT);
+
+    /* More rows than the cap: the clamped count is smaller than index + count. */
+    wx_lm_notify(&lm, LNV_LIST_CHANGE_INSERT, 5u, LNV_LIST_MAX_ITEMS);
+    wx_step(ui, 400.0f, 300.0f, 64000000LL);
+    LNV_CHECK_EQ_INT(lnv_list_view_scroll_to_index(ui, lv, 10u, LNV_LIST_SCROLL_START, false),
+                     LNV_ERR_INVALID_ARGUMENT);
+
+    /* A well-formed INSERT still works afterwards. */
+    lm.count = 12u;
+    wx_lm_notify(&lm, LNV_LIST_CHANGE_INSERT, 10u, 2u);
+    wx_step(ui, 400.0f, 300.0f, 80000000LL);
+    LNV_CHECK_OK(lnv_list_view_scroll_to_index(ui, lv, 11u, LNV_LIST_SCROLL_END, false));
+    wx_step(ui, 400.0f, 300.0f, 96000000LL);
+
+    LNV_CHECK_OK(lnv_list_view_set_model(ui, lv, NULL));
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
+
+/* [28#17] The ListView functions return LNV_ERR_INVALID_ARGUMENT for a NULL `ui` instead of reading through it. */
+static void test_list_view_null_ui(void)
+{
+    LnvNode lv = {1u};
+    uint32_t idx = 0u;
+    LnvListViewDelegate del = lnv_list_view_delegate_default();
+    LNV_CHECK_EQ_INT(lnv_list_view_set_model(NULL, lv, NULL), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_list_view_set_delegate(NULL, lv, &del), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_list_view_scroll_to_index(NULL, lv, 0u, LNV_LIST_SCROLL_START, false), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_list_view_set_selection(NULL, lv, &idx, 1u), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_list_view_clear_selection(NULL, lv), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(!lnv_list_view_is_selected(NULL, lv, 0u));
+    LNV_CHECK_EQ_U64(lnv_list_view_selected_count(NULL, lv), 0u);
+    LNV_CHECK_EQ_U64(lnv_list_view_focused_index(NULL, lv), LNV_LIST_NO_INDEX);
+}
+
+/* Delegate that logs every bind, so a test can see one node bound to two rows in the same frame. */
+typedef struct WxBindLog {
+    uint32_t count;
+    uint64_t nodes[512];
+} WxBindLog;
+
+static LnvResult wx_log_create(LnvUi *ui, uint32_t view_type, void *user, LnvNode *out_node)
+{
+    LNV_UNUSED(view_type);
+    LNV_UNUSED(user);
+    return lnv_node_create(ui, LNV_WIDGET_PANEL, out_node);
+}
+
+static void wx_log_bind(LnvUi *ui, LnvNode item, const LnvListModel *model, uint32_t idx, void *user)
+{
+    WxBindLog *log = (WxBindLog *)user;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(model);
+    LNV_UNUSED(idx);
+    if (log->count < 512u) log->nodes[log->count++] = item.id;
+}
+
+static bool wx_log_has_duplicates(const WxBindLog *log)
+{
+    uint32_t i, j;
+    for (i = 0u; i < log->count; ++i) {
+        for (j = i + 1u; j < log->count; ++j) {
+            if (log->nodes[i] == log->nodes[j]) return true;
+        }
+    }
+    return false;
+}
+
+static void wx_step_any(LnvUi *ui, float h, int64_t t_ns)
+{
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    fi.width = 400.0f;
+    fi.height = h;
+    fi.content_scale = 1.0f;
+    fi.time_ns = t_ns;
+    (void)lnv_ui_begin_frame(ui, &fi);
+    (void)lnv_ui_update(ui);
+}
+
+/* [10#12] When the row array for a frame cannot be allocated, the rows recycled earlier in that frame must not
+   stay in the active list: the next frame recycled them again, the pool held each node twice and two rows were
+   realized with the same node. Every allocation of the frame that scrolls and grows the list is failed in turn. */
+static void test_list_view_realize_oom_no_double_recycle(void)
+{
+    int64_t step;
+    bool frame_ok = false;
+    for (step = 0; step < 4096 && !frame_ok; ++step) {
+        LnvTrackingAllocator tracker;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvContext *ctx = NULL;
+        LnvUi *ui = NULL;
+        LnvNode lv = {0u};
+        WxListModel lm;
+        WxBindLog log;
+        LnvListViewDelegate del = lnv_list_view_delegate_default();
+        LnvResult r;
+
+        lnv_tracking_allocator_init(&tracker, NULL);
+        cd.allocator = &tracker.iface;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED));
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_LIST_VIEW, &lv));
+        LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), lv));
+        memset(&lm, 0, sizeof(lm));
+        lm.base.vtbl = &g_wx_lm_vtbl_with_lookup;
+        lm.count = 200u;
+        memset(&log, 0, sizeof(log));
+        del.create_item = wx_log_create;
+        del.bind_item = wx_log_bind;
+        del.user = &log;
+        LNV_CHECK_OK(lnv_node_set_float(ui, lv, LNV_PROP_ITEM_EXTENT, 30.0f));
+        LNV_CHECK_OK(lnv_list_view_set_delegate(ui, lv, &del));
+        LNV_CHECK_OK(lnv_list_view_set_model(ui, lv, &lm.base));
+        wx_step(ui, 400.0f, 100.0f, 16000000LL);
+
+        /* Rows 0.. leave the viewport (recycled) and more rows than before are needed. */
+        LNV_CHECK_OK(lnv_list_view_scroll_to_index(ui, lv, 100u, LNV_LIST_SCROLL_START, false));
+        lnv_tracking_allocator_fail_after(&tracker, step);
+        {
+            LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+            fi.width = 400.0f;
+            fi.height = 600.0f;
+            fi.content_scale = 1.0f;
+            fi.time_ns = 32000000LL;
+            r = lnv_ui_begin_frame(ui, &fi);
+            if (r == LNV_OK) r = lnv_ui_update(ui);
+        }
+        lnv_tracking_allocator_fail_after(&tracker, -1);
+        frame_ok = (r == LNV_OK);
+
+        log.count = 0u;
+        wx_step_any(ui, 600.0f, 48000000LL);
+        LNV_CHECK(!wx_log_has_duplicates(&log));
+        log.count = 0u;
+        wx_lm_notify(&lm, LNV_LIST_CHANGE_RESET, 0u, 0u); /* rebind every realized row */
+        wx_step_any(ui, 600.0f, 64000000LL);
+        LNV_CHECK(log.count > 0u);
+        LNV_CHECK(!wx_log_has_duplicates(&log));
+
+        LNV_CHECK_OK(lnv_list_view_set_model(ui, lv, NULL));
+        lnv_ui_destroy(ui);
+        lnv_context_destroy(ctx);
+        {
+            LnvAllocStats stats;
+            lnv_tracking_allocator_stats(&tracker, &stats);
+            LNV_CHECK_EQ_U64(stats.live_count, 0u);
+        }
+        lnv_tracking_allocator_destroy(&tracker);
+    }
+    LNV_CHECK(frame_ok);
+}
+
+/* [28#11] A delegate callback that replaces the model or the delegate of its own list view used to recycle every
+   row while the list view was still walking them, so the same rows were recycled again (or reused) afterwards.
+   The list view refuses that call with LNV_ERR_PRECONDITION. */
+typedef struct WxReenter {
+    LnvNode lv;
+    uint32_t mode; /* 1: bind replaces the model, 2: unbind replaces the model, 3: unbind replaces the delegate */
+    uint32_t calls;
+    LnvResult r;
+    WxBindLog log;
+} WxReenter;
+
+static void wx_reenter_bind(LnvUi *ui, LnvNode item, const LnvListModel *model, uint32_t idx, void *user)
+{
+    WxReenter *re = (WxReenter *)user;
+    LNV_UNUSED(model);
+    LNV_UNUSED(idx);
+    if (re->log.count < 512u) re->log.nodes[re->log.count++] = item.id;
+    if (re->mode == 1u && re->calls++ == 0u) re->r = lnv_list_view_set_model(ui, re->lv, NULL);
+}
+
+static void wx_reenter_unbind(LnvUi *ui, LnvNode item, void *user)
+{
+    WxReenter *re = (WxReenter *)user;
+    LNV_UNUSED(item);
+    if (re->mode == 2u && re->calls++ == 0u) re->r = lnv_list_view_set_model(ui, re->lv, NULL);
+    if (re->mode == 3u && re->calls++ == 0u) re->r = lnv_list_view_set_delegate(ui, re->lv, NULL);
+}
+
+static void test_list_view_delegate_cannot_replace_its_list(void)
+{
+    uint32_t mode;
+    for (mode = 1u; mode <= 3u; ++mode) {
+        LnvContext *ctx = NULL;
+        LnvUi *ui = NULL;
+        WxListModel lm;
+        WxReenter re;
+        LnvListViewDelegate del = lnv_list_view_delegate_default();
+
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED));
+        memset(&re, 0, sizeof(re));
+        re.r = LNV_OK;
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_LIST_VIEW, &re.lv));
+        LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), re.lv));
+        memset(&lm, 0, sizeof(lm));
+        lm.base.vtbl = &g_wx_lm_vtbl_with_lookup;
+        lm.count = 200u;
+        del.create_item = wx_log_create;
+        del.bind_item = wx_reenter_bind;
+        del.unbind_item = wx_reenter_unbind;
+        del.user = &re;
+        LNV_CHECK_OK(lnv_node_set_float(ui, re.lv, LNV_PROP_ITEM_EXTENT, 30.0f));
+        LNV_CHECK_OK(lnv_list_view_set_delegate(ui, re.lv, &del));
+        LNV_CHECK_OK(lnv_list_view_set_model(ui, re.lv, &lm.base));
+        wx_step(ui, 400.0f, 300.0f, 16000000LL);
+        re.mode = mode;
+        LNV_CHECK_OK(lnv_list_view_scroll_to_index(ui, re.lv, 100u, LNV_LIST_SCROLL_START, false));
+        wx_step(ui, 400.0f, 300.0f, 32000000LL);
+        LNV_CHECK_EQ_U64(re.calls > 0u ? 1u : 0u, 1u);
+        LNV_CHECK_EQ_INT(re.r, LNV_ERR_PRECONDITION);
+
+        re.mode = 0u;
+        re.log.count = 0u;
+        LNV_CHECK_OK(lnv_list_view_scroll_to_index(ui, re.lv, 150u, LNV_LIST_SCROLL_START, false));
+        wx_step(ui, 400.0f, 300.0f, 48000000LL);
+        re.log.count = 0u;
+        wx_lm_notify(&lm, LNV_LIST_CHANGE_RESET, 0u, 0u);
+        wx_step(ui, 400.0f, 300.0f, 64000000LL);
+        LNV_CHECK(re.log.count > 0u);
+        LNV_CHECK(!wx_log_has_duplicates(&re.log));
+        LNV_CHECK_EQ_U64(lnv_node_child_count(ui, re.lv), re.log.count);
+
+        LNV_CHECK_OK(lnv_list_view_set_model(ui, re.lv, NULL));
+        lnv_ui_destroy(ui);
+        lnv_context_destroy(ctx);
+    }
+}
+
 LNV_TEST_SUITE(ui_widgets_extended) = {
     {"ui.widgets.extended.list_view_registration_and_semantics", test_list_view_registration_and_semantics},
     {"ui.widgets.extended.list_view_tier1_zero_alloc_scroll", test_list_view_tier1_zero_alloc_scroll},
@@ -1405,5 +1679,9 @@ LNV_TEST_SUITE(ui_widgets_extended) = {
     {"ui.widgets.extended.list_view_reset_anchoring_selection_and_keys", test_list_view_reset_anchoring_selection_and_keys},
     {"ui.widgets.extended.split_view_layout_drag_collapse_rtl_and_keys", test_split_view_layout_drag_collapse_rtl_and_keys},
     {"ui.widgets.extended.list_view_move_immediate_semantics_and_var_anchor", test_list_view_move_immediate_semantics_and_var_anchor},
+    {"ui.widgets.extended.list_view_insert_count_overflow", test_list_view_insert_count_overflow},
+    {"ui.widgets.extended.list_view_null_ui", test_list_view_null_ui},
+    {"ui.widgets.extended.list_view_realize_oom_no_double_recycle", test_list_view_realize_oom_no_double_recycle},
+    {"ui.widgets.extended.list_view_delegate_cannot_replace_its_list", test_list_view_delegate_cannot_replace_its_list},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_extended);

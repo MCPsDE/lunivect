@@ -10,7 +10,7 @@
 
 #include <string.h>
 
-static bool lnv_gpu_swapchain_format_ok_(LnvGpuFormat f)
+bool lnv_gpu_swapchain_format_ok_(LnvGpuFormat f)
 {
     return f == LNV_GPU_FORMAT_BGRA8_UNORM || f == LNV_GPU_FORMAT_BGRA8_UNORM_SRGB || f == LNV_GPU_FORMAT_RGBA8_UNORM ||
            f == LNV_GPU_FORMAT_RGBA8_UNORM_SRGB || f == LNV_GPU_FORMAT_RGBA16_FLOAT;
@@ -50,13 +50,12 @@ LnvResult lnv_gpu_swapchain_create(LnvGpuDevice *device, const LnvGpuSwapchainDe
         return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: size %ux%u must be 1..%u in each dimension", fn,
                              (unsigned)d.width, (unsigned)d.height, (unsigned)device->caps.max_texture_2d);
     }
-    if (d.format == LNV_GPU_FORMAT_UNDEFINED) d.format = LNV_GPU_FORMAT_BGRA8_UNORM;
-    if (!lnv_gpu_swapchain_format_ok_(d.format)) {
+    if (d.format != LNV_GPU_FORMAT_UNDEFINED && !lnv_gpu_swapchain_format_ok_(d.format)) {
         const LnvGpuFormatInfo *info = lnv_gpu_format_info(d.format);
         return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: %s cannot be presented", fn,
                              info != NULL ? info->name : "an unknown format");
     }
-    if (d.present_mode >= LNV_GPU_PRESENT_MODE_COUNT) {
+    if (d.present_mode >= LNV_GPU_PRESENT_MODE_COUNT_) {
         return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: unknown present mode %u", fn, (unsigned)d.present_mode);
     }
     if (!(device->caps.present_modes & (1u << d.present_mode))) {
@@ -75,13 +74,21 @@ LnvResult lnv_gpu_swapchain_create(LnvGpuDevice *device, const LnvGpuSwapchainDe
         lnv_free(device->allocator, sc, sizeof(LnvGpuSwapchain), LNV_ALIGNOF(LnvGpuSwapchain));
         return lnv_gpu_fail_(device, r, "%s: %s", fn, lnv_result_description(r));
     }
-    lnv_gpu_backend_begin_(device);
-    r = device->be->swapchain_create(device->be_self, &d, &sc->native);
-    if (r == LNV_OK && sc->native == 0) r = LNV_ERR_INVALID_DATA;
-    if (r != LNV_OK) {
-        (void)lnv_handle_table_release(&device->textures, id);
-        lnv_free(device->allocator, sc, sizeof(LnvGpuSwapchain), LNV_ALIGNOF(LnvGpuSwapchain));
-        return lnv_gpu_backend_result_(device, r, fn);
+    {
+        LnvGpuFormat chosen_format = LNV_GPU_FORMAT_UNDEFINED;
+        lnv_gpu_backend_begin_(device);
+        r = device->be->swapchain_create(device->be_self, &d, &sc->native, &chosen_format);
+        if (r == LNV_OK && (sc->native == 0 || !lnv_gpu_swapchain_format_ok_(chosen_format))) {
+            if (sc->native != 0) device->be->swapchain_destroy(device->be_self, sc->native);
+            sc->native = 0;
+            r = LNV_ERR_INVALID_DATA;
+        }
+        if (r != LNV_OK) {
+            (void)lnv_handle_table_release(&device->textures, id);
+            lnv_free(device->allocator, sc, sizeof(LnvGpuSwapchain), LNV_ALIGNOF(LnvGpuSwapchain));
+            return lnv_gpu_backend_result_(device, r, fn);
+        }
+        d.format = chosen_format;
     }
     img = (LnvGpuTextureRec_ *)payload;
     memset(img, 0, sizeof(*img));
@@ -134,6 +141,11 @@ void lnv_gpu_swapchain_destroy(LnvGpuSwapchain *swapchain)
     (void)lnv_handle_table_release(&dev->textures, swapchain->image.id);
     lnv_gpu_retire_(dev, LNV_GPU_OBJECT_SWAPCHAIN, swapchain->native);
     lnv_free(dev->allocator, swapchain, sizeof(LnvGpuSwapchain), LNV_ALIGNOF(LnvGpuSwapchain));
+}
+
+LnvGpuFormat lnv_gpu_swapchain_format(const LnvGpuSwapchain *swapchain)
+{
+    return swapchain != NULL ? swapchain->format : LNV_GPU_FORMAT_UNDEFINED;
 }
 
 LnvResult lnv_gpu_swapchain_resize(LnvGpuSwapchain *swapchain, uint32_t width, uint32_t height)

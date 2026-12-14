@@ -1944,7 +1944,8 @@ typedef uint32_t LnvListScrollAlign;
 
 /**
  * Attach or clear the borrowed data model of `list_view` (passing NULL detaches and recycles realized items, RFC-0014 §3).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, or
+ *         LNV_ERR_PRECONDITION (called from a delegate callback of the same `list_view`, or during layout/draw).
  * @ownership Borrows `model`; caller must keep `model` alive until detached or `list_view` is destroyed.
  * @thread owner-thread
  * @stability stable
@@ -1953,7 +1954,8 @@ LNV_API LnvResult lnv_list_view_set_model(LnvUi *ui, LnvNode list_view, LnvListM
 
 /**
  * Set or clear the item factory/binder delegate of `list_view` (passing NULL destroys pooled items, RFC-0014 §3).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, or
+ *         LNV_ERR_PRECONDITION (called from a delegate callback of the same `list_view`, or during layout/draw).
  * @ownership Copies `*delegate`; `delegate->user` is borrowed until replaced or `list_view` is destroyed.
  * @thread owner-thread
  * @stability stable

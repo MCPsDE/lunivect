@@ -203,6 +203,30 @@ class CheckAbiTest(unittest.TestCase):
             (root / "schemas" / "api.schema.json").write_text(json.dumps(schema), encoding="utf-8")
             self.assertEqual(check_abi.main(["--root", str(root), "--update-additive"]), 1)
 
+    def test_missing_baseline_fails_closed_by_default(self):
+        # 15-tools.md #7: missing specs/abi-1.0.json must fail closed unless allow_missing_baseline=True.
+        with tempfile.TemporaryDirectory(prefix="lnv_abi_missing_") as td:
+            root = pathlib.Path(td)
+            (root / "schemas").mkdir(parents=True)
+            schema = make_api_schema()
+            (root / "schemas" / "api.schema.json").write_text(json.dumps(schema), encoding="utf-8")
+
+            errs = check_abi.check_repo_abi(root)
+            self.assertTrue(any("specs/abi-1.0.json" in e and "missing" in e for e in errs), errs)
+
+            # Even when missing baseline is explicitly opted out (minimal unit test trees),
+            # Rule 4 (stable referencing experimental type) must still be enforced.
+            self.assertEqual(check_abi.check_repo_abi(root, allow_missing_baseline=True), [])
+            schema["x-modules"]["core"]["functions"].append({
+                "name": "lnv_bad_bridge",
+                "header": "lunivect/core/base.h",
+                "signature": "LNV_API void lnv_bad_bridge(LnvMediaSource *src);",
+                "stability": "stable",
+            })
+            (root / "schemas" / "api.schema.json").write_text(json.dumps(schema), encoding="utf-8")
+            errs_r4 = check_abi.check_repo_abi(root, allow_missing_baseline=True)
+            self.assertTrue(any("LnvMediaSource" in e for e in errs_r4), errs_r4)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -51,18 +51,33 @@ def strip_comments(text):
     return "".join(out)
 
 
+CODE_SUFFIXES = {".c", ".h", ".cpp", ".hpp", ".m", ".mm"}
+
+
 def sites(root):
-    """{function name: [(path, line), ...]} for every non-comparison use of the code in src/."""
+    """{function name: [(path, line), ...]} for every non-comparison use of the code in src/ and include/."""
     root = pathlib.Path(root)
     found = {}
-    for path in sorted((root / "src").rglob("*.c")):
-        lines = strip_comments(path.read_text(encoding="utf-8")).split("\n")
+    scan_dirs = [d for d in (root / "src", root / "include") if d.is_dir()]
+    files = []
+    for d in scan_dirs:
+        for p in d.rglob("*"):
+            if p.is_file() and p.suffix.lower() in CODE_SUFFIXES:
+                rel = p.relative_to(root).as_posix()
+                if rel == "include/lunivect/core/base.h":
+                    continue  # enum X-macro definition of LNV_ERR_NOT_IMPLEMENTED
+                files.append(p)
+    for path in sorted(files):
+        lines = strip_comments(path.read_text(encoding="utf-8", errors="replace")).split("\n")
         func = None
         for no, line in enumerate(lines, 1):
             m = DEF_START.match(line)
             if m and not line.rstrip().endswith(";") and m.group(1) not in {"if", "for", "while", "switch", "return", "sizeof"}:
                 func = m.group(1)
-            if CODE in line and not COMPARISON.search(line):
+            # Strip comparisons first so `if (r == LNV_ERR_NOT_IMPLEMENTED) return LNV_ERR_NOT_IMPLEMENTED;`
+            # is still caught instead of skipped.
+            without_cmp = COMPARISON.sub(" ", line)
+            if CODE in without_cmp:
                 found.setdefault(func or "<file scope>", []).append((path.relative_to(root).as_posix(), no))
     return found
 

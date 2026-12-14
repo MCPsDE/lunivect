@@ -530,32 +530,50 @@ LNV_ABI_SIZE_ALIGN(LnvClockMap, 4216u, 8u);
 LNV_ABI_FIELD(LnvClockMap, anchor_h_ns, 0u);
 LNV_ABI_FIELD(LnvClockMap, rejected_count_, 4208u);
 
+/* RFC-0022 B-03: public *_COUNT sentinels must not be exposed in public headers. */
+#if defined(LNV_GPU_FORMAT_COUNT) || defined(LNV_GPU_SHADER_FORMAT_COUNT) || defined(LNV_GPU_PRESENT_MODE_COUNT) || \
+    defined(LNV_GPU_VERTEX_FORMAT_COUNT) || defined(LNV_GPU_BLEND_FACTOR_COUNT) || defined(LNV_NATIVE_SURFACE_KIND_COUNT)
+#  error "RFC-0022 B-03 violation: *_COUNT sentinel macro leaked into public headers"
+#endif
+
 /* gpu.h */
 LNV_ABI_SIZE_ALIGN(LnvGpuFormatInfo, 24u, 8u);
-LNV_ABI_SIZE_ALIGN(LnvGpuCaps, 256u, 8u);
-LNV_ABI_FIELD(LnvGpuCaps, backend, 0u);
-LNV_ABI_FIELD(LnvGpuCaps, vendor_id, 4u);
-LNV_ABI_FIELD(LnvGpuCaps, device_id, 8u);
-LNV_ABI_FIELD(LnvGpuCaps, device_name, 12u);
-LNV_ABI_FIELD(LnvGpuCaps, driver_version, 140u);
-LNV_ABI_FIELD(LnvGpuCaps, shader_format, 204u);
-LNV_ABI_FIELD(LnvGpuCaps, max_texture_2d, 208u);
-LNV_ABI_FIELD(LnvGpuCaps, max_texture_array_layers, 212u);
-LNV_ABI_FIELD(LnvGpuCaps, max_msaa_samples, 216u);
-LNV_ABI_FIELD(LnvGpuCaps, uniform_offset_alignment, 220u);
-LNV_ABI_FIELD(LnvGpuCaps, present_modes, 224u);
-LNV_ABI_FIELD(LnvGpuCaps, software, 228u);
-LNV_ABI_FIELD(LnvGpuCaps, compute, 229u);
-LNV_ABI_FIELD(LnvGpuCaps, storage_textures, 230u);
-LNV_ABI_FIELD(LnvGpuCaps, timestamp_queries, 231u);
-LNV_ABI_FIELD(LnvGpuCaps, bc_compression, 232u);
-LNV_ABI_FIELD(LnvGpuCaps, astc_compression, 233u);
-LNV_ABI_FIELD(LnvGpuCaps, hdr_output, 234u);
-LNV_ABI_FIELD(LnvGpuCaps, external_texture_nv12, 235u);
-LNV_ABI_FIELD(LnvGpuCaps, tearing_supported, 236u);
-LNV_ABI_FIELD(LnvGpuCaps, present_wait, 237u);
+LNV_ABI_MIN_SIZE_ALIGN(LnvGpuCaps, 328u, 8u);
+LNV_STATIC_ASSERT(LNV_GPU_CAPS_SIZE_1_0 == 324u, "LnvGpuCaps 1.0 frozen baseline size");
+LNV_ABI_FIELD(LnvGpuCaps, size, 0u);
+LNV_ABI_FIELD(LnvGpuCaps, backend, 4u);
+LNV_ABI_FIELD(LnvGpuCaps, vendor_id, 8u);
+LNV_ABI_FIELD(LnvGpuCaps, device_id, 12u);
+LNV_ABI_FIELD(LnvGpuCaps, device_name, 16u);
+LNV_ABI_FIELD(LnvGpuCaps, driver_version, 144u);
+LNV_ABI_FIELD(LnvGpuCaps, shader_format, 208u);
+LNV_ABI_FIELD(LnvGpuCaps, max_texture_2d, 212u);
+LNV_ABI_FIELD(LnvGpuCaps, max_texture_array_layers, 216u);
+LNV_ABI_FIELD(LnvGpuCaps, max_msaa_samples, 220u);
+LNV_ABI_FIELD(LnvGpuCaps, uniform_offset_alignment, 224u);
+LNV_ABI_FIELD(LnvGpuCaps, present_modes, 228u);
+LNV_ABI_FIELD(LnvGpuCaps, software, 232u);
+LNV_ABI_FIELD(LnvGpuCaps, timestamp_queries, 233u);
+LNV_ABI_FIELD(LnvGpuCaps, bc_compression, 234u);
+LNV_ABI_FIELD(LnvGpuCaps, astc_compression, 235u);
+LNV_ABI_FIELD(LnvGpuCaps, hdr_output, 236u);
+LNV_ABI_FIELD(LnvGpuCaps, external_texture_nv12, 237u);
+LNV_ABI_FIELD(LnvGpuCaps, tearing_supported, 238u);
+LNV_ABI_FIELD(LnvGpuCaps, present_wait, 239u);
 LNV_ABI_FIELD(LnvGpuCaps, dedicated_video_memory, 240u);
 LNV_ABI_FIELD(LnvGpuCaps, shared_system_memory, 248u);
+LNV_ABI_FIELD(LnvGpuCaps, features, 256u);
+LNV_ABI_FIELD(LnvGpuCaps, max_uniform_block_size, 264u);
+LNV_ABI_FIELD(LnvGpuCaps, max_uniform_blocks_per_stage, 268u);
+LNV_ABI_FIELD(LnvGpuCaps, max_sampled_textures_per_stage, 272u);
+LNV_ABI_FIELD(LnvGpuCaps, max_samplers_per_stage, 276u);
+LNV_ABI_FIELD(LnvGpuCaps, max_anisotropy, 280u);
+LNV_ABI_FIELD(LnvGpuCaps, storage_offset_alignment, 284u);
+LNV_ABI_FIELD(LnvGpuCaps, max_storage_buffers_per_stage, 288u);
+LNV_ABI_FIELD(LnvGpuCaps, max_storage_textures_per_stage, 292u);
+LNV_ABI_FIELD(LnvGpuCaps, max_compute_workgroup_size, 296u);
+LNV_ABI_FIELD(LnvGpuCaps, max_compute_workgroup_invocations, 308u);
+LNV_ABI_FIELD(LnvGpuCaps, max_compute_workgroups, 312u);
 LNV_ABI_SIZE_ALIGN(LnvGpuFrameInfo, 16u, 8u);
 LNV_ABI_SIZE_ALIGN(LnvGpuTransient, 24u, 8u);
 LNV_ABI_SIZE_ALIGN(LnvGpuTextureData, 16u, 8u);

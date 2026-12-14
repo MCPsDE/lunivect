@@ -650,7 +650,8 @@ static void t_timing(LnvGpuBackend backend)
     Params p;
     uint32_t i;
     LNV_REQUIRE(render_fx_init(&f, backend));
-    lnv_gpu_device_caps(f.dev, &caps);
+    caps = lnv_gpu_caps_init();
+    LNV_REQUIRE(lnv_gpu_device_caps(f.dev, &caps) == LNV_OK);
     if (!caps.timestamp_queries) {
         const char *opt = getenv("LNV_TEST_TIMESTAMPS_OPTIONAL");
         /* Per RFC-0005: verify LNV_ERR_UNSUPPORTED on devices without timestamp queries, then
@@ -834,7 +835,8 @@ static void metal_device(void)
     static unsigned char px[RT_SIZE * RT_SIZE * 4];
     LnvGpuCommandBuffer *cmd;
     LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_METAL));
-    lnv_gpu_device_caps(f.dev, &caps);
+    caps = lnv_gpu_caps_init();
+    LNV_CHECK_OK(lnv_gpu_device_caps(f.dev, &caps));
     LNV_CHECK(caps.backend == LNV_GPU_BACKEND_METAL && caps.shader_format == LNV_GPU_SHADER_MSL);
     LNV_CHECK(!caps.software && caps.device_name[0] != '\0');
     LNV_CHECK(caps.max_texture_2d >= 8192u && caps.max_texture_array_layers >= 256u);
@@ -850,7 +852,8 @@ static void metal_device(void)
     dd = lnv_gpu_device_desc_default();
     dd.backend = LNV_GPU_BACKEND_AUTO;
     LNV_REQUIRE(lnv_gpu_device_create(f.ctx, &dd, &dev) == LNV_OK);
-    lnv_gpu_device_caps(dev, &caps);
+    caps = lnv_gpu_caps_init();
+    LNV_CHECK_OK(lnv_gpu_device_caps(dev, &caps));
     LNV_CHECK(caps.backend == LNV_GPU_BACKEND_METAL);
     lnv_gpu_device_destroy(dev);
 

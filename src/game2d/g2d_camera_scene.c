@@ -155,7 +155,7 @@ static void g2d_atlas_free_rec_(const LnvAllocator *alloc, G2dAtlasRec_ *a)
     if (a == NULL) return;
     if (a->names != NULL) {
         for (i = 0u; i < a->count; ++i) {
-            if (a->names[i] != NULL) {
+            if (a->names[i] != NULL) {   /* non-NULL names only exist once name_lens does */
                 lnv_free(alloc, a->names[i], (size_t)a->name_lens[i] + 1u, 1u);
             }
         }
@@ -288,13 +288,14 @@ LnvResult lnv_g2d_atlas_create(LnvG2dWorld *world, LnvRender2DImage image,
     rec->rects = (LnvRect *)lnv_alloc_array(world->alloc, region_count, sizeof(LnvRect), LNV_ALIGNOF(LnvRect));
     rec->names = (char **)lnv_alloc_array(world->alloc, region_count, sizeof(char *), LNV_ALIGNOF(char *));
     rec->name_lens = (uint32_t *)lnv_alloc_array(world->alloc, region_count, sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+    /* Zero before any cleanup: g2d_atlas_free_rec_ walks names[] (and name_lens[]) up to count. */
+    if (rec->names != NULL) memset(rec->names, 0, (size_t)region_count * sizeof(char *));
+    if (rec->name_lens != NULL) memset(rec->name_lens, 0, (size_t)region_count * sizeof(uint32_t));
     if (rec->rects == NULL || rec->names == NULL || rec->name_lens == NULL) {
         g2d_atlas_free_rec_(world->alloc, rec);
         (void)lnv_handle_table_release(&world->atlases, h);
         return LNV_ERR_OUT_OF_MEMORY;
     }
-    memset(rec->names, 0, (size_t)region_count * sizeof(char *));
-    memset(rec->name_lens, 0, (size_t)region_count * sizeof(uint32_t));
 
     for (i = 0u; i < region_count; ++i) {
         rec->rects[i] = regions[i].rect_px;
@@ -348,8 +349,9 @@ LnvResult lnv_g2d_atlas_create_grid(LnvG2dWorld *world, LnvRender2DImage image,
     }
     for (r_idx = 0u; r_idx < rows; ++r_idx) {
         for (c_idx = 0u; c_idx < cols; ++c_idx) {
+            /* 64-bit products: c_idx * cell_w can exceed UINT32_MAX (cols, rows <= 65536). */
             rec->rects[r_idx * cols + c_idx] = lnv_rect(
-                (float)(c_idx * cell_w), (float)(r_idx * cell_h), (float)cell_w, (float)cell_h);
+                (float)((uint64_t)c_idx * cell_w), (float)((uint64_t)r_idx * cell_h), (float)cell_w, (float)cell_h);
         }
     }
     out_atlas->id = h;
