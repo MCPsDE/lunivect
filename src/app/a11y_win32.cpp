@@ -352,6 +352,10 @@ static size_t step_unit_backward(const char *text, size_t len, size_t pos, TextU
     }
 }
 
+/* Private interface id answered only by A11yTextRangeProvider::QueryInterface. Ranges passed into a
+ * range method may come from any UIA provider; this tells the bridge's own ranges apart without RTTI. */
+static const IID kIidLnvTextRange = {0x3c7b5a7e, 0x9d2f, 0x4e61, {0xa8, 0x0b, 0x52, 0x6e, 0x1d, 0x94, 0xc7, 0x3f}};
+
 class A11yTextRangeProvider final : public ITextRangeProvider {
 public:
     A11yBridgeCore *core_;
@@ -384,7 +388,28 @@ public:
             AddRef();
             return S_OK;
         }
+        if (IsEqualIID(riid, kIidLnvTextRange)) {
+            *ppv = this;
+            AddRef();
+            return S_OK;
+        }
         return E_NOINTERFACE;
+    }
+
+    /* `range` as one of this bridge's ranges, or nullptr when it belongs to another provider or
+     * window. The caller's reference keeps it alive; no reference is added. */
+    A11yTextRangeProvider *own_range(ITextRangeProvider *range) const
+    {
+        void *p = nullptr;
+        if (range == nullptr || FAILED(range->QueryInterface(kIidLnvTextRange, &p)) || p == nullptr) return nullptr;
+        A11yTextRangeProvider *other = static_cast<A11yTextRangeProvider *>(p);
+        other->Release();
+        return other->core_ == core_ ? other : nullptr;
+    }
+
+    bool same_element(const A11yTextRangeProvider *other) const
+    {
+        return other->id_.node.id == id_.node.id && other->id_.sub_id == id_.sub_id;
     }
 
     ULONG STDMETHODCALLTYPE AddRef() override { return static_cast<ULONG>(InterlockedIncrement(&ref_count_)); }
@@ -417,9 +442,9 @@ public:
         *ret = FALSE;
         LnvUi *ui = nullptr;
         if (!core_->usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
-        if (range == nullptr) return E_INVALIDARG;
-        A11yTextRangeProvider *other = static_cast<A11yTextRangeProvider *>(range);
-        if (other->id_.node.id != id_.node.id || other->id_.sub_id != id_.sub_id) return S_OK;
+        A11yTextRangeProvider *other = own_range(range);
+        if (other == nullptr) return E_INVALIDARG;
+        if (!same_element(other)) return S_OK;
         *ret = (other->start_ == start_ && other->end_ == end_) ? TRUE : FALSE;
         return S_OK;
     }
@@ -431,8 +456,8 @@ public:
         *ret = 0;
         LnvUi *ui = nullptr;
         if (!core_->usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
-        if (target_range == nullptr) return E_INVALIDARG;
-        A11yTextRangeProvider *other = static_cast<A11yTextRangeProvider *>(target_range);
+        A11yTextRangeProvider *other = own_range(target_range);
+        if (other == nullptr || !same_element(other)) return E_INVALIDARG; /* offsets of another text */
         size_t a = (endpoint == TextPatternRangeEndpoint_Start) ? start_ : end_;
         size_t b = (target_endpoint == TextPatternRangeEndpoint_Start) ? other->start_ : other->end_;
         *ret = (a < b) ? -1 : ((a > b) ? 1 : 0);
@@ -716,8 +741,8 @@ public:
     {
         LnvUi *ui = nullptr;
         if (!core_->usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
-        if (target_range == nullptr) return E_INVALIDARG;
-        A11yTextRangeProvider *other = static_cast<A11yTextRangeProvider *>(target_range);
+        A11yTextRangeProvider *other = own_range(target_range);
+        if (other == nullptr || !same_element(other)) return E_INVALIDARG; /* offsets of another text */
         size_t pos = (target_endpoint == TextPatternRangeEndpoint_Start) ? other->start_ : other->end_;
         if (endpoint == TextPatternRangeEndpoint_Start) {
             start_ = pos;
