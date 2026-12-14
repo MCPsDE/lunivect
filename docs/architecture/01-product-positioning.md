@@ -38,12 +38,12 @@
 | 非目标 | 原因 |
 |---|---|
 | 在 Lunivect 内实现 HTML/CSS/JS 引擎或 WebView 组件 | 与定位冲突。需要显示网页的应用可自行嵌入平台 WebView，框架不提供封装 |
-| 成为 Unity/Unreal/Godot 的替代品 | 3D 只服务模型查看、轻量 3D 游戏与 GUI 内嵌视口 |
+| 成为 Unity/Unreal/Godot 的替代品 | 3D 服务模型查看、中小型 3D 游戏（例如方块沙盒类）与 GUI 内嵌视口；不提供游戏编辑器（2026-12-14 起 3D 进入 1.0 范围，见 `DECISIONS.md`） |
 | 完整 3D 物理、光线追踪、全局光照、大型资产管线 | 首版之外；按需由扩展接入第三方库 |
 | 自研图片/字体/音视频编解码器 | 用经过验证的库或系统接口（见依赖矩阵） |
 | 自研密码学 | 任何需要加密的地方使用平台或成熟库 |
 | 自带脚本语言 VM 作为核心依赖 | Lua 绑定作为可选扩展；Layout 不执行脚本 |
-| OpenGL 后端（1.0 前） | 现代平台均有 D3D11/Vulkan/Metal；OpenGL 在 macOS 已废弃；如有嵌入 OpenGL 宿主的真实需求，按 RFC 评估 |
+| 低于 OpenGL ES 3.0 / 桌面 OpenGL 3.3 的 OpenGL 版本 | 负责人 2026-12-14 决定新增 OpenGL ES 3.0 兼容后端（与桌面 OpenGL 3.3 共用），用于 Android 低端设备兜底与嵌入 OpenGL 宿主；更老的版本不支持。macOS 上不使用 OpenGL（已被系统废弃） |
 | 支持 Windows 7/8 | 维护成本高；最低 Windows 10 1809（待 PoC 确认所需 DXGI 特性） |
 | 32 位桌面平台 | 资源有限；Android 仅 arm64-v8a（x86_64 仅用于模拟器测试） |
 | 强制使用品牌色或品牌主题 | 见 BRAND.md §4.4 |
