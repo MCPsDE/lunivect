@@ -2014,6 +2014,19 @@ void lnv_audio_bus_destroy(LnvAudioOutput *output, LnvAudioBus bus)
         }
     }
 
+    /* Release taps attached to this sub-bus too: otherwise a later bus reusing the slot would be metered
+       through the old, still-valid tap handle. */
+    for (i = 0u; i < LNV_AUDIO_MAX_TAPS; i++) {
+        if (output->taps[i].occupied && output->taps[i].rt != NULL && output->taps[i].rt->bus_index == slot) {
+            LnvAudioTapRt_ *trt = output->taps[i].rt;
+            output->taps[i].occupied = false;
+            output->taps[i].rt = NULL;
+            trt->retire_epoch = UINT64_MAX;
+            trt->retire_next = output->pending_retire_taps;
+            output->pending_retire_taps = trt;
+        }
+    }
+
     /* ZERO heap allocations on destroy: snapshot pool + intrusive retirement lists! */
     sr = lnv_audio_swap_graph_(output, false);
     if (sr == LNV_OK) {

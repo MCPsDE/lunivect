@@ -565,6 +565,54 @@ static void test_core_qa_nan_to_integer_pcm(void)
     LNV_CHECK_EQ_U64(lnv_atomic_load_u64(&ast.live_bytes, LNV_ORDER_RELAXED), 0u);
 }
 
+/* [13#11] A tap attached to a destroyed sub-bus must be released with it instead of silently metering
+   whatever bus later reuses the slot. */
+static void test_core_qa_bus_destroy_releases_taps(void)
+{
+    TestAllocState_ ast;
+    LnvAllocator alloc;
+    LnvContext *ctx = make_test_ctx_(&ast, &alloc);
+    LnvAudioEngineDesc ed = lnv_audio_engine_desc_default();
+    LnvAudioEngine *eng = NULL;
+    LnvAudioOutputDesc od = lnv_audio_output_desc_default();
+    LnvAudioOutput *out;
+    LnvAudioTapDesc td = lnv_audio_tap_desc_default();
+    LnvAudioBus sub = { 0u };
+    LnvAudioBus sub2 = { 0u };
+    LnvAudioTap tap = { 0u };
+    LnvAudioTap fft_tap = { 0u };
+    LnvAudioMeter meter;
+    float out_pcm[128 * 2];
+
+    LNV_CHECK(ctx != NULL);
+    ed.flags = LNV_AUDIO_ENGINE_OFFLINE;
+    LNV_CHECK_EQ_INT(lnv_audio_engine_create(ctx, &ed, &eng), LNV_OK);
+    out = qa_open_offline_(eng, &od);
+
+    LNV_CHECK_EQ_INT(lnv_audio_bus_create(out, NULL, &sub), LNV_OK);
+    td.bus = sub;
+    LNV_CHECK_EQ_INT(lnv_audio_tap_create(out, &td, &tap), LNV_OK);
+    td.fft_size = 512u;
+    LNV_CHECK_EQ_INT(lnv_audio_tap_create(out, &td, &fft_tap), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_tap_read_meter(out, tap, &meter), LNV_OK);
+
+    lnv_audio_bus_destroy(out, sub);
+    LNV_CHECK_EQ_INT(lnv_audio_tap_read_meter(out, tap, &meter), LNV_ERR_STALE_HANDLE);
+    LNV_CHECK_EQ_INT(lnv_audio_tap_read_meter(out, fft_tap, &meter), LNV_ERR_STALE_HANDLE);
+
+    /* The new bus reuses the slot; the old tap handle must stay stale. */
+    LNV_CHECK_EQ_INT(lnv_audio_bus_create(out, NULL, &sub2), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(out, out_pcm, 128u), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_tap_read_meter(out, tap, &meter), LNV_ERR_STALE_HANDLE);
+    lnv_audio_tap_destroy(out, tap); /* stale handle: no-op */
+
+    LNV_CHECK_EQ_INT(lnv_audio_output_poll(out), LNV_OK);
+    lnv_audio_output_close(out);
+    lnv_audio_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    LNV_CHECK_EQ_U64(lnv_atomic_load_u64(&ast.live_bytes, LNV_ORDER_RELAXED), 0u);
+}
+
 LNV_TEST_SUITE(audio_core) = {
     { "audio.core.lifecycle_and_modes", test_core_lifecycle_and_modes },
     { "audio.core.real_backend_smoke", test_core_real_backend_smoke },
@@ -572,6 +620,7 @@ LNV_TEST_SUITE(audio_core) = {
     { "audio.core.qa_channels_over_max_rejected", test_core_qa_channels_over_max_rejected },
     { "audio.core.qa_close_inside_on_event", test_core_qa_close_inside_on_event },
     { "audio.core.qa_nan_to_integer_pcm", test_core_qa_nan_to_integer_pcm },
+    { "audio.core.qa_bus_destroy_releases_taps", test_core_qa_bus_destroy_releases_taps },
 };
 LNV_TEST_SUITE_COUNT(audio_core);
 

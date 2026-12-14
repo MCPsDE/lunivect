@@ -511,7 +511,9 @@ LNV_API LnvResult lnv_audio_bus_create(LnvAudioOutput *output, const LnvAudioBus
                                        LnvAudioBus *out_bus);
 
 /**
- * Destroy a sub-bus (master bus cannot be destroyed; accepts `{0}`; RFC-0012 §5.4).
+ * Destroy a sub-bus (master bus cannot be destroyed; accepts `{0}`; RFC-0012 §5.4). DSP nodes and taps
+ * attached to it are released with it (their handles become stale); its streams and child buses are
+ * re-routed to its parent.
  * @return None.
  * @ownership Releases the bus owned by `output`.
  * @thread owner-thread
