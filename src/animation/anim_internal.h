@@ -53,6 +53,33 @@ LNV_INLINE int64_t lnv_anim_deadline_after_(int64_t base, double off_ns)
     return (base > INT64_MAX - off) ? INT64_MAX : base + off;
 }
 
+/* llround(v) saturated to the int64 range (NaN -> 0). Times scaled by a very large speed exceed it,
+ * and llround's result is then unspecified (INT64_MIN on x86: the timeline would fall back to DELAYED). */
+LNV_INLINE int64_t lnv_anim_llround_sat_(double v)
+{
+    if (v != v) return 0;
+    if (v >= 9223372036854775808.0) return INT64_MAX; /* 2^63 */
+    if (v <= -9223372036854775808.0) return INT64_MIN;
+    return (int64_t)llround(v);
+}
+
+/* (int64_t)v (truncation) saturated to the int64 range (NaN -> 0). */
+LNV_INLINE int64_t lnv_anim_trunc_i64_sat_(double v)
+{
+    if (v != v) return 0;
+    if (v >= 9223372036854775808.0) return INT64_MAX;
+    if (v <= -9223372036854775808.0) return INT64_MIN;
+    return (int64_t)v;
+}
+
+/* (uint64_t)v for an iteration count `v` (floor result), saturated; NaN or negative -> 0. */
+LNV_INLINE uint64_t lnv_anim_iter_u64_sat_(double v)
+{
+    if (!(v > 0.0)) return 0u;
+    if (v >= 18446744073709551616.0) return UINT64_MAX; /* 2^64 */
+    return (uint64_t)v;
+}
+
 /* ---- Compiled Storyboard asset (anim_storyboard.c) ------------------------------------------ */
 
 typedef struct SbGroup_ {

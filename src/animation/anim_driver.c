@@ -377,7 +377,7 @@ static void anim_evaluate_rec(const LnvAnimDriver *d, AnimRec_ *rec, bool *out_u
                 rec->progress = 1.0f;
                 rec->current_value = anim_final_value(rec);
             } else {
-                uint64_t iter = (uint64_t)floor(active_ns / dur);
+                uint64_t iter = lnv_anim_iter_u64_sat_(floor(active_ns / dur));
                 double frac = (active_ns - (double)iter * dur) / dur;
                 if (frac < 0.0) frac = 0.0;
                 if (frac > 1.0) frac = 1.0;

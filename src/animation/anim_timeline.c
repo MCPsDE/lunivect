@@ -457,7 +457,7 @@ static void tl_step_one_(LnvAnimDriver *d, TimelineRec_ *rec, int64_t eff_time_n
         } else {
             double scaled = (double)(eff_time_ns - rec->start_time_ns) * (double)rec->speed;
             rec->elapsed_ns = scaled;
-            new_root_ns = (int64_t)llround(scaled - (double)rec->delay_ns);
+            new_root_ns = lnv_anim_llround_sat_(scaled - (double)rec->delay_ns);
         }
         rec->anchored = true;
         rec->has_clock_sample = true;
@@ -474,7 +474,7 @@ static void tl_step_one_(LnvAnimDriver *d, TimelineRec_ *rec, int64_t eff_time_n
         } else {
             rec->has_clock_sample = true;
         }
-        new_root_ns = (int64_t)llround(rec->elapsed_ns - (double)rec->delay_ns);
+        new_root_ns = lnv_anim_llround_sat_(rec->elapsed_ns - (double)rec->delay_ns);
     }
 
     /* Reduced motion (§6.3.1) */
@@ -990,7 +990,7 @@ LnvResult lnv_timeline_set_speed(LnvAnimDriver *driver, LnvTimeline tl, float sp
     if ((rec->flags & LNV_ANIM_ABSOLUTE_CLOCK) != 0u && rec->has_clock_sample) {
         int64_t t_now = rec->last_sample_time_ns;
         double old_scaled = (double)(t_now - rec->start_time_ns) * (double)rec->speed;
-        int64_t new_offset = (int64_t)llround(old_scaled / (double)speed);
+        int64_t new_offset = lnv_anim_llround_sat_(old_scaled / (double)speed);
         rec->start_time_ns = t_now - new_offset;
     }
     rec->speed = speed;

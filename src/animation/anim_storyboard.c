@@ -1014,7 +1014,7 @@ static LnvTimelineTrackPhase sb_map_node_time_(SbTimePoint_ tp, int64_t start_ns
             double tau = tp.is_exact ? (double)(tp.t_i64 - start_ns) : (tp.t_f64 - (double)start_ns);
             out_local->is_exact = false;
             out_local->t_f64 = tau * (double)speed;
-            out_local->t_i64 = (int64_t)out_local->t_f64;
+            out_local->t_i64 = lnv_anim_trunc_i64_sat_(out_local->t_f64); /* huge speed: saturate */
         }
         return LNV_TIMELINE_TRACK_ACTIVE;
     }
@@ -1043,7 +1043,7 @@ static LnvTimelineTrackPhase sb_map_node_time_(SbTimePoint_ tp, int64_t start_ns
         double u = tau * (double)speed;
         double d = (double)iter_dur_ns;
         double iter_f = floor(u / d);
-        uint64_t iter_raw = (iter_f < 0.0) ? 0u : (uint64_t)iter_f;
+        uint64_t iter_raw = lnv_anim_iter_u64_sat_(iter_f); /* huge speed: saturate */
         uint64_t iter;
         double rem;
         bool rev;
@@ -1604,8 +1604,8 @@ static void sb_visit_group_markers_(SbMarkerVisitCtx_ *vc, uint32_t gid, SbAffin
         } else {
             double q0 = floor(u_lo / d_f);
             double q1 = floor(u_hi / d_f);
-            iter_lo = (q0 < 0.0) ? 0u : (uint64_t)q0;
-            u_hi_quot = (q1 < 0.0) ? 0u : (uint64_t)q1;
+            iter_lo = lnv_anim_iter_u64_sat_(q0); /* huge speed: saturate */
+            u_hi_quot = lnv_anim_iter_u64_sat_(q1);
             u_hi_exact_mult = (u_hi > 0.0) && (fabs(u_hi - (double)u_hi_quot * d_f) <= 1e-6);
             iter_hi = u_hi_quot;
             span_gt_cycle = (u_hi - u_lo) > d_f;
