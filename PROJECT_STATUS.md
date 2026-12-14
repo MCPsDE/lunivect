@@ -4,7 +4,7 @@
 
 | 项 | 状态 |
 |---|---|
-| 当前阶段 | **Phase 1–4**：全部开发任务 `done (CI)`（实机/硬件验收归口 `T4S-VAL-01`）。**Phase 4S（1.0 稳定化，R-01 定案）**：`in progress`——已合入 `main` 且 `done (CI)`：`T4S-SPEC-01`（#177/#188）、`RFC-0021`（#178）、`ADR-0018`（#180）、`T4S-API-01`（#182/#184/#185/#188）、`T4S-ABI-01`（#186/#194）、`T4S-PLAT-01`（#183/#189/#190）、`T4S-LIC-01` 技术合规（#195/#199，法律终审待负责人）、`T4S-MAC-01/02`（#203/#204）、`T4S-SDK-01`（#196/#197/#206）与 `T4S-DOC-01`（#205）；`in progress`（待合并/待审）：`T4S-TEST-01`（#207）、LastResort 跟进（#208）、`T4S-PERF-01`（#209/#210/#211）与 `T4S-SEC-01`（#200/#201/#198/#202 待合入及随后的 G-07 第二轮 5 目标长时 fuzz）；`blocked`：`T4S-SEC-02`（第三方安全审计）、`T4S-BRAND-01`（商标库正式检索）与 `T4S-VAL-01`（10 项负责人实机验收）；`T4S-REL-01`：`not started` |
+| 当前阶段 | **Phase 1–4**：全部开发任务 `done (CI)`（实机/硬件验收归口 Phase R `TR-VAL-01`）。**Phase 4S（稳定化收尾，不单独发布）**：主体已合入 `main` 且 `done (CI)`（`T4S-SPEC-01` #177/#188、`RFC-0021` #178、`ADR-0018` #180、`T4S-API-01` #182/#184/#185/#188、`T4S-ABI-01` #186/#194、`T4S-PLAT-01` #183/#189/#190、`T4S-LIC-01` 技术合规 #195/#199、`T4S-MAC-01/02` #203/#204/#208、`T4S-SDK-01` #196/#197/#206、`T4S-DOC-01` #205、`T4S-TEST-01` #207、`T4S-PERF-01` #209–#211/#213、`T4S-REL-01` 准备工具 #214）；剩余 `in progress`：`T4S-SEC-01`（#198/#200–#202 已合并，待 G-07 第二轮 5 目标长时 fuzz 归档）与 `T4S-GPU-01`（PR #216，D3D12/GLES 3.0 后端适配审查）。**Phase 5–7 与 Phase R（2026-12-14 扩大 1.0 范围，PR #215）**：进入规划与先行文档阶段（`T5-PLAN-01` `in progress`）；原 `T4S-REL-01`、`T4S-SEC-02`、`T4S-BRAND-01`、`T4S-VAL-01` 已移至 **Phase R**（`TR-*`），1.0 在 Phase 5–7 全部完成后于 Phase R 统一发布 |
 | 仓库 | <https://github.com/cux-rn/lunivect>，2026-12-04 起公开（负责人决定）；外部贡献者的 fork PR 运行工作流需要批准，也不自动合并 |
 | 已合并模块 | **Core**（含 Castagnoli `lnv_crc32c`、`LnvFileSystem::seek` 与 `.lnvpak` v1 读取/打包器 #143/#147）、**Image**（Wuffs PNG/JPEG）、**Platform**（SDL3 + Host + Windows 自定义标题栏子类 + 独立 Raw Input 精确输入时间戳 #138）、**GPU**（RHI 公共层 + D3D11 含 D3D11.4 围栏/多线程保护/平面导入/`KI-065` 修复 + Vulkan + Metal，含嵌入、设备丢失恢复、2D 纹理数组、GPU 计时）、**Render2D**（图元/路径/裁剪/图层/自定义着色器/灰度与彩色字形/YUV 视频着色器）、**Text**（FreeType + HarfBuzz `hb-ot` + SheenBidi + libunibreak，含 COLRv1/COLRv0/CBDT/sbix 彩色字形）、**Animation**（缓动/解析弹簧/OKLab/关键帧/多时钟驱动 + Storyboard 时间线 #132）、**UI**（核心 + Phase 2 14 个基础控件 + Phase 3 `ListView`/`SplitView`/`Menu`/`Dialog`/`TabView` + Phase 4 `VideoView` #158 + 语义树增量事件）、**App**（承载 UI、自定义标题栏与 Windows UIA 无障碍桥 #150/#152/#156）、**Audio**（miniaudio 低层 + SpeexDSP 1.2.1 + Signalsmith Stretch 1.4.0 + KISS FFT 131.2.0；4 模式/`BITPERFECT`/EQ/限幅/变速变调/频谱/波形/BPM）、**Media**（音频 Layer 1 `dr_libs`/Layer 2 `xiph`/Layer 3 平台框架 + 自研只读元数据 + `LnvMediaAudioFeeder`；视频 Windows MF+D3D11 零拷贝/`dav1d 1.5.5`/macOS VideoToolbox+Metal/Linux `dav1d`/Android `AMediaCodec`+Vulkan 交叉编译 + `LnvMediaPlayer` + SRT/WebVTT 字幕 + 可选动态 FFmpeg 60/58 CI，关闭时三桌面零链接）、**Layout v1**（`Lunivect::LayoutSyntax` Core-only 词法/语法/语义/绑定字节码/`.lnvlb` + `layoutc` + `lnvl-ls` LSP #139/#141/#171 + `Lunivect::Layout` 运行时加载器与差量热重载）、**Game2D**（固定步长、输入映射、Sprite、Camera2D、TileMap、粒子、碰撞、`.lnvpak` 异步资产、音效池、三后端 Golden 与零链接守卫 #143/#147/#148/#149）。Render3D / Scene3D / 移动端完整适配 / 语言绑定属 Phase 6–8（`not started`） |
 | 工具 | `tools/shaderc`（DXBC/SPIR-V/MSL + Render2D 自定义着色器）、`tools/metagen`（控件表/Schema/文档/`SKILL.md`/`llms.txt`）、`tools/layoutc`（`check`/`build`/`fmt`）、`tools/lnvl-ls`（零图形 stdio LSP 3.17）、Golden 框架（D3D11/Vulkan/Metal 三后端）、`tools/deps`（含 `UNICODE_LICENSE_V3.txt` 与 SBOM）、`tools/amalgamate`（`core`/`render2d`/`ui`/`full` 配置档）、`tools/sdk/package_sdk.py`（三桌面可复现 SDK 打包）、`tools/checks/check_repo.py`（含 `NOT_IMPLEMENTED`、冲突标记、fuzz 列表、ABI 门禁 `check_abi.py`、MD 链接与文档 API 标识符检查）、`tools/docs/api_reference.py`、`tools/brand/export.py`、`tools/bench`、`tools/fuzz/run_campaign.py`（G-07 饱和与语料合并）、Android 设备运行器、CI 全绿自动合并 |
@@ -27,7 +27,7 @@
 
 ## 待负责人验收（实机 / 硬件 / 人工体验，`blocked (待负责人验收)`）
 
-以下 **10 项** Phase 2–4 实机/硬件/人工体验验收项无法由托管 CI 替代，统一归入 Phase 4S `T4S-VAL-01` 由负责人安排验证：
+以下 **10 项** Phase 2–4 实机/硬件/人工体验验收项无法由托管 CI 替代，与 Phase 5–7 新增 5 项实机/低端设备验收统一归入 **Phase R `TR-VAL-01`**（原 `T4S-VAL-01`）由负责人安排验证：
 
 1. **Gallery 30 分钟交互体验验收（含真机中/日/韩输入法复核）**（Phase 2 `T2-GAL-01`、`KI-025`）；
 2. **R2 级参考设备性能核对**（Intel Iris Xe / AMD 780M，`RK-04`）及可选无虚拟显示适配器参考机启动耗时与 PresentMon/ETW 测量（`KI-029`、`KI-030`）；
@@ -41,22 +41,23 @@
 10. **Android / macOS 真机视频硬件解码验收**（Android `AMediaCodec`+`AHardwareBuffer` Vulkan 零拷贝、macOS `VideoToolbox`+`CVMetalTextureCache` 及 Apple Silicon Metal 渲染核对，`T4-MED-04` / `KI-039`）。
 
 ### 其他待负责人推进的外部/治理项
-- **商标库正式检索**（CNIPA/USPTO/EUIPO/WIPO，`KI-001`、`T4S-BRAND-01`）；
-- **第三方安全审计机构选定与启动**（`T4S-SEC-02`）；
+- **商标库正式检索**（CNIPA/USPTO/EUIPO/WIPO，`KI-001`、`TR-BRAND-01`）；
+- **1.0 安全审计形式定案与执行**（`TR-SEC-02`，待负责人在方案 A 付费第三方安全审计与方案 B 免费工具组合间选择）；
+- **Phase 5–7 真机测试设备筹备**（`T7-COMPAT-01` / `TR-VAL-01`，详见 `docs/tasks/phase5-7-taskbook.md` §5.3 B）；
 - **架构文档非作者复核**（`T0-REVIEW`）与 **AI 评测集外部付费多模型额度**（`T3-AI-02`；免费本地/网页首轮已入库，PR #122/#129/#176）。
 
-## Phase 4S 1.0 发布门槛（G-01–G-07）当前进度
+## Phase 4S 已完成门槛与 Phase R（1.0 发布）当前进度
 
 | 门槛 | 状态 | 说明 |
 |---|---|---|
-| G-01 API 冻结 | `done (CI)` | `T4S-SPEC-01`（#177/#188）、`RFC-0021`（#178）、`T4S-API-01`（#182/#184/#185/#188）已合入 `main` |
-| G-02 ABI 承诺 | `done (CI)` | `ADR-0018`（#180）、`T4S-ABI-01`（#186/#194）与 `KI-024` 静态安装闭合（#196）已合入 `main` |
-| G-03 文档齐备 | `done (CI)` | `T4S-DOC-01`（#205）已合入 `main`；`T4S-TEST-01`（#207）矩阵收敛已通过待自动合并 |
-| G-04 许可与商标 | `blocked (待负责人法律终审与商标检索)` | 技术合规 `T4S-LIC-01`（#195/#199）已 `done (CI)`；`KI-001` 商标库正式检索（`T4S-BRAND-01`）与法律终审待负责人 |
-| G-05 CI 全平台与 Tier 1 | `done (CI)` | `T4S-MAC-01/02`（#203/#204；#208 待合并）、`T4S-PLAT-01`（#183/#189/#190）、`T4S-SDK-01`（#196/#197/#206）已合入 `main`；编译产物可复现暂仅本机 Windows MSVC 验证，未在 Linux/macOS 验证 |
-| G-06 性能回归门槛 | `in progress` | `T4S-PERF-01` PR #209 已通过待合并、#210/#211 待审；R2 设备与干净参考机复测归 `T4S-VAL-01` |
-| G-07 安全与 Fuzz | `in progress` | 解析器自审与加固已合入（#181/#187/#191–#193/#199）；#200/#201/#198/#202 待合并，随后进入 G-07 第二轮 5 目标长时 fuzz；第三方安全审计 `T4S-SEC-02` `blocked (待负责人选定)` |
+| G-01 API 冻结 | `done (CI)`（原范围）；Phase R 扩面 | 原范围 `T4S-SPEC-01`/`RFC-0021`/`T4S-API-01` 已合入 `main`；Phase 5–7 新增模块及 `T4S-GPU-01` 修订随 `T6-GPU-01` 与 `TR-ABI-01` 刷新 |
+| G-02 ABI 承诺 | `done (CI)`（原范围）；Phase R 扩面 | `ADR-0018`（#180）、`T4S-ABI-01`（#186/#194）与 `KI-024`（#196）已合入 `main`；1.0 发布前随新模块在 `TR-ABI-01` 刷新基线 |
+| G-03 文档齐备 | `done (CI)`（原范围）；Phase R 扩面 | `T4S-DOC-01`（#205）与 `T4S-TEST-01`（#207）已合入 `main`；Phase 5–7 文档与上架指南在 `TR-DOC-01` / `TR-DIST-01` 补齐 |
+| G-04 许可与商标 | `blocked (待负责人法律终审与商标检索)` | 技术合规 `T4S-LIC-01`（#195/#199）已 `done (CI)`；`KI-001` 商标检索与含新依赖的法律终审迁至 `TR-BRAND-01` |
+| G-05 CI 全平台与 Tier 1 | `done (CI)`（三桌面）；Phase 7 扩面 | `T4S-MAC-01/02`（#203/#204/#208）、`T4S-PLAT-01`（#183/#189/#190）、`T4S-SDK-01`（#196/#197/#206）已合入 `main`；Windows ARM64、Android、iOS 在 Phase 7 补齐 |
+| G-06 性能回归门槛 | `done (CI)`（2D/音频/LSP）；Phase 6 扩面 | `T4S-PERF-01`（#209–#211/#213）已合入 `main`；3D 预算草案已入 `01-budget.md` §3，待 Phase 6 实测校准；R2 实测归 `TR-VAL-01` |
+| G-07 安全与 Fuzz | `in progress` | 27 目标加固与第一轮归档已合入（#181/#187/#191–#193/#198–#202），待 G-07 第二轮 5 目标长时 fuzz 归档；新增解析器与审计移至 `TR-SEC-01` / `TR-SEC-02`（方案 A/B 待负责人决定） |
 
 ## 给接手者的起点
-- 先读 `HANDOFF.md` 顶部 `2026-12-14` 汇总与 `docs/handoff/` 最新条目，再读 `AGENTS.md`、`TASKS.md` 与 `docs/tasks/phase4s-taskbook.md`（v1.0 已审定，PR #173）。
-- Phase 4S 剩余开发工作：跟进 `#210`/`#211` 审查；待 `#200`→`#201`→`#198`→`#202` 合并并完成 G-07 第二轮 5 目标长时 fuzz 后归档报告与最小化语料；待外部审计、商标检索与负责人 10 项实机验收完成后推进 `T4S-REL-01`。
+- 先读 `HANDOFF.md`、`docs/handoff/` 最新条目、`DECISIONS.md`（含 2026-12-14 扩大 1.0 范围决定）、`ROADMAP.md`、`AGENTS.md`、`TASKS.md` 与 `docs/tasks/phase5-7-taskbook.md`。
+- 当前优先级：等待 `#216`（`T4S-GPU-01`）与 `T5-PLAN-01` 审查通过；G-07 第二轮 5 目标长时 fuzz 完成后归档收尾 `T4S-SEC-01`；随后按新任务队列先推进 `T6-RFC-01`（GPU 扩展 RFC）/`T6-ADR-01`（D3D12 ADR）与并行 `T5-RFC-01`（Phase 5 专业控件 RFC）。
