@@ -41,6 +41,7 @@ jobs:
       - name: Install Linux build dependencies (C/C++)
         if: matrix.language == 'c-cpp'
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq
           sudo apt-get install -y -qq ninja-build \
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxfixes-dev \

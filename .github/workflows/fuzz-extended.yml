@@ -68,7 +68,9 @@ jobs:
               f.write("matrix=" + json.dumps(chosen) + "\n")
           PY
       - name: Install tools
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build clang libclang-rt-18-dev libfontconfig-dev
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build clang libclang-rt-18-dev libfontconfig-dev
       - name: Configure and build (ASan + UBSan + SanitizerCoverage)
         run: |
           cmake --preset linux-clang-fuzz \

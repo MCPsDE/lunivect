@@ -36,6 +36,7 @@ jobs:
         run: python3 tools/android/test_adb_run.py
       - name: Self-test the benchmark harness (statistics, report schema, suites against a fake program)
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -q && sudo apt-get install -y -q python3-psutil python3-jsonschema
           python3 tools/bench/test_bench.py
       - name: Self-test metagen (schema, semantic rules, append-only IDs, determinism, mutation smoke)
@@ -49,6 +50,7 @@ jobs:
       # validated here, independently of the DXC run that produced it.
       - name: Validate committed SPIR-V with spirv-val (SPIRV-Tools)
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -q && sudo apt-get install -y -q spirv-tools
           spirv-val --version
           python3 tools/shaderc/validate.py $(find . -path ./build -prune -o -path '*/shaders/generated/*.h' -print) --spirv-val spirv-val
@@ -234,6 +236,7 @@ jobs:
       # Vulkan tests: the loader, lavapipe (Mesa's software Vulkan) and the Khronos validation layer.
       - name: Install tools
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq
           sudo apt-get install -y -qq ninja-build clang libclang-rt-18-dev libvulkan1 mesa-vulkan-drivers vulkan-validationlayers
           # SDL3 (third_party/SDL3): X11 and Wayland video drivers, xkbcommon, libdecor, D-Bus/IBus for input
@@ -415,6 +418,7 @@ jobs:
           persist-credentials: false
       - name: Install tools and NDK
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build
           if [ ! -d "$ANDROID_HOME/ndk/$NDK_VERSION" ]; then
             "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "ndk;$NDK_VERSION" > /dev/null
@@ -443,7 +447,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Install tools
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build clang libclang-rt-18-dev libfontconfig-dev
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
+          sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build clang libclang-rt-18-dev libfontconfig-dev
       - run: sudo sysctl vm.mmap_rnd_bits=28
       - run: cmake --preset linux-clang-fuzz -DLNV_WARNINGS_AS_ERRORS=ON
       - run: cmake --build --preset linux-clang-fuzz

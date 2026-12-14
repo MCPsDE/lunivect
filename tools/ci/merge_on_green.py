@@ -98,8 +98,15 @@ def required_workflow_paths(changed_files):
 
 
 def label_freshness_error(timeline, sha):
-    """Verify `merge-on-green` was applied after the latest commit and after any force-push.
-    Returns an error string if merging must be blocked, or None if the label covers `sha`."""
+    """Defense-in-depth timeline check: verify `merge-on-green` was applied after the latest commit
+    and after any force-push. Returns an error string if merging must be blocked, or None.
+
+    Limitation (16-ci.md 6.1): GitHub's `issues/{number}/timeline` orders `committed` events by
+    commit timestamp (`committer.date`), NOT by push time, and does not emit a separate event for
+    ordinary pushes. A commit authored locally at 10:00, labeled on an older head at 10:05, and
+    pushed at 10:10 appears before the label in the timeline. Primary protection against that race
+    is the `unlabel-on-push` job on `pull_request_target: [synchronize]` in
+    `.github/workflows/merge-on-green.yml`, which strips the label immediately on every push."""
     last_label_idx = None
     last_label_ts = None
     for idx, ev in enumerate(timeline):
@@ -159,7 +166,8 @@ def with_trigger(workflow_runs, trigger, sha):
 
 
 def _is_self_check(check):
-    return check.get("name") == SELF_NAME and check.get("app") == SELF_CHECK_APP
+    return (check.get("app") == SELF_CHECK_APP
+            and check.get("name") in (SELF_NAME, "Remove merge-on-green on push"))
 
 
 def decide(workflow_runs, check_runs, required_paths=REQUIRED_WORKFLOW_PATHS):

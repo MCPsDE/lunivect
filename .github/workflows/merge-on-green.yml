@@ -1,11 +1,17 @@
 # Merges a pull request labeled merge-on-green once every check on its head commit has passed
 # (tools/ci/merge_on_green.py). GitHub's own auto-merge cannot do this here: it waits only for
 # required checks, which a private repository on the free plan cannot set (DECISIONS.md 2026-12-03).
-# Two triggers: a CI/Shaders/CodeQL workflow finishing (workflow_run, which runs the default
-# branch's copy of this file), and the label being added (pull_request_target, which also runs the
-# default branch's copy so PR branches cannot tamper with this write-privileged workflow; see
-# 16-ci.md 6.2). The job strictly filters to same-repository PRs and ONLY checks out the default
-# branch with persist-credentials: false — it NEVER checks out or executes PR code.
+# Two triggers:
+# - a CI/Shaders/CodeQL workflow finishing (workflow_run, which runs the default branch's copy);
+# - label added or new commits pushed (pull_request_target: [labeled, synchronize], which also runs
+#   the default branch's copy so PR branches cannot tamper with this write-privileged workflow; see
+#   16-ci.md 6.2).
+# Security invariants:
+# - `unlabel-on-push` runs on `synchronize` for same-repo PRs carrying `merge-on-green`, checks out
+#   NO code, holds ONLY `pull-requests: write`, and removes `merge-on-green` immediately so commits
+#   authored before labeling but pushed after labeling can never auto-merge (16-ci.md 6.1).
+# - `merge` filters strictly to same-repo PRs and ONLY checks out the default branch with
+#   `persist-credentials: false` — it NEVER checks out or executes PR code.
 # Note (KI-036): if GitHub restricts pull_request_target on a public repo, workflow_run still
 # drives merges automatically when checks finish, and maintainers can run merge_on_green.py --pr N.
 # SPDX-License-Identifier: MIT
@@ -16,15 +22,36 @@ on:
     workflows: [CI, "Shaders (macOS)", CodeQL]
     types: [completed]
   pull_request_target:
-    types: [labeled]
+    types: [labeled, synchronize]
 
 permissions: {}
 
-# One evaluation per commit at a time; a newer pending one replaces an older one for the same commit.
-concurrency:
-  group: merge-on-green-${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha }}
-
 jobs:
+  unlabel-on-push:
+    name: Remove merge-on-green on push
+    if: >-
+      github.event_name == 'pull_request_target' &&
+      github.event.action == 'synchronize' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(github.event.pull_request.labels.*.name, 'merge-on-green')
+    permissions:
+      pull-requests: write
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Remove merge-on-green label after new commits are pushed
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if ! gh api -X DELETE "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels/merge-on-green"; then
+            # Tolerate 404 if another runner or reviewer already removed the label.
+            labels=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels" --jq '.[].name')
+            if printf '%s\n' "$labels" | grep -qx 'merge-on-green'; then
+              echo "Failed to remove merge-on-green label from PR #$PR_NUMBER" >&2
+              exit 1
+            fi
+          fi
+
   merge:
     name: Merge on green
     if: >-
@@ -33,8 +60,12 @@ jobs:
        github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.head_repository.full_name == github.repository) ||
       (github.event_name == 'pull_request_target' &&
+       github.event.action == 'labeled' &&
        github.event.label.name == 'merge-on-green' &&
        github.event.pull_request.head.repo.full_name == github.repository)
+    # One evaluation per commit at a time; a newer pending one replaces an older one for the same commit.
+    concurrency:
+      group: merge-on-green-${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha }}
     permissions:
       actions: write        # start the pull request's workflows on the base branch after a merge
       checks: read

@@ -161,6 +161,41 @@ class Decide(unittest.TestCase):
         self.assertTrue(mog.requires_shaders_workflow([".github/workflows/shaders-macos.yml"]))
         self.assertFalse(mog.requires_shaders_workflow(["src/core/arena.c", "docs/README.md"]))
 
+    def test_requires_shaders_workflow_matches_shaders_macos_yml(self):
+        # Parse .github/workflows/shaders-macos.yml pull_request.paths so drift is caught immediately.
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        wf_text = (repo_root / ".github" / "workflows" / "shaders-macos.yml").read_text(encoding="utf-8")
+        pr_paths = []
+        in_pr = False
+        in_paths = False
+        for line in wf_text.splitlines():
+            stripped = line.strip()
+            if stripped == "pull_request:":
+                in_pr = True
+                in_paths = False
+                continue
+            if in_pr and not line.startswith("    ") and stripped and not stripped.startswith("#"):
+                break
+            if in_pr and stripped == "paths:":
+                in_paths = True
+                continue
+            if in_paths:
+                if stripped.startswith("- "):
+                    pr_paths.append(stripped[2:].strip().strip("'\""))
+                elif stripped and not stripped.startswith("#"):
+                    break
+        expected = ["**/shaders/**", "tools/shaderc/**", ".github/workflows/shaders-macos.yml"]
+        self.assertEqual(pr_paths, expected,
+                         "shaders-macos.yml pull_request.paths drifted from merge_on_green.requires_shaders_workflow")
+        samples = {
+            "**/shaders/**": "src/render2d/shaders/generated/x.h",
+            "tools/shaderc/**": "tools/shaderc/validate.py",
+            ".github/workflows/shaders-macos.yml": ".github/workflows/shaders-macos.yml",
+        }
+        for pat in pr_paths:
+            self.assertIn(pat, samples)
+            self.assertTrue(mog.requires_shaders_workflow([samples[pat]]), pat)
+
 
 class SkipReason(unittest.TestCase):
     def test_mergeable(self):
@@ -334,6 +369,44 @@ class Main(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertEqual(fake.merged(), [])
         self.assertIn("skipped", out)
+
+    def test_synchronize_unlabels_even_when_commit_predates_label(self):
+        # 16-ci.md 6.1 (commit-before-label, push-after-label):
+        # 10:00 commit SHA authored locally; 10:05 reviewer labels older head; 10:10 SHA is pushed.
+        # 1) Verify merge-on-green.yml has an unlabel-on-push job on pull_request_target: [synchronize]
+        #    with ONLY pull-requests: write, same-repo filter, and NO checkout of PR code.
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        wf = (repo_root / ".github" / "workflows" / "merge-on-green.yml").read_text(encoding="utf-8")
+        self.assertIn("pull_request_target:", wf)
+        self.assertIn("types: [labeled, synchronize]", wf)
+        self.assertIn("unlabel-on-push:", wf)
+        unlabel_block = wf.split("unlabel-on-push:", 1)[1].split("\n  merge:", 1)[0]
+        self.assertIn("github.event_name == 'pull_request_target'", unlabel_block)
+        self.assertIn("github.event.action == 'synchronize'", unlabel_block)
+        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", unlabel_block)
+        self.assertIn("contains(github.event.pull_request.labels.*.name, 'merge-on-green')", unlabel_block)
+        self.assertIn("pull-requests: write", unlabel_block)
+        self.assertNotIn("contents: write", unlabel_block)
+        self.assertNotIn("actions: write", unlabel_block)
+        self.assertNotIn("actions/checkout", unlabel_block)
+        self.assertIn("/labels/merge-on-green", unlabel_block)
+
+        # 2) Simulate the exact 10:00 commit / 10:05 label / 10:10 push sequence:
+        #    - Timeline places the 10:00 commit before the 10:05 label, so timeline alone passes;
+        #    - `unlabel-on-push` removes `merge-on-green` on the 10:10 synchronize event (labels=[]
+        #      and an unlabeled event at 10:10), which guarantees merge_on_green.py skips the PR.
+        pre_unlabel_tl = [
+            ev_commit(SHA, "2026-12-14T10:00:00Z"),
+            ev_label(mog.LABEL, "2026-12-14T10:05:00Z"),
+        ]
+        self.assertIsNone(mog.label_freshness_error(pre_unlabel_tl, SHA))
+        post_unlabel_tl = pre_unlabel_tl + [ev_unlabel(mog.LABEL, "2026-12-14T10:10:01Z")]
+        self.assertIsNotNone(mog.label_freshness_error(post_unlabel_tl, SHA))
+        fake = FakeGh([pr(labels=[])], GREEN_RUNS, GREEN_CHECKS, timeline=post_unlabel_tl)
+        code, out = self.run_main(fake, "--sha", SHA)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(fake.merged(), [])
+        self.assertIn("not labeled", out)
 
     def test_shader_pr_waits_until_shaders_workflow_passes(self):
         fake = FakeGh([pr()], GREEN_RUNS, GREEN_CHECKS, files=["src/render2d/shaders/render2d.hlsl"])
