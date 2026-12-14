@@ -552,6 +552,63 @@ static void test_dir_symlink_intra_root_rejected(void)
 #endif
 }
 
+#if defined(LNV_PLATFORM_WINDOWS)
+static void read_all_free_(void *data, size_t size)
+{
+    if (data != NULL) lnv_free(lnv_default_allocator(), data, size + 1, 1);
+}
+
+/* KI-080: a junction under the root whose target ends in the requested name (root\data -> X:\...\data)
+ * passed the old suffix-only final path check. The whole final path must sit under the root's own. */
+static void test_dir_junction_escape(void)
+{
+    char outside_abs[_MAX_PATH], root_abs[_MAX_PATH], cmd[3 * _MAX_PATH], path[256];
+    LnvDirFileSystem dfs;
+    void *data = NULL;
+    size_t size = 0;
+    LnvResult r;
+    (void)_rmdir("lnv_jx\\root_alias");   /* leftovers of an interrupted run */
+    (void)_rmdir("lnv_jx\\root\\data");
+    (void)_mkdir("lnv_jx");
+    (void)_mkdir("lnv_jx\\root");
+    (void)_mkdir("lnv_jx\\outside");
+    (void)_mkdir("lnv_jx\\outside\\data");
+    LNV_REQUIRE(write_temp_file("lnv_jx\\outside\\data\\secret.txt", "secret", path, sizeof(path)) != NULL);
+    LNV_REQUIRE(write_temp_file("lnv_jx\\root\\inside.txt", "inside", path, sizeof(path)) != NULL);
+    LNV_REQUIRE(_fullpath(outside_abs, "lnv_jx\\outside\\data", sizeof(outside_abs)) != NULL);
+    LNV_REQUIRE(_fullpath(root_abs, "lnv_jx\\root", sizeof(root_abs)) != NULL);
+    /* Directory junctions need no privilege, unlike symbolic links. */
+    (void)snprintf(cmd, sizeof(cmd), "mklink /J \"lnv_jx\\root\\data\" \"%s\" >NUL", outside_abs);
+    LNV_REQUIRE(system(cmd) == 0);
+    (void)snprintf(cmd, sizeof(cmd), "mklink /J \"lnv_jx\\root_alias\" \"%s\" >NUL", root_abs);
+    LNV_REQUIRE(system(cmd) == 0);
+
+    LNV_CHECK_OK(lnv_dir_file_system_init(&dfs, "lnv_jx/root"));
+    r = lnv_fs_read_all(&dfs.iface, "data/secret.txt", NULL, 1024, &data, &size);
+    if (r == LNV_OK) read_all_free_(data, size);
+    LNV_CHECK_EQ_INT(r, LNV_ERR_NOT_FOUND);
+    LNV_CHECK_OK(lnv_fs_read_all(&dfs.iface, "inside.txt", NULL, 1024, &data, &size));
+    read_all_free_(data, size);
+
+    /* The root itself may be reached through a link (as on POSIX). */
+    LNV_CHECK_OK(lnv_dir_file_system_init(&dfs, "lnv_jx/root_alias"));
+    LNV_CHECK_OK(lnv_fs_read_all(&dfs.iface, "inside.txt", NULL, 1024, &data, &size));
+    read_all_free_(data, size);
+    r = lnv_fs_read_all(&dfs.iface, "data/secret.txt", NULL, 1024, &data, &size);
+    if (r == LNV_OK) read_all_free_(data, size);
+    LNV_CHECK_EQ_INT(r, LNV_ERR_NOT_FOUND);
+
+    (void)_rmdir("lnv_jx\\root_alias");   /* removes the junctions, not their targets */
+    (void)_rmdir("lnv_jx\\root\\data");
+    (void)remove("lnv_jx\\outside\\data\\secret.txt");
+    (void)remove("lnv_jx\\root\\inside.txt");
+    (void)_rmdir("lnv_jx\\outside\\data");
+    (void)_rmdir("lnv_jx\\outside");
+    (void)_rmdir("lnv_jx\\root");
+    (void)_rmdir("lnv_jx");
+}
+#endif
+
 LNV_TEST_SUITE(fs) = {
     {"fs.path_normalize", test_path_normalize},
     {"fs.read_all", test_read_all},
@@ -564,6 +621,9 @@ LNV_TEST_SUITE(fs) = {
     {"fs.seek", test_fs_seek},
     {"fs.dir_symlink_escape", test_dir_symlink_escape},
     {"fs.dir_symlink_intra_root_rejected", test_dir_symlink_intra_root_rejected},
+#if defined(LNV_PLATFORM_WINDOWS)
+    {"fs.dir_junction_escape", test_dir_junction_escape},
+#endif
 };
 LNV_TEST_SUITE_COUNT(fs);
 

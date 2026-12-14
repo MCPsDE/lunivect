@@ -40,6 +40,13 @@ foreach(suite base alloc memory containers text math thread time fs pak context 
     set_tests_properties(core.${suite} PROPERTIES TIMEOUT 120 LABELS "unit")
 endforeach()
 
+# Number formatting while the process exits under a running thread (its own process: it calls exit()).
+add_executable(lnv_numfmt_exit_test unit/numfmt_exit_main.c)
+target_link_libraries(lnv_numfmt_exit_test PRIVATE Lunivect::Core)
+lnv_apply_defaults(lnv_numfmt_exit_test)
+add_test(NAME core.numfmt_exit COMMAND lnv_numfmt_exit_test)
+set_tests_properties(core.numfmt_exit PROPERTIES TIMEOUT 60 LABELS "unit")
+
 # ---- C++17 compatibility -------------------------------------------------------------
 # All Core sources as one C++ translation unit (also catches static-name clashes that would
 # break the amalgamated distribution).
