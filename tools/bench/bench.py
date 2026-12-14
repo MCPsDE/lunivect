@@ -803,6 +803,9 @@ def suite_mem_idle(programs, raw_dir, quick, psutil):
             time.sleep(1.0)
         cpu1, t1 = p.cpu_times(), time.perf_counter()
         out, _ = proc.communicate(timeout=60)
+        if proc.returncode != 0:
+            tail = ((out or "").strip().splitlines() or ["(no output)"])[-1]
+            raise BenchError(f"{prog.name} exited with {proc.returncode} during B-MEM/B-IDLE: {tail}")
         cpu_pct = ((cpu1.user + cpu1.system) - (cpu0.user + cpu0.system)) / (t1 - t0) * 100.0
         raw = f"{prog.name}-memory.csv"
         write_csv(raw_dir / raw, ["t_s", "private_working_set_mib", "private_commit_mib", "working_set_mib"], rows)
@@ -1592,7 +1595,19 @@ def main(argv=None):
         return 1
     build = a.build_dir.resolve()
     extra = ["--software"] if a.software else []
-    chosen = set(a.suites.split(","))
+    VALID_SUITES = {
+        "size", "start", "mem", "frames", "render2d", "gallery",
+        "list1m", "layoutparse", "audiodsp", "lspinc", "g2drhythm", "mediavideo",
+    }
+    chosen = {s.strip() for s in a.suites.split(",") if s.strip()}
+    unknown_suites = sorted(chosen - VALID_SUITES)
+    if not chosen or unknown_suites:
+        print(
+            f"bench: unknown or empty --suites: {', '.join(unknown_suites) or '(empty)'} "
+            f"(valid: {', '.join(sorted(VALID_SUITES))})",
+            file=sys.stderr,
+        )
+        return 2
     need_hq = bool(chosen & {"size", "start", "mem", "frames"})
     programs = []
     hq = None
@@ -1742,7 +1757,38 @@ def main(argv=None):
             suites += suite_g2d_rhythm(g2d_prog, raw_dir, a.quick)
         if "mediavideo" in chosen:
             suites += suite_media_video(mvid_prog, raw_dir, a.quick)
-        report = {"schema_version": 1, "generator": {"tool": "tools/bench/bench.py", "arguments": list(argv or sys.argv[1:]),
+        def _sanitize_cli_args(raw_args):
+            path_flags = {
+                "--build-dir", "--out", "--hello-quad", "--baseline", "--presentmon",
+                "--bench-render2d", "--bench-gallery-ui", "--bench-list-1m",
+                "--bench-layout-parse", "--bench-audio-dsp", "--bench-lsp-inc",
+                "--bench-g2d-rhythm", "--bench-media-video",
+            }
+            sanitized = []
+            redact_next = False
+            for tok in raw_args:
+                if redact_next:
+                    name = pathlib.Path(tok).name or "<path>"
+                    sanitized.append(f"<redacted>/{name}")
+                    redact_next = False
+                    continue
+                if tok in path_flags:
+                    sanitized.append(tok)
+                    redact_next = True
+                    continue
+                matched = False
+                for pf in path_flags:
+                    if tok.startswith(pf + "="):
+                        val_part = tok[len(pf) + 1:]
+                        name = pathlib.Path(val_part).name or "<path>"
+                        sanitized.append(f"{pf}=<redacted>/{name}")
+                        matched = True
+                        break
+                if not matched:
+                    sanitized.append(tok)
+            return sanitized
+
+        report = {"schema_version": 1, "generator": {"tool": "tools/bench/bench.py", "arguments": _sanitize_cli_args(list(argv or sys.argv[1:])),
                                                      "quick": a.quick},
                   "created_utc": f"{date:%Y-%m-%dT%H:%M:%SZ}", "environment": env, "suites": suites}
         note = validate(report)
