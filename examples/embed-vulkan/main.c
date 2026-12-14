@@ -329,7 +329,14 @@ static bool lnv_setup(Lnv *l, Host *h)
     return lnv_gpu_pipeline_create(l->dev, &pd, &l->pipeline) == LNV_OK;
 }
 
-/* Record the quad into the host's command buffer, inside a Lunivect frame. */
+static bool lnv_failed(const Lnv *l, const char *what, LnvResult r)
+{
+    fprintf(stderr, "embed-vulkan: %s: %s: %s\n", what, lnv_result_name(r), lnv_context_last_error(l->ctx));
+    return false;
+}
+
+/* Record the quad into the host's command buffer, inside a Lunivect frame. On failure it reports the
+ * error and still closes the frame it opened, so the next lnv_gpu_begin_frame can succeed. */
 static bool lnv_draw(Lnv *l, Host *h, uint32_t frame_index, uint64_t *out_frame)
 {
     LnvGpuFrameInfo info;
@@ -339,11 +346,13 @@ static bool lnv_draw(Lnv *l, Host *h, uint32_t frame_index, uint64_t *out_frame)
     LnvGpuTransient vt;
     Params p;
     double angle = (double)frame_index * 0.5235987755982988;   /* 30 degrees a frame */
-    if (lnv_gpu_begin_frame(l->dev, &info) != LNV_OK) return false;
+    LnvResult r = lnv_gpu_begin_frame(l->dev, &info);
+    if (r != LNV_OK) return lnv_failed(l, "lnv_gpu_begin_frame", r);
     *out_frame = info.frame;
-    if (lnv_gpu_vulkan_set_command_buffer(l->dev, h->cb) != LNV_OK) return false;
-    if (lnv_gpu_acquire_command_buffer(l->dev, &cmd) != LNV_OK) return false;
-    if (lnv_gpu_frame_alloc(l->dev, sizeof(g_quad), 16, &vt) != LNV_OK) return false;
+    r = lnv_gpu_vulkan_set_command_buffer(l->dev, h->cb);   /* after begin_frame, before the first submit */
+    if (r == LNV_OK) r = lnv_gpu_acquire_command_buffer(l->dev, &cmd);
+    if (r == LNV_OK) r = lnv_gpu_frame_alloc(l->dev, sizeof(g_quad), 16, &vt);
+    if (r != LNV_OK) goto fail;
     memcpy(vt.data, g_quad, sizeof(g_quad));
     p.xform[0] = (float)cos(angle);
     p.xform[1] = (float)sin(angle);
@@ -362,8 +371,16 @@ static bool lnv_draw(Lnv *l, Host *h, uint32_t frame_index, uint64_t *out_frame)
     lnv_gpu_cmd_push_uniforms(cmd, 0, 0, &p, sizeof(p));
     lnv_gpu_cmd_draw(cmd, 6, 1, 0, 0);
     lnv_gpu_cmd_end_render_pass(cmd);
-    if (lnv_gpu_submit(l->dev, cmd) != LNV_OK) return false;   /* records into h->cb; submits nothing */
-    return lnv_gpu_end_frame(l->dev) == LNV_OK;
+    r = lnv_gpu_submit(l->dev, cmd);   /* records into h->cb; submits nothing */
+    if (r != LNV_OK) goto fail;
+    r = lnv_gpu_end_frame(l->dev);
+    if (r != LNV_OK) return lnv_failed(l, "lnv_gpu_end_frame", r);
+    return true;
+
+fail:
+    (void)lnv_failed(l, "recording the frame", r);
+    (void)lnv_gpu_end_frame(l->dev);   /* close the frame; an unsubmitted command buffer is discarded */
+    return false;
 }
 
 static bool env_on(const char *name)
@@ -430,8 +447,7 @@ int main(int argc, char **argv)
                      VK_ACCESS_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
                      VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT);
         /* Lunivect records its quad into the same command buffer */
-        if (!lnv_draw(&l, &h, f, &lnv_frame)) {
-            fprintf(stderr, "embed-vulkan: Lunivect frame failed: %s\n", lnv_context_last_error(l.ctx));
+        if (!lnv_draw(&l, &h, f, &lnv_frame)) {   /* lnv_draw printed the error */
             ok = false;
             (void)h.dt.vkEndCommandBuffer(h.cb);
             break;
