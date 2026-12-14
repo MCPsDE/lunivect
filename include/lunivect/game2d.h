@@ -650,7 +650,8 @@ typedef struct LnvG2dEmitterDesc {
 } LnvG2dEmitterDesc;
 
 /**
- * Create a fixed-capacity CPU particle emitter with deterministic seeded PRNG.
+ * Create a fixed-capacity CPU particle emitter with deterministic seeded PRNG. Every float
+ * parameter must be finite.
  *
  * @thread owner-thread
  * @ownership Handle owned by `world`; release with lnv_g2d_emitter_destroy.

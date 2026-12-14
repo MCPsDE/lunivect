@@ -1105,6 +1105,59 @@ static void test_g2d_atlas_grid_coords(void)
     g2d_gpu_close_(&gpu);
 }
 
+/* T5-QA-01 (Gemini [14] g2d_tilemap_particles.c:310-313,406-408): the emitter accepted non-finite
+ * parameters, and lnv_g2d_emitter_step converted the emission accumulator to uint32_t unchecked
+ * (infinite with an infinite rate; above UINT32_MAX after a long step). */
+static void test_g2d_emitter_nonfinite(void)
+{
+    G2dGpu_ gpu;
+    LnvTrackingAllocator tr;
+    LnvContext *ctx = NULL;
+    LnvG2dWorld *world = NULL;
+    LnvG2dEmitter em = {0u};
+    LnvG2dEmitterDesc d;
+    const float inf = HUGE_VALF;
+
+    if (!g2d_gpu_open_(&gpu, "game2d.emitter_nonfinite")) return;
+    ctx = g2d_make_ctx_(&tr);
+    LNV_REQUIRE(ctx != NULL);
+    LNV_CHECK_OK(lnv_g2d_world_create(ctx, gpu.r2d, &world));
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    d.max_particles = 64u;
+    d.life_min_s = 1.0f;
+    d.life_max_s = 2.0f;
+    d.speed_min = 1.0f;
+    d.speed_max = 2.0f;
+    d.size_start = 1.0f;
+    d.size_end = 1.0f;
+
+    d.rate_per_sec = inf;
+    LNV_CHECK_EQ_INT(lnv_g2d_emitter_create(world, &d, &em), LNV_ERR_INVALID_ARGUMENT);
+    if (em.id != 0u) {   /* accepted before the fix: stepping it converted inf to uint32_t */
+        LNV_CHECK_OK(lnv_g2d_emitter_step(world, em, LNV_NS_PER_MS));
+        lnv_g2d_emitter_destroy(world, em);
+    }
+    d.rate_per_sec = 10.0f;
+    d.gravity.y = inf - inf;
+    LNV_CHECK_EQ_INT(lnv_g2d_emitter_create(world, &d, &em), LNV_ERR_INVALID_ARGUMENT);
+    d.gravity.y = 0.0f;
+    d.life_max_s = inf;
+    LNV_CHECK_EQ_INT(lnv_g2d_emitter_create(world, &d, &em), LNV_ERR_INVALID_ARGUMENT);
+    d.life_max_s = 2.0f;
+
+    /* A finite rate over a very long step: capped by capacity, no out-of-range conversion. */
+    d.rate_per_sec = 1000.0f;
+    LNV_CHECK_OK(lnv_g2d_emitter_create(world, &d, &em));
+    LNV_CHECK_OK(lnv_g2d_emitter_step(world, em, INT64_MAX));
+    LNV_CHECK_OK(lnv_g2d_emitter_step(world, em, LNV_NS_PER_MS));
+    lnv_g2d_emitter_destroy(world, em);
+
+    lnv_g2d_world_destroy(world);
+    g2d_destroy_ctx_(ctx, &tr);
+    g2d_gpu_close_(&gpu);
+}
+
 /* ==== 7. LnvG2dAssets + lnv_pak_as_file_system Integration (map & seek paths) =========== */
 
 typedef struct G2dPakSpy_ {
@@ -1710,6 +1763,7 @@ LNV_TEST_SUITE(game2d) = {
     {"game2d.assets_refcounts", test_g2d_assets_refcounts},
     {"game2d.atlas_oom", test_g2d_atlas_oom},
     {"game2d.atlas_grid_coords", test_g2d_atlas_grid_coords},
+    {"game2d.emitter_nonfinite", test_g2d_emitter_nonfinite},
     {"game2d.assets_pak", test_g2d_assets_pak_integration},
     {"game2d.sfx_pool", test_g2d_sfx_pool},
     {"game2d.sfx_clip_length", test_g2d_sfx_clip_length},
