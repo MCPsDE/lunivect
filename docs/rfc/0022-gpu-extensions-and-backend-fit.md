@@ -1,6 +1,6 @@
 # RFC-0022: GPU API 1.0 冻结前适配修订（B-01 至 B-10）与 Phase 6 3D / 计算 RHI 扩展
 
-- 状态：**Proposed（2026-12-14，待 Claude 审查）**
+- 状态：**Proposed（2026-12-14，按审查意见修订并写入 OQ-1–OQ-4 定案，待 Claude 复核）**
 - 作者：Neon
 - 审查者：待 Claude 审查（首席架构师）
 - 关联任务 / ADR / RFC：`T6-RFC-01`、`T6-GPU-01`、`T4S-GPU-01`（PR #216，B-01 至 B-10 定案）、`docs/tasks/phase5-7-taskbook.md`（PR #217 §2 第 1 行）、`docs/rendering/01-rhi.md`、`docs/rendering/03-renderer3d-scene3d.md`、`docs/rendering/04-backend-fit-d3d12-gles3.md`、`docs/rfc/0005-gpu-texture-arrays-and-timing.md`、`docs/rfc/0021-host-interface-evolution-and-abi.md`、`DECISIONS.md`（2026-12-14）
@@ -171,8 +171,6 @@ typedef struct LnvGpuCaps {
     uint32_t uniform_offset_alignment;  /* power of two, <= 256 */
     uint32_t present_modes;             /* bit (1u << LnvGpuPresentMode); FIFO always set */
     bool software;                      /* software rasterizer */
-    bool compute;                       /* mirrors (features & LNV_GPU_FEATURE_COMPUTE) != 0 */
-    bool storage_textures;              /* mirrors (features & LNV_GPU_FEATURE_STORAGE_TEXTURES) != 0 */
     bool timestamp_queries;
     bool bc_compression;
     bool astc_compression;
@@ -182,7 +180,7 @@ typedef struct LnvGpuCaps {
     bool present_wait;
     uint64_t dedicated_video_memory;
     uint64_t shared_system_memory;
-    /* RFC-0022 (B-07 Option C + Phase 6 3D/compute limits): */
+    /* RFC-0022 (B-07 Option C + Phase 6 3D/compute limits; compute/storage_textures unified into `features`): */
     LnvGpuFeatureFlags features;
     uint32_t max_uniform_block_size;          /* <= LNV_GPU_MAX_UNIFORM_SIZE; GLES 3.0 >= 16384 */
     uint32_t max_uniform_blocks_per_stage;    /* <= LNV_GPU_MAX_UNIFORM_SLOTS; GLES 3.0 >= 12 */
@@ -197,6 +195,19 @@ typedef struct LnvGpuCaps {
     uint32_t max_compute_workgroups[3];       /* max dispatch groups per dimension; {0,0,0} when unsupported */
 } LnvGpuCaps;
 
+/**
+ * Query device capabilities and runtime limits (RFC-0022 B-07 Option C, OQ-1).
+ * Caller MUST initialize `out_caps` via lnv_gpu_caps_init() (or zero it and set `out_caps->size = sizeof(LnvGpuCaps)`).
+ * Writes at most min(out_caps->size, sizeof(LnvGpuCaps)) bytes, never touches memory past that range,
+ * and writes back the actual byte count to `out_caps->size`.
+ * @return LNV_OK, or LNV_ERR_INVALID_ARGUMENT (writes 0 bytes if `device` or `out_caps` is NULL, or
+ *         `out_caps->size < LNV_GPU_CAPS_SIZE_1_0`).
+ * @ownership Borrows `device` and `out_caps`.
+ * @thread any-thread (caps are immutable for the lifetime of a device generation)
+ * @stability stable
+ */
+LNV_API LnvResult lnv_gpu_device_caps(const LnvGpuDevice *device, LnvGpuCaps *out_caps);
+
 LNV_INLINE LnvGpuCaps lnv_gpu_caps_init(void)
 {
     LnvGpuCaps c;
@@ -206,14 +217,13 @@ LNV_INLINE LnvGpuCaps lnv_gpu_caps_init(void)
 }
 ```
 
-冻结常量与填充规则：
-1. 定义 `#define LNV_GPU_CAPS_SIZE_1_0 ((uint32_t)LNV_SIZE_THROUGH(LnvGpuCaps, max_compute_workgroups))`（并遵守 `RFC-0021` §3.3 规则，1.1+ 仅在末尾追加字段且永不修改 `LNV_GPU_CAPS_SIZE_1_0`）。
-2. `lnv_gpu_device_caps(const LnvGpuDevice *device, LnvGpuCaps *out_caps)` 保持既有函数签名不变，按 `RFC-0021` 第 ② 类输出结构规则执行：
-   - 若 `device == NULL || out_caps == NULL`：直接返回；
-   - 若 `out_caps->size < sizeof(uint32_t)`（调用方漏填 `.size`）：Debug 触发 `LNV_ASSERT`，Release 安全返回、绝不写入越界内存（见 OQ-1）；
-   - 正常调用：库准备内部完整 `LnvGpuCaps full`（`full.size = sizeof(LnvGpuCaps)`），记 `caller_size = out_caps->size`、`copy_n = caller_size < sizeof(full) ? caller_size : (uint32_t)sizeof(full)`，将 `full` 的前 `copy_n` 字节拷入 `out_caps`；若 `caller_size > sizeof(full)`，将尾部 `[sizeof(full), caller_size)` 清零，最后将 `out_caps->size = copy_n` 写回以报告实际填充的字节数。
-   - 这样，未来 1.x 新库面对 1.0 旧二进制传入的较小 `size`，仅写入其能容纳的前缀字节，**绝不越界写**；旧库面对未来新二进制传入的较大 `size`，尾部被安全清零且 `out_caps->size` 准确标明旧库填充范围。
-3. 同步修订 `docs/rfc/0021-host-interface-evolution-and-abi.md` §4.2/§5，将 `LnvGpuCaps` 从第 ③ 类迁至第 ② 类（依据 `DECISIONS.md` 2026-12-14 第（5）条）。
+冻结常量与填充规则（OQ-1 已定案，采用方案 B + 返回 `LnvResult`）：
+1. 定义冻结的 1.0 基线尺寸常量 `#define LNV_GPU_CAPS_SIZE_1_0 ((uint32_t)LNV_SIZE_THROUGH(LnvGpuCaps, max_compute_workgroups))`（遵守 `RFC-0021` §3.3 规则：1.1+ 仅在末尾追加字段且永不修改 `LNV_GPU_CAPS_SIZE_1_0`）；顺带删除原 `LnvGpuCaps` 中的冗余布尔字段 `bool compute` 与 `bool storage_textures`，统一以 `features` 中的 `LNV_GPU_FEATURE_COMPUTE` 与 `LNV_GPU_FEATURE_STORAGE_TEXTURES` 为唯一事实来源。
+2. **`lnv_gpu_device_caps` 签名改为返回 `LnvResult`**（符合 `AGENTS.md` §4，与 `lnv_platform_raw_input_caps` 一致；1.0 发布前改签名走 `DECISIONS.md` 2026-12-14 第（5）条）：
+   - 当 `device == NULL || out_caps == NULL || out_caps->size < LNV_GPU_CAPS_SIZE_1_0` 时，直接返回 `LNV_ERR_INVALID_ARGUMENT`，**不写入任何字节**（1.0 是第一个稳定版本，小于 `LNV_GPU_CAPS_SIZE_1_0` 的 `size` 只可能是调用方漏填或传错）；
+   - 正常调用：库在内部填充完整 `LnvGpuCaps full`（`full.size = (uint32_t)sizeof(full)`），计算 `uint32_t n = out_caps->size < (uint32_t)sizeof(full) ? out_caps->size : (uint32_t)sizeof(full);`，仅拷贝前 `n` 字节入 `out_caps`，**绝不触碰 `n` 之后的任何字节**（即使调用方忘记初始化 `size` 导致栈上垃圾值很大，最多也只写 `sizeof(LnvGpuCaps)` 字节，不会按垃圾值越界写），最后写回 `out_caps->size = n`；
+   - 调用方使用 `lnv_gpu_caps_init()`（已清零）初始化，未来新调用方在旧库上运行读取未知尾部字段时将读到安全的 `0`；未来新库在旧 1.0 二进制上运行（传入 `LNV_GPU_CAPS_SIZE_1_0`）时只写入前 `LNV_GPU_CAPS_SIZE_1_0` 字节，绝不越界。
+3. 同步修订 `docs/rfc/0021-host-interface-evolution-and-abi.md` §4.2/§5，将 `LnvGpuCaps` 从第 ③ 类迁至第 ② 类（依据 `DECISIONS.md` 2026-12-14 第（5）条）；同时登记并跟进 `KI-073`（`src/platform/raw_input.c:113` 当前用 `sizeof(LnvPlatformRawInputCaps)` 校验 `size`，需改为与 `LNV_PLATFORM_RAW_INPUT_CAPS_SIZE_1_0` 比较并按同规则前缀写入）。
 
 ### 2.8 B-08 与 B-09：文档契约澄清
 
@@ -229,15 +239,23 @@ LNV_INLINE LnvGpuCaps lnv_gpu_caps_init(void)
 已在仓库锁定的 `tools/shaderc/toolchain.json` 工具链二进制（**DXC `1.9.2609.5`** 与 **SPIRV-Cross `vulkan-sdk-1.4.363.0`**）上实际编译含 `SV_VertexID` 与 `SV_InstanceID` 的 HLSL 顶点着色器，观测结果如下：
 
 1. **DXC `1.9.2609.5`**：
-   - 原生支持 **`-fvk-support-nonzero-base-instance`**（生成 `SV_InstanceID = gl_InstanceIndex - gl_BaseInstance`）与 **`-fvk-support-nonzero-base-vertex`**（生成 `SV_VertexID = gl_VertexIndex - gl_BaseVertex`），两者均输出 SPIR-V 1.3 `OpCapability DrawParameters`；
+   - 原生支持 **`-fvk-support-nonzero-base-instance`**（生成 `SV_InstanceID = gl_InstanceIndex - gl_BaseInstance`）与 **`-fvk-support-nonzero-base-vertex`**（生成 `SV_VertexID = gl_VertexIndex - gl_BaseVertex`），两者均输出 SPIR-V 1.3 `OpCapability DrawParameters`（能力编码 `4427`）；
+   - 实跑同时证实：**只有着色器源码真正读取了 `SV_VertexID` 或 `SV_InstanceID` 时，DXC 才会发射 `OpCapability DrawParameters (4427)`**；不读取这两个系统值的着色器仅发射 `OpCapability Shader (1)`；
    - 当前 `tools/shaderc/shaderc.py:87` 的 `DXC_ARGS` **未传**这两个参数，导致 SPIR-V 直接使用含偏移的 `VertexIndex` / `InstanceIndex`。
 2. **SPIRV-Cross `vulkan-sdk-1.4.363.0`（MSL 2.1）**：
    - 当输入 SPIR-V 由 DXC 带上述两参数生成时，SPIRV-Cross 转为 `--msl --msl-version 20100` **自动**生成：
      - `uint gl_VertexIndex [[vertex_id]], uint gl_BaseVertex [[base_vertex]]` → `gl_VertexIndex - gl_BaseVertex`；
      - `uint gl_InstanceIndex [[instance_id]], uint gl_BaseInstance [[base_instance]]` → `gl_InstanceIndex - gl_BaseInstance`；
    - 无需额外的 SPIRV-Cross MSL 标志；MSL 2.1 原生支持 `[[base_vertex]]` 与 `[[base_instance]]`。
-3. **Vulkan 后端必要前提**：
-   - 经查 `src/gpu/vulkan/vulkan.c:2859-2925`，当前 Vulkan 设备创建**尚未**启用 `VkPhysicalDeviceShaderDrawParametersFeatures::shaderDrawParameters`（Vulkan 1.1 核心特性结构）。若启用上述 DXC 参数，**必须在 `T6-GPU-01` 的 Vulkan 后端中查询并启用 `shaderDrawParameters = VK_TRUE`**，否则 Vulkan 验证层会拒绝含 `OpCapability DrawParameters` 的着色器模块。
+3. **Vulkan `shaderDrawParameters` 可选特性与 Android 支持调研（2026-12-14 核对）**：
+   - 经查 Vulkan 1.1 规范，`VkPhysicalDeviceShaderDrawParametersFeatures::shaderDrawParameters` 是核心结构体中的**可选**特性；当前 `src/gpu/vulkan/vulkan.c:2859-2925` 尚未查询并启用它；
+   - **Android 生态覆盖实查（2026-12-14 核对）**：
+     - Khronos Vulkan Hardware Database（`vulkan.gpuinfo.org` Android Vulkan 1.1+）：`shaderDrawParameters` 支持率为 **99.89%**（仅 **0.11%** 不支持；出处：<https://vulkan.gpuinfo.org/listfeaturescore11.php?platform=android>）；
+     - Khronos Android Baseline Profile **`VP_ANDROID_baseline_2022`** 明确要求 `"VkPhysicalDeviceShaderDrawParametersFeatures": { "shaderDrawParameters": true }`（出处：<https://raw.githubusercontent.com/KhronosGroup/Vulkan-Profiles/main/profiles/VP_ANDROID_baseline_2022.json>）；更早的 **`VP_ANDROID_baseline_2021`** 未将其列为必需（出处：<https://raw.githubusercontent.com/KhronosGroup/Vulkan-Profiles/main/profiles/VP_ANDROID_baseline_2021.json>）；
+   - **不支持 `shaderDrawParameters` 的 Vulkan 设备处置规则（0.11% 老设备）**：
+     - `src/gpu/vulkan/vulkan.c` 在设备创建时查询 `VkPhysicalDeviceShaderDrawParametersFeatures::shaderDrawParameters`，若支持则启用（`d->shader_draw_parameters = true`），**不强制拒绝设备创建**；
+     - 当 `d->shader_draw_parameters == false` 时，在 `vulkan.c` 的 `shader_create` 中扫描传入 SPIR-V 指令头的 `OpCapability`：若模块声明了 `DrawParameters (4427)`（即使用了 `SV_VertexID`/`SV_InstanceID` 且经 `-fvk-support-nonzero-base-*` 编译），**在加载着色器时直接返回 `LNV_ERR_UNSUPPORTED` 并记录清晰诊断**（绝不送入 `vkCreateShaderModule` 引发未定义行为或验证层错误）；不使用 `SV_VertexID`/`SV_InstanceID` 的着色器不含能力 `4427`，仍可正常加载；
+     - 在 Phase 7（`ADR-0020`）的 Android `LNV_GPU_BACKEND_AUTO` 后端选择策略中，若 Vulkan 设备缺少 `shaderDrawParameters`（会影响内置 Render2D `vs_main` 使用的 `SV_VertexID`），自动回退至 OpenGL ES 3.0 后端，保证全量 UI / Render2D 正常工作且无需在每个生成着色器头中存双份 SPIR-V。
 4. **GLES 300 实测关键发现（留供 `ADR-0020`）**：
    - 将含 `BaseInstance`/`BaseVertex` 的 SPIR-V 传给 `spirv-cross --es --version 300` 会直接报错：`BaseInstance/BaseVertex not supported in ES profile`；
    - 而当输入 SPIR-V 不带这两个参数时，`spirv-cross --es --version 300 --no-support-nonzero-baseinstance` 可正常生成 ESSL 300，且 GLES 3.0 核心的 `gl_InstanceID` 本身即从 `0` 开始（与 D3D 语义天然一致）。因此 `ADR-0020` 在 Phase 7 接入 GLSL ES 300 输出时，将为 GLES 单独保留一份不带 `-fvk-support-nonzero-base-*` 的中间 SPIR-V。
@@ -260,14 +278,20 @@ LNV_INLINE LnvGpuCaps lnv_gpu_caps_init(void)
 #### 新增深度/模板格式（纯增量追加至 `LnvGpuFormat`）
 
 ```c
-#define LNV_GPU_FORMAT_D16_UNORM          16u /* 2 BPP depth-only; core on D3D11/D3D12/Vulkan/Metal/GLES3 */
-#define LNV_GPU_FORMAT_D24_UNORM_S8_UINT  17u /* 4 BPP depth+stencil; NOT supported on Apple Silicon/Metal (query format_features!) */
-#define LNV_GPU_FORMAT_D32_FLOAT          18u /* 4 BPP float depth (recommended for reverse-Z); core on all 5 backends */
-#define LNV_GPU_FORMAT_D32_FLOAT_S8_UINT  19u /* 8 BPP logical float depth+stencil; core on all 5 backends */
+#define LNV_GPU_FORMAT_D16_UNORM          16u /* 2 BPP depth-only; query lnv_gpu_device_format_features */
+#define LNV_GPU_FORMAT_D24_UNORM_S8_UINT  17u /* 4 BPP depth+stencil; query lnv_gpu_device_format_features */
+#define LNV_GPU_FORMAT_D32_FLOAT          18u /* 4 BPP float depth (preferred for reverse-Z); query lnv_gpu_device_format_features */
+#define LNV_GPU_FORMAT_D32_FLOAT_S8_UINT  19u /* 8 BPP logical float depth+stencil; query lnv_gpu_device_format_features */
 ```
 
-要点：
-- **Apple Silicon / Metal 无 `D24_UNORM_S8_UINT`**（Metal 仅有 `MTLPixelFormatDepth32Float_Stencil8`），调用方必须通过 B-01 `lnv_gpu_device_format_features` 检查支持情况，Render3D 优先选用 `D32_FLOAT` / `D32_FLOAT_S8_UINT`；
+要点与运行时选型规则：
+- **各平台必需格式差异（2026-12-14 对照官方规范核验）**：
+  - **Vulkan**（[Vulkan Specification — Required Format Support](https://docs.vulkan.org/spec/latest/chapters/formats.html#features-required-format-support)）：仅 `VK_FORMAT_D16_UNORM` 无条件强制支持；纯深度至少须支持 `VK_FORMAT_X8_D24_UNORM_PACK32` 与 `VK_FORMAT_D32_SFLOAT` 之一；深度+模板至少须支持 `VK_FORMAT_D24_UNORM_S8_UINT` 与 `VK_FORMAT_D32_SFLOAT_S8_UINT` 之一。因此 **Vulkan 上没有任何单一“深度+模板”格式在所有设备上都保证存在**；
+  - **Apple Silicon / Metal**：无 `D24_UNORM_S8_UINT`（仅提供 `Depth16Unorm`、`Depth32Float`、`Depth32Float_Stencil8`）；
+  - **结论**：所有深度/模板格式的可用性**一律以 `lnv_gpu_device_format_features(device, format)` 实时查询为准**，严禁假定某一种格式在全部设备上必然存在。
+- **Render3D 运行时格式选择策略（强制写入 `Render3D` 实现约束）**：
+  - **纯深度（含反向 Z 主深度与 CSM 阴影贴图）**：优先查 `LNV_GPU_FORMAT_D32_FLOAT`（需具备 `DEPTH_STENCIL`，阴影贴图另需 `SAMPLED`），不支持时回退至 `LNV_GPU_FORMAT_D16_UNORM`；
+  - **深度 + 模板**：优先查 `LNV_GPU_FORMAT_D32_FLOAT_S8_UINT`（需具备 `DEPTH_STENCIL`），不支持时回退至 `LNV_GPU_FORMAT_D24_UNORM_S8_UINT`。
 - 激活 `LNV_GPU_TEXTURE_DEPTH_STENCIL`（`0x20u`）：允许与 `LNV_GPU_TEXTURE_SAMPLED` 组合（供阴影贴图采样；D3D11/D3D12 后端自动以对应 `*_TYPELESS` 格式建资源并分别建深度 DSV 与单通道深度 SRV；Vulkan/Metal 绑定 `VK_IMAGE_ASPECT_DEPTH_BIT` 视图）。不允许与 `RENDER_TARGET` 或 `STORAGE` 组合；深度纹理不支持 CPU `lnv_gpu_texture_update` 与 `lnv_gpu_cmd_copy_texture_to_buffer`（返回 `LNV_ERR_UNSUPPORTED` / `LNV_ERR_INVALID_ARGUMENT`）。
 
 #### 新增比较运算、模板状态与深度模板状态
@@ -384,15 +408,17 @@ typedef struct LnvGpuColorAttachment {
 3. **解除 `2D_ARRAY` / `CUBE` 渲染目标限制**：允许 `2D_ARRAY`、`CUBE`、`CUBE_ARRAY` 带 `RENDER_TARGET` 或 `DEPTH_STENCIL` 用途创建（受 `LNV_GPU_FEATURE_TEXTURE_2D_ARRAY_RENDER_TARGET` 守卫），在渲染通道中通过 `LnvGpuColorAttachment::{mip_level, array_layer}` 与 `LnvGpuDepthStencilAttachment::{mip_level, array_layer}` 逐层/逐面/逐 mip 渲染（支撑 CSM 级联阴影与 IBL 环境图预过滤）。
 4. **渲染通道内尺寸对齐**：同一渲染通道内所有颜色与深度附件在该附件所选 `mip_level` 下的尺寸 `max(1, width >> mip)` × `max(1, height >> mip)` 必须完全一致。
 
-### 3.4 `LnvGpuRenderPassDesc` 扩展
+### 3.4 `LnvGpuRenderPassDesc` 扩展（OQ-2 已定案：采用方案 A）
 
 ```c
 typedef struct LnvGpuRenderPassDesc {
-    uint32_t size;                                    /* = sizeof(LnvGpuRenderPassDesc); see OQ-2 */
+    uint32_t size;                                    /* = sizeof(LnvGpuRenderPassDesc) */
     const LnvGpuColorAttachment *color;               /* may be NULL iff color_count == 0 && depth_stencil != NULL */
     uint32_t color_count;                             /* 0..LNV_GPU_MAX_COLOR_TARGETS */
     const LnvGpuDepthStencilAttachment *depth_stencil;/* NULL = no depth/stencil attachment */
 } LnvGpuRenderPassDesc;
+
+#define LNV_GPU_RENDER_PASS_DESC_SIZE_1_0 ((uint32_t)LNV_SIZE_THROUGH(LnvGpuRenderPassDesc, depth_stencil))
 
 LNV_INLINE LnvGpuRenderPassDesc lnv_gpu_render_pass_desc_default(void)
 {
@@ -403,7 +429,7 @@ LNV_INLINE LnvGpuRenderPassDesc lnv_gpu_render_pass_desc_default(void)
 }
 ```
 
-（是否趁 1.0 前为 `LnvGpuRenderPassDesc` 加首字段 `uint32_t size` 见 §7 OQ-2。）
+按 OQ-2 定案，`LnvGpuRenderPassDesc` 升级为 `RFC-0021` 第 ① 类输入结构体（首字段 `uint32_t size` + 冻结常量 `LNV_GPU_RENDER_PASS_DESC_SIZE_1_0`），便于 1.x 按需追加遮挡查询或调试标记等可安全忽略字段；公共层校验 `desc->size >= LNV_GPU_RENDER_PASS_DESC_SIZE_1_0`，同步更新全仓既有调用点与 `RFC-0021` §4.2。
 
 ### 3.5 计算着色器、计算管线、`STORAGE` 资源与 `dispatch`
 
@@ -427,9 +453,10 @@ typedef struct LnvGpuComputePipeline { uint64_t id; } LnvGpuComputePipeline;
 1. **区分 `STORAGE_BUFFER_RO` 与 `STORAGE_BUFFER_RW`**：
    - D3D11 FL 11_0 **不允许**在顶点着色器中绑定 UAV，但允许绑定只读 `t#` SRV；而 3D 渲染（GPU 骨骼蒙皮、批量实例矩阵、Forward+ 光源表）高频需要在顶点/片元阶段只读存储缓冲。拆分 `RO`（`t#`）与 `RW`（`u#`）可令 D3D11、D3D12、Vulkan、Metal 四后端 100% 原生支持；
    - `LNV_GPU_BINDING_STORAGE_BUFFER_RO` 在顶点阶段使用需设备具备 `LNV_GPU_FEATURE_VERTEX_STORAGE_BUFFERS`（D3D11/D3D12/Vulkan/Metal 恒为 1）。
-2. **`LNV_GPU_BUFFER_STORAGE` 字节寻址与 D3D11 兼容性（详见 §7 OQ-3）**：
+2. **`LNV_GPU_BUFFER_STORAGE` 原始字节寻址与 1.x 结构化缓冲扩展规则（OQ-3 已定案：采用方案 A）**：
    - 激活已有标志 `LNV_GPU_BUFFER_STORAGE = 0x20u`（需 `LNV_GPU_FEATURE_STORAGE_BUFFERS`），要求 `byte_size` 为 4 的倍数，禁止与 `UNIFORM` 组合，**允许**与 `VERTEX | INDEX | INDIRECT | COPY_SRC | COPY_DST` 组合；
-   - 推荐默认采用 **原始字节寻址缓冲**（HLSL `ByteAddressBuffer` / `RWByteAddressBuffer`，D3D11 对应 `D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS`），因为 D3D11 禁止 `RESOURCE_MISC_BUFFER_STRUCTURED` 与 `BIND_VERTEX_BUFFER`/`BIND_INDEX_BUFFER` 同用，而 `ALLOW_RAW_VIEWS` 可与顶点/索引/间接绘制缓冲自由组合且无需在创建缓冲时硬编码元素步长。
+   - 1.0 统一采用 **原始字节寻址缓冲**（HLSL `ByteAddressBuffer` / `RWByteAddressBuffer`，D3D11 对应 `D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS`），因为 D3D11 禁止 `RESOURCE_MISC_BUFFER_STRUCTURED` 与 `BIND_VERTEX_BUFFER`/`BIND_INDEX_BUFFER` 同用，而 `ALLOW_RAW_VIEWS` 可与顶点/索引/间接绘制缓冲自由组合且无需在创建缓冲时硬编码元素步长；
+   - **1.x 扩展硬性约束（遵守 `RFC-0021` §4.2 “可安全忽略”规则）**：若 1.x 未来需要新增结构化缓冲支持，**禁止**仅在 `LnvGpuBufferDesc` 末尾追加 `structure_stride` 字段（旧库会忽略尾部未知字段并静默建成原始缓冲，造成静默行为错误）；必须同时新增一个 `LnvGpuBufferUsage` 标志位（如 `LNV_GPU_BUFFER_STRUCTURED`），确保旧库遇到不认识的 `usage` 位时安全返回 `LNV_ERR_INVALID_ARGUMENT`。
 3. **`LNV_GPU_TEXTURE_STORAGE` 与 `LnvGpuBindGroupEntry` 扩展**：
    - 激活已有标志 `LNV_GPU_TEXTURE_STORAGE = 0x10u`（需 `LNV_GPU_FEATURE_STORAGE_TEXTURES` 且 `device_format_features` 含 `LNV_GPU_FORMAT_FEATURE_STORAGE`）；不支持 `sample_count > 1`；
    - 在 `LnvGpuBindGroupEntry` 末尾（1.0 前扩充，零初始化默认 0）追加：
@@ -530,7 +557,9 @@ LNV_API void lnv_gpu_cmd_draw_indexed_indirect(LnvGpuCommandBuffer *cmd, LnvGpuB
 
 /**
  * Outside any render/compute pass: copy a rectangular region from `src` (COPY_SRC) to `dst` (COPY_DST).
- * Both regions must have equal width/height and compatible identical format and sample_count == 1 (see OQ-4).
+ * Both regions must have equal width/height and compatible identical format and sample_count == 1 (OQ-4).
+ * On GLES 3.0 without GLES 3.2 / GL_EXT_copy_image / GL_OES_copy_image, only renderable color formats
+ * are supported via glBlitFramebuffer; depth/stencil and non-renderable formats set LNV_ERR_UNSUPPORTED.
  * @thread owner thread @stability stable
  */
 LNV_API void lnv_gpu_cmd_copy_texture(LnvGpuCommandBuffer *cmd,
@@ -564,12 +593,14 @@ LNV_API void lnv_gpu_cmd_copy_texture(LnvGpuCommandBuffer *cmd,
 | `base_vertex != 0`（B-06） | 1 | 1 | 1 | 1 | 0（ES 3.2/扩展 1） | `LNV_GPU_FEATURE_DRAW_BASE_VERTEX` | `LNV_ERR_UNSUPPORTED` |
 | 各向异性过滤（B-09） | 1（16） | 1（16） | `samplerAnisotropy` | 1（16） | 0（`EXT` 扩展 1） | `LNV_GPU_FEATURE_ANISOTROPY` + `max_anisotropy` | 静默钳位至上限（不报错） |
 | 深度 `[0,1]` / 反向 Z | 1 | 1 | 1 | 1 | 0（`EXT_clip_control` 1） | `LNV_GPU_FEATURE_DEPTH_CLIP_ZERO_TO_ONE` | 上层按能力位退回常规 Z |
-| 深度/模板（`D16`/`D32F`/`D32FS8`） | 1 | 1 | 1 | 1 | 1（核心） | `FORMAT_FEATURE_DEPTH_STENCIL` | `LNV_ERR_UNSUPPORTED` |
-| `D24_UNORM_S8_UINT` | 1 | 1 | 视硬件 | **0** | 1（核心） | `FORMAT_FEATURE_DEPTH_STENCIL` | `LNV_ERR_UNSUPPORTED` |
+| 深度/模板（`D16_UNORM`） | 1 | 1 | 1（规范必选） | 1 | 1（核心） | `FORMAT_FEATURE_DEPTH_STENCIL` | `LNV_ERR_UNSUPPORTED` |
+| 深度（`D32_FLOAT`） | 1 | 1 | 按设备查询（与 D24 至少择一） | 1 | 1（核心） | `FORMAT_FEATURE_DEPTH_STENCIL` | `LNV_ERR_UNSUPPORTED` |
+| 深度+模板（`D32_FLOAT_S8_UINT` / `D24_UNORM_S8_UINT`） | 均支持 | 均支持 | 按设备查询（两者至少择一） | 仅 `D32FS8`（无 `D24S8`） | 均核心 | `FORMAT_FEATURE_DEPTH_STENCIL` | `LNV_ERR_UNSUPPORTED` |
 | MSAA + Resolve | 1（≥4x） | 1（≥4x） | 1（≥4x） | 1（≥4x） | 1（≥4x） | `max_msaa_samples` + `MSAA_RESOLVE` + `FORMAT_FEATURE_MSAA` | `LNV_ERR_UNSUPPORTED` |
 | `CUBE` 立方体贴图 | 1 | 1 | 1 | 1 | 1（核心） | 恒支持 | — |
 | `CUBE_ARRAY` | 1 | 1 | `imageCubeArray` | 1 | 0（ES 3.2/扩展 1） | `LNV_GPU_FEATURE_TEXTURE_CUBE_ARRAY` | `LNV_ERR_UNSUPPORTED` |
 | `2D_ARRAY` 渲染目标 | 1 | 1 | 1 | 1 | 1（核心） | `LNV_GPU_FEATURE_TEXTURE_2D_ARRAY_RENDER_TARGET` | `LNV_ERR_UNSUPPORTED` |
+| `cmd_copy_texture`（纹理间拷贝，OQ-4） | 1（全格式） | 1（全格式） | 1（全格式） | 1（全格式） | 可渲染颜色格式走 [`glBlitFramebuffer`](https://registry.khronos.org/OpenGL-Refpages/es3.0/html/glBlitFramebuffer.xhtml)；深度及不可渲染格式缺 [`glCopyImageSubData`](https://registry.khronos.org/OpenGL-Refpages/es3/html/glCopyImageSubData.xhtml)（ES 3.2）/[`GL_EXT_copy_image`](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_copy_image.txt)/[`GL_OES_copy_image`](https://registry.khronos.org/OpenGL/extensions/OES/OES_copy_image.txt) 时不支持 | `FORMAT_FEATURE_RENDER_TARGET`（或后端扩展） | `LNV_ERR_UNSUPPORTED` |
 | 计算着色器与计算通道 | 1 | 1 | 1 | 1 | **0**（ES 3.1+） | `LNV_GPU_FEATURE_COMPUTE` | `LNV_ERR_UNSUPPORTED` |
 | `STORAGE` 缓冲 / 纹理 | 1 | 1 | 1 | 1 | **0**（ES 3.1+） | `STORAGE_BUFFERS` / `STORAGE_TEXTURES` | `LNV_ERR_UNSUPPORTED` |
 | 顶点阶段只读存储缓冲 | 1 | 1 | 1 | 1 | **0** | `LNV_GPU_FEATURE_VERTEX_STORAGE_BUFFERS` | `LNV_ERR_UNSUPPORTED` |
@@ -585,19 +616,20 @@ LNV_API void lnv_gpu_cmd_copy_texture(LnvGpuCommandBuffer *cmd,
 1. **公共头文件与规范同步**：
    - 更新 `include/lunivect/gpu.h` 与 `include/lunivect/core/native.h`（所有新增公共函数带完整 `@thread`、`@ownership`、`@return`、`@stability stable` 注释）；
    - 更新 `docs/architecture/07-memory-and-lifetime.md` §1（在 GPU `0x20..0x2F` 段登记 `LNV_HANDLE_TAG_GPU_COMPUTE_PIPELINE = 0x26u`）；
-   - 更新 `docs/rfc/0021-host-interface-evolution-and-abi.md` §4.2 / §5（将 `LnvGpuCaps` 从第 ③ 类迁至第 ② 类，注明依据本 RFC 与 `DECISIONS.md` 2026-12-14）。
+   - 更新 `docs/rfc/0021-host-interface-evolution-and-abi.md` §4.2 / §5（将 `LnvGpuCaps` 从第 ③ 类迁至第 ② 类、`LnvGpuRenderPassDesc` 从第 ③ 类迁至第 ① 类，注明依据本 RFC 与 `DECISIONS.md` 2026-12-14）。
 2. **元数据与文档生成**：
    - 运行 `tools/metagen` 刷新 `schemas/api.schema.json`、`docs/api/reference/`、`SKILL.md` / `llms.txt` / `llms-full.txt`。
 3. **ABI 基线快照刷新**：
    - 运行 `python tools/checks/check_abi.py --export-baseline` 更新 `specs/abi-1.0.json`；
-   - PR 描述中**必须逐项核对 `git diff specs/abi-1.0.json`**：仅允许移除 B-03 的 6 个 `*_COUNT` 宏、以及新增本 RFC 声明的函数与常量，禁止出现任何计划外的删减或已有函数改签。
+   - PR 描述中**必须逐项核对 `git diff specs/abi-1.0.json`**：仅允许移除 B-03 的 6 个 `*_COUNT` 宏、变更 `lnv_gpu_device_caps` 返回类型（`void` → `LnvResult`，OQ-1 定案）、以及新增本 RFC 声明的函数与常量，禁止出现任何计划外的删减或改签。
 4. **C17 / C++17 布局锁更新（`tests/abi/test_abi_layout.c`）**：
-   - 更新 `LnvGpuCaps`（新增首字段 `size` 及全部新字段 `offsetof`、`_Static_assert(LNV_GPU_CAPS_SIZE_1_0 <= sizeof(LnvGpuCaps))` 与 1.0 基线等式断言）；
-   - 更新 `LnvGpuColorAttachment`、`LnvGpuRenderPassDesc`、`LnvGpuBindGroupEntry`；
+   - 更新 `LnvGpuCaps`（新增首字段 `size`、删除冗余 `bool compute`/`storage_textures`、全部新字段 `offsetof`、`_Static_assert(LNV_GPU_CAPS_SIZE_1_0 <= sizeof(LnvGpuCaps))` 与 1.0 基线等式断言）；
+   - 更新 `LnvGpuColorAttachment`、`LnvGpuRenderPassDesc`（首字段 `size` + `LNV_GPU_RENDER_PASS_DESC_SIZE_1_0`）、`LnvGpuBindGroupEntry`；
    - 新增 `LnvGpuComputePipeline` 句柄锁、`LnvGpuStencilFaceState`、`LnvGpuDepthStencilState`、`LnvGpuDepthStencilAttachment`、`LnvGpuDrawIndirectArgs`、`LnvGpuDrawIndexedIndirectArgs`、`LnvGpuDispatchIndirectArgs` 的大小、对齐与成员偏移断言（在 Windows MSVC/clang-cl、Linux GCC/Clang、macOS Clang 的 C17 与 C++17 模式下全部一致）。
-5. **静态守卫与迁移文档**：
-   - 在 `tools/checks/check_repo.py` 规则 11 中登记 `LNV_GPU_CAPS_SIZE_1_0`（防止在源码中直接将外部 `caps->size` 与 `sizeof(LnvGpuCaps)` 硬比较）；
-   - 更新 `docs/migration/0.x-to-1.0.md`：记录 `LnvGpuCaps` 必须先用 `lnv_gpu_caps_init()` 或 `.size = sizeof(LnvGpuCaps)` 初始化、`LnvGpuSwapchainDesc::format = 0` 新语义、6 个 `*_COUNT` 宏移除及 `LnvGpuRenderPassDesc` 变化；
+5. **静态守卫、`KI-073` 联动与迁移文档**：
+   - 在 `tools/checks/check_repo.py` 规则 11 中登记 `LNV_GPU_CAPS_SIZE_1_0` 与 `LNV_GPU_RENDER_PASS_DESC_SIZE_1_0`（防止在源码中直接将外部 `size` 与 `sizeof(T)` 硬比较）；
+   - 联动修复或以独立小 PR 修复 `KI-073`（`src/platform/raw_input.c:113` 改用 `LNV_PLATFORM_RAW_INPUT_CAPS_SIZE_1_0` 与 OQ-1 前缀拷贝规则，并补较旧 `size` 兼容测试）；
+   - 更新 `docs/migration/0.x-to-1.0.md`：记录 `lnv_gpu_device_caps` 返回 `LnvResult`、`LnvGpuCaps` 须以 `lnv_gpu_caps_init()` 初始化且删除冗余 `compute`/`storage_textures` 布尔字段、`LnvGpuRenderPassDesc` 新增首字段 `size`、`LnvGpuSwapchainDesc::format = 0` 新语义及 6 个 `*_COUNT` 宏移除；
    - 确认 `python tools/checks/check_abi.py --check` 与 `python tools/checks/check_repo.py` 全绿。
 
 ---
@@ -616,9 +648,9 @@ LNV_API void lnv_gpu_cmd_copy_texture(LnvGpuCommandBuffer *cmd,
 | **B-04** | `gpu.common.independent_blend_gate` | 测试后端关 `INDEPENDENT_BLEND`：多目标同混合/写掩码成功，异混合或异写掩码返回 `LNV_ERR_UNSUPPORTED` |
 | **B-05** | `gpu.common.gles3_min_limits`、`render2d.clip_table_16k` | 测试后端模拟 GLES 3.0 最低上限（`max_uniform_block_size = 16384`、`max_uniform_blocks_per_stage = 12`、`max_sampled_textures_per_stage = 16`）：验证 Render2D（含 > 250 个解析裁剪跨分块场景）、YUV、Custom 着色器管线均创建成功且渲染像素正确；超限着色器返回 `LNV_ERR_LIMIT_EXCEEDED` |
 | **B-06** | `gpu.common.base_vertex_gate` | 测试后端关 `DRAW_BASE_VERTEX`：`base_vertex == 0` 正常，`base_vertex != 0` 置命令缓冲错 `LNV_ERR_UNSUPPORTED` |
-| **B-07** | `gpu.common.caps_size_compat` | **（必测）**：① 传入旧的较小 `size`（例如仅覆盖到 `shared_system_memory` 或 `features` 之前），前后放哨兵字节，证实库只写入 `min(caller_size, sizeof(LnvGpuCaps))` 字节、尾部哨兵零破坏且写回实际 `size`；② 传入更大 `size`（`sizeof + 32`）且预填 `0xAA`，证实尾部被清零且 `size` 写回 `sizeof(LnvGpuCaps)`；③ 传入 `size == 0`（Release 路径或测试钩子）不越界写入 |
+| **B-07** | `gpu.common.caps_size_compat` | **（必测，OQ-1 方案 B）**：① `device == NULL`、`out_caps == NULL` 或 `out_caps->size < LNV_GPU_CAPS_SIZE_1_0`（含 `size == 0`）均返回 `LNV_ERR_INVALID_ARGUMENT` 且验证哨兵字节证实写入 0 字节；② 模拟 1.1 扩展结构场景（传入较小旧 `LNV_GPU_CAPS_SIZE_1_0`），前后置哨兵字节，证实仅写 `min(caller_size, sizeof(LnvGpuCaps))` 字节、尾部哨兵零破坏且写回 `out_caps->size`；③ 传入更大 `size`（`sizeof + 32`）且尾部预填 `0xAA`，证实库仅写前 `sizeof(LnvGpuCaps)` 字节、**尾部 `0xAA` 哨兵保持原样不被清零**且写回 `out_caps->size = sizeof(LnvGpuCaps)`（证明即使未初始化大垃圾 `size` 也不会越界写） |
 | **B-09** | `gpu.common.aniso_clamp_and_recover_busy` | 模拟 `max_anisotropy == 1` 设备传 `max_anisotropy = 16` 静默成功；模拟 `device_recover` 首次返回 `LNV_ERR_BUSY` 后重试返回 `LNV_OK` |
-| **B-10** | `gpu.<be>.draw_system_ids` | **先实测再对齐**：在 D3D11/Vulkan/Metal 上用着色器输出 `(SV_VertexID, SV_InstanceID)` 到回读纹理，分别测试 `first_vertex = 3`、`base_vertex = 4`、`first_instance = 5` 三种情况；对齐 `shaderc` 与 Vulkan `shaderDrawParameters` 后三后端逐像素一致 |
+| **B-10** | `gpu.<be>.draw_system_ids`、`gpu.vulkan.no_draw_parameters_reject` | **先实测再对齐**：在 D3D11/Vulkan/Metal 上用着色器输出 `(SV_VertexID, SV_InstanceID)` 到回读纹理，分别测试 `first_vertex = 3`、`base_vertex = 4`、`first_instance = 5` 三种情况；对齐 `shaderc` 与 Vulkan `shaderDrawParameters` 后三后端逐像素一致；另测模拟 `shader_draw_parameters == false` 时，含 `OpCapability DrawParameters (4427)` 的 SPIR-V 在 `shader_create` 返回 `LNV_ERR_UNSUPPORTED`，不含该能力的着色器正常创建 |
 
 ### 6.2 Phase 6 3D 与计算 RHI 扩展测试
 
@@ -647,17 +679,13 @@ LNV_API void lnv_gpu_cmd_copy_texture(LnvGpuCommandBuffer *cmd,
 
 ---
 
-## 7. 待架构师定案的未决问题（OQ-1 至 OQ-4）
+## 7. 已定案的决策（OQ-1 至 OQ-4，2026-12-14，Claude）
 
-1. **OQ-1：`lnv_gpu_device_caps` 遇到 `out_caps->size < sizeof(uint32_t)` 或 `out_caps->size > sizeof(LnvGpuCaps)` 的行为**
-   - **方案 A（推荐）**：`size < sizeof(uint32_t)` 时 Debug 触发 `LNV_ASSERT`、Release 静默无操作不越界写；`size > sizeof(LnvGpuCaps)` 时拷贝 `sizeof(LnvGpuCaps)` 字节、将尾部 `[sizeof(LnvGpuCaps), caller_size)` 清零，并写回 `out_caps->size = sizeof(LnvGpuCaps)`（防止新程序未零初始化栈变量时读到垃圾，且能通过 `out_caps->size` 判断运行库版本）。
-   - **方案 B**：`size > sizeof(LnvGpuCaps)` 时不触碰尾部字节，仅拷贝前 `sizeof(LnvGpuCaps)` 字节并写回 `out_caps->size = sizeof(LnvGpuCaps)`。
-2. **OQ-2：`LnvGpuRenderPassDesc` 是否趁 1.0 前补首字段 `uint32_t size`**
-   - **方案 A（推荐）**：趁 1.0 未冻结补首字段 `uint32_t size`（升级为 `RFC-0021` 第 ① 类输入结构，附 `lnv_gpu_render_pass_desc_default()`，与 `LnvGpuPipelineDesc`/`LnvGpuTextureDesc` 风格一致，并同步修订全仓约 30 处调用点与 `RFC-0021` §4.2）；1.x 若追加遮挡查询或调试标记无需另造 `_ex`。
-   - **方案 B**：保持无 `size` 第 ③ 类固定布局，仅末尾追加 `const LnvGpuDepthStencilAttachment *depth_stencil`，减少既有调用点改动（零初始化自动兼容）。
-3. **OQ-3：`LNV_GPU_BUFFER_STORAGE` 缓冲在 D3D11 上的原始缓冲 vs 结构化缓冲策略**
-   - **方案 A（推荐）**：1.0 统一采用原始字节寻址缓冲（HLSL `ByteAddressBuffer` / `RWByteAddressBuffer`，D3D11 使用 `D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS`），无须在 `LnvGpuBufferDesc` 中增设 `structure_stride`，且在 D3D11 上可与 `VERTEX | INDEX | INDIRECT` 任意组合。
-   - **方案 B**：在 `LnvGpuBufferDesc` 末尾追加可选 `uint32_t structure_stride`（`0` = 原始字节缓冲，`> 0` = 结构化缓冲 `StructuredBuffer<T>`），并在 D3D11 后端拒绝 `structure_stride > 0` 与 `VERTEX | INDEX` 组合（返回 `LNV_ERR_UNSUPPORTED`）。
-4. **OQ-4：是否在本 RFC 一并加入 `lnv_gpu_cmd_copy_texture`**
-   - **方案 A（推荐）**：一并加入（4 个后端全原生支持、公共层校验极简，直接服务 Render3D 离屏纹理拷贝、Mip/IBL 搬运与 `Viewport3D`）。
-   - **方案 B**：推迟到 Render3D 实现确认需要时再另提小 RFC。
+1. **OQ-1（`lnv_gpu_device_caps` 与 `LnvGpuCaps::size`）：采纳方案 B，并将签名改为返回 `LnvResult`。**
+   - `LnvResult lnv_gpu_device_caps(const LnvGpuDevice *device, LnvGpuCaps *out_caps)`：`device == NULL`、`out_caps == NULL` 或 `out_caps->size < LNV_GPU_CAPS_SIZE_1_0` 时返回 `LNV_ERR_INVALID_ARGUMENT` 且不写入任何字节；
+   - 否则最多写入 `n = min(out_caps->size, sizeof(LnvGpuCaps))` 字节，绝不触碰 `n` 之后的内容（避免调用方漏初始化 `size` 为巨大垃圾值时发生越界清零），最后写回 `out_caps->size = n`；
+   - 删除原 `LnvGpuCaps` 中的冗余 `bool compute` 与 `bool storage_textures`，统一以 `features` 为唯一来源；
+   - 同步登记 `KI-073` 追踪 `src/platform/raw_input.c:113` 改用 `LNV_PLATFORM_RAW_INPUT_CAPS_SIZE_1_0` 与相同前缀拷贝规则。
+2. **OQ-2（`LnvGpuRenderPassDesc` 首字段 `size`）：采纳方案 A。** 趁 1.0 前补首字段 `uint32_t size`（升级为 `RFC-0021` 第 ① 类结构，附 `LNV_GPU_RENDER_PASS_DESC_SIZE_1_0` 与 `lnv_gpu_render_pass_desc_default()`），为 1.x 追加查询/调试标记留出无 `_ex` 演进空间。
+3. **OQ-3（`LNV_GPU_BUFFER_STORAGE` 原始缓冲 vs 结构化缓冲）：采纳方案 A。** 1.0 仅提供原始字节寻址缓冲（`ByteAddressBuffer` / `RWByteAddressBuffer`）；未来 1.x 若新增结构化缓冲，禁止仅在 `LnvGpuBufferDesc` 尾部追加 `structure_stride`（违反 `RFC-0021` §4.2“可安全忽略”规则），必须配新 `LnvGpuBufferUsage` 标志位使旧库返回 `LNV_ERR_INVALID_ARGUMENT`。
+4. **OQ-4（`lnv_gpu_cmd_copy_texture`）：采纳方案 A。** 纳入本 RFC；§4 降级矩阵已明确 GLES 3.0 核心无 `glCopyImageSubData`（可渲染颜色走 `glBlitFramebuffer`，深度与不可渲染格式缺扩展时返回 `LNV_ERR_UNSUPPORTED`）并附官方规范出处。
