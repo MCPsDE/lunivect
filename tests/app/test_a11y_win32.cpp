@@ -62,8 +62,9 @@ extern "C" {
 
 namespace {
 
-static LnvResult create_headless_ui(LnvContext **out_ctx, LnvGpuDevice **out_dev,
-                                    LnvRender2D **out_r2d, LnvUi **out_ui)
+/* extra_context_flags: e.g. LNV_CONTEXT_CHECK_THREAD, which release builds leave off by default. */
+static LnvResult create_headless_ui_ex(uint32_t extra_context_flags, LnvContext **out_ctx, LnvGpuDevice **out_dev,
+                                       LnvRender2D **out_r2d, LnvUi **out_ui)
 {
     LnvContext *ctx = nullptr;
     LnvGpuDevice *dev = nullptr;
@@ -73,6 +74,7 @@ static LnvResult create_headless_ui(LnvContext **out_ctx, LnvGpuDevice **out_dev
     LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
     LnvUiDesc ud = lnv_ui_desc_default();
 
+    cd.flags |= extra_context_flags;
     LnvResult r = lnv_context_create(&cd, &ctx);
     if (r != LNV_OK) return r;
     dd.backend = LNV_GPU_BACKEND_D3D11;
@@ -109,6 +111,12 @@ static LnvResult create_headless_ui(LnvContext **out_ctx, LnvGpuDevice **out_dev
     *out_r2d = r2d;
     *out_ui = ui;
     return LNV_OK;
+}
+
+static LnvResult create_headless_ui(LnvContext **out_ctx, LnvGpuDevice **out_dev, LnvRender2D **out_r2d,
+                                    LnvUi **out_ui)
+{
+    return create_headless_ui_ex(0u, out_ctx, out_dev, out_r2d, out_ui);
 }
 
 static void destroy_headless_ui(LnvContext *ctx, LnvGpuDevice *dev, LnvRender2D *r2d, LnvUi *ui)
@@ -2215,7 +2223,7 @@ static void test_a11y_create_wrong_thread(void)
     LnvGpuDevice *dev = nullptr;
     LnvRender2D *r2d = nullptr;
     LnvUi *ui = nullptr;
-    LNV_REQUIRE(create_headless_ui(&ctx, &dev, &r2d, &ui) == LNV_OK);
+    LNV_REQUIRE(create_headless_ui_ex(LNV_CONTEXT_CHECK_THREAD, &ctx, &dev, &r2d, &ui) == LNV_OK);
     HWND hwnd = create_test_hwnd(20, 20, 200, 120, false);
     LNV_REQUIRE(hwnd != nullptr);
 
