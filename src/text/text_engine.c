@@ -567,7 +567,7 @@ LnvResult lnv_text_face_create_(LnvTextEngine *engine, LnvTextBlob_ *blob, uint3
         for (i = 0u; i < var_count; ++i) {
             if (vars[i].tag == LNV_FONT_TAG('w', 'g', 'h', 't')) {
                 float w = vars[i].value;
-                if (w < 1.0f) w = 1.0f;
+                if (!(w >= 1.0f)) w = 1.0f; /* also NaN: never convert it to uint16_t */
                 if (w > 1000.0f) w = 1000.0f;
                 face->weight = (uint16_t)(w + 0.5f);
             } else if (vars[i].tag == LNV_FONT_TAG('w', 'd', 't', 'h')) {
@@ -682,63 +682,76 @@ static LnvResult engine_init_fallback_cache(LnvTextEngine *e, uint32_t max_entri
     uint32_t bcap = 16u;
     size_t nbytes = 0u, bbytes = 0u;
     uint32_t i;
+    LnvTextFallbackNode_ *nodes;
+    uint32_t *buckets;
 
+    /* lnv_text_engine_create rejects larger values; the index keeps at least half of its
+     * buckets empty so every open-addressing probe terminates. */
     if (max_entries < 16u) max_entries = 16u;
-    while (bcap < max_entries * 2u && bcap < (1u << 24)) bcap <<= 1u;
+    if (max_entries > LNV_TEXT_MAX_FALLBACK_CACHE_ENTRIES) return LNV_ERR_INVALID_ARGUMENT;
+    while (bcap < max_entries * 2u) bcap <<= 1u;
 
     if (lnv_mul_overflow_size((size_t)max_entries, sizeof(LnvTextFallbackNode_), &nbytes) ||
         lnv_mul_overflow_size((size_t)bcap, sizeof(uint32_t), &bbytes)) {
         return LNV_ERR_OUT_OF_MEMORY;
     }
 
-    e->fb_nodes = (LnvTextFallbackNode_ *)lnv_text_alloc_zero_(e->alloc, nbytes,
-                                                               LNV_TEXT_ALIGNOF(LnvTextFallbackNode_));
-    e->fb_buckets = (uint32_t *)lnv_alloc(e->alloc, bbytes, LNV_TEXT_ALIGNOF(uint32_t));
-    if (e->fb_nodes == NULL || e->fb_buckets == NULL) {
+    nodes = (LnvTextFallbackNode_ *)lnv_text_alloc_zero_(e->alloc, nbytes, LNV_TEXT_ALIGNOF(LnvTextFallbackNode_));
+    if (nodes == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    buckets = (uint32_t *)lnv_alloc(e->alloc, bbytes, LNV_TEXT_ALIGNOF(uint32_t));
+    if (buckets == NULL) {
+        lnv_free(e->alloc, nodes, nbytes, LNV_TEXT_ALIGNOF(LnvTextFallbackNode_));
         return LNV_ERR_OUT_OF_MEMORY;
     }
-    for (i = 0u; i < bcap; ++i) e->fb_buckets[i] = UINT32_MAX;
+    for (i = 0u; i < bcap; ++i) buckets[i] = UINT32_MAX;
+    /* Publish pointers and capacities together: lnv_text_engine_destroy frees by capacity. */
+    e->fb_nodes = nodes;
+    e->fb_buckets = buckets;
     e->fb_node_cap = max_entries;
     e->fb_bucket_cap = bcap;
     e->fb_node_used = 0u;
     e->fb_lru_head = UINT32_MAX;
     e->fb_lru_tail = UINT32_MAX;
+    e->fb_free_head = UINT32_MAX;
     return LNV_OK;
 }
 
+/* Drop every fallback entry of a released collection. Purged nodes are unlinked from the LRU list
+ * (keeping the order of the survivors) and pushed onto the free list that fb_cache_put reuses
+ * first, so a purge returns its slots to the cache instead of shrinking it for good. */
 static void engine_purge_fallback_for_collection(LnvTextEngine *e, uint64_t col_id)
 {
-    uint32_t i, idx;
+    uint32_t i;
     bool removed = false;
     if (e == NULL || e->fb_nodes == NULL) return;
     lnv_mutex_lock(&e->lock);
     for (i = 0u; i < e->fb_node_used; ++i) {
-        if (e->fb_nodes[i].occupied && e->fb_nodes[i].key.collection_id == col_id) {
-            e->fb_nodes[i].occupied = false;
-            e->fb_nodes[i].face = NULL;
-            removed = true;
-        }
+        LnvTextFallbackNode_ *n = &e->fb_nodes[i];
+        if (!n->occupied || n->key.collection_id != col_id) continue;
+        if (n->prev != UINT32_MAX) e->fb_nodes[n->prev].next = n->next;
+        else e->fb_lru_head = n->next;
+        if (n->next != UINT32_MAX) e->fb_nodes[n->next].prev = n->prev;
+        else e->fb_lru_tail = n->prev;
+        n->occupied = false;
+        n->face = NULL;
+        n->prev = UINT32_MAX;
+        n->next = e->fb_free_head; /* the free list is threaded through `next` */
+        e->fb_free_head = i;
+        removed = true;
     }
     if (removed) {
         uint32_t mask = e->fb_bucket_cap - 1u;
         for (i = 0u; i < e->fb_bucket_cap; ++i) e->fb_buckets[i] = UINT32_MAX;
-        e->fb_lru_head = UINT32_MAX;
-        e->fb_lru_tail = UINT32_MAX;
-        for (idx = 0u; idx < e->fb_node_used; ++idx) {
-            LnvTextFallbackNode_ *n = &e->fb_nodes[idx];
+        for (i = 0u; i < e->fb_node_used; ++i) {
+            const LnvTextFallbackNode_ *n = &e->fb_nodes[i];
+            uint64_t h;
+            uint32_t s;
             if (!n->occupied) continue;
-            {
-                uint64_t h = lnv_hash_u64(n->key.collection_id ^ n->key.cluster_hash ^ n->key.query_hash ^
-                                          ((uint64_t)n->key.presentation * 0x9E3779B97F4A7C15ull));
-                uint32_t s = (uint32_t)h & mask;
-                while (e->fb_buckets[s] != UINT32_MAX) s = (s + 1u) & mask;
-                e->fb_buckets[s] = idx;
-            }
-            n->prev = UINT32_MAX;
-            n->next = e->fb_lru_head;
-            if (e->fb_lru_head != UINT32_MAX) e->fb_nodes[e->fb_lru_head].prev = idx;
-            else e->fb_lru_tail = idx;
-            e->fb_lru_head = idx;
+            h = lnv_hash_u64(n->key.collection_id ^ n->key.cluster_hash ^ n->key.query_hash ^
+                             ((uint64_t)n->key.presentation * 0x9E3779B97F4A7C15ull));
+            s = (uint32_t)h & mask;
+            while (e->fb_buckets[s] != UINT32_MAX) s = (s + 1u) & mask;
+            e->fb_buckets[s] = i;
         }
     }
     lnv_mutex_unlock(&e->lock);
@@ -768,6 +781,11 @@ LnvResult lnv_text_engine_create(LnvContext *ctx, const LnvTextEngineDesc *desc,
     if ((d.flags & ~(uint32_t)LNV_TEXT_ENGINE_REPORT_MISSING) != 0u) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT,
                                 "lnv_text_engine_create: unknown flags 0x%x", (unsigned)d.flags);
+    }
+    if (d.fallback_cache_entries > LNV_TEXT_MAX_FALLBACK_CACHE_ENTRIES) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT,
+                                "lnv_text_engine_create: fallback_cache_entries %u exceeds %u",
+                                (unsigned)d.fallback_cache_entries, (unsigned)LNV_TEXT_MAX_FALLBACK_CACHE_ENTRIES);
     }
 
     lnv_text_init_unibreak_once_();
@@ -1017,7 +1035,7 @@ LnvResult lnv_font_collection_create(LnvTextEngine *engine, const LnvFontCollect
         return lnv_text_fail_(engine, LNV_ERR_INVALID_ARGUMENT, "lnv_font_collection_create: NULL argument");
     }
     if (lnv_thread_current_id() != engine->owner_thread) {
-        return lnv_text_fail_(engine, LNV_ERR_PRECONDITION,
+        return lnv_text_fail_(engine, LNV_ERR_WRONG_THREAD,
                               "lnv_font_collection_create: must be called on engine owner thread");
     }
     engine_drain_retired_ft(engine);
