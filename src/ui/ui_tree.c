@@ -190,10 +190,27 @@ static void lnv_uitree_reclaim_rec_(LnvUi *ui, LnvNode handle)
 
 void lnv_ui_flush_deferred_destroys_(LnvUi *ui)
 {
-    while (ui->callback_depth == 0u && ui->deferred_destroys.count > 0u) {
-        LnvNode h = *LNV_VEC_AT(&ui->deferred_destroys, LnvNode, ui->deferred_destroys.count - 1u);
-        ui->deferred_destroys.count--;
-        lnv_uitree_reclaim_rec_(ui, h);
+    while (ui->callback_depth == 0u) {
+        if (ui->deferred_destroys.count > 0u) {
+            LnvNode h = *LNV_VEC_AT(&ui->deferred_destroys, LnvNode, ui->deferred_destroys.count - 1u);
+            ui->deferred_destroys.count--;
+            lnv_uitree_reclaim_rec_(ui, h);
+        } else if (ui->deferred_overflow) {
+            /* A destroyed subtree could not be queued (OOM). Its root is DESTROYING and unlinked (parent 0);
+               its descendants keep their parent and are reclaimed with it. */
+            uint32_t cursor = 0u;
+            uint64_t raw = 0u;
+            void *payload = NULL;
+            ui->deferred_overflow = false;
+            while (lnv_handle_table_next(&ui->nodes, &cursor, &raw, &payload)) {
+                const LnvUiNode_ *n = (const LnvUiNode_ *)payload;
+                if ((n->flags & LNV_UI_NODE_FLAG_DESTROYING) != 0u && n->parent.id == 0u) {
+                    lnv_uitree_reclaim_rec_(ui, n->self_handle);
+                }
+            }
+        } else {
+            break;
+        }
     }
 }
 
@@ -830,17 +847,24 @@ void lnv_node_destroy(LnvUi *ui, LnvNode node)
         n = lnv_ui_get_node_(ui, node);
         if (n == NULL) return;
     }
+    /* Unlinking notifies a TabView parent and moving focus out dispatches FOCUS_LOST/GAINED: user code that may
+       destroy this node again, or others. Hold callback_depth so nothing is reclaimed while `n` is in use, then
+       look the node up again (ui_internal.h, re-entrancy rules). */
+    ui->callback_depth++;
     {
         LnvNode old_parent = n->parent;
         lnv_uisem_notify_node_destroyed_(ui, n, old_parent);
         lnv_uitree_unlink_(ui, n);
         lnv_uiev_on_node_detach_(ui, n, old_parent);
     }
-    lnv_uitree_mark_destroying_rec_(ui, n);
+    n = lnv_ui_get_node_(ui, node);
+    if (n != NULL) lnv_uitree_mark_destroying_rec_(ui, n); /* NULL: a callback already destroyed it */
+    ui->callback_depth--;
     if (ui->callback_depth > 0u) {
-        (void)lnv_vec_push(&ui->deferred_destroys, &node);
+        if (n != NULL && lnv_vec_push(&ui->deferred_destroys, &node) != LNV_OK) ui->deferred_overflow = true;
     } else {
         lnv_uitree_reclaim_rec_(ui, node);
+        lnv_ui_flush_deferred_destroys_(ui);
     }
 }
 
@@ -851,17 +875,17 @@ LnvNode lnv_ui_root(const LnvUi *ui)
     return ui->root;
 }
 
-LnvResult lnv_node_insert_before(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode before)
+/* Validates moving `child` under `parent` before `before` (RFC-0011 §3). Sets `*out_noop` when `before` is
+   `child` itself. Used before the move and again after the callbacks that unlinking `child` can run. */
+static LnvResult lnv_uitree_check_insert_(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode before, LnvUiNode_ **out_pn,
+                                          LnvUiNode_ **out_cn, LnvUiNode_ **out_bn, bool *out_noop)
 {
     LnvUiNode_ *pn, *cn, *bn = NULL;
     const LnvUiClassEntry_ *pcls;
-    LnvResult r;
     bool same_parent;
     uint32_t pdepth, cheight;
 
-    LNV_VERIFY_ARG(ui != NULL);
-    r = lnv_ui_check_mutable_(ui, "lnv_node_insert_before");
-    if (r != LNV_OK) return r;
+    *out_noop = false;
     pn = lnv_ui_get_node_(ui, parent);
     cn = lnv_ui_get_node_(ui, child);
     if (pn == NULL || cn == NULL) return LNV_ERR_STALE_HANDLE;
@@ -877,7 +901,10 @@ LnvResult lnv_node_insert_before(LnvUi *ui, LnvNode parent, LnvNode child, LnvNo
         if (bn->parent.id != parent.id) {
             return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_insert_before: 'before' is not a child of 'parent'");
         }
-        if (before.id == child.id) return LNV_OK;
+        if (before.id == child.id) {
+            *out_noop = true;
+            return LNV_OK;
+        }
     }
     if (lnv_uitree_is_ancestor_(ui, child, parent)) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_insert_before: cycle detected");
@@ -899,13 +926,43 @@ LnvResult lnv_node_insert_before(LnvUi *ui, LnvNode parent, LnvNode child, LnvNo
         return lnv_ui_fail_(ui, LNV_ERR_LIMIT_EXCEEDED, "lnv_node_insert_before: tree depth exceeds %u",
                             (unsigned)LNV_UI_MAX_DEPTH);
     }
+    *out_pn = pn;
+    *out_cn = cn;
+    *out_bn = bn;
+    return LNV_OK;
+}
 
-    {
+LnvResult lnv_node_insert_before(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode before)
+{
+    LnvUiNode_ *pn = NULL, *cn = NULL, *bn = NULL;
+    LnvResult r;
+    bool noop = false;
+
+    LNV_VERIFY_ARG(ui != NULL);
+    r = lnv_ui_check_mutable_(ui, "lnv_node_insert_before");
+    if (r != LNV_OK) return r;
+    r = lnv_uitree_check_insert_(ui, parent, child, before, &pn, &cn, &bn, &noop);
+    if (r != LNV_OK || noop) return r;
+
+    if (cn->parent.id != 0u) {
+        /* Unlinking may notify a TabView and move focus out of `child`: user code that may destroy or move any
+           of the three nodes. Hold callback_depth so nothing is reclaimed, then validate again from the handles
+           (ui_internal.h, re-entrancy rules). */
         LnvNode old_parent = cn->parent;
+        ui->callback_depth++;
         lnv_uitree_unlink_(ui, cn);
-        if (old_parent.id != 0u && old_parent.id != parent.id) {
+        if (old_parent.id != parent.id) {
             lnv_uiev_on_node_detach_(ui, cn, old_parent);
             lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(old_parent));
+        }
+        ui->callback_depth--;
+        r = lnv_uitree_check_insert_(ui, parent, child, before, &pn, &cn, &bn, &noop);
+        if (r == LNV_OK && !noop && cn->parent.id != 0u) {
+            r = lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "lnv_node_insert_before: a callback re-attached the node");
+        }
+        if (r != LNV_OK || noop) {
+            lnv_ui_flush_deferred_destroys_(ui);
+            return r;
         }
     }
     cn->parent = parent;
@@ -935,6 +992,7 @@ LnvResult lnv_node_insert_before(LnvUi *ui, LnvNode parent, LnvNode child, LnvNo
     lnv_ui_mark_node_dirty_(ui, cn, LNV_UI_DIRTY_ALL);
     lnv_ui_mark_node_dirty_(ui, pn, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
     lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(parent));
+    lnv_ui_flush_deferred_destroys_(ui);
     return LNV_OK;
 }
 
@@ -945,10 +1003,17 @@ LnvResult lnv_uitree_attach_internal_(LnvUi *ui, LnvNode parent, LnvNode child)
     if (pn == NULL || cn == NULL) return LNV_ERR_STALE_HANDLE;
     if (cn->parent.id == parent.id) return LNV_OK;
     if (cn->parent.id != 0u) {
+        /* Same as lnv_node_insert_before: callbacks run while unlinking; re-check both nodes afterwards. */
         LnvNode old_parent = cn->parent;
+        ui->callback_depth++;
         lnv_uitree_unlink_(ui, cn);
         lnv_uiev_on_node_detach_(ui, cn, old_parent);
         lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(old_parent));
+        ui->callback_depth--;
+        pn = lnv_ui_get_node_(ui, parent);
+        cn = lnv_ui_get_node_(ui, child);
+        if (pn == NULL || cn == NULL) return LNV_ERR_STALE_HANDLE;
+        if (cn->parent.id != 0u) return LNV_ERR_PRECONDITION;
     }
     cn->parent = parent;
     cn->prev_sibling = pn->last_child;
@@ -974,9 +1039,11 @@ void lnv_uitree_detach_internal_(LnvUi *ui, LnvNode child)
     LnvNode old_parent;
     if (cn == NULL || cn->parent.id == 0u) return;
     old_parent = cn->parent;
+    ui->callback_depth++; /* callers hold raw pointers: nothing may be reclaimed here */
     lnv_uisem_notify_node_destroyed_(ui, cn, old_parent);
     lnv_uitree_unlink_(ui, cn);
     lnv_uiev_on_node_detach_(ui, cn, old_parent);
+    ui->callback_depth--;
 }
 
 void lnv_uitree_move_child_before_(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode before)
@@ -1048,6 +1115,8 @@ LnvResult lnv_node_detach(LnvUi *ui, LnvNode node)
     if ((n->flags & LNV_UI_NODE_FLAG_ROOT) != 0u) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_node_detach: root node cannot be detached");
     }
+    /* Callbacks run while unlinking (see lnv_node_destroy): hold callback_depth, then look `n` up again. */
+    ui->callback_depth++;
     {
         LnvNode old_parent = n->parent;
         if (old_parent.id != 0u) {
@@ -1056,7 +1125,10 @@ LnvResult lnv_node_detach(LnvUi *ui, LnvNode node)
         lnv_uitree_unlink_(ui, n);
         lnv_uiev_on_node_detach_(ui, n, old_parent);
     }
-    lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_INHERIT | LNV_UI_DIRTY_STYLE);
+    ui->callback_depth--;
+    n = lnv_ui_get_node_(ui, node);
+    if (n != NULL) lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_INHERIT | LNV_UI_DIRTY_STYLE);
+    lnv_ui_flush_deferred_destroys_(ui);
     return LNV_OK;
 }
 

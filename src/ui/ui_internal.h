@@ -424,6 +424,16 @@ struct LnvUi {
     bool has_frame;
     bool in_update;
     bool in_draw;
+    /* Re-entrancy rules (RFC-0011 §2; T5-QA-01). User and widget code may call back into the UI and destroy
+       nodes, cancel bindings, or grow internal arrays. Therefore:
+       1. Every call into user or widget code runs with callback_depth raised. While it is > 0, lnv_node_destroy
+          only marks the subtree DESTROYING and queues it in deferred_destroys; memory stays where it is.
+       2. After such a call (or after calling a public API that may run one), raw pointers are not trusted:
+          look the object up again by handle (lnv_ui_get_node_, lnv_uibind_get_, anim slot index) and stop
+          if it is gone. Code that cannot re-check every pointer it holds raises callback_depth around the
+          whole region instead, then looks its objects up again once at the end.
+       3. lnv_ui_flush_deferred_destroys_ only runs where no caller can hold raw pointers: at the end of public
+          functions and in the top-level loops of lnv_ui_update and event dispatch, never in internal helpers. */
     uint32_t callback_depth;
     uint32_t tree_dirty;         /* union of dirty flags across tree */
 
@@ -443,6 +453,7 @@ struct LnvUi {
 
     /* Deferred destroys during re-entrant callbacks */
     LnvVec deferred_destroys;    /* LnvNode */
+    bool deferred_overflow;      /* a deferred destroy could not be queued (OOM): the flush scans for it */
     LnvVec widget_node_scratch;  /* monotonic LnvNode scratch stack for widgets (e.g. RadioButton groups) */
 
     /* Thread-safe posted tasks (lnv_ui_post) */
@@ -644,7 +655,8 @@ LnvValueSource lnv_uiprop_eval_base_(const LnvUi *ui, const LnvUiNode_ *n, const
 LnvResult lnv_uiprop_set_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop, LnvValueSource layer,
                               const LnvValue *val, bool notify_widget);
 void lnv_uiprop_clear_own_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop, bool notify_widget);
-void lnv_uiprop_notify_change_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop);
+/* Marks `n` dirty and calls property_changed. Returns false if the callback destroyed `n` (stop using it). */
+bool lnv_uiprop_notify_change_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop);
 void lnv_uiprop_refresh_hot_prop_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry_ *prop);
 void lnv_uiprop_refresh_node_caches_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ *parent);
 LnvResult lnv_uiprop_reconcile_inherited_(LnvUi *ui);

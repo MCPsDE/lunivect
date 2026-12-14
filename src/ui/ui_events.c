@@ -431,6 +431,9 @@ static void lnv_uiev_invoke_node_handlers_(LnvUi *ui, LnvNode cur_h, LnvUiEvent 
             fn(ui, ev, user);
             ui->callback_depth--;
             lnv_ui_flush_deferred_destroys_(ui);
+            /* The handler destroyed this node: its remaining handlers do not run. At depth 0 the flush above has
+               already removed them; in a nested dispatch the node is only DESTROYING, so check the handle. */
+            if (lnv_ui_get_node_(ui, cur_h) == NULL) break;
         }
         if (!using_stack) ui->ev_dispatch_scratch.count = mark;
     }
