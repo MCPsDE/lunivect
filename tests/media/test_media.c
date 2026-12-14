@@ -1811,8 +1811,78 @@ static void test_media_platform_malformed_adts(void)
     lnv_context_destroy(ctx);
 }
 
+/* ==== T5-QA-01 regression tests ============================================================== */
+
+typedef struct QaTrackCtx_ {
+    LnvTrackingAllocator tracker;
+    LnvContext *ctx;
+} QaTrackCtx_;
+
+static void qa_track_ctx_init_(QaTrackCtx_ *t)
+{
+    LnvContextDesc d = lnv_context_desc_default();
+    memset(t, 0, sizeof(*t));
+    lnv_tracking_allocator_init(&t->tracker, lnv_default_allocator());
+    d.allocator = &t->tracker.iface;
+    LNV_CHECK_EQ_INT(lnv_context_create(&d, &t->ctx), LNV_OK);
+}
+
+static void qa_track_ctx_destroy_(QaTrackCtx_ *t)
+{
+    LnvAllocStats st;
+    lnv_context_destroy(t->ctx);
+    lnv_tracking_allocator_stats(&t->tracker, &st);
+    LNV_CHECK_EQ_INT(st.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&t->tracker);
+}
+
+typedef struct QaFwdReader_ {
+    const uint8_t *data;
+    size_t size;
+    size_t pos;
+} QaFwdReader_;
+
+static int64_t qa_fwd_read_(void *user, void *out_buf, size_t bytes)
+{
+    QaFwdReader_ *r = (QaFwdReader_ *)user;
+    size_t avail = r->size - r->pos;
+    size_t take = bytes < avail ? bytes : avail;
+    memcpy(out_buf, r->data + r->pos, take);
+    r->pos += take;
+    return (int64_t)take;
+}
+
+/* [12#4] A forward-only source buffers up to 64 KiB of prefix; destroying it must free the buffer
+   with the size it was allocated with (the tracking allocator panics on a size mismatch). */
+static void test_media_qa_unseekable_prefix_free_size(void)
+{
+    QaTrackCtx_ t;
+    QaFwdReader_ fr;
+    LnvMediaReader mr;
+    LnvMediaSource *src = NULL;
+    int32_t pcm[64];
+    size_t fsz = 0u;
+    uint8_t *flac;
+
+    memset(pcm, 0, sizeof(pcm));
+    flac = tmed_make_flac_mono_(16u, 64u, pcm, NULL, 0u, &fsz);
+    qa_track_ctx_init_(&t);
+    memset(&fr, 0, sizeof(fr));
+    fr.data = flac;
+    fr.size = fsz;
+    memset(&mr, 0, sizeof(mr));
+    mr.size = (uint32_t)sizeof(mr);
+    mr.read = qa_fwd_read_; /* no seek: forward stream */
+    mr.user = &fr;
+    LNV_CHECK_EQ_INT(lnv_media_source_open_reader(t.ctx, &mr, NULL, &src), LNV_OK);
+    lnv_media_source_destroy(src);
+    qa_track_ctx_destroy_(&t);
+    free(flac);
+}
+
 LNV_TEST_SUITE(media) = {
     { "media.decode.core_and_limits", test_media_decode_core },
+    { "media.decode.qa_unseekable_prefix_free_size", test_media_qa_unseekable_prefix_free_size },
 #if defined(LNV_TEST_MEDIA_DAV1D)
     { "media.decode.dav1d_smoke", test_media_dav1d_smoke },
 #endif

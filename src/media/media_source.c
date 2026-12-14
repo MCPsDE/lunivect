@@ -313,8 +313,9 @@ void lnv_mr_close_(LnvMediaReader_ *r)
 {
     if (r == NULL) return;
     if (r->prefix_buf != NULL && r->alloc != NULL) {
-        lnv_free(r->alloc, r->prefix_buf, r->prefix_len, 1u);
+        lnv_free(r->alloc, r->prefix_buf, r->prefix_cap, 1u);
         r->prefix_buf = NULL;
+        r->prefix_cap = 0u;
         r->prefix_len = 0u;
     }
     switch (r->kind) {
@@ -494,6 +495,7 @@ static LnvResult lnv_media_sniff_and_probe_(LnvMediaSource *src)
             filled += (size_t)got;
         }
         src->reader.prefix_buf = buf;
+        src->reader.prefix_cap = cap;
         src->reader.prefix_len = filled;
         src->reader.prefix_pos = 0u;
         src->reader.use_prefix = true;
