@@ -226,6 +226,12 @@ static LnvGpuFormat lnv_mtl_format_from_(MTLPixelFormat pf)
     return LNV_GPU_FORMAT_UNDEFINED;
 }
 
+static bool lnv_mtl_swapchain_format_ok_(LnvGpuFormat f)
+{
+    /* CAMetalLayer supports BGRA8 (linear/sRGB) and RGBA16Float; RGBA8 is rejected by Metal. */
+    return f == LNV_GPU_FORMAT_BGRA8_UNORM || f == LNV_GPU_FORMAT_BGRA8_UNORM_SRGB || f == LNV_GPU_FORMAT_RGBA16_FLOAT;
+}
+
 static MTLVertexFormat lnv_mtl_vertex_format_(LnvGpuVertexFormat f)
 {
     switch (f) {
@@ -1477,12 +1483,6 @@ static LnvResult lnv_mtl_wait_frame(void *self, uint64_t frame)
 }
 
 /* ==== Swapchains (Cocoa: NSView + CAMetalLayer) ================================================== */
-
-static bool lnv_mtl_swapchain_format_ok_(LnvGpuFormat f)
-{
-    /* CAMetalLayer supports BGRA8 (linear/sRGB) and RGBA16Float; RGBA8 is rejected by Metal. */
-    return f == LNV_GPU_FORMAT_BGRA8_UNORM || f == LNV_GPU_FORMAT_BGRA8_UNORM_SRGB || f == LNV_GPU_FORMAT_RGBA16_FLOAT;
-}
 
 static void lnv_mtl_swapchain_drain_(LnvMtl_ *d, LnvMtlSwapchain_ *s)
 {

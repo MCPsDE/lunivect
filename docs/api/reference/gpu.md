@@ -171,8 +171,10 @@ typedef struct LnvGpuBackendInterface {
     /* Optional with completed_frame: block until frame `frame` has completed. */
     LnvResult (*wait_frame)(void *self, uint64_t frame);
 
-    /* Optional group: swapchains (NULL for backends that only render offscreen). */
-    LnvResult (*swapchain_create)(void *self, const LnvGpuSwapchainDesc *desc, LnvGpuNative *out);
+    /* Optional group: swapchains (NULL for backends that only render offscreen).
+     * When desc->format is LNV_GPU_FORMAT_UNDEFINED (0), the backend selects its preferred format for
+     * the surface and writes it to *out_format (RFC-0022 B-02). */
+    LnvResult (*swapchain_create)(void *self, const LnvGpuSwapchainDesc *desc, LnvGpuNative *out, LnvGpuFormat *out_format);
     void (*swapchain_destroy)(void *self, LnvGpuNative swapchain);
     LnvResult (*swapchain_resize)(void *self, LnvGpuNative swapchain, uint32_t width, uint32_t height);
     /* Return the back buffer as a texture native (render target, valid until present) and its size;
@@ -210,6 +212,10 @@ typedef struct LnvGpuBackendInterface {
     /* Only after `frame` has completed: `count` timestamps in ns from an arbitrary origin, or
      * *out_valid = false when the interval is unusable (disjoint). */
     LnvResult (*timing_read)(void *self, uint64_t frame, uint64_t *out_ns, uint32_t count, bool *out_valid);
+
+    /* Optional (RFC-0022 B-01): query supported usages for `format` at device creation/recovery.
+     * NULL = derive from desktop-baseline LnvGpuFormatInfo. */
+    LnvGpuFormatFeatures (*format_features)(void *self, LnvGpuFormat format);
 } LnvGpuBackendInterface;
 ```
 
@@ -328,7 +334,7 @@ Handle type tags (the low 8 bits of a handle). The GPU module owns 0x20..0x2F.
 #define LNV_GPU_MAX_VERTEX_STRIDE 2048u
 #define LNV_GPU_MAX_BIND_GROUPS 4u
 #define LNV_GPU_MAX_BINDINGS_PER_GROUP 16u
-#define LNV_GPU_MAX_UNIFORM_SIZE 65536u          /* D3D11 constant buffer limit */
+#define LNV_GPU_MAX_UNIFORM_SIZE 65536u          /* API ceiling; runtime limit is LnvGpuCaps::max_uniform_block_size */
 #define LNV_GPU_MAX_SHADER_CODE_SIZE (16u << 20)
 #define LNV_GPU_TEXTURE_SIZE_LIMIT 16384u        /* 07-memory §6: min(device limit, 16384) */
 #define LNV_GPU_COPY_PITCH_ALIGNMENT 256u        /* buffer row pitch for texture copies */
@@ -378,7 +384,6 @@ typedef uint32_t LnvGpuFormat;
 #define LNV_GPU_FORMAT_R32_UINT 13u
 #define LNV_GPU_FORMAT_R16_UNORM 14u   /* 2 BPP, 1 channel, filterable, non-sRGB (RFC-0019) */
 #define LNV_GPU_FORMAT_RG16_UNORM 15u  /* 4 BPP, 2 channels, filterable, non-sRGB (RFC-0019) */
-#define LNV_GPU_FORMAT_COUNT 16u
 ```
 
 #### `LnvGpuFormatInfo`
@@ -389,14 +394,32 @@ typedef struct LnvGpuFormatInfo {
     uint32_t bytes_per_pixel;
     uint32_t channels;
     bool srgb;
-    bool renderable;
-    bool blendable;
-    bool filterable;
+    bool renderable;            /* desktop baseline; query lnv_gpu_device_format_features() for device truth */
+    bool blendable;             /* desktop baseline; query lnv_gpu_device_format_features() for device truth */
+    bool filterable;            /* desktop baseline; query lnv_gpu_device_format_features() for device truth */
 } LnvGpuFormatInfo;
 ```
 
-Format properties follow WebGPU's core feature set (R-22): 32-bit float formats are
-renderable but neither blendable nor filterable.
+Format properties follow WebGPU's core desktop baseline (R-22): 32-bit float formats are
+renderable but neither blendable nor filterable. Actual per-device support (e.g. mobile Vulkan,
+Metal without D24S8, or GLES 3.0) is reported by lnv_gpu_device_format_features().
+
+#### `LnvGpuFormatFeatures`
+
+```c
+typedef uint32_t LnvGpuFormatFeatures;
+```
+
+```c
+#define LNV_GPU_FORMAT_FEATURE_SAMPLED       0x01u /* usable with LNV_GPU_TEXTURE_SAMPLED */
+#define LNV_GPU_FORMAT_FEATURE_FILTERABLE    0x02u /* supports LNV_GPU_FILTER_LINEAR sampling & mip filtering */
+#define LNV_GPU_FORMAT_FEATURE_RENDER_TARGET 0x04u /* usable with LNV_GPU_TEXTURE_RENDER_TARGET */
+#define LNV_GPU_FORMAT_FEATURE_BLENDABLE     0x08u /* supports LnvGpuBlendState::enabled on a render target */
+#define LNV_GPU_FORMAT_FEATURE_SWAPCHAIN     0x10u /* supported by this device's default swapchain path */
+#define LNV_GPU_FORMAT_FEATURE_DEPTH_STENCIL 0x20u /* usable with LNV_GPU_TEXTURE_DEPTH_STENCIL */
+#define LNV_GPU_FORMAT_FEATURE_STORAGE       0x40u /* usable with LNV_GPU_TEXTURE_STORAGE */
+#define LNV_GPU_FORMAT_FEATURE_MSAA          0x80u /* supports sample_count > 1 (up to max_msaa_samples) */
+```
 
 #### `lnv_gpu_format_info`
 
@@ -405,6 +428,19 @@ LNV_API const LnvGpuFormatInfo *lnv_gpu_format_info(LnvGpuFormat format);
 ```
 
 Properties of a format; NULL for UNDEFINED or unknown values. @thread any-thread
+
+#### `lnv_gpu_device_format_features`
+
+```c
+LNV_API LnvGpuFormatFeatures lnv_gpu_device_format_features(const LnvGpuDevice *device, LnvGpuFormat format);
+```
+
+Query the usages supported for `format` on `device` (RFC-0022 B-01).
+The feature table is fixed at device creation and refreshed only on device recovery.
+@return Bitmask of LNV_GPU_FORMAT_FEATURE_*, or 0 if `device` is NULL or `format` is unknown/unsupported.
+@ownership Borrows `device`.
+@thread any-thread
+@stability stable
 
 #### `lnv_gpu_backend_name`
 
@@ -427,7 +463,6 @@ typedef uint32_t LnvGpuShaderFormat;
 #define LNV_GPU_SHADER_MSL 3u       /* Metal source */
 #define LNV_GPU_SHADER_DXIL 4u      /* D3D12 */
 #define LNV_GPU_SHADER_METALLIB 5u  /* Metal library */
-#define LNV_GPU_SHADER_FORMAT_COUNT 6u
 ```
 
 #### `LnvGpuPresentMode`
@@ -440,7 +475,6 @@ typedef uint32_t LnvGpuPresentMode;
 #define LNV_GPU_PRESENT_FIFO 0u        /* vsync, never tears; always supported */
 #define LNV_GPU_PRESENT_MAILBOX 1u     /* vsync, newest frame wins */
 #define LNV_GPU_PRESENT_IMMEDIATE 2u   /* no vsync, may tear */
-#define LNV_GPU_PRESENT_MODE_COUNT 3u
 ```
 
 ### Device
@@ -471,10 +505,32 @@ LNV_INLINE LnvGpuDeviceDesc lnv_gpu_device_desc_default(void)
 ;
 ```
 
+#### `LnvGpuFeatureFlags`
+
+```c
+typedef uint64_t LnvGpuFeatureFlags;
+```
+
+```c
+#define LNV_GPU_FEATURE_INDEPENDENT_BLEND              (1ULL << 0)  /* B-04: per-target blend/write_mask */
+#define LNV_GPU_FEATURE_DRAW_BASE_VERTEX               (1ULL << 1)  /* B-06: non-zero base_vertex in draw_indexed */
+#define LNV_GPU_FEATURE_ANISOTROPY                     (1ULL << 2)  /* B-09: max_anisotropy > 1 */
+#define LNV_GPU_FEATURE_DEPTH_CLIP_ZERO_TO_ONE         (1ULL << 3)  /* NDC z in [0,1] (enables full-precision reverse-Z) */
+#define LNV_GPU_FEATURE_COMPUTE                        (1ULL << 4)  /* compute shaders, compute pipelines & dispatch */
+#define LNV_GPU_FEATURE_STORAGE_BUFFERS                (1ULL << 5)  /* LNV_GPU_BUFFER_STORAGE */
+#define LNV_GPU_FEATURE_STORAGE_TEXTURES               (1ULL << 6)  /* LNV_GPU_TEXTURE_STORAGE */
+#define LNV_GPU_FEATURE_INDIRECT_DRAW                  (1ULL << 7)  /* LNV_GPU_BUFFER_INDIRECT & *_indirect commands */
+#define LNV_GPU_FEATURE_TEXTURE_CUBE_ARRAY             (1ULL << 8)  /* LNV_GPU_TEXTURE_DIMENSION_CUBE_ARRAY */
+#define LNV_GPU_FEATURE_TEXTURE_2D_ARRAY_RENDER_TARGET (1ULL << 9)  /* 2D_ARRAY / CUBE color or depth-stencil attachment */
+#define LNV_GPU_FEATURE_MSAA_RESOLVE                   (1ULL << 10) /* LnvGpuColorAttachment::resolve_texture */
+#define LNV_GPU_FEATURE_VERTEX_STORAGE_BUFFERS         (1ULL << 11) /* STORAGE_BUFFER_RO bound in vertex stage */
+```
+
 #### `LnvGpuCaps`
 
 ```c
 typedef struct LnvGpuCaps {
+    uint32_t size;                      /* = sizeof(LnvGpuCaps); caller MUST set before calling lnv_gpu_device_caps */
     LnvGpuBackend backend;
     uint32_t vendor_id;
     uint32_t device_id;
@@ -483,12 +539,10 @@ typedef struct LnvGpuCaps {
     LnvGpuShaderFormat shader_format;   /* bytecode format shaders must use on this device */
     uint32_t max_texture_2d;            /* already clamped to LNV_GPU_TEXTURE_SIZE_LIMIT */
     uint32_t max_texture_array_layers;
-    uint32_t max_msaa_samples;
+    uint32_t max_msaa_samples;          /* 1, 2, 4, or 8 */
     uint32_t uniform_offset_alignment;  /* power of two, <= 256 */
     uint32_t present_modes;             /* bit (1u << LnvGpuPresentMode); FIFO always set */
     bool software;                      /* software rasterizer */
-    bool compute;
-    bool storage_textures;
     bool timestamp_queries;
     bool bc_compression;
     bool astc_compression;
@@ -498,7 +552,27 @@ typedef struct LnvGpuCaps {
     bool present_wait;
     uint64_t dedicated_video_memory;
     uint64_t shared_system_memory;
+    /* RFC-0022 (B-07 Option C + Phase 6 3D/compute limits; compute/storage_textures unified into `features`): */
+    LnvGpuFeatureFlags features;
+    uint32_t max_uniform_block_size;           /* <= LNV_GPU_MAX_UNIFORM_SIZE; GLES 3.0 >= 16384 */
+    uint32_t max_uniform_blocks_per_stage;     /* <= LNV_GPU_MAX_UNIFORM_SLOTS; GLES 3.0 >= 12 */
+    uint32_t max_sampled_textures_per_stage;   /* <= LNV_GPU_MAX_TEXTURE_SLOTS; GLES 3.0 >= 16 */
+    uint32_t max_samplers_per_stage;           /* <= LNV_GPU_MAX_SAMPLER_SLOTS; <= 16 */
+    uint32_t max_anisotropy;                   /* 1 when ANISOTROPY unsupported; else 1..16 */
+    uint32_t storage_offset_alignment;         /* power of two <= 256; 0 when STORAGE_BUFFERS unsupported */
+    uint32_t max_storage_buffers_per_stage;    /* <= LNV_GPU_MAX_STORAGE_SLOTS; 0 when unsupported */
+    uint32_t max_storage_textures_per_stage;   /* <= LNV_GPU_MAX_STORAGE_SLOTS; 0 when unsupported */
+    uint32_t max_compute_workgroup_size[3];    /* {0,0,0} when COMPUTE unsupported */
+    uint32_t max_compute_workgroup_invocations;/* 0 when COMPUTE unsupported */
+    uint32_t max_compute_workgroups[3];        /* max dispatch groups per dimension; {0,0,0} when unsupported */
 } LnvGpuCaps;
+```
+
+#### `lnv_gpu_caps_init`
+
+```c
+LNV_INLINE LnvGpuCaps lnv_gpu_caps_init(void)
+;
 ```
 
 #### `lnv_gpu_device_create`
@@ -528,8 +602,18 @@ the context log), then release the device. Accepts NULL.
 #### `lnv_gpu_device_caps`
 
 ```c
-LNV_API void lnv_gpu_device_caps(const LnvGpuDevice *device, LnvGpuCaps *out_caps);
+LNV_API LnvResult lnv_gpu_device_caps(const LnvGpuDevice *device, LnvGpuCaps *out_caps);
 ```
+
+Query device capabilities and runtime limits (RFC-0022 B-07 Option C, OQ-1).
+Caller MUST initialize `out_caps` via lnv_gpu_caps_init() (or zero it and set `out_caps->size = sizeof(LnvGpuCaps)`).
+Writes at most min(out_caps->size, sizeof(LnvGpuCaps)) bytes, never touches memory past that range,
+and writes back the actual byte count to `out_caps->size`.
+@return LNV_OK, or LNV_ERR_INVALID_ARGUMENT (writes 0 bytes if `device` or `out_caps` is NULL, or
+        `out_caps->size < LNV_GPU_CAPS_SIZE_1_0`).
+@ownership Borrows `device` and `out_caps`.
+@thread any-thread (caps are immutable for the lifetime of a device generation)
+@stability stable
 
 #### `lnv_gpu_device_backend`
 
@@ -580,9 +664,10 @@ create a new device with the original descriptor, then recreate every live objec
 @return LNV_OK; LNV_ERR_PRECONDITION (the device is not lost, a frame is open, or imported textures
         are still alive); LNV_ERR_UNSUPPORTED (an imported device: use lnv_gpu_device_lost and the
         backend's restore function, e.g. lnv_gpu_device_restore_d3d11); LNV_ERR_NOT_IMPLEMENTED (this
-        backend cannot recover yet; see docs/status/feature-matrix.md); otherwise the error of the new
-        device (e.g. LNV_ERR_DEVICE_LOST or LNV_ERR_UNSUPPORTED while the driver is still resetting):
-        the device stays lost, nothing leaks, and the call can be repeated later.
+        backend cannot recover yet; see docs/status/feature-matrix.md); LNV_ERR_BUSY (asynchronous
+        recovery or driver reset still in progress; retry later, RFC-0022 B-09); otherwise the error of
+        the new device (e.g. LNV_ERR_DEVICE_LOST or LNV_ERR_UNSUPPORTED while the driver is still
+        resetting): the device stays lost, nothing leaks, and the call can be repeated later.
 @thread owner thread
 
 #### `lnv_gpu_device_lost`
@@ -707,6 +792,9 @@ typedef uint32_t LnvGpuBufferUsage;
 ```
 
 UNIFORM cannot be combined with VERTEX or INDEX (D3D11 binds constant buffers separately).
+Note (RFC-0022 B-08): combining VERTEX | INDEX on a single buffer is supported on all 1.0
+native backends; a future WebGL 2.0 backend (post-1.0) may incur extra copies or return
+LNV_ERR_UNSUPPORTED (LnvGpuTransient multi-use semantics remain guaranteed by the backend).
 
 ```c
 #define LNV_GPU_BUFFER_VERTEX 0x01u
@@ -1023,7 +1111,7 @@ typedef struct LnvGpuSamplerDesc {
     LnvGpuAddressMode address_w;
     float min_lod;
     float max_lod;                 /* 0 together with min_lod 0 = no limit */
-    uint32_t max_anisotropy;       /* 0 or 1 = off; up to 16, needs all filters LINEAR */
+    uint32_t max_anisotropy;       /* 0 or 1 = off; up to 16, needs LINEAR filters; silently clamped to LnvGpuCaps::max_anisotropy (RFC-0022 B-09) */
     const char *debug_name;
 } LnvGpuSamplerDesc;
 ```
@@ -1067,12 +1155,12 @@ typedef uint32_t LnvGpuBindingKind;
 ```
 
 ```c
-#define LNV_GPU_MAX_UNIFORM_SLOTS 14u    /* D3D11 constant buffer registers b0..b13 */
-#define LNV_GPU_MAX_TEXTURE_SLOTS 64u
-#define LNV_GPU_MAX_SAMPLER_SLOTS 16u    /* D3D11 sampler registers s0..s15 */
+#define LNV_GPU_MAX_UNIFORM_SLOTS 14u    /* API ceiling (D3D11 b0..b13); runtime limit is LnvGpuCaps::max_uniform_blocks_per_stage */
+#define LNV_GPU_MAX_TEXTURE_SLOTS 64u    /* API ceiling; runtime limit is LnvGpuCaps::max_sampled_textures_per_stage */
+#define LNV_GPU_MAX_SAMPLER_SLOTS 16u    /* API ceiling (D3D11 s0..s15); runtime limit is LnvGpuCaps::max_samplers_per_stage */
 ```
 
-Flat per-kind slot limits (see LnvGpuBindingDecl::slot).
+Flat per-kind API declaration ceilings (runtime limits are bounded by LnvGpuCaps, RFC-0022 B-05).
 
 #### `LnvGpuBindingDecl`
 
@@ -1137,7 +1225,6 @@ typedef uint32_t LnvGpuVertexFormat;
 #define LNV_GPU_VERTEX_UINT8X4 6u
 #define LNV_GPU_VERTEX_UNORM16X2 7u
 #define LNV_GPU_VERTEX_UINT32 8u
-#define LNV_GPU_VERTEX_FORMAT_COUNT 9u
 ```
 
 #### `lnv_gpu_vertex_format_size`
@@ -1233,7 +1320,6 @@ typedef uint32_t LnvGpuBlendFactor;
 #define LNV_GPU_BLEND_ONE_MINUS_DST_COLOR 7u
 #define LNV_GPU_BLEND_DST_ALPHA 8u
 #define LNV_GPU_BLEND_ONE_MINUS_DST_ALPHA 9u
-#define LNV_GPU_BLEND_FACTOR_COUNT 10u
 ```
 
 #### `LnvGpuBlendOp`
@@ -1329,7 +1415,7 @@ typedef struct LnvGpuSwapchainDesc {
     uint32_t size;                /* = sizeof(LnvGpuSwapchainDesc) */
     LnvNativeSurface surface;     /* borrowed: must stay valid until the swapchain is destroyed */
     uint32_t width, height;       /* pixels */
-    LnvGpuFormat format;          /* 0 = BGRA8_UNORM; BGRA8/RGBA8 (+_SRGB) or RGBA16_FLOAT */
+    LnvGpuFormat format;          /* 0 = device/surface preferred format (query with lnv_gpu_swapchain_format); or explicit BGRA8/RGBA8 (+_SRGB) / RGBA16_FLOAT */
     LnvGpuPresentMode present_mode;
     const char *debug_name;
 } LnvGpuSwapchainDesc;
@@ -1349,6 +1435,19 @@ LNV_API void lnv_gpu_swapchain_destroy(LnvGpuSwapchain *swapchain);
 ```
 
 Accepts NULL. Must not be called between acquire and present in the same frame.
+
+#### `lnv_gpu_swapchain_format`
+
+```c
+LNV_API LnvGpuFormat lnv_gpu_swapchain_format(const LnvGpuSwapchain *swapchain);
+```
+
+Return the concrete pixel format chosen for `swapchain` (RFC-0022 B-02).
+Useful when LnvGpuSwapchainDesc::format was LNV_GPU_FORMAT_UNDEFINED (0).
+@return A concrete LnvGpuFormat, or LNV_GPU_FORMAT_UNDEFINED if `swapchain` is NULL.
+@ownership Borrows `swapchain`.
+@thread any-thread
+@stability stable
 
 #### `lnv_gpu_swapchain_resize`
 
