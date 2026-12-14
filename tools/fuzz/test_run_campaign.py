@@ -189,6 +189,39 @@ class RunCampaignTests(unittest.TestCase):
         self.assertTrue(any("non-Linux" in r for r in reasons_w))
         self.assertTrue(any("ASan+UBSan" in r for r in reasons_w))
 
+        # 15-tools.md #2: duplicate/non-standard target padding to 27 must fail.
+        dup_rep = dict(full_pass, results=[make_row("utf8") for _ in rc.TARGETS])
+        v_dup, r_dup = rc.g07_verdict(dup_rep)
+        self.assertEqual(v_dup, "INCOMPLETE")
+        self.assertTrue(any("duplicate" in r or "missing" in r for r in r_dup))
+
+        # 15-tools.md #2: missing exit_code must fail closed (not default 0).
+        no_exit = [dict(row) for row in full_pass["results"]]
+        del no_exit[0]["exit_code"]
+        v_ne, _ = rc.g07_verdict(dict(full_pass, results=no_exit))
+        self.assertEqual(v_ne, "INCOMPLETE")
+
+        # 15-tools.md #2: saturated=True with tail_cov_gain_pct > 1.0% (relaxed run) must fail.
+        relaxed = [dict(row) for row in full_pass["results"]]
+        relaxed[0]["tail_cov_gain_pct"] = 5.0
+        relaxed[0]["saturated"] = True
+        v_rel, _ = rc.g07_verdict(dict(full_pass, results=relaxed))
+        self.assertEqual(v_rel, "INCOMPLETE")
+
+        # 15-tools.md #2: merge_reports refuses heterogeneous OS or sanitizer configs.
+        with self.assertRaises(ValueError):
+            rc.merge_reports([full_pass, win_rep])
+
+        # 15-tools.md #14: parse_fuzz_log marks empty/non-libFuzzer log as parsed_stats=False,
+        # and merge_exit_code != 0 fails g07_verdict.
+        empty_st = rc.parse_fuzz_log("hello world\n")
+        self.assertFalse(empty_st["parsed_stats"])
+        bad_merge = [dict(row) for row in full_pass["results"]]
+        bad_merge[0]["merge_exit_code"] = 77
+        v_bm, r_bm = rc.g07_verdict(dict(full_pass, results=bad_merge))
+        self.assertEqual(v_bm, "INCOMPLETE")
+        self.assertTrue(any("-merge=1" in r for r in r_bm))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)

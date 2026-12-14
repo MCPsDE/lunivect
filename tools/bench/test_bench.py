@@ -719,6 +719,45 @@ class RegressionGateTest(unittest.TestCase):
         self.assertIn("Environment interference warnings:", summary)
         self.assertIn("FAIL", summary)
 
+    def test_regression_gate_15_tools_hardening(self):
+        # 15-tools.md #12: bool/NaN rejected, unknown op raises, zero-baseline regression caught, strict schema fails when missing.
+        self.assertIsNone(check_regression.extract_numeric({"value": True}, "value"))
+        self.assertIsNone(check_regression.extract_numeric({"value": float("nan")}, "value"))
+        self.assertIsNone(check_regression.extract_numeric({"value": float("inf")}, "value"))
+
+        report = {
+            "schema_version": 1,
+            "generator": {"tool": "tools/bench/bench.py", "quick": False},
+            "suites": [
+                {"id": "B-MEM", "subject": {"program": "hello-quad"},
+                 "metrics": [{"name": "allocs", "value": 100}]},
+            ],
+        }
+        baseline = {
+            "schema_version": 1,
+            "generator": {"tool": "tools/bench/bench.py", "quick": False},
+            "suites": [
+                {"id": "B-MEM", "subject": {"program": "hello-quad"},
+                 "metrics": [{"name": "allocs", "value": 0}]},
+            ],
+        }
+        bad_op_thresh = {"rules": [{"id": "R1", "suite_id": "B-MEM", "metric": "allocs", "stat": "value",
+                                    "op": "<", "release_limit": 200, "ci_limit": 200}]}
+        with self.assertRaises(check_regression.RegressionGateError):
+            check_regression.evaluate(report, bad_op_thresh, profile="release", validate_schema=False)
+
+        zero_base_thresh = {"rules": [{"id": "R1", "suite_id": "B-MEM", "metric": "allocs", "stat": "value",
+                                       "op": "<=", "release_limit": 200, "ci_limit": 200}]}
+        verdict = check_regression.evaluate(report, zero_base_thresh, profile="release", baseline=baseline, validate_schema=False)
+        self.assertFalse(verdict["passed"])
+        self.assertTrue(any("zero baseline" in r for r in verdict["reasons"]), verdict["reasons"])
+
+    def test_bench_rejects_unknown_suites(self):
+        # 15-tools.md #13: unknown --suites must fail non-zero.
+        with tempfile.TemporaryDirectory() as td:
+            rc = bench.main(["--build-dir", td, "--out", td, "--suites", "nonexistent_suite"])
+            self.assertNotEqual(rc, 0)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

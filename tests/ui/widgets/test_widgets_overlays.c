@@ -867,6 +867,85 @@ static void test_tab_view_steady_state_zero_alloc_switch(void)
     LNV_CHECK_EQ_U64(ca.live_bytes, 0u);
 }
 
+/* ---- T5-QA-01 [10#5]: a TabView destroyed while it writes its own selected index ------------- */
+
+typedef struct WoTabKill {
+    LnvUi *ui;
+    LnvNode tv;
+    bool armed;
+} WoTabKill;
+
+static void wo_tab_kill_store_cb(void *user, const char *path)
+{
+    WoTabKill *k = (WoTabKill *)user;
+    LNV_UNUSED(path);
+    if (k->armed) {
+        k->armed = false;
+        lnv_node_destroy(k->ui, k->tv);
+    }
+}
+
+static void test_tab_view_destroyed_by_selected_index_write_back(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvStore *st = NULL;
+    LnvModel *m;
+    LnvNode root, tv, pages[2];
+    LnvBindingDesc bd;
+    LnvValue v;
+    WoTabKill kill;
+    uint64_t tok = 0u;
+    int i;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED) ==
+                LNV_OK);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &st) == LNV_OK);
+    m = lnv_store_model(st);
+
+    root = lnv_ui_root(ui);
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_TAB_VIEW, &tv));
+    for (i = 0; i < 2; ++i) {
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_PANEL, &pages[i]));
+        LNV_CHECK_OK(lnv_node_set_string(ui, pages[i], LNV_PROP_TAB_VIEW_TITLE, i == 0 ? "One" : "Two"));
+        LNV_CHECK_OK(lnv_node_append(ui, tv, pages[i]));
+    }
+    LNV_CHECK_OK(lnv_node_append(ui, root, tv));
+
+    /* SELECTED_INDEX is written back to the store; another store subscriber destroys the TabView. */
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_INT32;
+    v.u.i = 0;
+    LNV_CHECK_OK(lnv_store_set(st, "tab.sel", &v));
+    bd = lnv_binding_desc_default();
+    bd.model = m;
+    bd.path = "tab.sel";
+    bd.mode = LNV_BINDING_TWO_WAY;
+    LNV_CHECK_OK(lnv_node_bind(ui, tv, LNV_PROP_SELECTED_INDEX, &bd, NULL));
+    kill.ui = ui;
+    kill.tv = tv;
+    kill.armed = false;
+    LNV_CHECK_OK(m->vtbl->subscribe(m, "tab.sel", wo_tab_kill_store_cb, &kill, &tok));
+    wo_step(ui, 640.0f, 400.0f, 10000000LL);
+
+    kill.armed = true;
+    v.u.i = 1;
+    (void)lnv_ui_semantic_action(ui, tv, LNV_SEM_ACTION_SET_VALUE, &v);
+    LNV_CHECK(!kill.armed);
+    LNV_CHECK(!lnv_node_is_valid(ui, tv));
+    LNV_CHECK(!lnv_node_is_valid(ui, pages[0]));
+    wo_step(ui, 640.0f, 400.0f, 20000000LL);
+    LNV_CHECK_EQ_U64(lnv_node_child_count(ui, root), 0u);
+
+    m->vtbl->unsubscribe(m, tok);
+    lnv_ui_destroy(ui);
+    lnv_store_destroy(st);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_widgets_overlays) = {
     {"ui.widgets.overlays.menu_cascade_hover_cycle_command_and_semantics",
      test_menu_cascade_hover_cycle_command_and_semantics},
@@ -875,5 +954,7 @@ LNV_TEST_SUITE(ui_widgets_overlays) = {
     {"ui.widgets.overlays.tab_view_state_visibility_close_semantics_and_overflow",
      test_tab_view_state_visibility_close_semantics_and_overflow},
     {"ui.widgets.overlays.tab_view_steady_state_zero_alloc_switch", test_tab_view_steady_state_zero_alloc_switch},
+    {"ui.widgets.overlays.tab_view_destroyed_by_selected_index_write_back",
+     test_tab_view_destroyed_by_selected_index_write_back},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_overlays);

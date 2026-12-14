@@ -2846,7 +2846,6 @@ typedef uint32_t LnvNativeSurfaceKind;
 #define LNV_NATIVE_SURFACE_WAYLAND 5u   /* display = wl_display*, window = wl_surface* */
 #define LNV_NATIVE_SURFACE_XLIB 6u      /* display = Display*, window_id = Window */
 #define LNV_NATIVE_SURFACE_XCB 7u       /* display = xcb_connection_t*, window_id = xcb_window_t */
-#define LNV_NATIVE_SURFACE_KIND_COUNT 8u
 ```
 
 #### `LnvNativeSurface`

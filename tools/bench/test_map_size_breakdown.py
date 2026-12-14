@@ -167,6 +167,22 @@ class MapSizeBreakdownTest(unittest.TestCase):
             0,
         )
 
+    def test_markdown_verdicts_are_dynamic_and_zero_exe_safe(self):
+        # 15-tools.md #8: oversized .exe must report exceeded (not hardcoded '均落在 2.5–4.8 MB'),
+        # dirty commit must not claim '无本地未提交改动', and exe=0 must not ZeroDivisionError.
+        dual_big = msb.parse_map_text(SYNTHETIC_DUAL_MAP, exe_bytes=20 * 1024 * 1024)
+        d3d_big = msb.parse_map_text(SYNTHETIC_D3D_MAP, exe_bytes=18 * 1024 * 1024)
+        md_big = msb.render_comparison_markdown(dual_big, d3d_big, commit="abc123-modified", date_str="2026-12-14")
+        self.assertIn("超出上限", md_big)
+        self.assertNotIn("均落在 2.5–4.8 MB", md_big)
+        self.assertNotIn("无本地未提交改动", md_big)
+        self.assertIn("含本地未提交改动", md_big)
+
+        dual_zero = msb.parse_map_text(SYNTHETIC_DUAL_MAP, exe_bytes=None)
+        d3d_zero = msb.parse_map_text(SYNTHETIC_D3D_MAP, exe_bytes=None)
+        md_zero = msb.render_comparison_markdown(dual_zero, d3d_zero, commit="unknown", date_str="2026-12-14")
+        self.assertIn("n/a", md_zero)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

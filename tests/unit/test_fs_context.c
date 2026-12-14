@@ -848,7 +848,7 @@ static void test_native_surface(void)
     LNV_CHECK(!lnv_native_surface_is_valid(&s));
     s.window_id = 0x400001u;
     LNV_CHECK(lnv_native_surface_is_valid(&s));
-    s.kind = LNV_NATIVE_SURFACE_KIND_COUNT;
+    s.kind = 8u; /* past last known surface kind (LNV_NATIVE_SURFACE_KIND_COUNT removed in RFC-0022 B-03) */
     LNV_CHECK(!lnv_native_surface_is_valid(&s));
     LNV_CHECK(strcmp(lnv_native_surface_kind_name(LNV_NATIVE_SURFACE_ANDROID), "android") == 0);
     LNV_CHECK(strcmp(lnv_native_surface_kind_name(99), "invalid") == 0);

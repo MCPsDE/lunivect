@@ -24,25 +24,30 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
-      - name: Self-test the checks (each one must catch a deliberate violation)
-        run: python3 tools/checks/test_check_repo.py
-      - name: Self-test shaderc (reflection rules on synthetic DXBC and SPIR-V)
-        run: python3 tools/shaderc/test_shaderc.py
-      - name: Self-test the dependency checks (each rule must catch a deliberate violation)
-        run: python3 tools/deps/test_deps.py
-      - name: Self-test merge-on-green (merge decisions on synthetic check results)
-        run: python3 tools/ci/test_merge_on_green.py
-      - name: Self-test the Android device runner (adb calls against a fake adb)
-        run: python3 tools/android/test_adb_run.py
-      - name: Self-test the benchmark harness (statistics, report schema, suites against a fake program)
+      - name: Install Python test dependencies
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft-prod.list
           sudo apt-get update -q && sudo apt-get install -y -q python3-psutil python3-jsonschema
-          python3 tools/bench/test_bench.py
-      - name: Self-test metagen (schema, semantic rules, append-only IDs, determinism, mutation smoke)
-        run: python3 tools/metagen/test_metagen.py
-      - name: Self-test the release readiness & changelog tools
-        run: python3 tools/release/test_release.py
+      - name: Self-test all Python tools (auto-discover tools/**/test_*.py)
+        run: |
+          set -euo pipefail
+          mapfile -t test_files < <(find tools -type f -name 'test_*.py' | LC_ALL=C sort)
+          if [ "${#test_files[@]}" -eq 0 ]; then
+            echo "error: no tools/**/test_*.py files found" >&2
+            exit 1
+          fi
+          echo "Discovered ${#test_files[@]} tool test suites:"
+          printf '  %s\n' "${test_files[@]}"
+          status=0
+          for f in "${test_files[@]}"; do
+            echo "::group::python3 ${f}"
+            if ! python3 "${f}"; then
+              echo "::error::Tool test failed: ${f}"
+              status=1
+            fi
+            echo "::endgroup::"
+          done
+          exit "${status}"
       - name: Verify third_party/ against MANIFEST.json (unmodified upstream sources)
         run: python3 tools/deps/deps.py verify
       - run: python3 tools/checks/check_repo.py

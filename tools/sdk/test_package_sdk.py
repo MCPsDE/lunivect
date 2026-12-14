@@ -177,6 +177,67 @@ class PackageSdkTests(unittest.TestCase):
                 )
             self.assertIn("escapes SDK prefix", str(ctx.exception))
 
+    def test_verify_archive_rejects_traversal_duplicates_and_windows_symlinks(self):
+        # 15-tools.md #1: path traversal, duplicate entries, case collision, drive/backslash symlinks.
+        import zipfile
+        with tempfile.TemporaryDirectory(prefix="lnv_sdk_sec_") as tmp:
+            tmp_path = pathlib.Path(tmp)
+            prefix = make_fake_prefix(tmp_path, windows=True)
+            arc, _, _ = package_sdk.package_sdk(
+                prefix, tmp_path / "out", ROOT, "1.0.0", "windows-x64", "zip", include_docs=False
+            )
+
+            # 1a. Traversal member in zip.
+            bad_trav = tmp_path / "trav.zip"
+            with zipfile.ZipFile(arc, "r") as zin, zipfile.ZipFile(bad_trav, "w") as zout:
+                for item in zin.infolist():
+                    zout.writestr(item, zin.read(item.filename))
+                zout.writestr("lunivect-1.0.0-windows-x64/../../evil.txt", b"pwn")
+            with self.assertRaises(package_sdk.SdkPackageError):
+                package_sdk.verify_archive(bad_trav)
+
+            # 1b. Duplicate member shadowing in zip.
+            bad_dup = tmp_path / "dup.zip"
+            with zipfile.ZipFile(arc, "r") as zin, zipfile.ZipFile(bad_dup, "w") as zout:
+                for item in zin.infolist():
+                    zout.writestr(item, zin.read(item.filename))
+                zout.writestr("lunivect-1.0.0-windows-x64/include/lunivect.h", b"shadow")
+            with self.assertRaises(package_sdk.SdkPackageError):
+                package_sdk.verify_archive(bad_dup)
+
+            # 1c. Backslash escaping symlink & drive-letter symlink.
+            with self.assertRaises(package_sdk.SdkPackageError):
+                package_sdk._validate_symlink_target_posix("lib/a", "..\\..\\evil")
+            with self.assertRaises(package_sdk.SdkPackageError):
+                package_sdk._validate_symlink_target_posix("lib/a", "C:/Windows/System32/cmd.exe")
+
+    def test_shared_only_prefix_infers_from_cmake_or_raises_and_version_strict(self):
+        # 15-tools.md #6 & #16: no silent fallback to ["core"] or "0.0.0".
+        with tempfile.TemporaryDirectory(prefix="lnv_sdk_mod_") as tmp:
+            tmp_path = pathlib.Path(tmp)
+            # Shared-only prefix with no static libs and no CMake target list -> must raise.
+            shared_only = tmp_path / "shared_only"
+            (shared_only / "lib").mkdir(parents=True)
+            (shared_only / "lib" / "liblunivect.so").write_bytes(b"ELF")
+            with self.assertRaises(package_sdk.SdkPackageError):
+                package_sdk.infer_installed_modules(shared_only)
+
+            # Shared-only prefix with LunivectTargets.cmake -> infers declared components.
+            cfg = shared_only / "lib" / "cmake" / "Lunivect" / "LunivectTargets.cmake"
+            cfg.parent.mkdir(parents=True)
+            cfg.write_text("add_library(Lunivect::Core SHARED)\nadd_library(Lunivect::UI SHARED)\n", encoding="utf-8")
+            self.assertEqual(package_sdk.infer_installed_modules(shared_only), ["core", "ui"])
+
+            # Bad CMakeLists.txt version -> must raise instead of returning "0.0.0".
+            bad_repo = tmp_path / "bad_repo"
+            bad_repo.mkdir()
+            (bad_repo / "CMakeLists.txt").write_text("cmake_minimum_required(VERSION 3.25)\n", encoding="utf-8")
+            with self.assertRaises(package_sdk.SdkPackageError):
+                package_sdk.read_project_version(bad_repo)
+            # Spaced `project (` must parse cleanly.
+            (bad_repo / "CMakeLists.txt").write_text("project (Lunivect VERSION 1.2.3 LANGUAGES C)\n", encoding="utf-8")
+            self.assertEqual(package_sdk.read_project_version(bad_repo), "1.2.3")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
