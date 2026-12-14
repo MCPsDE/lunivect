@@ -4120,6 +4120,118 @@ static void test_layout_font_query_float_ranges(void)
     free(ttf);
 }
 
+/* 09#3: COLRv1 glyphs without a ClipBox whose transforms push the outline bounds outside the
+ * int32 range (or to Inf/NaN) are rejected with LNV_ERR_LIMIT_EXCEEDED. Before the fix the bounds
+ * were converted with (int32_t)floorf(...) (UBSan float-cast-overflow) and usually returned an
+ * empty bitmap with LNV_OK.
+ *   GID 1 ('1'): 10 nested PaintTransform(scale 30000) -> PaintGlyph -> PaintSolid (overflows to Inf)
+ *   GID 2 ('2'): 3 nested PaintTransform(scale 1000)   -> finite bounds far above INT32_MAX
+ *   GID 3 ('3'): PaintGlyph -> PaintSolid (valid, no ClipBox) */
+static uint8_t *qa_build_colrv1_unbounded_ttf(size_t *out_size)
+{
+    static const uint8_t pal0[1][4] = {{40u, 160u, 220u, 255u}};
+    static const uint32_t k_levels[3] = {10u, 3u, 0u};
+    static const double k_scale[3] = {30000.0, 1000.0, 1.0};
+    TcfCmapPair_ pairs[3];
+    TcfBaseTables_ bt;
+    TcfBuf_ cpal = {0}, colr = {0};
+    TcfTable_ tbls[12];
+    size_t bgl_off, bgl_patch[3];
+    uint32_t g, i;
+    uint8_t *ttf;
+
+    for (i = 0u; i < 3u; ++i) {
+        pairs[i].cp = (uint32_t)('1' + i);
+        pairs[i].gid = (uint16_t)(1u + i);
+    }
+    tcf_build_base("QaUnbounded", 4u, pairs, 3u, true, &bt);
+    tcf_build_cpal(pal0, NULL, 1u, &cpal);
+
+    /* COLR v1 header (34 B): no layer list, no clip list. */
+    tcf_u16(&colr, 1u);
+    tcf_u16(&colr, 0u); tcf_u32(&colr, 0u); tcf_u32(&colr, 0u); tcf_u16(&colr, 0u);
+    tcf_u32(&colr, 0u); /* [14] baseGlyphListOffset */
+    tcf_u32(&colr, 0u); /* [18] layerListOffset */
+    tcf_u32(&colr, 0u); /* [22] clipListOffset */
+    tcf_u32(&colr, 0u); tcf_u32(&colr, 0u);
+
+    bgl_off = colr.len;
+    tcf_patch_u32(&colr, 14u, (uint32_t)bgl_off);
+    tcf_u32(&colr, 3u);
+    for (g = 0u; g < 3u; ++g) {
+        tcf_u16(&colr, (uint16_t)(1u + g));
+        bgl_patch[g] = colr.len;
+        tcf_u32(&colr, 0u);
+    }
+    for (g = 0u; g < 3u; ++g) {
+        tcf_patch_u32(&colr, bgl_patch[g], (uint32_t)(colr.len - bgl_off));
+        for (i = 0u; i < k_levels[g]; ++i) {
+            /* PaintTransform: format 12, Offset24 paint (+31), Offset24 Affine2x3 (+7). */
+            tcf_u8(&colr, 12u); tcf_u24(&colr, 31u); tcf_u24(&colr, 7u);
+            tcf_i32(&colr, tcf_fixed(k_scale[g])); tcf_i32(&colr, 0);
+            tcf_i32(&colr, 0); tcf_i32(&colr, tcf_fixed(k_scale[g]));
+            tcf_i32(&colr, 0); tcf_i32(&colr, 0);
+        }
+        /* PaintGlyph(GID 3 outline) -> PaintSolid(palette 0). */
+        tcf_u8(&colr, 10u); tcf_u24(&colr, 6u); tcf_u16(&colr, 3u);
+        tcf_u8(&colr, 2u);  tcf_u16(&colr, 0u); tcf_i16(&colr, tcf_f2dot14(1.0));
+    }
+
+    memcpy(tbls[0].tag, "COLR", 4u); tbls[0].data = colr.data; tbls[0].len = colr.len;
+    memcpy(tbls[1].tag, "CPAL", 4u); tbls[1].data = cpal.data; tbls[1].len = cpal.len;
+    memcpy(tbls[2].tag, "OS/2", 4u); tbls[2].data = bt.os2.data; tbls[2].len = bt.os2.len;
+    memcpy(tbls[3].tag, "cmap", 4u); tbls[3].data = bt.cmap.data; tbls[3].len = bt.cmap.len;
+    memcpy(tbls[4].tag, "glyf", 4u); tbls[4].data = bt.glyf.data; tbls[4].len = bt.glyf.len;
+    memcpy(tbls[5].tag, "head", 4u); tbls[5].data = bt.head.data; tbls[5].len = bt.head.len;
+    memcpy(tbls[6].tag, "hhea", 4u); tbls[6].data = bt.hhea.data; tbls[6].len = bt.hhea.len;
+    memcpy(tbls[7].tag, "hmtx", 4u); tbls[7].data = bt.hmtx.data; tbls[7].len = bt.hmtx.len;
+    memcpy(tbls[8].tag, "loca", 4u); tbls[8].data = bt.loca.data; tbls[8].len = bt.loca.len;
+    memcpy(tbls[9].tag, "maxp", 4u); tbls[9].data = bt.maxp.data; tbls[9].len = bt.maxp.len;
+    memcpy(tbls[10].tag, "name", 4u); tbls[10].data = bt.name.data; tbls[10].len = bt.name.len;
+    memcpy(tbls[11].tag, "post", 4u); tbls[11].data = bt.post.data; tbls[11].len = bt.post.len;
+    ttf = tcf_assemble_sfnt(tbls, 12u, out_size);
+    tcf_buf_free(&colr);
+    tcf_buf_free(&cpal);
+    tcf_base_free(&bt);
+    return ttf;
+}
+
+static void test_color_colrv1_unbounded_bbox(void)
+{
+    static const float k_sizes[3] = {16.0f, 32.0f, 64.0f};
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvFontCollection *col = NULL;
+    const LnvFontFace *face;
+    LnvGlyphRasterDesc rd;
+    LnvGlyphBitmap bm;
+    size_t sz = 0u;
+    uint32_t i;
+    uint8_t *ttf = qa_build_colrv1_unbounded_ttf(&sz);
+
+    LNV_REQUIRE(ttf != NULL);
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng) == LNV_OK);
+    face = load_single_face_from_ttf(eng, ttf, sz, &col);
+    LNV_REQUIRE(face != NULL);
+
+    for (i = 0u; i < 3u; ++i) {
+        rd = lnv_glyph_raster_desc_default();
+        rd.size_px = k_sizes[i];
+        rd.mode = LNV_GLYPH_RASTER_COLOR;
+        LNV_CHECK_EQ_INT(lnv_text_rasterize_glyph(eng, face, 1u, &rd, &bm), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_INT(lnv_text_rasterize_glyph(eng, face, 2u, &rd, &bm), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_REQUIRE(lnv_text_rasterize_glyph(eng, face, 3u, &rd, &bm) == LNV_OK);
+        LNV_CHECK_EQ_INT(bm.format, LNV_GLYPH_BITMAP_RGBA8_PREMUL);
+        LNV_CHECK(bm.width > 0u && bm.height > 0u);
+    }
+
+    lnv_font_collection_release(col);
+    lnv_text_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    free(ttf);
+}
+
 LNV_TEST_SUITE(text_core) = {
     {"text.engine_validate", test_engine_validate},
     {"text.app_fonts_matching_metrics", test_app_fonts_matching_metrics},
@@ -4148,6 +4260,7 @@ LNV_TEST_SUITE(text_core) = {
     {"text.fallback_cache_purge_reuses_slots", test_fallback_cache_purge_reuses_slots},
     {"text.layout_create_oom_sweep", test_layout_create_oom_sweep},
     {"text.layout_font_query_float_ranges", test_layout_font_query_float_ranges},
+    {"text.color_colrv1_unbounded_bbox", test_color_colrv1_unbounded_bbox},
 #if defined(_WIN32)
     {"text.win_seguiemj_51_glyphs", test_win_seguiemj_51_glyphs},
 #endif
