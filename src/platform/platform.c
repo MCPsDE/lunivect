@@ -576,7 +576,11 @@ LnvResult lnv_platform_window_native_surface(const LnvPlatformWindow *window, Ln
 
 LnvResult lnv_platform_window_set_title(LnvPlatformWindow *window, const char *title)
 {
+    LnvResult r;
     LNV_VERIFY_ARG(window != NULL && title != NULL);
+    /* Check the thread before touching the window: a call from another thread must change nothing. */
+    r = lnv_platform_enter_(window->platform, "lnv_platform_window_set_title");
+    if (r != LNV_OK) return r;
     lnv_platform_copy_cstr_(window->title, sizeof(window->title), title);
     LNV_PLATFORM_WINDOW_OP_(window, "lnv_platform_window_set_title", window_set_title, title);
 }

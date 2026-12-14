@@ -463,6 +463,38 @@ static void test_host_scale_nonfinite(void)
     hfx_destroy(&f);
 }
 
+/* T5-QA-01 (Gemini [06] platform.c:556-561): lnv_platform_window_set_title stored the title before
+ * the thread check, so a call from another thread raced with the owner and changed the title
+ * even though it returned LNV_ERR_WRONG_THREAD. */
+typedef struct TitleArgs {
+    LnvPlatformWindow *w;
+    LnvResult r;
+} TitleArgs;
+
+static void set_title_elsewhere(void *user)
+{
+    TitleArgs *a = (TitleArgs *)user;
+    a->r = lnv_platform_window_set_title(a->w, "intruder");
+}
+
+static void test_host_set_title_wrong_thread(void)
+{
+    HostFx f;
+    LnvThread *t = NULL;
+    TitleArgs args;
+    LNV_REQUIRE(hfx_init(&f, true));
+    args.w = host_window(&f, 10, 10, 1.0f);
+    args.r = LNV_OK;
+    LNV_REQUIRE(args.w != NULL);
+    LNV_REQUIRE(lnv_thread_create(NULL, set_title_elsewhere, &args, "intruder", &t) == LNV_OK);
+    lnv_thread_join(t);
+    LNV_CHECK_EQ_INT(args.r, LNV_ERR_WRONG_THREAD);
+    f.log.all[0] = '\0';
+    lnv_platform_destroy(f.p);   /* the leak report shows the window's title */
+    LNV_CHECK(strstr(f.log.all, "leak: window 1 'host window'") != NULL);
+    lnv_context_destroy(f.ctx);
+}
+
 static void test_platform_create_args(void)
 {
     LnvContext *ctx = NULL;
@@ -840,6 +872,7 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.leak_report", test_host_leak_report},
     {"platform.host.wait_huge_timeout", test_host_wait_huge_timeout},
     {"platform.host.scale_nonfinite", test_host_scale_nonfinite},
+    {"platform.host.set_title_wrong_thread", test_host_set_title_wrong_thread},
     {"platform.host.create_args", test_platform_create_args},
     {"platform.host.open_url_and_hit_test", test_host_open_url_and_hit_test},
     {"platform.host.raw_input", test_host_raw_input},
