@@ -872,7 +872,9 @@ static LnvResult lnv_sdl_set_size(LnvPlatform *p, LnvPlatformWindow *w, int32_t 
     SDL_Window *win = sw->win;
     float f = lnv_sdl_coords_per_dip_(win);
 #if defined(_WIN32)
-    if (sw->win32_subclass && sw->hwnd != NULL &&
+    /* Only custom chrome has no frame, so only there is the outer size the client size. The window
+     * may be subclassed for the UIA hook alone (win32_subclass); that changes nothing here. */
+    if (sw->custom_chrome && sw->hwnd != NULL &&
         !(SDL_GetWindowFlags(win) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_MAXIMIZED))) {
         int pw = (int)((float)width * f + 0.5f);
         int ph = (int)((float)height * f + 0.5f);

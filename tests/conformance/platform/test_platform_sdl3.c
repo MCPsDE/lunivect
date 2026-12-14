@@ -220,6 +220,50 @@ static void test_window_size_and_scale(void)
     sfx_destroy(&f);
 }
 
+#if defined(_WIN32)
+static intptr_t no_a11y_object(void *user, uint32_t window_id, uintptr_t wparam, intptr_t lparam)
+{
+    (void)user;
+    (void)window_id;
+    (void)wparam;
+    (void)lparam;
+    return 0;
+}
+#endif
+
+/* T5-QA-01 (Gemini [06] backend_sdl3.c:876-885): lnv_sdl_set_size took the SetWindowPos path (which
+ * sets the outer size) whenever the window was subclassed. The UIA hook (App installs it on every
+ * window) subclasses ordinary windows too, whose frame then ate into the requested client size. */
+static void test_set_size_with_a11y_hook(void)
+{
+    SdlFx f;
+    LnvPlatformWindow *w;
+    LnvEvent e;
+    int32_t dw = 0, dh = 0;
+    LnvResult r;
+    SFX_INIT(&f);
+    w = mk_window(&f, 320, 200, LNV_PLATFORM_WINDOW_RESIZABLE);
+    LNV_REQUIRE(w != NULL);
+#if defined(_WIN32)
+    r = lnv_platform_window_set_a11y_get_object(w, no_a11y_object, NULL);
+    LNV_CHECK_OK(r);
+#else
+    r = LNV_ERR_UNSUPPORTED;   /* the hook exists only on Windows; the size check still runs */
+#endif
+    drain(&f);
+    LNV_CHECK_OK(lnv_platform_window_set_size(w, 400, 300));
+    if (wait_for(&f, LNV_EVENT_WINDOW_RESIZED, 2000, &e)) {
+        drain(&f);
+        lnv_platform_window_size(w, &dw, &dh);
+        LNV_CHECK(dw == 400 && dh == 300);
+    } else {
+        lnv_test_failf(__FILE__, __LINE__, "no WINDOW_RESIZED after lnv_platform_window_set_size");
+    }
+    if (r == LNV_OK) (void)lnv_platform_window_set_a11y_get_object(w, NULL, NULL);
+    lnv_platform_window_destroy(w);
+    sfx_destroy(&f);
+}
+
 /* Scripted input: SDL events pushed for our window come out translated, in order. */
 static void test_event_translation(void)
 {
@@ -1372,6 +1416,7 @@ LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.caps_and_displays", test_caps_and_displays},
     {"conformance.platform.window_lifecycle_1000", test_window_lifecycle_1000},
     {"conformance.platform.window_size_and_scale", test_window_size_and_scale},
+    {"conformance.platform.set_size_with_a11y_hook", test_set_size_with_a11y_hook},
     {"conformance.platform.event_translation", test_event_translation},
     {"conformance.platform.pointer_event_oom", test_pointer_event_oom},
     {"conformance.platform.ime_composition", test_ime_composition},
