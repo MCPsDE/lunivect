@@ -205,20 +205,22 @@ static void lnv_sdl_dialog_result_(LnvPlatform *p, const SDL_Event *e)
     SDL_free(res);
 }
 
-static void lnv_sdl_pointer_(LnvPlatform *p, LnvPlatformWindow *w, LnvEventType type, Uint64 ts, float x, float y)
+/* Fill a mouse pointer event; the caller adds the type-specific fields and queues it. (Queueing
+ * first and then patching queue[count - 1] wrote out of bounds, or over the previous event, when
+ * queueing ran out of memory.) */
+static void lnv_sdl_pointer_(LnvPlatform *p, LnvPlatformWindow *w, LnvEventType type, Uint64 ts, float x, float y,
+                             LnvEvent *ev)
 {
-    LnvEvent ev;
     float f = lnv_sdl_coords_per_dip_(lnv_sdl_win_(w)->win);
-    memset(&ev, 0, sizeof(ev));
-    ev.type = type;
-    ev.window_id = w->id;
-    ev.timestamp_ns = lnv_sdl_time_(p, ts);
-    ev.u.pointer.pointer_type = LNV_POINTER_MOUSE;
-    ev.u.pointer.x = x / f;
-    ev.u.pointer.y = y / f;
-    ev.u.pointer.pressure = 1.0f;
-    ev.u.pointer.mods = lnv_sdl_mods_(SDL_GetModState());
-    (void)lnv_platform_queue_event_(p, &ev, NULL, 0);
+    memset(ev, 0, sizeof(*ev));
+    ev->type = type;
+    ev->window_id = w->id;
+    ev->timestamp_ns = lnv_sdl_time_(p, ts);
+    ev->u.pointer.pointer_type = LNV_POINTER_MOUSE;
+    ev->u.pointer.x = x / f;
+    ev->u.pointer.y = y / f;
+    ev->u.pointer.pressure = 1.0f;
+    ev->u.pointer.mods = lnv_sdl_mods_(SDL_GetModState());
 }
 
 /* Translate one SDL event into zero or more queued events. */
@@ -324,11 +326,9 @@ static void lnv_sdl_translate_(LnvPlatform *p, const SDL_Event *e)
         if (e->motion.which == SDL_TOUCH_MOUSEID || e->motion.which == SDL_PEN_MOUSEID) return;   /* see FINGER/PEN */
         w = lnv_sdl_window_by_sdl_id_(p, e->motion.windowID);
         if (w == NULL) return;
-        lnv_sdl_pointer_(p, w, LNV_EVENT_POINTER_MOVE, e->common.timestamp, e->motion.x, e->motion.y);
-        {
-            LnvQueuedEvent_ *q = LNV_VEC_AT(&p->queue, LnvQueuedEvent_, p->queue.count - 1u);
-            q->event.u.pointer.buttons = (uint32_t)e->motion.state;   /* SDL's mask matches LNV_BUTTON_MASK */
-        }
+        lnv_sdl_pointer_(p, w, LNV_EVENT_POINTER_MOVE, e->common.timestamp, e->motion.x, e->motion.y, &ev);
+        ev.u.pointer.buttons = (uint32_t)e->motion.state;   /* SDL's mask matches LNV_BUTTON_MASK */
+        (void)lnv_platform_queue_event_(p, &ev, NULL, 0);   /* out of memory: dropped (error recorded) */
         return;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
     case SDL_EVENT_MOUSE_BUTTON_UP:
@@ -336,25 +336,23 @@ static void lnv_sdl_translate_(LnvPlatform *p, const SDL_Event *e)
         w = lnv_sdl_window_by_sdl_id_(p, e->button.windowID);
         if (w == NULL) return;
         lnv_sdl_pointer_(p, w, e->button.down ? LNV_EVENT_POINTER_DOWN : LNV_EVENT_POINTER_UP, e->common.timestamp,
-                         e->button.x, e->button.y);
-        {
-            LnvQueuedEvent_ *q = LNV_VEC_AT(&p->queue, LnvQueuedEvent_, p->queue.count - 1u);
-            q->event.u.pointer.button = (LnvPointerButton)e->button.button;   /* 1..5 as in SDL */
-            q->event.u.pointer.clicks = e->button.clicks;
-            q->event.u.pointer.buttons = (uint32_t)SDL_GetMouseState(NULL, NULL);
-        }
+                         e->button.x, e->button.y, &ev);
+        ev.u.pointer.button = (LnvPointerButton)e->button.button;   /* 1..5 as in SDL */
+        ev.u.pointer.clicks = e->button.clicks;
+        ev.u.pointer.buttons = (uint32_t)SDL_GetMouseState(NULL, NULL);
+        (void)lnv_platform_queue_event_(p, &ev, NULL, 0);
         return;
     case SDL_EVENT_MOUSE_WHEEL:
         if (e->wheel.which == SDL_TOUCH_MOUSEID) return;
         w = lnv_sdl_window_by_sdl_id_(p, e->wheel.windowID);
         if (w == NULL) return;
-        lnv_sdl_pointer_(p, w, LNV_EVENT_POINTER_WHEEL, e->common.timestamp, e->wheel.mouse_x, e->wheel.mouse_y);
+        lnv_sdl_pointer_(p, w, LNV_EVENT_POINTER_WHEEL, e->common.timestamp, e->wheel.mouse_x, e->wheel.mouse_y, &ev);
         {
-            LnvQueuedEvent_ *q = LNV_VEC_AT(&p->queue, LnvQueuedEvent_, p->queue.count - 1u);
             float sign = e->wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1.0f : 1.0f;
-            q->event.u.pointer.wheel_x = e->wheel.x * sign;
-            q->event.u.pointer.wheel_y = e->wheel.y * sign;
+            ev.u.pointer.wheel_x = e->wheel.x * sign;
+            ev.u.pointer.wheel_y = e->wheel.y * sign;
         }
+        (void)lnv_platform_queue_event_(p, &ev, NULL, 0);
         return;
     case SDL_EVENT_FINGER_DOWN:
     case SDL_EVENT_FINGER_UP:
