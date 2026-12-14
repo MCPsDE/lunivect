@@ -46,6 +46,7 @@ typedef struct LnvUiListViewState_ {
 
     LnvListViewDelegate delegate;
     bool has_delegate;
+    uint32_t delegate_depth; /* > 0 while a delegate callback runs: set_model/set_delegate refuse (rows in flux) */
 
     /* Realized active rows (sorted ascending by index) & per-view-type recycle pools. */
     LnvVec active;     /* LnvUiListActive_ */
@@ -543,7 +544,9 @@ static void lnv_wlv_recycle_node_(LnvUi *ui, LnvUiListViewState_ *st, uint32_t v
     if (st->has_delegate && st->delegate.unbind_item != NULL) {
         ui->in_layout_depth = 0u;
         ui->callback_depth++;
+        st->delegate_depth++;
         st->delegate.unbind_item(ui, node, st->delegate.user);
+        st->delegate_depth--;
         ui->callback_depth--;
         ui->in_layout_depth = saved_lay;
     }
@@ -565,7 +568,9 @@ static void lnv_wlv_recycle_all_active_(LnvUi *ui, LnvUiListViewState_ *st, bool
         if (destroy_nodes) {
             if (st->has_delegate && st->delegate.unbind_item != NULL) {
                 ui->callback_depth++;
+                st->delegate_depth++;
                 st->delegate.unbind_item(ui, a->node, st->delegate.user);
+                st->delegate_depth--;
                 ui->callback_depth--;
             }
             lnv_uitree_detach_internal_(ui, a->node);
@@ -1212,7 +1217,9 @@ static void lnv_wlv_flush_one_(LnvUi *ui, LnvNode handle)
                     a.index < st->cached_count) {
                     a.pending_rebind = false;
                     ui->callback_depth++;
+                    st->delegate_depth++;
                     st->delegate.bind_item(ui, a.node, st->model, a.index, st->delegate.user);
+                    st->delegate_depth--;
                     ui->callback_depth--;
                 }
                 *LNV_VEC_AT(&st->active, LnvUiListActive_, w++) = a;
@@ -1387,7 +1394,9 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
                 uint32_t saved_lay = ui->in_layout_depth;
                 ui->in_layout_depth = 0u;
                 ui->callback_depth++;
+                st->delegate_depth++;
                 cr = st->delegate.create_item(ui, vt, st->delegate.user, &node);
+                st->delegate_depth--;
                 ui->callback_depth--;
                 ui->in_layout_depth = saved_lay;
                 if (cr != LNV_OK || node.id == 0u) {
@@ -1417,7 +1426,9 @@ static void lnv_wlv_sync_window_(const LnvWidgetSelf *self, LnvUiNode_ *n, LnvUi
             uint32_t saved_lay = ui->in_layout_depth;
             ui->in_layout_depth = 0u;
             ui->callback_depth++;
+            st->delegate_depth++;
             st->delegate.bind_item(ui, entry.node, st->model, idx, st->delegate.user);
+            st->delegate_depth--;
             ui->callback_depth--;
             ui->in_layout_depth = saved_lay;
         }
@@ -2259,6 +2270,10 @@ LnvResult lnv_list_view_set_model(LnvUi *ui, LnvNode list_view, LnvListModel *mo
     if (r != LNV_OK) return r;
     r = lnv_wlv_get_state_(ui, list_view, "lnv_list_view_set_model", &n, &st);
     if (r != LNV_OK || n == NULL || st == NULL) return r != LNV_OK ? r : LNV_ERR_INVALID_ARGUMENT;
+    if (st->delegate_depth > 0u) {
+        /* The list view is walking its rows around this callback; recycling them all here corrupted the walk. */
+        return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "lnv_list_view_set_model: called from a delegate callback of the same list view");
+    }
     if (model != NULL && (model->vtbl == NULL || model->vtbl->size < sizeof(LnvListModelVtbl) ||
                           model->vtbl->count == NULL || model->vtbl->subscribe == NULL ||
                           model->vtbl->unsubscribe == NULL)) {
@@ -2313,6 +2328,10 @@ LnvResult lnv_list_view_set_delegate(LnvUi *ui, LnvNode list_view, const LnvList
     if (r != LNV_OK) return r;
     r = lnv_wlv_get_state_(ui, list_view, "lnv_list_view_set_delegate", &n, &st);
     if (r != LNV_OK || n == NULL || st == NULL) return r != LNV_OK ? r : LNV_ERR_INVALID_ARGUMENT;
+    if (st->delegate_depth > 0u) {
+        /* The list view is walking its rows around this callback; recycling them all here corrupted the walk. */
+        return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "lnv_list_view_set_delegate: called from a delegate callback of the same list view");
+    }
     if (delegate != NULL &&
         (delegate->size < sizeof(LnvListViewDelegate) || delegate->create_item == NULL || delegate->bind_item == NULL)) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_list_view_set_delegate: invalid delegate");

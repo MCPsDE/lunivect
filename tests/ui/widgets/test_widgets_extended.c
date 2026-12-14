@@ -1592,6 +1592,85 @@ static void test_list_view_realize_oom_no_double_recycle(void)
     LNV_CHECK(frame_ok);
 }
 
+/* [28#11] A delegate callback that replaces the model or the delegate of its own list view used to recycle every
+   row while the list view was still walking them, so the same rows were recycled again (or reused) afterwards.
+   The list view refuses that call with LNV_ERR_PRECONDITION. */
+typedef struct WxReenter {
+    LnvNode lv;
+    uint32_t mode; /* 1: bind replaces the model, 2: unbind replaces the model, 3: unbind replaces the delegate */
+    uint32_t calls;
+    LnvResult r;
+    WxBindLog log;
+} WxReenter;
+
+static void wx_reenter_bind(LnvUi *ui, LnvNode item, const LnvListModel *model, uint32_t idx, void *user)
+{
+    WxReenter *re = (WxReenter *)user;
+    LNV_UNUSED(model);
+    LNV_UNUSED(idx);
+    if (re->log.count < 512u) re->log.nodes[re->log.count++] = item.id;
+    if (re->mode == 1u && re->calls++ == 0u) re->r = lnv_list_view_set_model(ui, re->lv, NULL);
+}
+
+static void wx_reenter_unbind(LnvUi *ui, LnvNode item, void *user)
+{
+    WxReenter *re = (WxReenter *)user;
+    LNV_UNUSED(item);
+    if (re->mode == 2u && re->calls++ == 0u) re->r = lnv_list_view_set_model(ui, re->lv, NULL);
+    if (re->mode == 3u && re->calls++ == 0u) re->r = lnv_list_view_set_delegate(ui, re->lv, NULL);
+}
+
+static void test_list_view_delegate_cannot_replace_its_list(void)
+{
+    uint32_t mode;
+    for (mode = 1u; mode <= 3u; ++mode) {
+        LnvContext *ctx = NULL;
+        LnvUi *ui = NULL;
+        WxListModel lm;
+        WxReenter re;
+        LnvListViewDelegate del = lnv_list_view_delegate_default();
+
+        LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+        LNV_CHECK_OK(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED));
+        memset(&re, 0, sizeof(re));
+        re.r = LNV_OK;
+        LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_LIST_VIEW, &re.lv));
+        LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), re.lv));
+        memset(&lm, 0, sizeof(lm));
+        lm.base.vtbl = &g_wx_lm_vtbl_with_lookup;
+        lm.count = 200u;
+        del.create_item = wx_log_create;
+        del.bind_item = wx_reenter_bind;
+        del.unbind_item = wx_reenter_unbind;
+        del.user = &re;
+        LNV_CHECK_OK(lnv_node_set_float(ui, re.lv, LNV_PROP_ITEM_EXTENT, 30.0f));
+        LNV_CHECK_OK(lnv_list_view_set_delegate(ui, re.lv, &del));
+        LNV_CHECK_OK(lnv_list_view_set_model(ui, re.lv, &lm.base));
+        wx_step(ui, 400.0f, 300.0f, 16000000LL);
+        re.mode = mode;
+        LNV_CHECK_OK(lnv_list_view_scroll_to_index(ui, re.lv, 100u, LNV_LIST_SCROLL_START, false));
+        wx_step(ui, 400.0f, 300.0f, 32000000LL);
+        LNV_CHECK_EQ_U64(re.calls > 0u ? 1u : 0u, 1u);
+        LNV_CHECK_EQ_INT(re.r, LNV_ERR_PRECONDITION);
+
+        re.mode = 0u;
+        re.log.count = 0u;
+        LNV_CHECK_OK(lnv_list_view_scroll_to_index(ui, re.lv, 150u, LNV_LIST_SCROLL_START, false));
+        wx_step(ui, 400.0f, 300.0f, 48000000LL);
+        re.log.count = 0u;
+        wx_lm_notify(&lm, LNV_LIST_CHANGE_RESET, 0u, 0u);
+        wx_step(ui, 400.0f, 300.0f, 64000000LL);
+        LNV_CHECK(re.log.count > 0u);
+        LNV_CHECK(!wx_log_has_duplicates(&re.log));
+        LNV_CHECK_EQ_U64(lnv_node_child_count(ui, re.lv), re.log.count);
+
+        LNV_CHECK_OK(lnv_list_view_set_model(ui, re.lv, NULL));
+        lnv_ui_destroy(ui);
+        lnv_context_destroy(ctx);
+    }
+}
+
 LNV_TEST_SUITE(ui_widgets_extended) = {
     {"ui.widgets.extended.list_view_registration_and_semantics", test_list_view_registration_and_semantics},
     {"ui.widgets.extended.list_view_tier1_zero_alloc_scroll", test_list_view_tier1_zero_alloc_scroll},
@@ -1603,5 +1682,6 @@ LNV_TEST_SUITE(ui_widgets_extended) = {
     {"ui.widgets.extended.list_view_insert_count_overflow", test_list_view_insert_count_overflow},
     {"ui.widgets.extended.list_view_null_ui", test_list_view_null_ui},
     {"ui.widgets.extended.list_view_realize_oom_no_double_recycle", test_list_view_realize_oom_no_double_recycle},
+    {"ui.widgets.extended.list_view_delegate_cannot_replace_its_list", test_list_view_delegate_cannot_replace_its_list},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_extended);
