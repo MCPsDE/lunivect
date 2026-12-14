@@ -72,31 +72,46 @@ FORBIDDEN_OPUS_ENC_PATTERNS = [
 ]
 
 
+CORE_MAP_SENTINELS = (
+    r"\blnv_alloc\b",
+    r"\blnv_context_create\b",
+    r"\blnv_result_name\b",
+    r"\blnv_utf8_",
+    r"\blnv_core\b",
+    r"\blnv_arena_",
+    r"\blnv_media_",
+)
+
+
 def parse_pe_imports(path: pathlib.Path) -> list[str]:
-    """Minimal pure-Python PE32/PE32+ import DLL name extractor (zero external tools required)."""
+    """Minimal pure-Python PE32/PE32+ import DLL name extractor (raises ValueError on corrupt/non-PE)."""
     data = path.read_bytes()
     if len(data) < 0x40 or data[0:2] != b"MZ":
-        return []
+        raise ValueError(f"{path.name}: not a valid PE file (missing MZ header)")
     pe_off = struct.unpack_from("<I", data, 0x3C)[0]
     if pe_off + 24 > len(data) or data[pe_off : pe_off + 4] != b"PE\x00\x00":
-        return []
+        raise ValueError(f"{path.name}: not a valid PE file (missing PE signature)")
     num_sec = struct.unpack_from("<H", data, pe_off + 6)[0]
     opt_sz = struct.unpack_from("<H", data, pe_off + 20)[0]
     opt_off = pe_off + 24
+    if opt_off + 2 > len(data):
+        raise ValueError(f"{path.name}: truncated PE optional header")
     magic = struct.unpack_from("<H", data, opt_off)[0]
+    if magic not in (0x10B, 0x20B):
+        raise ValueError(f"{path.name}: unrecognized PE optional header magic 0x{magic:x}")
     dd_off = opt_off + (112 if magic == 0x20B else 96)
     if dd_off + 16 > len(data):
-        return []
+        raise ValueError(f"{path.name}: truncated PE data directories")
     imp_rva, imp_sz = struct.unpack_from("<II", data, dd_off + 8)
     if imp_rva == 0 or imp_sz == 0:
-        return []
+        raise ValueError(f"{path.name}: PE has no import table")
 
     sec_off = opt_off + opt_sz
+    if sec_off + num_sec * 40 > len(data):
+        raise ValueError(f"{path.name}: truncated PE section table")
     sections = []
     for i in range(num_sec):
         s = sec_off + i * 40
-        if s + 40 > len(data):
-            break
         vsz, va, rsz, ra = struct.unpack_from("<IIII", data, s + 8)
         sections.append((va, max(vsz, rsz), ra))
 
@@ -108,18 +123,22 @@ def parse_pe_imports(path: pathlib.Path) -> list[str]:
 
     off = rva_to_off(imp_rva)
     if off is None:
-        return []
+        raise ValueError(f"{path.name}: PE import directory RVA 0x{imp_rva:x} unmapped")
     dlls = []
     while off + 20 <= len(data):
         orig_ft, ts, fwd, name_rva, ft = struct.unpack_from("<IIIII", data, off)
         if orig_ft == 0 and name_rva == 0 and ft == 0:
             break
         noff = rva_to_off(name_rva)
-        if noff is not None:
-            end = data.find(b"\x00", noff)
-            if end != -1:
-                dlls.append(data[noff:end].decode("ascii", errors="replace").lower())
+        if noff is None:
+            raise ValueError(f"{path.name}: unmapped import DLL name RVA 0x{name_rva:x}")
+        end = data.find(b"\x00", noff)
+        if end == -1:
+            raise ValueError(f"{path.name}: unterminated import DLL name")
+        dlls.append(data[noff:end].decode("ascii", errors="replace").lower())
         off += 20
+    if not dlls:
+        raise ValueError(f"{path.name}: PE import table decoded 0 DLLs")
     return dlls
 
 
@@ -128,7 +147,13 @@ def check_binary_deps(binary: pathlib.Path, no_audio: bool, no_platform: bool, e
         errors.append(f"binary not found: {binary}")
         return
     if sys.platform == "win32":
-        dlls = parse_pe_imports(binary)
+        try:
+            dlls = parse_pe_imports(binary)
+        except ValueError as exc:
+            errors.append(str(exc))
+            return
+        if not any(any(core in d for core in ("kernel32.dll", "ntdll.dll", "ucrtbase", "vcruntime", "api-ms-win-")) for d in dlls):
+            errors.append(f"{binary.name}: positive sentinel failed (no standard Windows runtime DLL in PE imports: {dlls[:5]})")
         forbidden = ("mfplat.dll", "mfreadwrite.dll", "mf.dll",
                      "avcodec", "avformat", "avutil", "swresample")
         for d in dlls:
@@ -183,12 +208,20 @@ def main(argv=None) -> int:
 
     errors: list[str] = []
 
+    if not args.map_file and not args.binary:
+        print("check_media_zero_link FAILED: at least one of --map or --binary is required", file=sys.stderr)
+        return 2
+
     if args.map_file:
         mp = pathlib.Path(args.map_file)
         if not mp.is_file():
             errors.append(f"map file not found: {mp}")
         else:
             text = mp.read_text(encoding="utf-8", errors="replace")
+            if not text.strip():
+                errors.append(f"{mp.name}: linker map file is empty")
+            elif not any(re.search(p, text) for p in CORE_MAP_SENTINELS):
+                errors.append(f"{mp.name}: positive sentinel failed (no Lunivect core symbol found in linker map)")
             if args.expect_present:
                 for grp, pats in EXPECTED_MEDIA_ON_GROUPS.items():
                     if not any(re.search(p, text) for p in pats):

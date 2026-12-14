@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import datetime
+import importlib.util
 import json
 import pathlib
 import re
@@ -69,33 +70,39 @@ REQUIRED_LEGAL_FILES = [
 
 # Keywords in KNOWN_ISSUES.md status column indicating closed/mitigated vs explicitly deferred/manual/accepted.
 _CLOSED_MARKERS = ("已解决", "fixed", "mitigated", "closed")
+# Tight explicit deferral/waiver markers (avoid broad substrings like "平台限制"/"依赖后端"/"1.x"/"真机" alone).
 _WAIVED_OR_DEFERRED_MARKERS = (
+    "waived",
+    "deferred",
+    "deferred(1.x)",
+    "1.x 修复方向",
+    "留待 phase 5",
+    "留待 phase 6",
+    "留待 phase 7",
+    "留待 1.x",
     "phase 5",
     "phase 6",
     "phase 7",
-    "1.x",
-    "真机",
-    "实机",
     "待负责人",
-    "例外",
+    "负责人实机",
+    "负责人验收",
+    "人工验收",
+    "正式检索",
+    "已登记例外",
     "可接受",
     "已知限制",
     "模拟器的问题",
     "半虚拟化",
     "需要自托管",
     "需要管理员",
-    "人工验收",
-    "正式检索",
     "持续观察",
     "待长期 ci 观察",
     "网络盘",
     "升级 dxc",
     "若有真实需求",
-    "依赖后端",
-    "平台限制",
     "其他 android",
-    "留待",
-    "后续可",
+    "延后至 1.x",
+    "延后至 phase",
 )
 
 
@@ -156,14 +163,14 @@ def read_versions(repo: pathlib.Path) -> Tuple[Optional[str], Optional[str], Lis
     return cmake_ver, header_ver, errors
 
 
-def parse_known_issues(ki_path: pathlib.Path) -> Dict[str, List[Dict[str, str]]]:
+def parse_known_issues(ki_path: pathlib.Path) -> Dict[str, Any]:
     """Parse KNOWN_ISSUES.md table and categorize open items into deferred/waived vs unwaived."""
     closed: List[Dict[str, str]] = []
     open_waived: List[Dict[str, str]] = []
     open_unwaived: List[Dict[str, str]] = []
 
     if not ki_path.is_file():
-        return {"closed": closed, "open_waived": open_waived, "open_unwaived": open_unwaived}
+        return {"closed": closed, "open_waived": open_waived, "open_unwaived": open_unwaived, "file_missing": True}
 
     for raw_line in ki_path.read_text(encoding="utf-8", errors="replace").splitlines():
         line = raw_line.strip()
@@ -171,20 +178,23 @@ def parse_known_issues(ki_path: pathlib.Path) -> Dict[str, List[Dict[str, str]]]
             continue
         # Split on unescaped pipes only (cells may contain `\|`).
         cells = [c.strip() for c in re.split(r"(?<!\\)\|", line[1:-1])]
-        if len(cells) < 5 or not re.fullmatch(r"KI-\d+", cells[0]):
+        if len(cells) < 5:
             continue
-        kid, desc, impact, status, reg = cells[0], cells[1], cells[2], cells[3], cells[4]
+        kid_clean = re.sub(r"^[`*\s]+|[`*\s]+$", "", cells[0])
+        if not re.fullmatch(r"KI-\d+", kid_clean):
+            continue
+        kid, desc, impact, status, reg = kid_clean, cells[1], cells[2], cells[3], cells[4]
         entry = {"id": kid, "desc": desc, "impact": impact, "status": status, "registered": reg}
         st_low = status.lower()
         # A row is closed if its leading status phrase says 已解决 / fixed / mitigated / closed (not "部分解决").
-        lead = re.sub(r"^[\*\s]+", "", st_low)
+        lead = re.sub(r"^[\*\s`]+", "", st_low)
         if any(lead.startswith(tok) for tok in _CLOSED_MARKERS):
             closed.append(entry)
         elif any(tok in st_low for tok in _WAIVED_OR_DEFERRED_MARKERS):
             open_waived.append(entry)
         else:
             open_unwaived.append(entry)
-    return {"closed": closed, "open_waived": open_waived, "open_unwaived": open_unwaived}
+    return {"closed": closed, "open_waived": open_waived, "open_unwaived": open_unwaived, "file_missing": False}
 
 
 def _run_py(cmd: List[str], cwd: pathlib.Path) -> Tuple[int, str]:
@@ -216,24 +226,53 @@ def _find_latest_fuzz_report(repo: pathlib.Path) -> Optional[pathlib.Path]:
     return matches[0] if matches else None
 
 
-def evaluate_g07_json(fuzz_json: pathlib.Path, repo: pathlib.Path) -> Tuple[str, List[str]]:
-    """Evaluate a G-07 JSON report via tools/fuzz/run_campaign.py's strict g07_verdict()."""
-    data = json.loads(fuzz_json.read_text(encoding="utf-8"))
-    # Prefer importing run_campaign.g07_verdict so the gate definition has one single source of truth.
-    fuzz_dir = str(repo / "tools" / "fuzz")
-    if fuzz_dir not in sys.path:
-        sys.path.insert(0, fuzz_dir)
+def _git_head_sha(repo: pathlib.Path) -> Optional[str]:
+    if not (repo / ".git").exists():
+        return None
     try:
-        import run_campaign as rc_mod  # type: ignore
+        proc = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(repo),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+        )
+        if proc.returncode == 0:
+            sha = proc.stdout.strip()
+            if re.fullmatch(r"[0-9a-fA-F]{7,40}", sha):
+                return sha.lower()
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return None
 
+
+def evaluate_g07_json(fuzz_json: pathlib.Path, repo: pathlib.Path) -> Tuple[str, List[str]]:
+    """Evaluate a G-07 JSON report strictly via tools/fuzz/run_campaign.py's g07_verdict().
+    Never falls back to trusting a self-reported `g07_verdict` field on malformed JSON."""
+    try:
+        data = json.loads(fuzz_json.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return "INCOMPLETE", [f"unreadable G-07 JSON report: {exc}"]
+
+    rc_path = repo / "tools" / "fuzz" / "run_campaign.py"
+    if not rc_path.is_file():
+        return "INCOMPLETE", [f"missing {rc_path.relative_to(repo).as_posix()} (cannot verify G-07 verdict)"]
+
+    try:
+        spec = importlib.util.spec_from_file_location("_lnv_run_campaign", str(rc_path))
+        if spec is None or spec.loader is None:
+            return "INCOMPLETE", ["failed to create module spec for run_campaign.py"]
+        rc_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(rc_mod)
+    except Exception as exc:
+        return "INCOMPLETE", [f"failed to load tools/fuzz/run_campaign.py: {exc}"]
+
+    try:
         return rc_mod.g07_verdict(data)
-    except Exception:
-        # Fallback if a synthetic test repo does not include tools/fuzz/run_campaign.py.
-        verdict = str(data.get("g07_verdict") or data.get("verdict") or "INCOMPLETE")
-        reasons = list(data.get("reasons", []))
-        if verdict != "PASS" and not reasons:
-            reasons.append(f"recorded verdict is {verdict}")
-        return verdict, reasons
+    except (KeyError, TypeError, ValueError) as exc:
+        return "INCOMPLETE", [f"invalid G-07 report structure ({type(exc).__name__}: {exc})"]
 
 
 def run_release_checks(
@@ -241,6 +280,7 @@ def run_release_checks(
     bench_report: Optional[pathlib.Path] = None,
     fuzz_report: Optional[pathlib.Path] = None,
     skip_repo_check: bool = False,
+    allow_stale_reports: bool = False,
 ) -> Dict[str, Any]:
     """Run all automated release checks and build the full G-01..G-07 + manual sign-off report."""
     repo = repo.resolve()
@@ -416,10 +456,20 @@ def run_release_checks(
     else:
         rel_rep = rep_path.relative_to(repo).as_posix() if repo in rep_path.resolve().parents else str(rep_path)
         rep_data = json.loads(rep_path.read_text(encoding="utf-8"))
-        rep_commit = str(rep_data.get("environment", {}).get("build", {}).get("commit", {}).get("value", "unknown"))
-        if rep_commit.endswith("-modified"):
+        rep_commit = str(rep_data.get("environment", {}).get("build", {}).get("commit", {}).get("value", "") or "").strip()
+        head_sha = _git_head_sha(repo)
+        if not rep_commit or rep_commit.lower() == "unknown":
+            g06_auto_fail = True
+            g06_ev.append(f"基准报告 `{rel_rep}` 缺少有效提交号（`{rep_commit or 'missing'}`；拒绝放行）")
+        elif rep_commit.endswith("-modified"):
             g06_auto_fail = True
             g06_ev.append(f"基准报告 `{rel_rep}` 提交号为 `{rep_commit}`（含未提交改动；1.0 正式报告须在干净提交重跑）")
+        elif head_sha and not allow_stale_reports and not head_sha.startswith(rep_commit.lower()):
+            g06_auto_fail = True
+            g06_ev.append(
+                f"基准报告 `{rel_rep}` 提交号 `{rep_commit}` 与当前 HEAD `{head_sha[:12]}` 不一致"
+                "（须在当前 HEAD 重跑，或显式传 `--allow-stale-reports`）"
+            )
         else:
             g06_ev.append(f"基准报告 `{rel_rep}` 来自干净提交 `{rep_commit}`")
 
@@ -484,16 +534,23 @@ def run_release_checks(
     n_closed = len(ki_info["closed"])
     n_waived = len(ki_info["open_waived"])
     n_unwaived = len(ki_info["open_unwaived"])
-    ki_ev = [
-        f"`KNOWN_ISSUES.md` 共解析 {n_closed + n_waived + n_unwaived} 条：已关闭/缓解 {n_closed} 条，已登记延后/人工/已知限制 {n_waived} 条，未关闭且无明确豁免/延后说明 **{n_unwaived}** 条",
-    ]
-    if n_unwaived > 0:
-        ids = ", ".join(e["id"] for e in ki_info["open_unwaived"])
-        ki_ev.append(f"需逐条确认或补记豁免的未关闭条目：{ids}")
+    n_total_ki = n_closed + n_waived + n_unwaived
+    ki_failed = ki_info.get("file_missing", False) or n_total_ki == 0 or n_unwaived > 0
+    if ki_info.get("file_missing"):
+        ki_ev = ["`KNOWN_ISSUES.md` 文件缺失，无法核查已知缺陷"]
+    elif n_total_ki == 0:
+        ki_ev = ["`KNOWN_ISSUES.md` 解析出 0 条 `KI-*` 记录（文件为空或表格式已破坏）"]
+    else:
+        ki_ev = [
+            f"`KNOWN_ISSUES.md` 共解析 {n_total_ki} 条：已关闭/缓解 {n_closed} 条，已登记延后/人工/已知限制 {n_waived} 条，未关闭且无明确豁免/延后说明 **{n_unwaived}** 条",
+        ]
+        if n_unwaived > 0:
+            ids = ", ".join(e["id"] for e in ki_info["open_unwaived"])
+            ki_ev.append(f"需逐条确认或补记豁免的未关闭条目：{ids}")
     items.append(GateItem(
         "KI",
         "`KNOWN_ISSUES.md` 未关闭且无豁免条目核查",
-        STATUS_FAIL if n_unwaived > 0 else STATUS_PASS,
+        STATUS_FAIL if ki_failed else STATUS_PASS,
         ki_ev,
     ))
 
@@ -523,7 +580,8 @@ def run_release_checks(
             "passed": n_pass,
             "failed": n_fail,
             "blocked": n_blocked,
-            "ready_for_owner_signoff": n_fail == 0,
+            "skip_repo_check": skip_repo_check,
+            "ready_for_owner_signoff": (n_fail == 0) and (not skip_repo_check),
         },
         "known_issues": {
             "closed_count": n_closed,
@@ -561,10 +619,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--repo", type=pathlib.Path, default=DEFAULT_REPO, help="Repository root directory")
     ap.add_argument("--bench-report", type=pathlib.Path, default=None, help="Explicit benchmark report JSON path")
     ap.add_argument("--fuzz-report", type=pathlib.Path, default=None, help="Explicit G-07 fuzz campaign JSON path")
-    ap.add_argument("--skip-repo-check", action="store_true", help="Skip running tools/checks/check_repo.py")
+    ap.add_argument("--skip-repo-check", action="store_true", help="Skip running tools/checks/check_repo.py (forces ready_for_owner_signoff=False)")
+    ap.add_argument("--allow-stale-reports", action="store_true", help="Allow bench report commit != HEAD (explicit waiver for preview reports)")
     ap.add_argument("--md-out", type=pathlib.Path, default=None, help="Write Markdown checklist to path")
     ap.add_argument("--json-out", type=pathlib.Path, default=None, help="Write JSON report to path")
-    ap.add_argument("--strict", action="store_true", help="Exit 1 if any automated gate has status '未通过'")
+    ap.add_argument("--strict", action="store_true", help="Enforce non-zero exit on any automated failure or skipped check (default behavior)")
+    ap.add_argument("--no-fail", action="store_true", help="Always exit 0 after writing report (report-only preview mode)")
     args = ap.parse_args(argv)
 
     report = run_release_checks(
@@ -572,6 +632,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         bench_report=args.bench_report,
         fuzz_report=args.fuzz_report,
         skip_repo_check=args.skip_repo_check,
+        allow_stale_reports=args.allow_stale_reports,
     )
     md = render_markdown(report)
     if args.md_out:
@@ -583,7 +644,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)
         args.json_out.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
 
-    if args.strict and report["summary"]["failed"] > 0:
+    if args.no_fail:
+        return 0
+    if report["summary"]["failed"] > 0 or not report["summary"]["ready_for_owner_signoff"]:
         return 1
     return 0
 

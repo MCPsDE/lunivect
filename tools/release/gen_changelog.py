@@ -90,7 +90,7 @@ def classify_phase(pr_number: int, title: str) -> str:
 
     if "t1 " in t_low or t_low.startswith("t1-"):
         return PHASE_ORDER[4]
-    if "rfc-0021" in t_low or "adr-0018" in t_low or "1.0" in t_low or pr_number >= 177:
+    if "rfc-0021" in t_low or "adr-0018" in t_low or re.search(r"(?<![0-9.])1\.0\b", t_low) or pr_number >= 177:
         return PHASE_ORDER[0]
     if pr_number >= 123:
         return PHASE_ORDER[1]
@@ -234,8 +234,19 @@ def parse_merge_subjects(subjects: List[str]) -> Tuple[List[PrEntry], int]:
 
 
 def read_git_subjects(repo: pathlib.Path, rev: str = "HEAD") -> List[str]:
+    if not rev or rev.startswith("-"):
+        raise ValueError(f"invalid git revision (must not start with '-'): {rev!r}")
+    resolved = subprocess.run(
+        ["git", "rev-parse", "--verify", f"{rev}^{{commit}}"],
+        cwd=str(repo),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=True,
+    ).stdout.strip()
     proc = subprocess.run(
-        ["git", "log", "--first-parent", "--format=%s", rev],
+        ["git", "log", "--first-parent", "--format=%s", resolved, "--"],
         cwd=str(repo),
         capture_output=True,
         text=True,

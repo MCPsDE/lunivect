@@ -85,12 +85,13 @@ RFC0021_SIZE_TYPES = (
 _RFC0021_TYPE_ALT = "|".join(RFC0021_SIZE_TYPES)
 C_COMMENT_OR_STRING = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*.*?\*/|//[^\n]*', re.S)
 RFC0021_SIZE_CMP_LHS = re.compile(
-    r"(?:->|\.)size\s*(?:<=|>=|<|>|==|!=)\s*(?:\([^)]*\)\s*)*sizeof\s*\(\s*(" + _RFC0021_TYPE_ALT + r")\s*\)"
+    r"(?:->|\.)size\s*(?:<=|>=|<|>|==|!=)\s*(?:\([^)]*\)\s*)*sizeof\s*\(\s*(?:struct\s+)?(" + _RFC0021_TYPE_ALT + r")\s*\)"
 )
 RFC0021_SIZE_CMP_RHS = re.compile(
-    r"sizeof\s*\(\s*(" + _RFC0021_TYPE_ALT + r")\s*\)\s*(?:<=|>=|<|>|==|!=)\s*(?:\([^)]*\)\s*)*"
+    r"sizeof\s*\(\s*(?:struct\s+)?(" + _RFC0021_TYPE_ALT + r")\s*\)\s*(?:<=|>=|<|>|==|!=)\s*(?:\([^)]*\)\s*)*"
     r"[A-Za-z_][A-Za-z0-9_.\->()\[\]]*(?:->|\.)size\b"
 )
+STRICT_TEXT_SUFFIXES = CODE_SUFFIXES | {".py", ".md", ".json", ".yml", ".yaml", ".cmake"}
 
 
 def strip_c_comments(text):
@@ -108,7 +109,7 @@ BRIDGE_HEADERS = {"media_ui": ("media", "ui")}
 
 
 def walk(root):
-    for p in root.rglob("*"):
+    for p in sorted(root.rglob("*")):
         if not p.is_file():
             continue
         parts = p.relative_to(root).parts
@@ -121,9 +122,11 @@ def walk(root):
 
 # ---- module graph ------------------------------------------------------------------------
 
-def load_modules(root, errors):
+def load_modules(root, errors, allow_missing=False):
     path = root / "tools" / "checks" / "modules.json"
     if not path.exists():
+        if not allow_missing:
+            errors.append("tools/checks/modules.json: missing required module graph configuration")
         return None
     try:
         modules = json.loads(path.read_text(encoding="utf-8"))["modules"]
@@ -210,9 +213,11 @@ def owner_of(rel_parts):
 
 # ---- generated files -----------------------------------------------------------------------
 
-def check_generated(root, errors):
+def check_generated(root, errors, allow_missing=False):
     path = root / "tools" / "checks" / "generated.json"
     if not path.exists():
+        if not allow_missing:
+            errors.append("tools/checks/generated.json: missing required generated-file manifest")
         return
     try:
         generators = json.loads(path.read_text(encoding="utf-8"))["generators"]
@@ -249,12 +254,19 @@ def check_generated(root, errors):
 
 
 FUZZ_CI_LOOP = re.compile(r"^\s*for\s+t\s+in\s+([^;]+);\s*do\s*$", re.MULTILINE)
+FUZZ_STEP_HEADER = re.compile(r"^\s*-\s*name:\s*Run fuzzers\s*$", re.MULTILINE)
 
 
-def check_fuzz_ci(root, errors):
+def check_fuzz_ci(root, errors, allow_missing=False):
     fuzz_dir = root / "tests" / "fuzz"
     ci_path = root / ".github" / "workflows" / "ci.yml"
-    if not fuzz_dir.is_dir() or not ci_path.is_file():
+    if not fuzz_dir.is_dir():
+        if not allow_missing:
+            errors.append("tests/fuzz: missing fuzz target directory")
+        return
+    if not ci_path.is_file():
+        if not allow_missing:
+            errors.append(".github/workflows/ci.yml: missing CI workflow file")
         return
     disk_targets = sorted(
         p.stem[len("fuzz_"):]
@@ -264,7 +276,10 @@ def check_fuzz_ci(root, errors):
     if not disk_targets:
         return
     ci_text = ci_path.read_text(encoding="utf-8", errors="replace")
-    m = FUZZ_CI_LOOP.search(ci_text)
+    # Prefer the loop directly inside the `Run fuzzers` step so an earlier `for t in ...` cannot hijack it.
+    step_m = FUZZ_STEP_HEADER.search(ci_text)
+    search_region = ci_text[step_m.start():] if step_m else ci_text
+    m = FUZZ_CI_LOOP.search(search_region)
     if not m:
         errors.append(".github/workflows/ci.yml: missing fuzz target loop (`for t in ...; do`)")
         return
@@ -317,10 +332,12 @@ def check_markdown_links(root, path, rel_str, lines, errors):
                 errors.append(f"{rel_str}:{lineno}: broken relative link ({raw})")
 
 
-def collect_public_header_identifiers(root):
+def collect_public_header_identifiers(root, errors=None, allow_missing=False):
     """Collect all `lnv_*` / `Lnv*` / `LNV_*` identifiers declared or used in include/**/*.h."""
     inc_dir = root / "include"
     if not inc_dir.is_dir():
+        if errors is not None and not allow_missing:
+            errors.append("include/: missing public header directory")
         return None
     idents = set()
     for p in sorted(inc_dir.rglob("*.h")):
@@ -404,12 +421,12 @@ def check_doc_api_identifiers(rel_str, parts, lines, header_idents, errors):
 
 # ---- all checks ------------------------------------------------------------------------------
 
-def run_checks(root):
+def run_checks(root, allow_missing_configs=False):
     root = pathlib.Path(root).resolve()
     errors = []
     binary_dirs = [root / "tests" / "fuzz" / "corpus"]
-    modules = load_modules(root, errors)
-    header_idents = collect_public_header_identifiers(root)
+    modules = load_modules(root, errors, allow_missing=allow_missing_configs)
+    header_idents = collect_public_header_identifiers(root, errors, allow_missing=allow_missing_configs)
 
     def rel(p):
         return p.relative_to(root).as_posix()
@@ -428,6 +445,8 @@ def run_checks(root):
             continue
         data = path.read_bytes()
         if b"\0" in data:
+            if suffix in STRICT_TEXT_SUFFIXES or name == "CMakeLists.txt":
+                errors.append(f"{rel(path)}: unexpected NUL byte in source/text file")
             continue  # binary file with a text-like name
         if data.startswith(b"\xef\xbb\xbf"):
             errors.append(f"{rel(path)}: UTF-8 BOM")
@@ -457,9 +476,10 @@ def run_checks(root):
         # Code and build files only: documents legitimately talk *about* the TODO rule.
         if suffix in CODE_SUFFIXES or suffix in {".py", ".cmake"} or name == "CMakeLists.txt":
             for lineno, line in enumerate(lines, 1):
-                if TODO.search(line) and not TODO_OK.search(line) and not (
-                        parts[:2] == ("tools", "checks") and name.startswith(("check_repo", "test_check_repo"))):
-                    errors.append(f"{rel(path)}:{lineno}: TODO/FIXME without task id, use TODO(T<phase>-<AREA>-<n>)")
+                if not (parts[:2] == ("tools", "checks") and name.startswith(("check_repo", "test_check_repo"))):
+                    matches = list(TODO.finditer(line))
+                    if matches and not all(TODO_OK.match(line, m.start()) for m in matches):
+                        errors.append(f"{rel(path)}:{lineno}: TODO/FIXME without task id, use TODO(T<phase>-<AREA>-<n>)")
 
         owner, subdir = owner_of(parts)
         bridge_name = None
@@ -538,18 +558,20 @@ def run_checks(root):
                             errors.append(f"{rel(path)}:{lineno}: module {where} must not use {dep} "
                                           f"(not a declared dependency)")
 
-    check_generated(root, errors)
-    check_fuzz_ci(root, errors)
+    check_generated(root, errors, allow_missing=allow_missing_configs)
+    check_fuzz_ci(root, errors, allow_missing=allow_missing_configs)
     errors.extend(not_implemented.check(root))
-    errors.extend(check_abi.check_repo_abi(root))
+    errors.extend(check_abi.check_repo_abi(root, allow_missing_baseline=allow_missing_configs))
     return errors
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--root", default=str(pathlib.Path(__file__).resolve().parents[2]))
+    ap.add_argument("--allow-missing-configs", action="store_true",
+                    help="Test-only flag: tolerate missing specs/abi-1.0.json, modules.json, generated.json, ci.yml")
     args = ap.parse_args(argv)
-    errors = run_checks(args.root)
+    errors = run_checks(args.root, allow_missing_configs=args.allow_missing_configs)
     if errors:
         print("Repository checks FAILED:")
         for e in errors:
