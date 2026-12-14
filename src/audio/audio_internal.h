@@ -538,6 +538,9 @@ struct LnvAudioOutput {
 
     LnvAudioChainInfo    chain_info;
     bool                 disconnected;
+    uint32_t             poll_depth;     /* > 0 while lnv_audio_output_poll dispatches on_event */
+    bool                 close_deferred; /* lnv_audio_output_close called from inside on_event */
+    bool                 resampler_reconfig_pending; /* stream resampler rebuild failed; retried by poll */
     LnvAtomicU32         backend_disconnect_flag; /* set by backend notification callback */
     LnvAtomicU32         backend_default_changed; /* set when default device switches in STANDARD */
 

@@ -270,6 +270,8 @@ LNV_API LnvResult lnv_audio_output_open(LnvAudioEngine *engine, const LnvAudioOu
  * Stop playback and close `output`, releasing all streams, buses, DSPs, and taps owned by it
  * (accepts NULL; RFC-0012 §5.2).
  * Precondition: every stream's feeder thread must have stopped calling write_pcm/writable_frames/mark_eos.
+ * May be called from inside `on_event`: no further events are dispatched and `output` is released when
+ * lnv_audio_output_poll returns.
  * @return None.
  * @ownership Releases `output`.
  * @thread owner-thread

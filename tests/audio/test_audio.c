@@ -441,6 +441,79 @@ static void test_core_qa_channels_over_max_rejected(void)
     LNV_CHECK_EQ_U64(lnv_atomic_load_u64(&ast.live_bytes, LNV_ORDER_RELAXED), 0u);
 }
 
+typedef struct QaCloseOnEvent_ {
+    uint32_t          calls;
+    LnvAudioEventKind close_on;
+} QaCloseOnEvent_;
+
+static void qa_close_on_event_cb_(LnvAudioOutput *output, const LnvAudioEvent *ev, void *user)
+{
+    QaCloseOnEvent_ *c = (QaCloseOnEvent_ *)user;
+    c->calls++;
+    if (ev->kind == c->close_on) {
+        lnv_audio_output_close(output);
+    }
+}
+
+/* [13#2][28#5] Closing the output from inside on_event must not make lnv_audio_output_poll touch freed memory
+   nor dispatch further events to the closed output. */
+static void test_core_qa_close_inside_on_event(void)
+{
+    TestAllocState_ ast;
+    LnvAllocator alloc;
+    LnvContext *ctx = make_test_ctx_(&ast, &alloc);
+    LnvAudioEngineDesc ed = lnv_audio_engine_desc_default();
+    LnvAudioEngine *eng = NULL;
+    LnvAudioOutputDesc od = lnv_audio_output_desc_default();
+    LnvAudioOutput *out;
+    QaCloseOnEvent_ c;
+    float out_pcm[256 * 2];
+
+    LNV_CHECK(ctx != NULL);
+    ed.flags = LNV_AUDIO_ENGINE_OFFLINE;
+    LNV_CHECK_EQ_INT(lnv_audio_engine_create(ctx, &ed, &eng), LNV_OK);
+
+    /* 1. DEVICE_DISCONNECTED (PAUSE policy) with a default switch also pending. */
+    memset(&c, 0, sizeof(c));
+    c.close_on = LNV_AUDIO_EVENT_DEVICE_DISCONNECTED;
+    od.on_event = qa_close_on_event_cb_;
+    od.user = &c;
+    out = qa_open_offline_(eng, &od);
+    lnv_audio_offline_trigger_disconnect_(out);
+    lnv_audio_offline_trigger_default_switch_(out, "offline-default");
+    LNV_CHECK_EQ_INT(lnv_audio_output_poll(out), LNV_OK);
+    LNV_CHECK_EQ_INT(c.calls, 1u);
+
+    /* 2. DEVICE_SWITCHED (SWITCH_TO_DEFAULT policy). */
+    memset(&c, 0, sizeof(c));
+    c.close_on = LNV_AUDIO_EVENT_DEVICE_SWITCHED;
+    od.disconnect_policy = LNV_AUDIO_ON_DISCONNECT_SWITCH_TO_DEFAULT;
+    out = qa_open_offline_(eng, &od);
+    lnv_audio_offline_trigger_disconnect_(out);
+    LNV_CHECK_EQ_INT(lnv_audio_output_poll(out), LNV_OK);
+    LNV_CHECK_EQ_INT(c.calls, 1u);
+
+    /* 3. First of several queued RT events (3 underruns): the rest must not be dispatched. */
+    memset(&c, 0, sizeof(c));
+    c.close_on = LNV_AUDIO_EVENT_UNDERRUN;
+    od.disconnect_policy = LNV_AUDIO_ON_DISCONNECT_PAUSE;
+    out = qa_open_offline_(eng, &od);
+    {
+        LnvAudioStream s = qa_stream_f32_(out, 48000u, 2u);
+        uint32_t i;
+        LNV_CHECK_EQ_INT(lnv_audio_stream_play(out, s), LNV_OK);
+        for (i = 0u; i < 3u; i++) {
+            LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(out, out_pcm, 256u), LNV_OK);
+        }
+    }
+    LNV_CHECK_EQ_INT(lnv_audio_output_poll(out), LNV_OK);
+    LNV_CHECK_EQ_INT(c.calls, 1u);
+
+    lnv_audio_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    LNV_CHECK_EQ_U64(lnv_atomic_load_u64(&ast.live_bytes, LNV_ORDER_RELAXED), 0u);
+}
+
 /* [13#8] NaN samples must not reach the float->integer conversion (UB; INT32_MIN full-scale click on x86). */
 static void test_core_qa_nan_to_integer_pcm(void)
 {
@@ -497,6 +570,7 @@ LNV_TEST_SUITE(audio_core) = {
     { "audio.core.real_backend_smoke", test_core_real_backend_smoke },
     { "audio.core.oom_destroy_paths", test_core_oom_destroy_paths },
     { "audio.core.qa_channels_over_max_rejected", test_core_qa_channels_over_max_rejected },
+    { "audio.core.qa_close_inside_on_event", test_core_qa_close_inside_on_event },
     { "audio.core.qa_nan_to_integer_pcm", test_core_qa_nan_to_integer_pcm },
 };
 LNV_TEST_SUITE_COUNT(audio_core);
@@ -1090,11 +1164,174 @@ static void test_clock_qa_self_stop_no_reopen_loop(void)
     LNV_CHECK_EQ_U64(lnv_atomic_load_u64(&ast.live_bytes, LNV_ORDER_RELAXED), 0u);
 }
 
+/* [13#4] DSP nodes and taps are built for the negotiated device rate/channels; after a device switch to a
+   device with another native rate (48 kHz -> 96 kHz) they must still match the device spec. */
+static void test_clock_qa_device_switch_keeps_dsp_spec(void)
+{
+    TestAllocState_ ast;
+    LnvAllocator alloc;
+    LnvContext *ctx = make_test_ctx_(&ast, &alloc);
+    LnvAudioEngineDesc ed = lnv_audio_engine_desc_default();
+    LnvAudioEngine *eng = NULL;
+    LnvAudioOutputDesc od = lnv_audio_output_desc_default();
+    LnvAudioOutput *out = NULL;
+    LnvAudioDspDesc dd = lnv_audio_dsp_desc_default();
+    LnvAudioDsp eq = { 0u };
+    LnvAudioDsp lim = { 0u };
+    LnvAudioTapDesc td = lnv_audio_tap_desc_default();
+    LnvAudioTap tap = { 0u };
+    LnvAudioStream s = { 0u };
+    LnvAudioChainInfo ci;
+    EventLog_ evlog;
+    float pcm[256 * 2];
+    float out_pcm[256 * 2];
+    uint32_t written = 0u;
+    LnvAudioDspRt_ *eq_rt;
+    LnvAudioDspRt_ *lim_rt;
+    LnvAudioTapRt_ *tap_rt;
+
+    LNV_CHECK(ctx != NULL);
+    memset(&evlog, 0, sizeof(evlog));
+    memset(pcm, 0, sizeof(pcm));
+    ed.flags = LNV_AUDIO_ENGINE_OFFLINE;
+    LNV_CHECK_EQ_INT(lnv_audio_engine_create(ctx, &ed, &eng), LNV_OK);
+    od.mode = LNV_AUDIO_MODE_STANDARD;
+    od.on_event = test_event_cb_;
+    od.user = &evlog;
+    evlog.in_poll = true;
+    LNV_CHECK_EQ_INT(lnv_audio_output_open(eng, &od, &out), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_output_chain_info(out, &ci), LNV_OK);
+    LNV_CHECK_EQ_INT(ci.device_spec.sample_rate, 48000u);
+
+    dd.kind = LNV_AUDIO_DSP_EQ;
+    dd.bus = lnv_audio_output_master_bus(out);
+    dd.eq_band_count = 1u;
+    LNV_CHECK_EQ_INT(lnv_audio_dsp_create(out, &dd, &eq), LNV_OK);
+    dd = lnv_audio_dsp_desc_default();
+    dd.kind = LNV_AUDIO_DSP_LIMITER;
+    dd.bus = lnv_audio_output_master_bus(out);
+    LNV_CHECK_EQ_INT(lnv_audio_dsp_create(out, &dd, &lim), LNV_OK);
+    td.fft_size = 512u;
+    LNV_CHECK_EQ_INT(lnv_audio_tap_create(out, &td, &tap), LNV_OK);
+    {
+        LnvAudioStreamDesc sd = lnv_audio_stream_desc_default();
+        sd.source_spec.format = LNV_AUDIO_FMT_F32;
+        sd.source_spec.sample_rate = 48000u;
+        sd.source_spec.channels = 2u;
+        LNV_CHECK_EQ_INT(lnv_audio_stream_create(out, &sd, &s), LNV_OK);
+    }
+
+    lnv_audio_offline_trigger_default_switch_(out, "offline-hifi-dac");
+    LNV_CHECK_EQ_INT(lnv_audio_output_poll(out), LNV_OK);
+    LNV_CHECK_EQ_INT(evlog.switched, 1u);
+
+    LNV_CHECK_EQ_INT(lnv_audio_output_chain_info(out, &ci), LNV_OK);
+    eq_rt = out->dsps[lnv_audio_handle_slot_(eq.id)].rt;
+    lim_rt = out->dsps[lnv_audio_handle_slot_(lim.id)].rt;
+    tap_rt = out->taps[lnv_audio_handle_slot_(tap.id)].rt;
+    LNV_CHECK(eq_rt != NULL && eq_rt->eq != NULL);
+    LNV_CHECK(lim_rt != NULL && lim_rt->limiter != NULL);
+    LNV_CHECK(tap_rt != NULL);
+    if (eq_rt != NULL && eq_rt->eq != NULL && lim_rt != NULL && lim_rt->limiter != NULL && tap_rt != NULL) {
+        LNV_CHECK_EQ_INT(eq_rt->eq->sample_rate, ci.device_spec.sample_rate);
+        LNV_CHECK_EQ_INT(eq_rt->eq->channels, ci.device_spec.channels);
+        LNV_CHECK_EQ_INT(lim_rt->limiter->sample_rate, ci.device_spec.sample_rate);
+        LNV_CHECK_EQ_INT(lim_rt->limiter->channels, ci.device_spec.channels);
+        LNV_CHECK_EQ_INT(tap_rt->channels, ci.device_spec.channels);
+    }
+
+    LNV_CHECK_EQ_INT(lnv_audio_stream_play(out, s), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(out, s, pcm, 256u, &written), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(out, out_pcm, 256u), LNV_OK);
+
+    lnv_audio_output_close(out);
+    lnv_audio_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    LNV_CHECK_EQ_U64(lnv_atomic_load_u64(&ast.live_bytes, LNV_ORDER_RELAXED), 0u);
+}
+
+/* [13#5][28#12] OOM while rebuilding stream resamplers after a device switch must neither free buffers with
+   the wrong size nor leave the stream half-configured; the rebuild is retried on the next poll. */
+static void test_clock_qa_device_switch_resampler_oom(void)
+{
+    int64_t k;
+    uint32_t saw_oom = 0u;
+
+    for (k = 0; k < 24; k++) {
+        LnvTrackingAllocator tr;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvContext *ctx = NULL;
+        LnvAudioEngineDesc ed = lnv_audio_engine_desc_default();
+        LnvAudioEngine *eng = NULL;
+        LnvAudioOutputDesc od = lnv_audio_output_desc_default();
+        LnvAudioOutput *out = NULL;
+        LnvAudioStream s = { 0u };
+        LnvAudioStreamRt_ *srt;
+        LnvAllocStats st;
+        LnvResult pr;
+        float pcm[256 * 2];
+        float out_pcm[256 * 2];
+        uint32_t written = 0u;
+
+        memset(pcm, 0, sizeof(pcm));
+        LNV_CHECK_EQ_INT(lnv_tracking_allocator_init(&tr, NULL), LNV_OK);
+        cd.allocator = &tr.iface;
+        LNV_CHECK_EQ_INT(lnv_context_create(&cd, &ctx), LNV_OK);
+        ed.flags = LNV_AUDIO_ENGINE_OFFLINE;
+        LNV_CHECK_EQ_INT(lnv_audio_engine_create(ctx, &ed, &eng), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_output_open(eng, &od, &out), LNV_OK);
+        {
+            LnvAudioStreamDesc sd = lnv_audio_stream_desc_default();
+            sd.source_spec.format = LNV_AUDIO_FMT_F32;
+            sd.source_spec.sample_rate = 48000u;
+            sd.source_spec.channels = 2u;
+            LNV_CHECK_EQ_INT(lnv_audio_stream_create(out, &sd, &s), LNV_OK);
+        }
+        srt = (LnvAudioStreamRt_ *)lnv_atomic_load_ptr(&out->streams[lnv_audio_handle_slot_(s.id)].rt_ptr,
+                                                       LNV_ORDER_RELAXED);
+        LNV_CHECK(srt != NULL && srt->resampler == NULL);
+
+        /* 48 kHz -> 96 kHz: the 48 kHz stream now needs a resampler + two scratch buffers. */
+        lnv_tracking_allocator_fail_after(&tr, k);
+        lnv_audio_offline_trigger_default_switch_(out, "offline-hifi-dac");
+        pr = lnv_audio_output_poll(out);
+        lnv_tracking_allocator_fail_after(&tr, -1);
+        LNV_CHECK(pr == LNV_OK || pr == LNV_ERR_OUT_OF_MEMORY);
+        if (pr == LNV_ERR_OUT_OF_MEMORY) saw_oom++;
+        if (srt != NULL) {
+            /* Never half-configured: either a complete resampler set or none. */
+            LNV_CHECK((srt->resampler == NULL) == (srt->resample_in_buf == NULL));
+            LNV_CHECK((srt->resample_in_buf == NULL) == (srt->resample_out_buf == NULL));
+            LNV_CHECK((srt->resample_in_buf == NULL) == (srt->resample_in_cap == 0u));
+        }
+
+        /* Retry on the next poll once memory is available again. */
+        LNV_CHECK_EQ_INT(lnv_audio_output_poll(out), LNV_OK);
+        if (srt != NULL) {
+            LNV_CHECK(srt->resampler != NULL);
+            LNV_CHECK(srt->resample_in_buf != NULL && srt->resample_out_buf != NULL);
+        }
+        LNV_CHECK_EQ_INT(lnv_audio_stream_write_pcm(out, s, pcm, 256u, &written), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_play(out, s), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(out, out_pcm, 256u), LNV_OK);
+
+        lnv_audio_output_close(out);
+        lnv_audio_engine_destroy(eng);
+        lnv_context_destroy(ctx);
+        lnv_tracking_allocator_stats(&tr, &st);
+        LNV_CHECK_EQ_U64(st.live_count, 0u);
+        lnv_tracking_allocator_destroy(&tr);
+    }
+    LNV_CHECK(saw_oom > 0u);
+}
+
 LNV_TEST_SUITE(audio_clock) = {
     { "audio.clock.seek_gapless_and_eos", test_clock_seek_gapless_and_eos },
     { "audio.clock.high_latency_variable_rate", test_clock_high_latency_variable_rate },
     { "audio.clock.hotplug_100x_policies", test_hotplug_100x_policies },
     { "audio.clock.qa_self_stop_no_reopen_loop", test_clock_qa_self_stop_no_reopen_loop },
+    { "audio.clock.qa_device_switch_keeps_dsp_spec", test_clock_qa_device_switch_keeps_dsp_spec },
+    { "audio.clock.qa_device_switch_resampler_oom", test_clock_qa_device_switch_resampler_oom },
 };
 LNV_TEST_SUITE_COUNT(audio_clock);
 
