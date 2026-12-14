@@ -70,7 +70,7 @@ python tools/amalgamate/amalgamate.py --profile ui --out out/
 
 生成的 `lunivect-<version>-ui/` 包含：
 - `lunivect.h` / `lunivect.c`（纯 C17，可直接以 C++17 编译）与 `lunivect_config.h`；
-- `backends/`：平台或图形后端源码（`d3d11.c` / `vulkan.c` / `metal.m` / `platform_sdl3.c` / `text_win.cpp` / `app_a11y_win32.cpp`）；
+- `backends/`：平台或图形后端源码，按需加入构建（`lunivect_gpu_d3d11.c` / `lunivect_gpu_vulkan.c` / `lunivect_gpu_metal.m` / `lunivect_platform_sdl3.c` / `lunivect_text_win.cpp` / `lunivect_app_a11y_win32.cpp`），GPU 后端的公共头文件为同级的 `lunivect_gpu_<name>.h`；
 - `third_party/` 与自动生成的 `THIRD_PARTY_NOTICES.txt`；
 - `AMALGAMATION.txt`：各平台精确的编译宏与系统库链接清单。
 
