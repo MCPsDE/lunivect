@@ -1841,6 +1841,121 @@ static void test_timeline_qa_clock_difference_saturates(void)
     tl_fx_destroy(&f);
 }
 
+typedef struct QaVictim {
+    LnvAnimDriver *drv;
+    LnvAnim victim;
+} QaVictim;
+
+static void qa_victim_state_cb_(const LnvTimelineStateEvent *ev, void *user)
+{
+    QaVictim *v = (QaVictim *)user;
+    (void)ev;
+    lnv_anim_destroy(v->drv, v->victim);
+}
+
+static void qa_victim_marker_cb_(const LnvTimelineMarkerEvent *ev, void *user)
+{
+    QaVictim *v = (QaVictim *)user;
+    (void)ev;
+    lnv_anim_destroy(v->drv, v->victim);
+}
+
+static LnvAnim qa_kf_anim_(TlFixture *f)
+{
+    LnvKeyframe kfs[2];
+    LnvAnimDesc ad;
+    LnvAnim a = {0};
+    memset(kfs, 0, sizeof(kfs));
+    kfs[0].time_norm = 0.0f;
+    kfs[0].value = lnv_anim_value_f32(0.0f);
+    kfs[0].easing = lnv_easing_preset(LNV_EASE_LINEAR);
+    kfs[1].time_norm = 1.0f;
+    kfs[1].value = lnv_anim_value_f32(1.0f);
+    kfs[1].easing = lnv_easing_preset(LNV_EASE_LINEAR);
+    memset(&ad, 0, sizeof(ad));
+    ad.size = (uint32_t)sizeof(ad);
+    ad.keyframes = kfs;
+    ad.keyframe_count = 2u;
+    ad.duration_ns = MS(100);
+    LNV_CHECK_EQ_INT(lnv_anim_create(f->drv, &ad, &a), LNV_OK);
+    return a;
+}
+
+/* After a timeline API call returns, an LnvAnim its callback destroyed is released: its keyframe
+   block is back in the pool, so an equal keyframe animation created next allocates nothing. */
+static void qa_check_victim_released_(TlFixture *f, QaVictim *v)
+{
+    LnvAllocStats before, after;
+    LnvAnim probe;
+    LNV_CHECK_EQ_INT(lnv_anim_state(f->drv, v->victim), LNV_ANIM_STATE_INVALID);
+    lnv_tracking_allocator_stats(&f->tracker, &before);
+    probe = qa_kf_anim_(f);
+    lnv_tracking_allocator_stats(&f->tracker, &after);
+    LNV_CHECK_EQ_INT(after.total_count - before.total_count, 0u);
+    lnv_anim_destroy(f->drv, probe);
+}
+
+/* [28#30] lnv_timeline_cancel / finish / seek / sync_clock run callbacks with destroys deferred, and
+   afterwards must release deferred LnvAnim destroys too, not only deferred timeline destroys. */
+static void test_timeline_qa_api_flushes_deferred_anim_destroys(void)
+{
+    TlFixture f;
+    LnvStoryboard *sb;
+    LnvTimelineDesc d;
+    LnvTimeline tl = {0};
+    QaVictim v;
+
+    tl_fx_init(&f);
+    sb = qa_zero_dur_sb_(f.ctx, 0u, UINT32_MAX); /* 100 ms, marker at 50 ms */
+    v.drv = f.drv;
+
+    /* cancel -> on_cancel */
+    tl_init_desc(&d);
+    d.on_cancel = qa_victim_state_cb_;
+    d.user = &v;
+    LNV_CHECK_EQ_INT(lnv_timeline_create(f.drv, sb, &d, &tl), LNV_OK);
+    v.victim = qa_kf_anim_(&f);
+    LNV_CHECK_EQ_INT(lnv_timeline_cancel(f.drv, tl), LNV_OK);
+    qa_check_victim_released_(&f, &v);
+    lnv_timeline_destroy(f.drv, tl);
+
+    /* finish -> on_complete */
+    tl_init_desc(&d);
+    d.on_complete = qa_victim_state_cb_;
+    d.user = &v;
+    LNV_CHECK_EQ_INT(lnv_timeline_create(f.drv, sb, &d, &tl), LNV_OK);
+    v.victim = qa_kf_anim_(&f);
+    LNV_CHECK_EQ_INT(lnv_timeline_finish(f.drv, tl), LNV_OK);
+    qa_check_victim_released_(&f, &v);
+    lnv_timeline_destroy(f.drv, tl);
+
+    /* seek over the marker -> on_marker */
+    tl_init_desc(&d);
+    d.on_marker = qa_victim_marker_cb_;
+    d.user = &v;
+    LNV_CHECK_EQ_INT(lnv_timeline_create(f.drv, sb, &d, &tl), LNV_OK);
+    v.victim = qa_kf_anim_(&f);
+    LNV_CHECK_EQ_INT(lnv_timeline_seek(f.drv, tl, MS(60), LNV_TIMELINE_SEEK_FIRE_PASSED_MARKERS), LNV_OK);
+    qa_check_victim_released_(&f, &v);
+    lnv_timeline_destroy(f.drv, tl);
+
+    /* sync_clock past the end -> on_complete */
+    tl_init_desc(&d);
+    d.flags = LNV_TIMELINE_EXTERNAL_SYNC;
+    d.on_complete = qa_victim_state_cb_;
+    d.user = &v;
+    LNV_CHECK_EQ_INT(lnv_timeline_create(f.drv, sb, &d, &tl), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_timeline_sync_clock(f.drv, tl, 0, 0u), LNV_OK);
+    v.victim = qa_kf_anim_(&f);
+    LNV_CHECK_EQ_INT(lnv_timeline_sync_clock(f.drv, tl, MS(200), 0u), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_timeline_state(f.drv, tl), LNV_ANIM_STATE_FINISHED);
+    qa_check_victim_released_(&f, &v);
+    lnv_timeline_destroy(f.drv, tl);
+
+    lnv_storyboard_release(sb);
+    tl_fx_destroy(&f);
+}
+
 LNV_TEST_SUITE(anim_timeline) = {
     { "anim.timeline.nesting_and_boundary_pm1ns", test_timeline_nesting_and_boundary_pm1ns },
     { "anim.timeline.cross_refresh_rate_determinism", test_timeline_cross_refresh_rate_determinism },
@@ -1852,5 +1967,6 @@ LNV_TEST_SUITE(anim_timeline) = {
     { "anim.timeline.qa_deadline_saturates", test_timeline_qa_deadline_saturates },
     { "anim.timeline.qa_huge_speed_saturates", test_timeline_qa_huge_speed_saturates },
     { "anim.timeline.qa_clock_difference_saturates", test_timeline_qa_clock_difference_saturates },
+    { "anim.timeline.qa_api_flushes_deferred_anim_destroys", test_timeline_qa_api_flushes_deferred_anim_destroys },
 };
 LNV_TEST_SUITE_COUNT(anim_timeline);

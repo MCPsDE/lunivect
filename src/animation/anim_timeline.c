@@ -880,7 +880,7 @@ LnvResult lnv_timeline_cancel(LnvAnimDriver *driver, LnvTimeline tl)
             (rec->flags & LNV_ANIM_AUTO_DESTROY) != 0u) {
             tl_schedule_destroy_(driver, rec);
         }
-        lnv_timeline_driver_flush_pending_(driver);
+        lnv_anim_driver_flush_pending_(driver); /* also flushes deferred timeline destroys */
     }
     return LNV_OK;
 }
@@ -909,7 +909,7 @@ LnvResult lnv_timeline_finish(LnvAnimDriver *driver, LnvTimeline tl)
 
     /* Suppress intermediate markers; deliver final track phases/values + on_complete once. */
     tl_deliver_step_(driver, rec, total_dur, false, 0, 0, false, !was_finished);
-    lnv_timeline_driver_flush_pending_(driver);
+    lnv_anim_driver_flush_pending_(driver); /* also flushes deferred timeline destroys */
     return LNV_OK;
 }
 
@@ -976,7 +976,7 @@ LnvResult lnv_timeline_seek(LnvAnimDriver *driver, LnvTimeline tl, int64_t local
     }
 
     tl_deliver_step_(driver, rec, local_time_ns, fire_markers, m_start, local_time_ns, m_incl, false);
-    lnv_timeline_driver_flush_pending_(driver);
+    lnv_anim_driver_flush_pending_(driver); /* also flushes deferred timeline destroys */
     return LNV_OK;
 }
 
@@ -1039,7 +1039,7 @@ LnvResult lnv_timeline_sync_clock(LnvAnimDriver *driver, LnvTimeline tl, int64_t
     driver->in_step_depth++;
     tl_step_one_(driver, rec, eff_time_ns, discontinuity);
     driver->in_step_depth--;
-    lnv_timeline_driver_flush_pending_(driver);
+    lnv_anim_driver_flush_pending_(driver); /* also flushes deferred timeline destroys */
     return LNV_OK;
 }
 

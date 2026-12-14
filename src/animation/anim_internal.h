@@ -309,6 +309,7 @@ struct LnvAnimDriver {
 /* Shared helpers in anim_driver.c */
 bool lnv_anim_ensure_u64_buf_(const LnvAllocator *alloc, uint64_t **buf, uint32_t *cap, uint32_t need);
 bool lnv_anim_check_owner_thread_(const LnvAnimDriver *driver, const char *fn);
+void lnv_anim_driver_flush_pending_(LnvAnimDriver *driver);
 
 /* Timeline driver hooks in anim_timeline.c */
 void lnv_timeline_driver_step_clock_(LnvAnimDriver *driver, LnvAnimClock clock, int64_t eff_time_ns,

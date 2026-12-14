@@ -193,7 +193,8 @@ static void anim_schedule_destroy(LnvAnimDriver *d, AnimRec_ *rec)
     }
 }
 
-static void anim_flush_pending(LnvAnimDriver *d)
+/* Release the LnvAnim and LnvTimeline destroys deferred while callbacks ran (no-op inside a step). */
+void lnv_anim_driver_flush_pending_(LnvAnimDriver *d)
 {
     uint32_t i;
     if (d->in_step_depth != 0u) return;
@@ -796,7 +797,7 @@ LnvResult lnv_anim_cancel(LnvAnimDriver *driver, LnvAnim anim)
         if (!rec->destroyed && rec->mutation_seq == seq && (rec->flags & LNV_ANIM_AUTO_DESTROY) != 0u) {
             anim_schedule_destroy(driver, rec);
         }
-        anim_flush_pending(driver);
+        lnv_anim_driver_flush_pending_(driver);
     }
     return LNV_OK;
 }
@@ -822,7 +823,7 @@ LnvResult lnv_anim_finish(LnvAnimDriver *driver, LnvAnim anim)
     if (!rec->destroyed && rec->mutation_seq == seq && (rec->flags & LNV_ANIM_AUTO_DESTROY) != 0u) {
         anim_schedule_destroy(driver, rec);
     }
-    anim_flush_pending(driver);
+    lnv_anim_driver_flush_pending_(driver);
     return LNV_OK;
 }
 
@@ -851,7 +852,7 @@ LnvResult lnv_anim_seek(LnvAnimDriver *driver, LnvAnim anim, int64_t local_time_
     /* RFC-0010 §6: seek synchronously triggers on_update so scrubbing always delivers the new value. */
     rec->has_emitted = true;
     anim_fire_cb(driver, rec, rec->on_update, rec->state);
-    anim_flush_pending(driver);
+    lnv_anim_driver_flush_pending_(driver);
     return LNV_OK;
 }
 
@@ -1076,7 +1077,7 @@ LnvResult lnv_anim_driver_step_clock(LnvAnimDriver *driver, LnvAnimClock clock, 
     }
     lnv_timeline_driver_step_clock_(driver, clock, eff_time_ns, discontinuity);
     driver->in_step_depth--;
-    anim_flush_pending(driver);
+    lnv_anim_driver_flush_pending_(driver);
     return LNV_OK;
 }
 
