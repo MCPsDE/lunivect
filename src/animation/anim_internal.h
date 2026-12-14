@@ -53,6 +53,15 @@ LNV_INLINE int64_t lnv_anim_deadline_after_(int64_t base, double off_ns)
     return (base > INT64_MAX - off) ? INT64_MAX : base + off;
 }
 
+/* `a - b` saturated to the int64 range. Clock samples and `start_time_ns` are arbitrary int64 values
+ * supplied by the caller, so their difference can exceed the range (signed overflow is undefined). */
+LNV_INLINE int64_t lnv_anim_sub_sat_i64_(int64_t a, int64_t b)
+{
+    if (b < 0 && a > INT64_MAX + b) return INT64_MAX;
+    if (b > 0 && a < INT64_MIN + b) return INT64_MIN;
+    return a - b;
+}
+
 /* llround(v) saturated to the int64 range (NaN -> 0). Times scaled by a very large speed exceed it,
  * and llround's result is then unspecified (INT64_MIN on x86: the timeline would fall back to DELAYED). */
 LNV_INLINE int64_t lnv_anim_llround_sat_(double v)

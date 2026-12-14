@@ -697,7 +697,7 @@ LnvResult lnv_anim_create(LnvAnimDriver *driver, const LnvAnimDesc *desc, LnvAni
             rec->last_sample_time_ns = desc->start_time_ns;
             if (driver->clocks[desc->clock].has_time) {
                 int64_t ct = driver->clocks[desc->clock].last_time_ns;
-                rec->local_ns = (double)(ct - desc->start_time_ns) * (double)rec->speed;
+                rec->local_ns = (double)lnv_anim_sub_sat_i64_(ct, desc->start_time_ns) * (double)rec->speed;
                 rec->state = (rec->local_ns < (double)desc->delay_ns) ? LNV_ANIM_STATE_DELAYED : LNV_ANIM_STATE_RUNNING;
             }
         } else if (driver->clocks[desc->clock].has_time) {
@@ -1031,7 +1031,7 @@ LnvResult lnv_anim_driver_step_clock(LnvAnimDriver *driver, LnvAnimClock clock, 
         seq = rec->mutation_seq;
 
         if ((rec->flags & LNV_ANIM_ABSOLUTE_CLOCK) != 0u) {
-            rec->local_ns = (double)(eff_time_ns - rec->start_time_ns) * (double)rec->speed;
+            rec->local_ns = (double)lnv_anim_sub_sat_i64_(eff_time_ns, rec->start_time_ns) * (double)rec->speed;
             rec->anchored = true;
             rec->last_sample_time_ns = eff_time_ns;
         } else {
@@ -1040,7 +1040,7 @@ LnvResult lnv_anim_driver_step_clock(LnvAnimDriver *driver, LnvAnimClock clock, 
                 rec->anchored = true;
                 rec->last_sample_time_ns = eff_time_ns;
             } else if (eff_time_ns > rec->last_sample_time_ns) {
-                rec->local_ns += (double)(eff_time_ns - rec->last_sample_time_ns) * (double)rec->speed;
+                rec->local_ns += (double)lnv_anim_sub_sat_i64_(eff_time_ns, rec->last_sample_time_ns) * (double)rec->speed;
                 rec->last_sample_time_ns = eff_time_ns;
             }
         }

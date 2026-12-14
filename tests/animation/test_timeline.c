@@ -1785,6 +1785,62 @@ static void test_timeline_qa_huge_speed_saturates(void)
     tl_fx_destroy(&f);
 }
 
+/* [13#14] Clock samples and start_time_ns are arbitrary int64 values: their differences must
+   saturate instead of overflowing (signed overflow is UB). */
+static void test_timeline_qa_clock_difference_saturates(void)
+{
+    TlFixture f;
+    LnvAnimDesc ad;
+    LnvAnim a = {0};
+    LnvStoryboard *sb;
+    LnvTimelineDesc d;
+    LnvTimeline tl = {0};
+
+    tl_fx_init(&f);
+    memset(&ad, 0, sizeof(ad));
+    ad.size = (uint32_t)sizeof(ad);
+    ad.from = lnv_anim_value_f32(0.0f);
+    ad.to = lnv_anim_value_f32(1.0f);
+    ad.duration_ns = MS(100);
+
+    /* Relative clock: first sample near INT64_MIN, next one positive (same generation). */
+    LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, INT64_MIN + 10), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_anim_create(f.drv, &ad, &a), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, MS(1)), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_anim_state(f.drv, a), LNV_ANIM_STATE_FINISHED);
+    lnv_anim_destroy(f.drv, a);
+
+    /* Absolute clock: start_time_ns near INT64_MIN, clock positive. */
+    ad.flags = LNV_ANIM_ABSOLUTE_CLOCK;
+    ad.start_time_ns = INT64_MIN + 5;
+    LNV_CHECK_EQ_INT(lnv_anim_create(f.drv, &ad, &a), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, MS(2)), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_anim_state(f.drv, a), LNV_ANIM_STATE_FINISHED);
+    lnv_anim_destroy(f.drv, a);
+
+    /* LnvTimeline, absolute clock: create, step and set_speed with the same distant start. */
+    sb = qa_zero_dur_sb_(f.ctx, 0u, UINT32_MAX);
+    tl_init_desc(&d);
+    d.flags = LNV_ANIM_ABSOLUTE_CLOCK;
+    d.start_time_ns = INT64_MIN + 5;
+    LNV_CHECK_EQ_INT(lnv_timeline_create(f.drv, sb, &d, &tl), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, MS(3)), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_timeline_state(f.drv, tl), LNV_ANIM_STATE_FINISHED);
+    LNV_CHECK_EQ_INT(lnv_timeline_set_speed(f.drv, tl, 0.5f), LNV_OK);
+    lnv_timeline_destroy(f.drv, tl);
+
+    /* LnvTimeline, relative clock: clock restarts near INT64_MIN in a new generation. */
+    tl_init_desc(&d);
+    LNV_CHECK_EQ_INT(lnv_anim_driver_step_clock(f.drv, LNV_ANIM_CLOCK_UI, INT64_MIN + 10, 1u), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_timeline_create(f.drv, sb, &d, &tl), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_anim_driver_step_clock(f.drv, LNV_ANIM_CLOCK_UI, MS(4), 1u), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_timeline_state(f.drv, tl), LNV_ANIM_STATE_FINISHED);
+    lnv_timeline_destroy(f.drv, tl);
+
+    lnv_storyboard_release(sb);
+    tl_fx_destroy(&f);
+}
+
 LNV_TEST_SUITE(anim_timeline) = {
     { "anim.timeline.nesting_and_boundary_pm1ns", test_timeline_nesting_and_boundary_pm1ns },
     { "anim.timeline.cross_refresh_rate_determinism", test_timeline_cross_refresh_rate_determinism },
@@ -1795,5 +1851,6 @@ LNV_TEST_SUITE(anim_timeline) = {
     { "anim.timeline.qa_zero_duration_group_repeat_bounded", test_timeline_qa_zero_duration_group_repeat_bounded },
     { "anim.timeline.qa_deadline_saturates", test_timeline_qa_deadline_saturates },
     { "anim.timeline.qa_huge_speed_saturates", test_timeline_qa_huge_speed_saturates },
+    { "anim.timeline.qa_clock_difference_saturates", test_timeline_qa_clock_difference_saturates },
 };
 LNV_TEST_SUITE_COUNT(anim_timeline);

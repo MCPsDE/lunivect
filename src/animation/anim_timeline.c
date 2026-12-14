@@ -451,11 +451,11 @@ static void tl_step_one_(LnvAnimDriver *d, TimelineRec_ *rec, int64_t eff_time_n
 
     if ((rec->flags & LNV_ANIM_ABSOLUTE_CLOCK) != 0u) {
         if (rec->speed == 1.0f) {
-            int64_t scaled_i64 = eff_time_ns - rec->start_time_ns;
+            int64_t scaled_i64 = lnv_anim_sub_sat_i64_(eff_time_ns, rec->start_time_ns);
             rec->elapsed_ns = (double)scaled_i64;
-            new_root_ns = scaled_i64 - rec->delay_ns;
+            new_root_ns = lnv_anim_sub_sat_i64_(scaled_i64, rec->delay_ns);
         } else {
-            double scaled = (double)(eff_time_ns - rec->start_time_ns) * (double)rec->speed;
+            double scaled = (double)lnv_anim_sub_sat_i64_(eff_time_ns, rec->start_time_ns) * (double)rec->speed;
             rec->elapsed_ns = scaled;
             new_root_ns = lnv_anim_llround_sat_(scaled - (double)rec->delay_ns);
         }
@@ -468,7 +468,7 @@ static void tl_step_one_(LnvAnimDriver *d, TimelineRec_ *rec, int64_t eff_time_n
             rec->has_clock_sample = true;
             rec->last_sample_time_ns = eff_time_ns;
         } else if (eff_time_ns > rec->last_sample_time_ns) {
-            rec->elapsed_ns += (double)(eff_time_ns - rec->last_sample_time_ns) * (double)rec->speed;
+            rec->elapsed_ns += (double)lnv_anim_sub_sat_i64_(eff_time_ns, rec->last_sample_time_ns) * (double)rec->speed;
             rec->has_clock_sample = true;
             rec->last_sample_time_ns = eff_time_ns;
         } else {
@@ -754,7 +754,7 @@ LnvResult lnv_timeline_create(LnvAnimDriver *driver, LnvStoryboard *sb, const Ln
                 rec->anchored = true;
                 if (driver->clocks[rec->clock].has_time) {
                     int64_t ct = driver->clocks[rec->clock].last_time_ns;
-                    double scaled = (double)(ct - rec->start_time_ns) * (double)rec->speed;
+                    double scaled = (double)lnv_anim_sub_sat_i64_(ct, rec->start_time_ns) * (double)rec->speed;
                     rec->has_clock_sample = true;
                     rec->last_sample_time_ns = ct;
                     rec->elapsed_ns = scaled;
@@ -989,9 +989,9 @@ LnvResult lnv_timeline_set_speed(LnvAnimDriver *driver, LnvTimeline tl, float sp
 
     if ((rec->flags & LNV_ANIM_ABSOLUTE_CLOCK) != 0u && rec->has_clock_sample) {
         int64_t t_now = rec->last_sample_time_ns;
-        double old_scaled = (double)(t_now - rec->start_time_ns) * (double)rec->speed;
+        double old_scaled = (double)lnv_anim_sub_sat_i64_(t_now, rec->start_time_ns) * (double)rec->speed;
         int64_t new_offset = lnv_anim_llround_sat_(old_scaled / (double)speed);
-        rec->start_time_ns = t_now - new_offset;
+        rec->start_time_ns = lnv_anim_sub_sat_i64_(t_now, new_offset);
     }
     rec->speed = speed;
     return LNV_OK;
