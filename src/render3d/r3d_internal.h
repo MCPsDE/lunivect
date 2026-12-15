@@ -39,6 +39,24 @@ typedef struct LnvR3dVertex_ {
     uint8_t color[4]; /* location 4: UNORM8X4 */
 } LnvR3dVertex_;
 
+/* Optional secondary skin/morph vertex stream (24 bytes, buffer slot 1, locations 5..7). */
+typedef struct LnvR3dSkinVertex_ {
+    uint8_t joints[4]; /* location 5 (or 1 in shadow): UINT8X4 (0..255) */
+    float weights[4];  /* location 6 (or 2 in shadow): FLOAT4 */
+    uint32_t vertex_id;/* location 7 (or 3 in shadow): UINT32 (exact mesh vertex index) */
+} LnvR3dSkinVertex_;
+
+typedef struct LnvR3dSkinUbo_ {
+    float skin_rows[LNV_R3D_MAX_JOINTS * 12u]; /* 256 * 3 * float4 = 12,288 B */
+} LnvR3dSkinUbo_;
+
+typedef struct LnvR3dMorphUbo_ {
+    float morph_w0[4];
+    float morph_w1[4];
+    float morph_info0[4]; /* x = morph_count, y = vertex_count, z = tex_width, w = 0 */
+    float morph_info1[4]; /* x = has_skin (0/1), y = joint_count, zw = 0 */
+} LnvR3dMorphUbo_;
+
 /* GPU uniform buffer layouts (must match src/render3d/shaders/r3d_core.hlsl). */
 typedef struct LnvR3dFrameUbo_ {
     float view_proj_col[16];
@@ -114,6 +132,13 @@ typedef struct LnvR3dFrustum_ {
 typedef struct LnvR3dMesh_ {
     LnvGpuBuffer vb;
     LnvGpuBuffer ib;
+    LnvGpuBuffer skin_vb;   /* allocated iff has_skin || morph_target_count > 0 */
+    LnvGpuBuffer morph_buf; /* ByteAddressBuffer when gpu_morph_storage && morph_target_count > 0 */
+    LnvGpuTexture morph_tex;/* 2D RGBA32_FLOAT texture when !gpu_morph_storage && morph_target_count > 0 */
+    uint32_t morph_tex_width;
+    uint32_t morph_tex_height;
+    uint32_t morph_target_count;
+    bool has_skin;
     LnvR3dIndexFormat index_format;
     uint32_t vertex_count;
     uint32_t index_count;
@@ -128,6 +153,10 @@ typedef struct LnvR3dMesh_ {
     size_t cpu_vertices_bytes;
     void *cpu_indices;
     size_t cpu_indices_bytes;
+    LnvR3dSkinVertex_ *cpu_skin_verts;
+    size_t cpu_skin_bytes;
+    float *cpu_morph_floats;
+    size_t cpu_morph_bytes;
     char debug_name[LNV_GPU_DEBUG_NAME_MAX];
 } LnvR3dMesh_;
 
@@ -161,6 +190,7 @@ typedef struct LnvR3dShadowPipeKey_ {
     LnvGpuTopology topology;
     uint32_t double_sided;
     LnvGpuFormat depth_format;
+    uint32_t skinned; /* 0 = static/instanced, 1 = skinned/morphed */
 } LnvR3dShadowPipeKey_;
 
 typedef struct LnvR3dShadowPipeEntry_ {
@@ -189,6 +219,7 @@ typedef struct LnvR3dPipeKey_ {
     LnvGpuFormat color_format;
     LnvGpuFormat depth_format;
     uint32_t reverse_z;
+    uint32_t skinned; /* 0 = static/instanced, 1 = skinned/morphed */
 } LnvR3dPipeKey_;
 
 typedef struct LnvR3dPipeEntry_ {
@@ -206,6 +237,14 @@ typedef struct LnvR3dPostPipeEntry_ {
     LnvGpuPipeline pipe;
 } LnvR3dPostPipeEntry_;
 
+/* Per-skinned-draw payload stored in frame->skin_draws (steady-state reusable). */
+typedef struct LnvR3dSkinDraw_ {
+    uint32_t joint_offset; /* offset in floats inside frame->skin_joints (12 floats/joint) */
+    uint32_t joint_count;
+    float morph_weights[LNV_R3D_MAX_MORPH_TARGETS];
+    uint32_t morph_count;
+} LnvR3dSkinDraw_;
+
 /* Recorded draw item inside LnvR3dFrame (steady-state reusable array). */
 typedef struct LnvR3dDrawItem_ {
     uint64_t mesh_id;
@@ -213,6 +252,7 @@ typedef struct LnvR3dDrawItem_ {
     uint32_t submesh_index;
     uint32_t inst_offset; /* index into frame->instances */
     uint32_t inst_count;
+    int32_t skin_index;   /* -1 = static/instanced, >= 0 = index into frame->skin_draws */
     float view_depth;     /* camera-space distance along -Z for front-to-back / back-to-front sorting */
     uint8_t is_blend;
 } LnvR3dDrawItem_;
@@ -239,9 +279,11 @@ struct LnvR3dFrame {
     LnvR3dFrustum_ frustum;
     LnvR3dLight lights[LNV_R3D_MAX_FORWARD_LIGHTS];
     uint32_t light_count;
-    LnvVec items;     /* LnvR3dDrawItem_ */
-    LnvVec instances; /* LnvR3dInstanceGpu_ */
-    LnvVec order;     /* uint32_t indices into items */
+    LnvVec items;       /* LnvR3dDrawItem_ */
+    LnvVec instances;   /* LnvR3dInstanceGpu_ */
+    LnvVec order;       /* uint32_t indices into items */
+    LnvVec skin_draws;  /* LnvR3dSkinDraw_ */
+    LnvVec skin_joints; /* float (12 floats per joint: 3x4 affine rows) */
     uint32_t culled_count;
 };
 
@@ -265,6 +307,8 @@ struct LnvRender3D {
     LnvGpuShader vs_main;
     LnvGpuShader ps_pbr;
     LnvGpuShader vs_shadow;
+    LnvGpuShader vs_skinned;
+    LnvGpuShader vs_shadow_skinned;
     LnvGpuShader vs_fullscreen;
     LnvGpuShader ps_tonemap;
     LnvGpuShader vs_ibl_quad;
@@ -281,6 +325,8 @@ struct LnvRender3D {
     LnvGpuTexture default_normal;
     LnvGpuTexture default_black;
     LnvGpuTexture default_cube_black;
+    LnvGpuBuffer default_morph_buf;  /* 16 B zeroed STORAGE buffer bound when morph_count==0 on storage path */
+    LnvGpuTexture default_morph_tex; /* 1x1 RGBA32_FLOAT zeroed texture bound when morph_count==0 on tex path */
     LnvGpuTexture brdf_lut;
     LnvGpuFormat brdf_lut_format;
     bool brdf_lut_dirty;

@@ -886,8 +886,8 @@ LnvResult lnv_r3d_csm_ensure_target_(LnvRender3D *r3d, uint32_t cascades)
 LnvResult lnv_r3d_get_shadow_pipeline_(LnvRender3D *r3d, const LnvR3dShadowPipeKey_ *key, LnvGpuPipeline *out_pipe)
 {
     size_t i;
-    LnvGpuVertexBufferLayout vbl;
-    LnvGpuVertexAttribute attr;
+    LnvGpuVertexBufferLayout vbls[2];
+    LnvGpuVertexAttribute attrs[4];
     LnvGpuDepthStencilState ds;
     LnvGpuPipelineDesc pd;
     LnvR3dShadowPipeEntry_ entry;
@@ -901,15 +901,17 @@ LnvResult lnv_r3d_get_shadow_pipeline_(LnvRender3D *r3d, const LnvR3dShadowPipeK
         }
     }
 
-    memset(&vbl, 0, sizeof(vbl));
-    vbl.stride = (uint32_t)sizeof(LnvR3dVertex_);
-    vbl.step = LNV_GPU_STEP_VERTEX;
+    memset(vbls, 0, sizeof(vbls));
+    vbls[0].stride = (uint32_t)sizeof(LnvR3dVertex_);
+    vbls[0].step = LNV_GPU_STEP_VERTEX;
+    vbls[1].stride = (uint32_t)sizeof(LnvR3dSkinVertex_);
+    vbls[1].step = LNV_GPU_STEP_VERTEX;
 
-    memset(&attr, 0, sizeof(attr));
-    attr.location = 0u;
-    attr.format = LNV_GPU_VERTEX_FLOAT3;
-    attr.offset = (uint32_t)offsetof(LnvR3dVertex_, pos);
-    attr.buffer = 0u;
+    memset(attrs, 0, sizeof(attrs));
+    attrs[0].location = 0u; attrs[0].format = LNV_GPU_VERTEX_FLOAT3;  attrs[0].offset = (uint32_t)offsetof(LnvR3dVertex_, pos);           attrs[0].buffer = 0u;
+    attrs[1].location = 1u; attrs[1].format = LNV_GPU_VERTEX_UINT8X4; attrs[1].offset = (uint32_t)offsetof(LnvR3dSkinVertex_, joints);    attrs[1].buffer = 1u;
+    attrs[2].location = 2u; attrs[2].format = LNV_GPU_VERTEX_FLOAT4;  attrs[2].offset = (uint32_t)offsetof(LnvR3dSkinVertex_, weights);   attrs[2].buffer = 1u;
+    attrs[3].location = 3u; attrs[3].format = LNV_GPU_VERTEX_UINT32;  attrs[3].offset = (uint32_t)offsetof(LnvR3dSkinVertex_, vertex_id); attrs[3].buffer = 1u;
 
     memset(&ds, 0, sizeof(ds));
     ds.format = key->depth_format;
@@ -921,18 +923,18 @@ LnvResult lnv_r3d_get_shadow_pipeline_(LnvRender3D *r3d, const LnvR3dShadowPipeK
 
     memset(&pd, 0, sizeof(pd));
     pd.size = (uint32_t)sizeof(pd);
-    pd.vertex_shader = r3d->vs_shadow;
-    pd.vertex_buffers = &vbl;
-    pd.vertex_buffer_count = 1u;
-    pd.attributes = &attr;
-    pd.attribute_count = 1u;
+    pd.vertex_shader = key->skinned != 0u ? r3d->vs_shadow_skinned : r3d->vs_shadow;
+    pd.vertex_buffers = vbls;
+    pd.vertex_buffer_count = key->skinned != 0u ? 2u : 1u;
+    pd.attributes = attrs;
+    pd.attribute_count = key->skinned != 0u ? 4u : 1u;
     pd.topology = key->topology;
     pd.cull_mode = key->double_sided != 0u ? LNV_GPU_CULL_NONE : LNV_GPU_CULL_BACK;
     pd.front_face = LNV_GPU_FRONT_CCW;
     pd.color_target_count = 0u;
     pd.sample_count = 1u;
     pd.depth_stencil = &ds;
-    pd.debug_name = "r3d-csm-shadow";
+    pd.debug_name = key->skinned != 0u ? "r3d-csm-shadow-skinned" : "r3d-csm-shadow";
 
     memset(&entry, 0, sizeof(entry));
     entry.key = *key;
