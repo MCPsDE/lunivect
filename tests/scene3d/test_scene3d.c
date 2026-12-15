@@ -477,9 +477,164 @@ static void test_s3d_skinning_render_and_zero_alloc(void)
     LNV_CHECK(ran > 0u);
 }
 
+static void test_s3d_submit_visibility_morph_clock(void)
+{
+    LnvGpuBackend backends[4];
+    uint32_t nb = s3d_list_backends_(backends);
+    LnvGpuBackend primary = nb > 0u ? backends[0] : LNV_GPU_BACKEND_AUTO;
+    S3dFx_ f;
+    LnvGpuTexture rt;
+    LnvGpuTextureDesc td;
+    LnvR3dMesh mesh = {0};
+    LnvR3dMaterial mat = {0};
+    LnvS3dNode parent_n = {0}, child_n = {0}, cam_n = {0}, anim_n = {0};
+    LnvS3dClip clip = {0};
+    LnvR3dTarget tgt = lnv_r3d_target_init();
+    uint8_t px_vis[64u * 64u * 4u], px_hid[64u * 64u * 4u], px_morph[64u * 64u * 4u];
+    uint32_t i, lit_vis = 0u, lit_hid = 0u, morph_diff = 0u;
+    float too_many_w[9] = {0};
+    float morph_w1 = 1.0f;
+    float morph_w0 = 0.0f;
+
+    LNV_REQUIRE(s3d_fx_init_(&f, primary));
+
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.width = 64u; td.height = 64u; td.mip_levels = 1u; td.sample_count = 1u;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+    LNV_REQUIRE(lnv_gpu_texture_create(f.dev, &td, NULL, &rt) == LNV_OK);
+
+    /* Unlit quad with 1 morph target shifting all vertices right by +0.6. */
+    {
+        static const LnvVec3 k_pos[4] = {
+            {-0.35f, -0.35f, 0.0f}, { 0.35f, -0.35f, 0.0f},
+            { 0.35f,  0.35f, 0.0f}, {-0.35f,  0.35f, 0.0f},
+        };
+        static const LnvVec3 k_norm[4] = {
+            {0, 0, 1}, {0, 0, 1}, {0, 0, 1}, {0, 0, 1}
+        };
+        static const uint16_t k_idx[6] = {0u, 1u, 2u, 0u, 2u, 3u};
+        static const LnvVec3 k_morph_dp[4] = {
+            {0.6f, 0.0f, 0.0f}, {0.6f, 0.0f, 0.0f}, {0.6f, 0.0f, 0.0f}, {0.6f, 0.0f, 0.0f}
+        };
+        LnvR3dMorphTargetData mt;
+        LnvR3dMeshDesc md = lnv_r3d_mesh_desc_init();
+        LnvR3dMaterialDesc matd = lnv_r3d_material_desc_init();
+        memset(&mt, 0, sizeof(mt));
+        mt.position_deltas = k_morph_dp;
+        md.positions = k_pos; md.normals = k_norm; md.vertex_count = 4u;
+        md.index_format = LNV_R3D_INDEX_UINT16; md.indices = k_idx; md.index_count = 6u;
+        md.morph_targets = &mt; md.morph_target_count = 1u;
+        LNV_REQUIRE(lnv_r3d_mesh_create(f.r3d, &md, &mesh) == LNV_OK);
+
+        matd.kind = LNV_R3D_MATERIAL_UNLIT;
+        matd.base_color_factor.r = 0.1f; matd.base_color_factor.g = 0.9f;
+        matd.base_color_factor.b = 0.2f; matd.base_color_factor.a = 1.0f;
+        matd.double_sided = true;
+        LNV_REQUIRE(lnv_r3d_material_create(f.r3d, &matd, &mat) == LNV_OK);
+    }
+
+    LNV_REQUIRE(lnv_s3d_node_create(f.scene, (LnvS3dNode){0}, "parent", &parent_n) == LNV_OK);
+    LNV_REQUIRE(lnv_s3d_node_create(f.scene, parent_n, "child", &child_n) == LNV_OK);
+    LNV_REQUIRE(lnv_s3d_node_create(f.scene, (LnvS3dNode){0}, "cam", &cam_n) == LNV_OK);
+    LNV_REQUIRE(lnv_s3d_node_create(f.scene, (LnvS3dNode){0}, "anim", &anim_n) == LNV_OK);
+
+    LNV_CHECK_OK(lnv_s3d_node_set_mesh(f.scene, child_n, mesh, &mat, 1u));
+    {
+        LnvS3dTransform ctr = lnv_s3d_transform_init();
+        LnvR3dCamera cam = lnv_r3d_camera_init();
+        ctr.translation = lnv_vec3(0.0f, 0.0f, 2.2f);
+        cam.projection = LNV_R3D_PROJ_PERSPECTIVE;
+        cam.fov_y_rad = 1.04719755f;
+        cam.z_near = 0.1f; cam.z_far = 20.0f;
+        LNV_CHECK_OK(lnv_s3d_node_set_trs(f.scene, cam_n, &ctr));
+        LNV_CHECK_OK(lnv_s3d_node_set_camera(f.scene, cam_n, &cam));
+    }
+
+    /* 1. lnv_s3d_update_clock drives only the requested clock channel. */
+    {
+        float t2[2] = {0.0f, 1.0f};
+        float pos[6] = {0.0f, 0.0f, 0.0f, 6.0f, 0.0f, 0.0f};
+        LnvS3dAnimChannelDesc ch;
+        LnvS3dClipDesc cd = lnv_s3d_clip_desc_init();
+        LnvS3dClipPlayDesc pd = lnv_s3d_clip_play_desc_init();
+        LnvS3dTransform trs;
+        memset(&ch, 0, sizeof(ch));
+        ch.target_node = anim_n; ch.path = LNV_S3D_ANIM_TRANSLATION; ch.interpolation = LNV_S3D_INTERP_LINEAR;
+        ch.times_sec = t2; ch.values = pos; ch.keyframe_count = 2u;
+        cd.channels = &ch; cd.channel_count = 1u;
+        LNV_REQUIRE(lnv_s3d_clip_create(f.scene, &cd, &clip) == LNV_OK);
+        pd.clock = LNV_ANIM_CLOCK_CONTENT;
+        LNV_CHECK_OK(lnv_s3d_clip_play(f.scene, clip, &pd));
+        LNV_CHECK_OK(lnv_s3d_update_clock(f.scene, LNV_ANIM_CLOCK_CONTENT, 1000000000LL));
+        LNV_CHECK_OK(lnv_s3d_update_clock(f.scene, LNV_ANIM_CLOCK_CONTENT, 1500000000LL));
+        LNV_CHECK_OK(lnv_s3d_node_get_trs(f.scene, anim_n, &trs));
+        LNV_CHECK(fabsf(trs.translation.x - 3.0f) < 1e-4f);
+    }
+
+    /* 2. lnv_s3d_node_set_morph_weights limit check (> 8 returns LNV_ERR_LIMIT_EXCEEDED). */
+    LNV_CHECK(lnv_s3d_node_set_morph_weights(f.scene, child_n, too_many_w, 9u) == LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_OK(lnv_s3d_node_set_morph_weights(f.scene, child_n, &morph_w0, 1u));
+
+    tgt.color_texture = rt;
+    tgt.clear_color.r = 0.0f; tgt.clear_color.g = 0.0f; tgt.clear_color.b = 0.0f; tgt.clear_color.a = 1.0f;
+
+    /* 3. lnv_s3d_submit into caller-owned LnvR3dFrame (visible parent -> child draws). */
+    {
+        LnvR3dFrame *frame = NULL;
+        LnvR3dCamera cam = lnv_r3d_camera_init();
+        cam.projection = LNV_R3D_PROJ_PERSPECTIVE;
+        cam.view = lnv_r3d_mat4_look_at(lnv_vec3(0.0f, 0.0f, 2.2f), lnv_vec3(0.0f, 0.0f, 0.0f), lnv_vec3(0.0f, 1.0f, 0.0f));
+        cam.fov_y_rad = 1.04719755f;
+        cam.z_near = 0.1f; cam.z_far = 20.0f;
+        LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_r3d_begin(f.r3d, &tgt, &cam, &frame) == LNV_OK);
+        LNV_CHECK_OK(lnv_s3d_submit(f.scene, frame));
+        LNV_CHECK_OK(lnv_r3d_end(f.r3d, frame, NULL));
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+        s3d_readback_rgba8_(f.dev, rt, 64u, 64u, px_vis);
+    }
+    for (i = 0u; i < 64u * 64u; ++i) {
+        if (px_vis[i * 4u + 1u] > 100u && px_vis[i * 4u + 1u] > px_vis[i * 4u + 0u]) lit_vis++;
+    }
+    LNV_CHECK(lit_vis > 100u);
+
+    /* 4. lnv_s3d_node_set_visible(parent, false) hides child subtree too. */
+    LNV_CHECK_OK(lnv_s3d_node_set_visible(f.scene, parent_n, false));
+    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+    LNV_CHECK_OK(lnv_s3d_render(f.scene, &tgt, cam_n, NULL, NULL));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    s3d_readback_rgba8_(f.dev, rt, 64u, 64u, px_hid);
+    for (i = 0u; i < 64u * 64u; ++i) {
+        if (px_hid[i * 4u + 1u] > 10u) lit_hid++;
+    }
+    LNV_CHECK(lit_hid == 0u);
+
+    /* 5. Re-enable visibility and apply morph weight = 1.0 -> shifted quad changes output. */
+    LNV_CHECK_OK(lnv_s3d_node_set_visible(f.scene, parent_n, true));
+    LNV_CHECK_OK(lnv_s3d_node_set_morph_weights(f.scene, child_n, &morph_w1, 1u));
+    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+    LNV_CHECK_OK(lnv_s3d_render(f.scene, &tgt, cam_n, NULL, NULL));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    s3d_readback_rgba8_(f.dev, rt, 64u, 64u, px_morph);
+    for (i = 0u; i < 64u * 64u; ++i) {
+        int d = abs((int)px_morph[i * 4u + 1u] - (int)px_vis[i * 4u + 1u]);
+        if (d > 20) morph_diff++;
+    }
+    LNV_CHECK(morph_diff > 50u);
+
+    lnv_s3d_clip_destroy(f.scene, clip);
+    lnv_r3d_material_destroy(f.r3d, mat);
+    lnv_r3d_mesh_destroy(f.r3d, mesh);
+    lnv_gpu_texture_destroy(f.dev, rt);
+    s3d_fx_destroy_(&f);
+}
+
 LNV_TEST_SUITE(scene3d) = {
     {"scene3d.hierarchy_and_transforms", test_s3d_hierarchy_and_transforms},
     {"scene3d.animation_clips_and_blending", test_s3d_animation_clips_and_blending},
     {"scene3d.skinning_render_and_zero_alloc", test_s3d_skinning_render_and_zero_alloc},
+    {"scene3d.submit_visibility_morph_clock", test_s3d_submit_visibility_morph_clock},
 };
 LNV_TEST_SUITE_COUNT(scene3d);

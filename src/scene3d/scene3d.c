@@ -913,6 +913,19 @@ void lnv_s3d_skin_destroy(LnvScene3D *scene, LnvS3dSkin skin)
     (void)lnv_handle_table_release(&scene->skins, skin.id);
 }
 
+static bool s3d_node_effective_visible_(const LnvScene3D *scene, const LnvS3dNode_ *n)
+{
+    uint32_t guard = 0u;
+    LnvScene3D *mut = (LnvScene3D *)(uintptr_t)scene;
+    while (n != NULL && guard <= LNV_S3D_MAX_HIERARCHY_DEPTH) {
+        if (!n->visible) return false;
+        if (n->parent_id == 0u) break;
+        n = (const LnvS3dNode_ *)lnv_handle_table_get(&mut->nodes, n->parent_id);
+        guard++;
+    }
+    return true;
+}
+
 LnvResult lnv_s3d_submit(LnvScene3D *scene, LnvR3dFrame *frame)
 {
     uint32_t cursor = 0u;
@@ -928,7 +941,7 @@ LnvResult lnv_s3d_submit(LnvScene3D *scene, LnvR3dFrame *frame)
     while (lnv_handle_table_next(&scene->nodes, &cursor, &h, &payload)) {
         const LnvS3dNode_ *n = (const LnvS3dNode_ *)payload;
         uint32_t s;
-        if (!n->visible) continue;
+        if (!s3d_node_effective_visible_(scene, n)) continue;
 
         if (n->has_light) {
             LnvR3dLight wl = n->light;
