@@ -63,6 +63,8 @@ PUBLIC = {
 GPU_BACKENDS = [
     {"name": "d3d11", "source": "src/gpu/d3d11/d3d11.c", "header": "include/lunivect/gpu_d3d11.h",
      "ext": ".c", "define": "LNV_GPU_HAS_D3D11"},
+    {"name": "d3d12", "source": "src/gpu/d3d12/d3d12.c", "header": "include/lunivect/gpu_d3d12.h",
+     "ext": ".c", "define": "LNV_GPU_HAS_D3D12"},
     {"name": "vulkan", "source": "src/gpu/vulkan/vulkan.c", "header": "include/lunivect/gpu_vulkan.h",
      "ext": ".c", "define": "LNV_GPU_HAS_VULKAN"},
     {"name": "metal", "source": "src/gpu/metal/metal.m", "header": "include/lunivect/gpu_metal.h",
@@ -71,6 +73,13 @@ GPU_BACKENDS = [
 
 # Non-GPU backends kept as separate TUs under backends/ (C++17 platform bridges or external SDKs).
 EXTRA_BACKENDS = [
+    {
+        "module": "gpu",
+        "out": "backends/lunivect_gpu_d3d12_alloc.cpp",
+        "source": "src/gpu/d3d12/d3d12_alloc.cpp",
+        "guard": "defined(LNV_GPU_HAS_D3D12)",
+        "desc": "Direct3D 12 D3D12MA allocator bridge (C++17); compile alongside backends/lunivect_gpu_d3d12.c when LNV_AMAL_D3D12 is defined",
+    },
     {
         "module": "platform",
         "out": "backends/lunivect_platform_sdl3.c",
@@ -268,6 +277,8 @@ def generate(profile, out_root, commit):
                    " * Default: D3D11 on Windows; Metal on Apple; Vulkan when LNV_AMAL_VULKAN is defined (it needs third_party/). */\n"
                    "#if defined(_WIN32) && !defined(LNV_GPU_HAS_D3D11) && !defined(LNV_AMAL_NO_D3D11)\n"
                    "#  define LNV_GPU_HAS_D3D11 1\n#endif\n"
+                   "#if defined(_WIN32) && defined(LNV_AMAL_D3D12) && !defined(LNV_GPU_HAS_D3D12)\n"
+                   "#  define LNV_GPU_HAS_D3D12 1\n#endif\n"
                    "#if defined(__APPLE__) && !defined(LNV_GPU_HAS_METAL) && !defined(LNV_AMAL_NO_METAL)\n"
                    "#  define LNV_GPU_HAS_METAL 1\n#endif\n"
                    "#if defined(LNV_AMAL_VULKAN) && !defined(LNV_GPU_HAS_VULKAN)\n#  define LNV_GPU_HAS_VULKAN 1\n#endif\n")
@@ -364,6 +375,9 @@ def generate(profile, out_root, commit):
              "  - Linux/Android: link pthreads and libm (and libdl for Vulkan/Audio).\n")
     if "gpu" in modules:
         notes += ("  - Direct3D 11 (Windows, on by default): also compile backends/lunivect_gpu_d3d11.c; link d3d11, dxgi, dxguid.\n"
+                  "  - Direct3D 12 (Windows, define LNV_AMAL_D3D12 for every file): also compile backends/lunivect_gpu_d3d12.c,\n"
+                  "    backends/lunivect_gpu_d3d12_alloc.cpp, and third_party/d3d12ma/src/D3D12MemAlloc.cpp (C++17, -I third_party/d3d12ma/include);\n"
+                  "    link dxgi, dxguid (d3d12.dll is loaded dynamically).\n"
                   "  - Metal (macOS/iOS, on by default): also compile backends/lunivect_gpu_metal.m with -fno-objc-arc; link\n"
                   "    -framework Metal -framework QuartzCore -framework Foundation.\n"
                   "  - Vulkan (define LNV_AMAL_VULKAN for every file): also compile backends/lunivect_gpu_vulkan.c and\n"

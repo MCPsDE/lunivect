@@ -65,6 +65,8 @@ static uint32_t r2d_device_flags(LnvGpuBackend backend)
     uint32_t f = LNV_GPU_DEVICE_DEBUG;
     if (backend == LNV_GPU_BACKEND_D3D11) {
         if (!r2d_env_set("LNV_TEST_D3D11_HARDWARE")) f |= LNV_GPU_DEVICE_SOFTWARE;
+    } else if (backend == LNV_GPU_BACKEND_D3D12) {
+        if (!r2d_env_set("LNV_TEST_D3D12_HARDWARE")) f |= LNV_GPU_DEVICE_SOFTWARE;
     } else if (backend == LNV_GPU_BACKEND_VULKAN) {
         if (!r2d_env_set("LNV_TEST_VK_HARDWARE")) f |= LNV_GPU_DEVICE_SOFTWARE;
         if (!r2d_env_set("LNV_TEST_VK_VALIDATION")) f &= ~LNV_GPU_DEVICE_DEBUG;
@@ -4915,6 +4917,9 @@ static void run_qa_audit_regressions(LnvGpuBackend backend)
 
 #if defined(LNV_TEST_D3D11)
 DEFINE_R2D_SUITE(d3d11, LNV_GPU_BACKEND_D3D11)
+#endif
+#if defined(LNV_TEST_D3D12)
+DEFINE_R2D_SUITE(d3d12, LNV_GPU_BACKEND_D3D12)
 #endif
 #if defined(LNV_TEST_VULKAN)
 DEFINE_R2D_SUITE(vulkan, LNV_GPU_BACKEND_VULKAN)

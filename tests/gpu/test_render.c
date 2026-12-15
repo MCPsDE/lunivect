@@ -770,6 +770,7 @@ static void t_shader_format_pruning(LnvGpuBackend backend)
     LnvGpuShaderDesc d;
     LnvGpuShaderFormat active = LNV_GPU_SHADER_NONE;
     if (backend == LNV_GPU_BACKEND_D3D11) active = LNV_GPU_SHADER_DXBC;
+    else if (backend == LNV_GPU_BACKEND_D3D12) active = LNV_GPU_SHADER_DXIL;
     else if (backend == LNV_GPU_BACKEND_VULKAN) active = LNV_GPU_SHADER_SPIRV;
     else if (backend == LNV_GPU_BACKEND_METAL) active = LNV_GPU_SHADER_MSL;
     LNV_REQUIRE(active != LNV_GPU_SHADER_NONE);
@@ -778,9 +779,13 @@ static void t_shader_format_pruning(LnvGpuBackend backend)
     LNV_CHECK(lnv_shader_basic_vs_main(active, &d));
     LNV_CHECK(d.code != NULL && d.code_size > 0u);
 
-#if defined(LNV_GPU_HAS_D3D11) || defined(LNV_GPU_HAS_VULKAN) || defined(LNV_GPU_HAS_METAL)
+#if defined(LNV_GPU_HAS_D3D11) || defined(LNV_GPU_HAS_D3D12) || defined(LNV_GPU_HAS_VULKAN) || defined(LNV_GPU_HAS_METAL)
 #  if !defined(LNV_GPU_HAS_D3D11)
     LNV_CHECK(!lnv_shader_basic_vs_main(LNV_GPU_SHADER_DXBC, &d));
+    LNV_CHECK(d.code == NULL && d.code_size == 0u);
+#  endif
+#  if !defined(LNV_GPU_HAS_D3D12)
+    LNV_CHECK(!lnv_shader_basic_vs_main(LNV_GPU_SHADER_DXIL, &d));
     LNV_CHECK(d.code == NULL && d.code_size == 0u);
 #  endif
 #  if !defined(LNV_GPU_HAS_VULKAN)
@@ -2041,6 +2046,14 @@ RENDER_TESTS(D3D11_WRAP)
 #  define D3D11_ENTRY(name) {"gpu.d3d11." #name, d3d11_##name},
 LNV_TEST_SUITE(gpu_render_d3d11) = {RENDER_TESTS(D3D11_ENTRY)};
 LNV_TEST_SUITE_COUNT(gpu_render_d3d11);
+#endif
+
+#if defined(LNV_TEST_D3D12)
+#  define D3D12_WRAP(name) static void d3d12_##name(void) { t_##name(LNV_GPU_BACKEND_D3D12); }
+RENDER_TESTS(D3D12_WRAP)
+#  define D3D12_ENTRY(name) {"gpu.d3d12." #name, d3d12_##name},
+LNV_TEST_SUITE(gpu_render_d3d12) = {RENDER_TESTS(D3D12_ENTRY)};
+LNV_TEST_SUITE_COUNT(gpu_render_d3d12);
 #endif
 
 #if defined(LNV_TEST_VULKAN)

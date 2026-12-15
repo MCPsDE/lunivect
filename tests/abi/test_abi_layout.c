@@ -25,6 +25,7 @@
 
 #include "lunivect/core.h"
 #include "lunivect/gpu.h"
+#include "lunivect/gpu_d3d12.h"
 #include "lunivect/image.h"
 #include "lunivect/render2d.h"
 #include "lunivect/platform.h"
@@ -653,6 +654,41 @@ LNV_ABI_FIELD(LnvGpuBindGroupDesc, entries, 0u);
 LNV_ABI_FIELD(LnvGpuBindGroupDesc, entry_count, 8u);
 LNV_ABI_SIZE_ALIGN(LnvGpuTimingScope, 32u, 8u);
 LNV_ABI_SIZE_ALIGN(LnvGpuFrameTiming, 24u, 8u);
+
+/* gpu_d3d12.h (ADR-0019 §6.1, RFC-0021) */
+LNV_ABI_SIZE_HEADER(LnvGpuD3D12Import);
+LNV_ABI_MIN_SIZE_ALIGN(LnvGpuD3D12Import, 32u, 8u);
+LNV_STATIC_ASSERT(LNV_GPU_D3D12_IMPORT_SIZE_1_0 == 32u, "LnvGpuD3D12Import 1.0 frozen baseline size");
+LNV_ABI_FIELD(LnvGpuD3D12Import, size, 0u);
+LNV_ABI_FIELD(LnvGpuD3D12Import, device, 8u);
+LNV_ABI_FIELD(LnvGpuD3D12Import, node_mask, 16u);
+LNV_ABI_FIELD(LnvGpuD3D12Import, flags, 20u);
+LNV_ABI_FIELD(LnvGpuD3D12Import, timestamp_frequency, 24u);
+
+LNV_ABI_SIZE_HEADER(LnvGpuD3D12TextureImport);
+LNV_ABI_MIN_SIZE_ALIGN(LnvGpuD3D12TextureImport, 56u, 8u);
+LNV_STATIC_ASSERT(LNV_GPU_D3D12_TEXTURE_IMPORT_SIZE_1_0 == 56u, "LnvGpuD3D12TextureImport 1.0 frozen baseline size");
+LNV_ABI_FIELD(LnvGpuD3D12TextureImport, size, 0u);
+LNV_ABI_FIELD(LnvGpuD3D12TextureImport, resource, 8u);
+LNV_ABI_FIELD(LnvGpuD3D12TextureImport, format, 16u);
+LNV_ABI_FIELD(LnvGpuD3D12TextureImport, width, 20u);
+LNV_ABI_FIELD(LnvGpuD3D12TextureImport, height, 24u);
+LNV_ABI_FIELD(LnvGpuD3D12TextureImport, mip_levels, 28u);
+LNV_ABI_FIELD(LnvGpuD3D12TextureImport, usage, 32u);
+LNV_ABI_FIELD(LnvGpuD3D12TextureImport, initial_state, 36u);
+LNV_ABI_FIELD(LnvGpuD3D12TextureImport, final_state, 40u);
+LNV_ABI_FIELD(LnvGpuD3D12TextureImport, debug_name, 48u);
+
+LNV_ABI_SIZE_HEADER(LnvGpuD3D12TexturePlaneImport);
+LNV_ABI_MIN_SIZE_ALIGN(LnvGpuD3D12TexturePlaneImport, 40u, 8u);
+LNV_STATIC_ASSERT(LNV_GPU_D3D12_TEXTURE_PLANE_IMPORT_SIZE_1_0 == 40u, "LnvGpuD3D12TexturePlaneImport 1.0 frozen baseline size");
+LNV_ABI_FIELD(LnvGpuD3D12TexturePlaneImport, size, 0u);
+LNV_ABI_FIELD(LnvGpuD3D12TexturePlaneImport, resource, 8u);
+LNV_ABI_FIELD(LnvGpuD3D12TexturePlaneImport, view_format, 16u);
+LNV_ABI_FIELD(LnvGpuD3D12TexturePlaneImport, plane_index, 20u);
+LNV_ABI_FIELD(LnvGpuD3D12TexturePlaneImport, initial_state, 24u);
+LNV_ABI_FIELD(LnvGpuD3D12TexturePlaneImport, final_state, 28u);
+LNV_ABI_FIELD(LnvGpuD3D12TexturePlaneImport, debug_name, 32u);
 
 /* image.h */
 LNV_ABI_SIZE_ALIGN(LnvImageLimits, 16u, 8u);
