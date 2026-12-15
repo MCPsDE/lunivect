@@ -831,3 +831,20 @@ void lnv_r3d_shader_destroy(LnvRender3D *r3d, LnvR3dShader shader)
     lnv_gpu_shader_destroy(r3d->device, sh->frag_shader);
     (void)lnv_handle_table_release(&r3d->shaders, shader.id);
 }
+
+/* Internal cross-module accessors for Lunivect::Scene3D (not exported as LNV_API). */
+#ifdef __cplusplus
+extern "C" {
+#endif
+LnvContext *lnv_r3d_get_context_(const LnvRender3D *r3d)
+{
+    return r3d != NULL ? r3d->ctx : NULL;
+}
+
+LnvGpuDevice *lnv_r3d_get_device_(const LnvRender3D *r3d)
+{
+    return r3d != NULL ? r3d->device : NULL;
+}
+#ifdef __cplusplus
+}
+#endif

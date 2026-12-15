@@ -12281,6 +12281,358 @@
         }
       ]
     },
+    "scene3d": {
+      "headers": [
+        "lunivect/scene3d.h"
+      ],
+      "functions": [
+        {
+          "name": "lnv_s3d_create",
+          "header": "lunivect/scene3d.h",
+          "signature": "LNV_API LnvResult lnv_s3d_create(LnvRender3D *r3d, const LnvS3dDesc *desc, LnvScene3D **out_scene);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_s3d_destroy",
+          "header": "lunivect/scene3d.h",
+          "signature": "LNV_API void lnv_s3d_destroy(LnvScene3D *scene);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_s3d_node_create",
+          "header": "lunivect/scene3d.h",
+          "signature": "LNV_API LnvResult lnv_s3d_node_create(LnvScene3D *scene, LnvS3dNode parent_or_zero, const char *name, LnvS3dNode *out_node);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_s3d_node_destroy",
+          "header": "lunivect/scene3d.h",
+          "signature": "LNV_API void lnv_s3d_node_destroy(LnvScene3D *scene, LnvS3dNode node);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_s3d_node_set_parent",
+          "header": "lunivect/scene3d.h",
+          "signature": "LNV_API LnvResult lnv_s3d_node_set_parent(LnvScene3D *scene, LnvS3dNode node, LnvS3dNode new_parent_or_zero);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_s3d_node_set_trs",
+          "header": "lunivect/scene3d.h",
+          "signature": "LNV_API LnvResult lnv_s3d_node_set_trs(LnvScene3D *scene, LnvS3dNode node, const LnvS3dTransform *trs);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_s3d_node_get_trs",
+          "header": "lunivect/scene3d.h",
+          "signature": "LNV_API LnvResult lnv_s3d_node_get_trs(const LnvScene3D *scene, LnvS3dNode node, LnvS3dTransform *out_trs);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_s3d_node_get_world_matrix",
+          "header": "lunivect/scene3d.h",
+          "signature": "LNV_API LnvResult lnv_s3d_node_get_world_matrix(LnvScene3D *scene, LnvS3dNode node, LnvMat4 *out_world);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_s3d_node_set_visible",
+          "header": "lunivect/scene3d.h",
+          "signature": "LNV_API LnvResult lnv_s3d_node_set_visible(LnvScene3D *scene, LnvS3dNode node, bool visible);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_s3d_node_find_by_name",
+          "header": "lunivect/scene3d.h",
+          "signature": "LNV_API LnvResult lnv_s3d_node_find_by_name(const LnvScene3D *scene, const char *name, LnvS3dNode *out_node);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_s3d_node_set_mesh",
+          "header": "lunivect/scene3d.h",
+          "signature": "LNV_API LnvResult lnv_s3d_node_set_mesh(LnvScene3D *scene, LnvS3dNode node, LnvR3dMesh mesh, const LnvR3dMaterial *submesh_materials, uint32_t material_count);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_s3d_node_set_skin",
+          "header": "lunivect/scene3d.h",
+          "signature": "LNV_API LnvResult lnv_s3d_node_set_skin(LnvScene3D *scene, LnvS3dNode node, LnvS3dSkin skin_or_zero);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_s3d_node_set_morph_weights",
+          "header": "lunivect/scene3d.h",
+          "signature": "LNV_API LnvResult lnv_s3d_node_set_morph_weights(LnvScene3D *scene, LnvS3dNode node, const float *weights, uint32_t count);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_s3d_node_set_camera",
+          "header": "lunivect/scene3d.h",
+          "signature": "LNV_API LnvResult lnv_s3d_node_set_camera(LnvScene3D *scene, LnvS3dNode node, const LnvR3dCamera *camera_or_null);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_s3d_node_set_light",
+          "header": "lunivect/scene3d.h",
+          "signature": "LNV_API LnvResult lnv_s3d_node_set_light(LnvScene3D *scene, LnvS3dNode node, const LnvR3dLight *light_or_null);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_s3d_skin_create",
+          "header": "lunivect/scene3d.h",
+          "signature": "LNV_API LnvResult lnv_s3d_skin_create(LnvScene3D *scene, const LnvS3dSkinDesc *desc, LnvS3dSkin *out_skin);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_s3d_skin_destroy",
+          "header": "lunivect/scene3d.h",
+          "signature": "LNV_API void lnv_s3d_skin_destroy(LnvScene3D *scene, LnvS3dSkin skin);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_s3d_clip_create",
+          "header": "lunivect/scene3d.h",
+          "signature": "LNV_API LnvResult lnv_s3d_clip_create(LnvScene3D *scene, const LnvS3dClipDesc *desc, LnvS3dClip *out_clip);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_s3d_clip_destroy",
+          "header": "lunivect/scene3d.h",
+          "signature": "LNV_API void lnv_s3d_clip_destroy(LnvScene3D *scene, LnvS3dClip clip);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_s3d_clip_duration",
+          "header": "lunivect/scene3d.h",
+          "signature": "LNV_API LnvResult lnv_s3d_clip_duration(const LnvScene3D *scene, LnvS3dClip clip, double *out_duration_sec);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_s3d_clip_play",
+          "header": "lunivect/scene3d.h",
+          "signature": "LNV_API LnvResult lnv_s3d_clip_play(LnvScene3D *scene, LnvS3dClip clip, const LnvS3dClipPlayDesc *desc);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_s3d_clip_stop",
+          "header": "lunivect/scene3d.h",
+          "signature": "LNV_API LnvResult lnv_s3d_clip_stop(LnvScene3D *scene, LnvS3dClip clip);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_s3d_clip_sample",
+          "header": "lunivect/scene3d.h",
+          "signature": "LNV_API LnvResult lnv_s3d_clip_sample(LnvScene3D *scene, LnvS3dClip clip, double time_sec, float blend_weight);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_s3d_update",
+          "header": "lunivect/scene3d.h",
+          "signature": "LNV_API LnvResult lnv_s3d_update(LnvScene3D *scene, double dt_sec);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_s3d_update_clock",
+          "header": "lunivect/scene3d.h",
+          "signature": "LNV_API LnvResult lnv_s3d_update_clock(LnvScene3D *scene, LnvAnimClock clock, int64_t time_ns);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_s3d_submit",
+          "header": "lunivect/scene3d.h",
+          "signature": "LNV_API LnvResult lnv_s3d_submit(LnvScene3D *scene, LnvR3dFrame *frame);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_s3d_render",
+          "header": "lunivect/scene3d.h",
+          "signature": "LNV_API LnvResult lnv_s3d_render(LnvScene3D *scene, const LnvR3dTarget *target, LnvS3dNode camera_node_or_zero, const LnvR3dCamera *override_camera, LnvGpuCommandBuffer *cmd);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_s3d_asset_root",
+          "header": "lunivect/scene3d.h",
+          "signature": "LNV_API LnvResult lnv_s3d_asset_root(const LnvScene3D *scene, LnvS3dAsset asset, LnvS3dNode *out_root);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_s3d_asset_bounds",
+          "header": "lunivect/scene3d.h",
+          "signature": "LNV_API LnvResult lnv_s3d_asset_bounds(LnvScene3D *scene, LnvS3dAsset asset, LnvR3dBounds *out_world_bounds);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_s3d_asset_clip_count",
+          "header": "lunivect/scene3d.h",
+          "signature": "LNV_API LnvResult lnv_s3d_asset_clip_count(const LnvScene3D *scene, LnvS3dAsset asset, uint32_t *out_count);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_s3d_asset_clip_at",
+          "header": "lunivect/scene3d.h",
+          "signature": "LNV_API LnvResult lnv_s3d_asset_clip_at(const LnvScene3D *scene, LnvS3dAsset asset, uint32_t index, LnvS3dClip *out_clip);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_s3d_asset_destroy",
+          "header": "lunivect/scene3d.h",
+          "signature": "LNV_API void lnv_s3d_asset_destroy(LnvScene3D *scene, LnvS3dAsset asset);",
+          "stability": "experimental"
+        }
+      ],
+      "types": [
+        {
+          "name": "LnvScene3D",
+          "header": "lunivect/scene3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvS3dNode",
+          "header": "lunivect/scene3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvS3dSkin",
+          "header": "lunivect/scene3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvS3dClip",
+          "header": "lunivect/scene3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvS3dAsset",
+          "header": "lunivect/scene3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvS3dDesc",
+          "header": "lunivect/scene3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvS3dTransform",
+          "header": "lunivect/scene3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvS3dSkinDesc",
+          "header": "lunivect/scene3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvS3dAnimPath",
+          "header": "lunivect/scene3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvS3dAnimInterp",
+          "header": "lunivect/scene3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvS3dAnimChannelDesc",
+          "header": "lunivect/scene3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvS3dClipDesc",
+          "header": "lunivect/scene3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvS3dClipPlayDesc",
+          "header": "lunivect/scene3d.h",
+          "stability": "experimental"
+        }
+      ],
+      "constants": [
+        {
+          "name": "LNV_HANDLE_TAG_S3D_NODE",
+          "header": "lunivect/scene3d.h",
+          "value": "0xA1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_HANDLE_TAG_S3D_SKIN",
+          "header": "lunivect/scene3d.h",
+          "value": "0xA2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_HANDLE_TAG_S3D_CLIP",
+          "header": "lunivect/scene3d.h",
+          "value": "0xA3u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_HANDLE_TAG_S3D_ASSET",
+          "header": "lunivect/scene3d.h",
+          "value": "0xA4u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_S3D_MAX_NODES",
+          "header": "lunivect/scene3d.h",
+          "value": "65536u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_S3D_MAX_HIERARCHY_DEPTH",
+          "header": "lunivect/scene3d.h",
+          "value": "128u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_S3D_MAX_CLIP_CHANNELS",
+          "header": "lunivect/scene3d.h",
+          "value": "16384u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_S3D_ANIM_TRANSLATION",
+          "header": "lunivect/scene3d.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_S3D_ANIM_ROTATION",
+          "header": "lunivect/scene3d.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_S3D_ANIM_SCALE",
+          "header": "lunivect/scene3d.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_S3D_ANIM_WEIGHTS",
+          "header": "lunivect/scene3d.h",
+          "value": "3u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_S3D_INTERP_LINEAR",
+          "header": "lunivect/scene3d.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_S3D_INTERP_STEP",
+          "header": "lunivect/scene3d.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_S3D_INTERP_CUBICSPLINE",
+          "header": "lunivect/scene3d.h",
+          "value": "2u",
+          "stability": "experimental"
+        }
+      ]
+    },
     "text": {
       "headers": [
         "lunivect/text.h"

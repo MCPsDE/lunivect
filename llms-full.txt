@@ -21,6 +21,7 @@
   - [Module platform](#module-platform) (42 functions, 24 types)
   - [Module render2d](#module-render2d) (42 functions, 24 types)
   - [Module render3d](#module-render3d) (30 functions, 39 types)
+  - [Module scene3d](#module-scene3d) (32 functions, 13 types)
   - [Module text](#module-text) (30 functions, 35 types)
   - [Module ui](#module-ui) (165 functions, 87 types)
 
@@ -1357,6 +1358,47 @@ LNV_API LnvResult lnv_r3d_particles_burst(LnvRender3D *r3d, LnvR3dParticleSystem
 LNV_API void lnv_r3d_particles_destroy(LnvRender3D *r3d, LnvR3dParticleSystem ps);;
 LNV_API LnvResult lnv_r3d_shader_create(LnvRender3D *r3d, const LnvR3dShaderDesc *desc, LnvR3dShader *out_shader);;
 LNV_API void lnv_r3d_shader_destroy(LnvRender3D *r3d, LnvR3dShader shader);;
+```
+
+### Module scene3d
+
+Headers: `lunivect/scene3d.h`
+
+Types: `LnvScene3D`, `LnvS3dNode`, `LnvS3dSkin`, `LnvS3dClip`, `LnvS3dAsset`, `LnvS3dDesc`, `LnvS3dTransform`, `LnvS3dSkinDesc`, `LnvS3dAnimPath`, `LnvS3dAnimInterp`, `LnvS3dAnimChannelDesc`, `LnvS3dClipDesc`, `LnvS3dClipPlayDesc`
+
+```c
+LNV_API LnvResult lnv_s3d_create(LnvRender3D *r3d, const LnvS3dDesc *desc, LnvScene3D **out_scene);;
+LNV_API void lnv_s3d_destroy(LnvScene3D *scene);;
+LNV_API LnvResult lnv_s3d_node_create(LnvScene3D *scene, LnvS3dNode parent_or_zero, const char *name, LnvS3dNode *out_node);;
+LNV_API void lnv_s3d_node_destroy(LnvScene3D *scene, LnvS3dNode node);;
+LNV_API LnvResult lnv_s3d_node_set_parent(LnvScene3D *scene, LnvS3dNode node, LnvS3dNode new_parent_or_zero);;
+LNV_API LnvResult lnv_s3d_node_set_trs(LnvScene3D *scene, LnvS3dNode node, const LnvS3dTransform *trs);;
+LNV_API LnvResult lnv_s3d_node_get_trs(const LnvScene3D *scene, LnvS3dNode node, LnvS3dTransform *out_trs);;
+LNV_API LnvResult lnv_s3d_node_get_world_matrix(LnvScene3D *scene, LnvS3dNode node, LnvMat4 *out_world);;
+LNV_API LnvResult lnv_s3d_node_set_visible(LnvScene3D *scene, LnvS3dNode node, bool visible);;
+LNV_API LnvResult lnv_s3d_node_find_by_name(const LnvScene3D *scene, const char *name, LnvS3dNode *out_node);;
+LNV_API LnvResult lnv_s3d_node_set_mesh(LnvScene3D *scene, LnvS3dNode node, LnvR3dMesh mesh, const LnvR3dMaterial *submesh_materials, uint32_t material_count);;
+LNV_API LnvResult lnv_s3d_node_set_skin(LnvScene3D *scene, LnvS3dNode node, LnvS3dSkin skin_or_zero);;
+LNV_API LnvResult lnv_s3d_node_set_morph_weights(LnvScene3D *scene, LnvS3dNode node, const float *weights, uint32_t count);;
+LNV_API LnvResult lnv_s3d_node_set_camera(LnvScene3D *scene, LnvS3dNode node, const LnvR3dCamera *camera_or_null);;
+LNV_API LnvResult lnv_s3d_node_set_light(LnvScene3D *scene, LnvS3dNode node, const LnvR3dLight *light_or_null);;
+LNV_API LnvResult lnv_s3d_skin_create(LnvScene3D *scene, const LnvS3dSkinDesc *desc, LnvS3dSkin *out_skin);;
+LNV_API void lnv_s3d_skin_destroy(LnvScene3D *scene, LnvS3dSkin skin);;
+LNV_API LnvResult lnv_s3d_clip_create(LnvScene3D *scene, const LnvS3dClipDesc *desc, LnvS3dClip *out_clip);;
+LNV_API void lnv_s3d_clip_destroy(LnvScene3D *scene, LnvS3dClip clip);;
+LNV_API LnvResult lnv_s3d_clip_duration(const LnvScene3D *scene, LnvS3dClip clip, double *out_duration_sec);;
+LNV_API LnvResult lnv_s3d_clip_play(LnvScene3D *scene, LnvS3dClip clip, const LnvS3dClipPlayDesc *desc);;
+LNV_API LnvResult lnv_s3d_clip_stop(LnvScene3D *scene, LnvS3dClip clip);;
+LNV_API LnvResult lnv_s3d_clip_sample(LnvScene3D *scene, LnvS3dClip clip, double time_sec, float blend_weight);;
+LNV_API LnvResult lnv_s3d_update(LnvScene3D *scene, double dt_sec);;
+LNV_API LnvResult lnv_s3d_update_clock(LnvScene3D *scene, LnvAnimClock clock, int64_t time_ns);;
+LNV_API LnvResult lnv_s3d_submit(LnvScene3D *scene, LnvR3dFrame *frame);;
+LNV_API LnvResult lnv_s3d_render(LnvScene3D *scene, const LnvR3dTarget *target, LnvS3dNode camera_node_or_zero, const LnvR3dCamera *override_camera, LnvGpuCommandBuffer *cmd);;
+LNV_API LnvResult lnv_s3d_asset_root(const LnvScene3D *scene, LnvS3dAsset asset, LnvS3dNode *out_root);;
+LNV_API LnvResult lnv_s3d_asset_bounds(LnvScene3D *scene, LnvS3dAsset asset, LnvR3dBounds *out_world_bounds);;
+LNV_API LnvResult lnv_s3d_asset_clip_count(const LnvScene3D *scene, LnvS3dAsset asset, uint32_t *out_count);;
+LNV_API LnvResult lnv_s3d_asset_clip_at(const LnvScene3D *scene, LnvS3dAsset asset, uint32_t index, LnvS3dClip *out_clip);;
+LNV_API void lnv_s3d_asset_destroy(LnvScene3D *scene, LnvS3dAsset asset);;
 ```
 
 ### Module text
