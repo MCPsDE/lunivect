@@ -282,7 +282,8 @@ int main(void)
         if (IDXGIFactory4_EnumAdapters1(factory, idx, &ad) == DXGI_ERROR_NOT_FOUND || ad == NULL) break;
         memset(&desc, 0, sizeof(desc));
         (void)IDXGIAdapter1_GetDesc1(ad, &desc);
-        if ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0u) {
+        if ((desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0u ||
+            (desc.VendorId == 0x1414u && desc.DeviceId == 0x8Cu)) {
             IDXGIAdapter1_Release(ad);
             continue;
         }
