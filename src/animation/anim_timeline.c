@@ -451,13 +451,13 @@ static void tl_step_one_(LnvAnimDriver *d, TimelineRec_ *rec, int64_t eff_time_n
 
     if ((rec->flags & LNV_ANIM_ABSOLUTE_CLOCK) != 0u) {
         if (rec->speed == 1.0f) {
-            int64_t scaled_i64 = eff_time_ns - rec->start_time_ns;
+            int64_t scaled_i64 = lnv_anim_sub_sat_i64_(eff_time_ns, rec->start_time_ns);
             rec->elapsed_ns = (double)scaled_i64;
-            new_root_ns = scaled_i64 - rec->delay_ns;
+            new_root_ns = lnv_anim_sub_sat_i64_(scaled_i64, rec->delay_ns);
         } else {
-            double scaled = (double)(eff_time_ns - rec->start_time_ns) * (double)rec->speed;
+            double scaled = (double)lnv_anim_sub_sat_i64_(eff_time_ns, rec->start_time_ns) * (double)rec->speed;
             rec->elapsed_ns = scaled;
-            new_root_ns = (int64_t)llround(scaled - (double)rec->delay_ns);
+            new_root_ns = lnv_anim_llround_sat_(scaled - (double)rec->delay_ns);
         }
         rec->anchored = true;
         rec->has_clock_sample = true;
@@ -468,13 +468,13 @@ static void tl_step_one_(LnvAnimDriver *d, TimelineRec_ *rec, int64_t eff_time_n
             rec->has_clock_sample = true;
             rec->last_sample_time_ns = eff_time_ns;
         } else if (eff_time_ns > rec->last_sample_time_ns) {
-            rec->elapsed_ns += (double)(eff_time_ns - rec->last_sample_time_ns) * (double)rec->speed;
+            rec->elapsed_ns += (double)lnv_anim_sub_sat_i64_(eff_time_ns, rec->last_sample_time_ns) * (double)rec->speed;
             rec->has_clock_sample = true;
             rec->last_sample_time_ns = eff_time_ns;
         } else {
             rec->has_clock_sample = true;
         }
-        new_root_ns = (int64_t)llround(rec->elapsed_ns - (double)rec->delay_ns);
+        new_root_ns = lnv_anim_llround_sat_(rec->elapsed_ns - (double)rec->delay_ns);
     }
 
     /* Reduced motion (§6.3.1) */
@@ -635,12 +635,12 @@ int64_t lnv_timeline_driver_next_deadline_ns_(const LnvAnimDriver *driver, LnvAn
             int64_t deadline;
             if ((rec->flags & LNV_ANIM_ABSOLUTE_CLOCK) != 0u) {
                 double off = (double)eff_delay / (double)rec->speed;
-                deadline = rec->start_time_ns + (int64_t)ceil(off);
+                deadline = lnv_anim_deadline_after_(rec->start_time_ns, off);
             } else {
                 int64_t base = rec->anchored ? rec->last_sample_time_ns
                                              : (cs->has_time ? cs->last_time_ns : 0);
                 double wall_rem = rem_local > 0.0 ? (rem_local / (double)rec->speed) : 0.0;
-                deadline = base + (int64_t)ceil(wall_rem);
+                deadline = lnv_anim_deadline_after_(base, wall_rem);
             }
             if (deadline < earliest) earliest = deadline;
         }
@@ -754,7 +754,7 @@ LnvResult lnv_timeline_create(LnvAnimDriver *driver, LnvStoryboard *sb, const Ln
                 rec->anchored = true;
                 if (driver->clocks[rec->clock].has_time) {
                     int64_t ct = driver->clocks[rec->clock].last_time_ns;
-                    double scaled = (double)(ct - rec->start_time_ns) * (double)rec->speed;
+                    double scaled = (double)lnv_anim_sub_sat_i64_(ct, rec->start_time_ns) * (double)rec->speed;
                     rec->has_clock_sample = true;
                     rec->last_sample_time_ns = ct;
                     rec->elapsed_ns = scaled;
@@ -880,7 +880,7 @@ LnvResult lnv_timeline_cancel(LnvAnimDriver *driver, LnvTimeline tl)
             (rec->flags & LNV_ANIM_AUTO_DESTROY) != 0u) {
             tl_schedule_destroy_(driver, rec);
         }
-        lnv_timeline_driver_flush_pending_(driver);
+        lnv_anim_driver_flush_pending_(driver); /* also flushes deferred timeline destroys */
     }
     return LNV_OK;
 }
@@ -909,7 +909,7 @@ LnvResult lnv_timeline_finish(LnvAnimDriver *driver, LnvTimeline tl)
 
     /* Suppress intermediate markers; deliver final track phases/values + on_complete once. */
     tl_deliver_step_(driver, rec, total_dur, false, 0, 0, false, !was_finished);
-    lnv_timeline_driver_flush_pending_(driver);
+    lnv_anim_driver_flush_pending_(driver); /* also flushes deferred timeline destroys */
     return LNV_OK;
 }
 
@@ -976,7 +976,7 @@ LnvResult lnv_timeline_seek(LnvAnimDriver *driver, LnvTimeline tl, int64_t local
     }
 
     tl_deliver_step_(driver, rec, local_time_ns, fire_markers, m_start, local_time_ns, m_incl, false);
-    lnv_timeline_driver_flush_pending_(driver);
+    lnv_anim_driver_flush_pending_(driver); /* also flushes deferred timeline destroys */
     return LNV_OK;
 }
 
@@ -989,9 +989,9 @@ LnvResult lnv_timeline_set_speed(LnvAnimDriver *driver, LnvTimeline tl, float sp
 
     if ((rec->flags & LNV_ANIM_ABSOLUTE_CLOCK) != 0u && rec->has_clock_sample) {
         int64_t t_now = rec->last_sample_time_ns;
-        double old_scaled = (double)(t_now - rec->start_time_ns) * (double)rec->speed;
-        int64_t new_offset = (int64_t)llround(old_scaled / (double)speed);
-        rec->start_time_ns = t_now - new_offset;
+        double old_scaled = (double)lnv_anim_sub_sat_i64_(t_now, rec->start_time_ns) * (double)rec->speed;
+        int64_t new_offset = lnv_anim_llround_sat_(old_scaled / (double)speed);
+        rec->start_time_ns = lnv_anim_sub_sat_i64_(t_now, new_offset);
     }
     rec->speed = speed;
     return LNV_OK;
@@ -1039,7 +1039,7 @@ LnvResult lnv_timeline_sync_clock(LnvAnimDriver *driver, LnvTimeline tl, int64_t
     driver->in_step_depth++;
     tl_step_one_(driver, rec, eff_time_ns, discontinuity);
     driver->in_step_depth--;
-    lnv_timeline_driver_flush_pending_(driver);
+    lnv_anim_driver_flush_pending_(driver); /* also flushes deferred timeline destroys */
     return LNV_OK;
 }
 

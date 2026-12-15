@@ -1,6 +1,6 @@
 # 3. UI 控件、主题与无障碍
 
-`Lunivect::UI` 是基于 C17 的保留模式 UI 引擎：节点树使用生成式句柄（`LnvNode`），属性按 8 层来源求值，布局采用两遍 `measure` / `arrange`，并内置三套主题与 20 种基础/扩展控件。
+`Lunivect::UI` 是基于 C17 的保留模式 UI 引擎：节点树使用生成式句柄（`LnvNode`），属性按 8 层来源求值，布局采用两遍 `measure` / `arrange`，并内置三套主题与 29 种内置控件（布局、基础、扩展三组）。
 
 完整接口见 [UI API 参考](../api/reference/ui.md) 与 [控件参考目录](../api/widgets/README.md)；完整示例见 [`examples/hello-ui/main.c`](../../examples/hello-ui/main.c) 与 [`apps/gallery/`](../../apps/gallery/)。
 
@@ -15,10 +15,10 @@ LnvResult r = lnv_ui_register_builtin_widgets(
 if (r != LNV_OK) { /* handle error */ }
 ```
 
-三个位掩码覆盖 20 种内置控件：
-- **布局类（`LNV_WIDGETS_LAYOUT`）**：`Window`、`Panel`、`Row`、`Column`、`Stack`、`Grid`、`Dock`、`Absolute`、`ScrollView`、`SplitView`、`TabView`
-- **基础类（`LNV_WIDGETS_BASIC`）**：`Text`、`Icon`、`Image`、`Canvas`、`Button`、`CheckBox`、`RadioButton`、`Switch`、`Slider`、`ProgressBar`、`TextField`、`Tooltip`
-- **扩展类（`LNV_WIDGETS_EXTENDED`）**：`ListView`、`Menu`、`MenuItem`、`MenuSeparator`、`Dialog`
+三个位掩码覆盖 29 种内置控件（以 `lnv_ui_register_builtin_widgets` 的实现为准）：
+- **布局类（`LNV_WIDGETS_LAYOUT`，7 种）**：`Row`、`Column`、`Grid`、`Stack`、`Absolute`、`Dock`、`ScrollView`
+- **基础类（`LNV_WIDGETS_BASIC`，14 种）**：`Panel`、`Window`、`Text`、`Icon`、`Button`、`Image`、`Canvas`、`CheckBox`、`RadioButton`、`Switch`、`ProgressBar`、`Slider`、`Tooltip`、`TextField`
+- **扩展类（`LNV_WIDGETS_EXTENDED`，8 种）**：`ListView`、`SplitView`、`Menu`、`MenuItem`、`MenuSeparator`、`Dialog`、`TabView`、`VideoView`
 
 ## 3.2 主题、密度与样式类
 

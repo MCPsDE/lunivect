@@ -44,7 +44,9 @@ void lnv_arena_init(LnvArena *arena, const LnvAllocator *allocator, size_t block
 
 void lnv_arena_destroy(LnvArena *arena)
 {
-    LnvArenaBlock_ *b = arena->first_;
+    LnvArenaBlock_ *b;
+    if (arena == NULL) return;
+    b = arena->first_;
     while (b != NULL) {
         LnvArenaBlock_ *next = b->next;
         lnv_free(arena->allocator, b, sizeof(LnvArenaBlock_) + b->capacity, LNV_ARENA_BLOCK_ALIGN);
@@ -214,8 +216,11 @@ LnvResult lnv_pool_init(LnvPool *pool, const LnvAllocator *allocator, size_t ite
 
 void lnv_pool_destroy(LnvPool *pool)
 {
-    LnvPoolChunk_ *c = pool->chunks_;
-    size_t align = pool->item_align_ > LNV_ALIGNOF(LnvPoolChunk_) ? pool->item_align_ : LNV_ALIGNOF(LnvPoolChunk_);
+    LnvPoolChunk_ *c;
+    size_t align;
+    if (pool == NULL) return;
+    c = pool->chunks_;
+    align = pool->item_align_ > LNV_ALIGNOF(LnvPoolChunk_) ? pool->item_align_ : LNV_ALIGNOF(LnvPoolChunk_);
     while (c != NULL) {
         LnvPoolChunk_ *next = c->next;
         lnv_free(pool->allocator, c, c->bytes, align);
@@ -336,6 +341,7 @@ LnvResult lnv_handle_table_init(LnvHandleTable *table, const LnvAllocator *alloc
 void lnv_handle_table_destroy(LnvHandleTable *table)
 {
     uint32_t i;
+    if (table == NULL) return;
     for (i = 0; i < table->chunk_count_; ++i) {
         lnv_free(table->allocator, table->chunks_[i], table->stride_ * LNV_HT_CHUNK_SLOTS, table->align_);
     }

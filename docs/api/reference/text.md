@@ -38,7 +38,7 @@ typedef struct LnvTextEngineDesc {
     uint32_t size;                   /* = sizeof(LnvTextEngineDesc) */
     const char *default_lang;        /* BCP-47; NULL = the system UI language */
     uint32_t shaping_cache_bytes;    /* 0 = 4 MiB (Text §8) */
-    uint32_t fallback_cache_entries; /* 0 = 4096 (ADR-0005 decision 11) */
+    uint32_t fallback_cache_entries; /* 0 = 4096 (ADR-0005 decision 11); at most 1048576 */
     uint32_t flags;                  /* LNV_TEXT_ENGINE_* */
 } LnvTextEngineDesc;
 ```
@@ -134,9 +134,9 @@ LNV_API LnvResult lnv_font_collection_create(LnvTextEngine *engine, const LnvFon
 
 Create an immutable font collection. Application sources in `desc->sources` are validated
 immediately (rejecting corrupt or oversized fonts); system fonts are parsed lazily on first use.
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_IO, LNV_ERR_INVALID_DATA (not a font, or a table
-        FreeType or HarfBuzz rejects), LNV_ERR_LIMIT_EXCEEDED (above LNV_TEXT_MAX_FONT_BYTES),
-        LNV_ERR_OUT_OF_MEMORY.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_IO, LNV_ERR_INVALID_DATA (not a
+        font, or a table FreeType or HarfBuzz rejects), LNV_ERR_LIMIT_EXCEEDED (above
+        LNV_TEXT_MAX_FONT_BYTES), LNV_ERR_OUT_OF_MEMORY.
 @ownership Starts with one reference; release with lnv_font_collection_release.
 @thread owner thread of the engine
 @stability stable

@@ -868,6 +868,81 @@ static void cmd_scoped_exec(LnvUi *ui, LnvCommand cmd, void *user)
     ((CmdCounter *)user)->scoped_hits++;
 }
 
+/* Gemini review [10#9]: a TIMER handler that asks again for a deadline that has already passed must wait for the
+   next frame, not run again in the same frame. The handler stops re-requesting after 1000 runs so that a regression
+   fails instead of hanging. */
+typedef struct TickerState {
+    uint32_t fires;
+} TickerState;
+
+static LnvResult ticker_init(const LnvWidgetSelf *self)
+{
+    lnv_widget_request_timer(self, 0);
+    return LNV_OK;
+}
+
+static bool ticker_event(const LnvWidgetSelf *self, LnvUiEvent *ev)
+{
+    TickerState *st = (TickerState *)self->state;
+    if (ev->type == LNV_UI_EVENT_TIMER) {
+        st->fires++;
+        if (st->fires < 1000u) lnv_widget_request_timer(self, 0);
+    }
+    return false;
+}
+
+static uint32_t g_ticker_fires;
+
+static void ticker_obs_cb(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    LNV_UNUSED(user);
+    g_ticker_fires++;
+}
+
+static void test_timer_rerequested_when_due_waits_for_next_frame(void)
+{
+    LnvContext *ctx = NULL;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvUi *ui = NULL;
+    LnvWidgetClassId cls = 0u;
+    LnvWidgetClassDesc wd;
+    LnvNode node = {0u};
+    int64_t deadline = INT64_MAX;
+    static const LnvWidgetCallbacks ticker_cb = {
+        (uint32_t)sizeof(LnvWidgetCallbacks), ticker_init, NULL, NULL, NULL, NULL, ticker_event, NULL, NULL, NULL,
+        NULL, NULL, NULL, NULL, NULL
+    };
+
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    memset(&wd, 0, sizeof(wd));
+    wd.size = (uint32_t)sizeof(wd);
+    wd.name = "Ticker";
+    wd.base = "Control";
+    wd.content = LNV_CONTENT_NONE;
+    wd.state_size = sizeof(TickerState);
+    wd.state_align = LNV_ALIGNOF(TickerState);
+    wd.callbacks = &ticker_cb;
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &wd, &cls) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, cls, &node) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), node) == LNV_OK);
+    g_ticker_fires = 0u;
+    LNV_CHECK_OK(lnv_node_on(ui, node, LNV_UI_EVENT_TIMER, 0u, ticker_obs_cb, NULL, NULL));
+
+    step_frame(ui, 200.0f, 100.0f, 100 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(g_ticker_fires, 1u);
+    /* The new request is still pending and already due. */
+    LNV_CHECK(lnv_ui_needs_frame(ui, &deadline));
+    step_frame(ui, 200.0f, 100.0f, 116 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(g_ticker_fires, 2u);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 static void test_commands_shortcuts_queue_overflow_and_zero_alloc(void)
 {
     EvCountAlloc cas;
@@ -1433,14 +1508,91 @@ static void test_find_command_scopes_and_disabled(void)
     lnv_context_destroy(ctx);
 }
 
+/* ==== T5-QA-01 [28#29]: handlers on a node destroyed during a nested dispatch ================== */
+
+typedef struct NestedKill {
+    LnvNode inner_target;
+    uint32_t first_calls;
+    uint32_t second_calls;
+} NestedKill;
+
+static void nested_outer_cb(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    NestedKill *k = (NestedKill *)user;
+    LNV_UNUSED(ev);
+    /* Runs inside the outer dispatch, so the focus change below dispatches FOCUS_GAINED nested. */
+    LNV_CHECK_OK(lnv_node_focus(ui, k->inner_target, LNV_FOCUS_PROGRAM));
+}
+
+static void nested_first_cb(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    NestedKill *k = (NestedKill *)user;
+    k->first_calls++;
+    lnv_node_destroy(ui, ev->current);
+}
+
+static void nested_second_cb(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    NestedKill *k = (NestedKill *)user;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    k->second_calls++;
+}
+
+static void test_nested_dispatch_stops_on_destroyed_node(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvWidgetClassId w_id = 0u;
+    LnvWidgetClassDesc wd;
+    LnvNode root, outer, inner;
+    NestedKill k;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    memset(&wd, 0, sizeof(wd));
+    wd.size = (uint32_t)sizeof(wd);
+    wd.name = "NestBox";
+    wd.base = "Control";
+    wd.content = LNV_CONTENT_NONE;
+    wd.focusable = true;
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &wd, &w_id) == LNV_OK);
+    root = lnv_ui_root(ui);
+    LNV_REQUIRE(lnv_node_create(ui, w_id, &outer) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, w_id, &inner) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, root, outer) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, root, inner) == LNV_OK);
+    step_frame(ui, 400.0f, 300.0f, 10 * LNV_NS_PER_MS);
+
+    memset(&k, 0, sizeof(k));
+    k.inner_target = inner;
+    LNV_CHECK_OK(lnv_node_on(ui, outer, LNV_UI_EVENT_FOCUS_GAINED, 0u, nested_outer_cb, &k, NULL));
+    LNV_CHECK_OK(lnv_node_on(ui, inner, LNV_UI_EVENT_FOCUS_GAINED, 0u, nested_first_cb, &k, NULL));
+    LNV_CHECK_OK(lnv_node_on(ui, inner, LNV_UI_EVENT_FOCUS_GAINED, LNV_HANDLER_HANDLED_TOO, nested_second_cb, &k,
+                             NULL));
+
+    LNV_CHECK_OK(lnv_node_focus(ui, outer, LNV_FOCUS_PROGRAM));
+    LNV_CHECK_EQ_U64(k.first_calls, 1u);
+    LNV_CHECK(!lnv_node_is_valid(ui, inner));
+    /* Same rule as a top-level dispatch: once the node is destroyed, its other handlers do not run. */
+    LNV_CHECK_EQ_U64(k.second_calls, 0u);
+    step_frame(ui, 400.0f, 300.0f, 20 * LNV_NS_PER_MS);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_events) = {
     {"ui.events.routing_handled_and_reentrancy", test_routing_handled_and_reentrancy},
     {"ui.events.hit_test_zindex_transform_clip_hover_cursor", test_hit_test_zindex_transform_clip_hover_cursor},
     {"ui.events.capture_gestures_and_wheel_scroll", test_capture_gestures_and_wheel_scroll},
     {"ui.events.focus_tab_scope_arrow_ime_and_timers", test_focus_tab_scope_arrow_ime_and_timers},
+    {"ui.events.timer_rerequested_when_due_waits_for_next_frame", test_timer_rerequested_when_due_waits_for_next_frame},
     {"ui.events.commands_shortcuts_queue_overflow_and_zero_alloc", test_commands_shortcuts_queue_overflow_and_zero_alloc},
     {"ui.events.hover_pressed_chains_and_detach", test_hover_pressed_chains_and_detach},
     {"ui.events.queue_string_and_critical_limits", test_queue_string_and_critical_limits},
     {"ui.events.find_command_scopes_and_disabled", test_find_command_scopes_and_disabled},
+    {"ui.events.nested_dispatch_stops_on_destroyed_node", test_nested_dispatch_stops_on_destroyed_node},
 };
 LNV_TEST_SUITE_COUNT(ui_events);

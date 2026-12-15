@@ -149,7 +149,7 @@ static bool win_mfv_open_(WinMfVidRt_ *rt)
         (PFN_V_MFCreateSourceReaderFromByteStream_)(void *)GetProcAddress(rt->h_mfreadwrite, "MFCreateSourceReaderFromByteStream");
     if (rt->p_MFStartup == NULL || rt->p_MFShutdown == NULL || rt->p_MFCreateAttributes == NULL ||
         rt->p_MFCreateMediaType == NULL || rt->p_MFCreateAsyncResult == NULL ||
-        rt->p_MFCreateSourceReaderFromByteStream == NULL) {
+        rt->p_MFInvokeCallback == NULL || rt->p_MFCreateSourceReaderFromByteStream == NULL) {
         goto fail;
     }
     if (FAILED(rt->p_MFStartup(MF_VERSION, MFSTARTUP_LITE))) goto fail;
@@ -276,9 +276,10 @@ void lnv_media_mf_video_probe_caps_(LnvContext *ctx, const LnvGpuDevice *gpu,
 #if defined(LNV_HAS_GPU)
     if (gpu != NULL && lnv_gpu_device_backend(gpu) == LNV_GPU_BACKEND_D3D11) {
         ID3D11Device *d3d = lnv_gpu_d3d11_device(gpu);
-        LnvGpuCaps gcaps;
-        lnv_gpu_device_caps(gpu, &gcaps);
-        nv12_ok = gcaps.external_texture_nv12;
+        LnvGpuCaps gcaps = lnv_gpu_caps_init();
+        if (lnv_gpu_device_caps(gpu, &gcaps) == LNV_OK) {
+            nv12_ok = gcaps.external_texture_nv12;
+        }
         mt_ok = win_d3d11_is_mt_protected_(d3d);
         if (has_mft && d3d != NULL) {
             has_dxva = win_d3d11_has_dxva_profile_(d3d, query->codec, bd);
@@ -314,16 +315,30 @@ void lnv_media_mf_video_probe_caps_(LnvContext *ctx, const LnvGpuDevice *gpu,
 
 /* ---- Minimal COM IMFByteStream around LnvMediaReader_ for MF video -------------------------- */
 
+/* Media Foundation may keep the stream (and call it from its work queues) after the decoder is
+ * destroyed, so the stream owns copies of the MF entry points it calls and is detached from the
+ * reader before the decoder releases it: calls after that fail with MF_E_SHUTDOWN (as KI-066). */
 typedef struct MfvByteStream_ {
-    IMFByteStreamVtbl *lpVtbl;
-    IMFAttributesVtbl *attrVtbl;
-    LONG               refcount;
-    const LnvAllocator *alloc;
-    LnvMediaReader_    *reader;
-    WinMfVidRt_        *rt;
-    CRITICAL_SECTION    cs;
-    QWORD               pos;
+    IMFByteStreamVtbl         *lpVtbl;
+    IMFAttributesVtbl         *attrVtbl;
+    LONG                       refcount;
+    const LnvAllocator        *alloc;
+    LnvMediaReader_           *reader;   /* NULL once detached */
+    PFN_V_MFCreateAsyncResult_ p_MFCreateAsyncResult;
+    PFN_V_MFInvokeCallback_    p_MFInvokeCallback;
+    CRITICAL_SECTION           cs;
+    QWORD                      pos;
+    bool                       closed;
 } MfvByteStream_;
+
+static void mfv_detach_(MfvByteStream_ *s)
+{
+    if (s == NULL) return;
+    EnterCriticalSection(&s->cs);
+    s->closed = true;
+    s->reader = NULL;
+    LeaveCriticalSection(&s->cs);
+}
 
 static HRESULT STDMETHODCALLTYPE mfvbs_qi_(IMFByteStream *This, REFIID riid, void **ppv)
 {
@@ -363,8 +378,16 @@ static ULONG STDMETHODCALLTYPE mfvbs_release_(IMFByteStream *This)
 static HRESULT STDMETHODCALLTYPE mfvbs_get_caps_(IMFByteStream *This, DWORD *caps)
 {
     MfvByteStream_ *s = (MfvByteStream_ *)This;
+    bool seekable;
     if (caps == NULL) return E_POINTER;
-    *caps = MFBYTESTREAM_IS_READABLE | (s->reader->is_seekable ? MFBYTESTREAM_IS_SEEKABLE : 0u);
+    EnterCriticalSection(&s->cs);
+    if (s->closed || s->reader == NULL) {
+        LeaveCriticalSection(&s->cs);
+        return MF_E_SHUTDOWN;
+    }
+    seekable = s->reader->is_seekable;
+    LeaveCriticalSection(&s->cs);
+    *caps = MFBYTESTREAM_IS_READABLE | (seekable ? MFBYTESTREAM_IS_SEEKABLE : 0u);
     return S_OK;
 }
 
@@ -373,7 +396,13 @@ static HRESULT STDMETHODCALLTYPE mfvbs_get_len_(IMFByteStream *This, QWORD *len)
     MfvByteStream_ *s = (MfvByteStream_ *)This;
     int64_t sz;
     if (len == NULL) return E_POINTER;
+    EnterCriticalSection(&s->cs);
+    if (s->closed || s->reader == NULL) {
+        LeaveCriticalSection(&s->cs);
+        return MF_E_SHUTDOWN;
+    }
     sz = lnv_mr_size_(s->reader);
+    LeaveCriticalSection(&s->cs);
     if (sz < 0) return E_FAIL;
     *len = (QWORD)sz;
     return S_OK;
@@ -386,6 +415,10 @@ static HRESULT STDMETHODCALLTYPE mfvbs_get_pos_(IMFByteStream *This, QWORD *pos)
     MfvByteStream_ *s = (MfvByteStream_ *)This;
     if (pos == NULL) return E_POINTER;
     EnterCriticalSection(&s->cs);
+    if (s->closed) {
+        LeaveCriticalSection(&s->cs);
+        return MF_E_SHUTDOWN;
+    }
     *pos = s->pos;
     LeaveCriticalSection(&s->cs);
     return S_OK;
@@ -396,6 +429,10 @@ static HRESULT STDMETHODCALLTYPE mfvbs_set_pos_(IMFByteStream *This, QWORD pos)
     MfvByteStream_ *s = (MfvByteStream_ *)This;
     int64_t r;
     EnterCriticalSection(&s->cs);
+    if (s->closed || s->reader == NULL) {
+        LeaveCriticalSection(&s->cs);
+        return MF_E_SHUTDOWN;
+    }
     r = lnv_mr_seek_(s->reader, (int64_t)pos, LNV_MEDIA_SEEK_SET);
     if (r >= 0) s->pos = (QWORD)r;
     LeaveCriticalSection(&s->cs);
@@ -407,8 +444,12 @@ static HRESULT STDMETHODCALLTYPE mfvbs_is_eof_(IMFByteStream *This, BOOL *eof)
     MfvByteStream_ *s = (MfvByteStream_ *)This;
     int64_t sz;
     if (eof == NULL) return E_POINTER;
-    sz = lnv_mr_size_(s->reader);
     EnterCriticalSection(&s->cs);
+    if (s->closed || s->reader == NULL) {
+        LeaveCriticalSection(&s->cs);
+        return MF_E_SHUTDOWN;
+    }
+    sz = lnv_mr_size_(s->reader);
     *eof = (sz >= 0 && (int64_t)s->pos >= sz) ? TRUE : FALSE;
     LeaveCriticalSection(&s->cs);
     return S_OK;
@@ -420,6 +461,11 @@ static HRESULT STDMETHODCALLTYPE mfvbs_read_(IMFByteStream *This, BYTE *pb, ULON
     int64_t got;
     if (pb == NULL || pcb == NULL) return E_POINTER;
     EnterCriticalSection(&s->cs);
+    if (s->closed || s->reader == NULL) {
+        *pcb = 0u;
+        LeaveCriticalSection(&s->cs);
+        return MF_E_SHUTDOWN;
+    }
     (void)lnv_mr_seek_(s->reader, (int64_t)s->pos, LNV_MEDIA_SEEK_SET);
     got = lnv_mr_read_(s->reader, pb, cb);
     if (got >= 0) {
@@ -475,17 +521,15 @@ static HRESULT STDMETHODCALLTYPE mfvbs_begin_read_(IMFByteStream *This, BYTE *pb
     tok->refcount = 1;
     tok->alloc = s->alloc;
     tok->read_bytes = got;
-    hr = s->rt->p_MFCreateAsyncResult((IUnknown *)tok, cbk, state, &ar);
+    hr = s->p_MFCreateAsyncResult((IUnknown *)tok, cbk, state, &ar);
     IUnknown_Release((IUnknown *)tok);
     if (FAILED(hr)) return hr;
     (void)IMFAsyncResult_SetStatus(ar, S_OK);
-    if (s->rt->p_MFInvokeCallback != NULL) {
-        (void)s->rt->p_MFInvokeCallback(ar);
-    } else if (cbk != NULL) {
-        (void)IMFAsyncCallback_Invoke(cbk, ar);
-    }
+    /* Always dispatch asynchronously: invoking the callback inside BeginRead re-enters the MF
+     * source before it has stored its pending-read state (KI-066). */
+    if (cbk != NULL) hr = s->p_MFInvokeCallback(ar);
     IMFAsyncResult_Release(ar);
-    return S_OK;
+    return hr;
 }
 
 static HRESULT STDMETHODCALLTYPE mfvbs_end_read_(IMFByteStream *This, IMFAsyncResult *ar, ULONG *pcb)
@@ -513,6 +557,10 @@ static HRESULT STDMETHODCALLTYPE mfvbs_seek_(IMFByteStream *This, MFBYTESTREAM_S
     int64_t r;
     (void)flags;
     EnterCriticalSection(&s->cs);
+    if (s->closed || s->reader == NULL) {
+        LeaveCriticalSection(&s->cs);
+        return MF_E_SHUTDOWN;
+    }
     if (origin == msoCurrent) (void)lnv_mr_seek_(s->reader, (int64_t)s->pos, LNV_MEDIA_SEEK_SET);
     r = lnv_mr_seek_(s->reader, (int64_t)off, lo);
     if (r >= 0) {
@@ -523,7 +571,7 @@ static HRESULT STDMETHODCALLTYPE mfvbs_seek_(IMFByteStream *This, MFBYTESTREAM_S
     return r >= 0 ? S_OK : E_FAIL;
 }
 static HRESULT STDMETHODCALLTYPE mfvbs_flush_(IMFByteStream *t) { (void)t; return S_OK; }
-static HRESULT STDMETHODCALLTYPE mfvbs_close_(IMFByteStream *t) { (void)t; return S_OK; }
+static HRESULT STDMETHODCALLTYPE mfvbs_close_(IMFByteStream *t) { mfv_detach_((MfvByteStream_ *)t); return S_OK; }
 
 static IMFByteStreamVtbl K_MFV_BS_VTBL_ = {
     mfvbs_qi_, mfvbs_addref_, mfvbs_release_,
@@ -690,7 +738,8 @@ static HRESULT win_mf_open_reader_(WinMfVidImpl_ *im, LnvMediaVideoDecoder *dec,
     im->bs->refcount = 1;
     im->bs->alloc = dec->alloc;
     im->bs->reader = &dec->source->reader;
-    im->bs->rt = &im->rt;
+    im->bs->p_MFCreateAsyncResult = im->rt.p_MFCreateAsyncResult;
+    im->bs->p_MFInvokeCallback = im->rt.p_MFInvokeCallback;
     InitializeCriticalSection(&im->bs->cs);
     (void)lnv_mr_seek_(&dec->source->reader, 0, LNV_MEDIA_SEEK_SET);
 
@@ -1013,6 +1062,7 @@ static void win_mf_destroy_(LnvMediaVideoDecoder *dec)
         lnv_media_video_frame_release(im->pending_frame);
         im->pending_frame = NULL;
     }
+    mfv_detach_(im->bs); /* MF may still hold the stream after the reader is released */
     if (win_vcom_enter_(&com)) {
         if (im->reader != NULL) IMFSourceReader_Release(im->reader);
         if (im->dxgi_mgr != NULL) IMFDXGIDeviceManager_Release(im->dxgi_mgr);
@@ -1092,7 +1142,11 @@ LnvResult lnv_media_mf_video_create_(LnvMediaVideoDecoder *dec, const LnvMediaVi
         /* Fallback to software MF reader when DXVA initialization fails. */
         if (im->reader != NULL) { IMFSourceReader_Release(im->reader); im->reader = NULL; }
         if (im->dxgi_mgr != NULL) { IMFDXGIDeviceManager_Release(im->dxgi_mgr); im->dxgi_mgr = NULL; }
-        if (im->bs != NULL) { IMFByteStream_Release((IMFByteStream *)im->bs); im->bs = NULL; }
+        if (im->bs != NULL) {
+            mfv_detach_(im->bs);
+            IMFByteStream_Release((IMFByteStream *)im->bs);
+            im->bs = NULL;
+        }
         im->using_dxva = false;
         fb = LNV_MEDIA_HW_FALLBACK_DRIVER_ERROR;
         hr = win_mf_open_reader_(im, dec, false);

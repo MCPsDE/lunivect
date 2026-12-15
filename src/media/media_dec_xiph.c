@@ -709,6 +709,7 @@ typedef struct VorbisDecImpl_ {
     VorbisIo_      io;
     OggVorbis_File vf;
     int            bitstream;
+    bool           link_mismatch; /* a chained link changed channel count or sample rate */
 } VorbisDecImpl_;
 
 static LnvResult vorbis_dec_read_frames_(LnvMediaAudioDecoder *dec, void *out_pcm,
@@ -722,6 +723,7 @@ static LnvResult vorbis_dec_read_frames_(LnvMediaAudioDecoder *dec, void *out_pc
     uint8_t *dst = (uint8_t *)out_pcm;
 
     *out_read = 0u;
+    if (imp->link_mismatch) return LNV_ERR_INVALID_DATA;
     while (written < max_frames) {
         float **pcm = NULL;
         long got = ov_read_float(&imp->vf, &pcm, (int)(max_frames - written), &imp->bitstream);
@@ -729,6 +731,17 @@ static LnvResult vorbis_dec_read_frames_(LnvMediaAudioDecoder *dec, void *out_pc
         if (got == OV_HOLE) continue;
         if (got < 0) return LNV_ERR_INVALID_DATA;
 
+        {
+            /* `pcm` has the channel count of the current logical stream. A chained link with another
+             * channel count or rate cannot be delivered in the fixed output spec: report the frames
+             * decoded so far, then INVALID_DATA (its samples are dropped). */
+            vorbis_info *vi = ov_info(&imp->vf, -1);
+            if (vi == NULL || vi->channels != (int)ch || vi->rate != (long)dec->output_spec.sample_rate) {
+                imp->link_mismatch = true;
+                if (written > 0u) break;
+                return LNV_ERR_INVALID_DATA;
+            }
+        }
         {
             uint32_t n = (uint32_t)got;
             uint32_t f, c;
@@ -793,6 +806,7 @@ static LnvResult vorbis_dec_seek_(LnvMediaAudioDecoder *dec, uint64_t target_fra
            ? ov_pcm_seek_page(&imp->vf, (ogg_int64_t)clamped)
            : ov_pcm_seek(&imp->vf, (ogg_int64_t)clamped);
     if (rc != 0) return LNV_ERR_IO;
+    imp->link_mismatch = false; /* re-checked on the next read */
     if (out_actual != NULL) {
         ogg_int64_t pos = ov_pcm_tell(&imp->vf);
         *out_actual = pos > 0 ? (uint64_t)pos : 0u;

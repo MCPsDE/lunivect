@@ -4,6 +4,7 @@
  */
 #include "lunivect/core/base.h"
 #include "lunivect/core/atomic.h"
+#include "lunivect/core/thread.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -67,22 +68,45 @@ const char *lnv_result_description(LnvResult result)
     }
 }
 
-/* Process-wide panic hook: the one documented exception to "no mutable global state". */
+/* Process-wide panic hook: the one documented exception to "no mutable global state".
+ * The handler and its user pointer change together under a spin lock, so lnv_panic never pairs one
+ * handler with another's user pointer. Both critical sections are a few loads or stores. */
+static LnvAtomicU32 lnv_base_panic_lock_;
 static LnvAtomicPtr lnv_base_panic_handler_;
 static LnvAtomicPtr lnv_base_panic_user_;
 
+static void lnv_base_panic_lock_acquire_(void)
+{
+    uint32_t expected = 0;
+    while (!lnv_atomic_cas_u32(&lnv_base_panic_lock_, &expected, 1u, LNV_ORDER_ACQUIRE)) {
+        expected = 0;
+        lnv_thread_yield();
+    }
+}
+
+static void lnv_base_panic_lock_release_(void)
+{
+    lnv_atomic_store_u32(&lnv_base_panic_lock_, 0, LNV_ORDER_RELEASE);
+}
+
 void lnv_set_panic_handler(LnvPanicHandler handler, void *user)
 {
-    lnv_atomic_store_ptr(&lnv_base_panic_user_, user, LNV_ORDER_RELEASE);
-    lnv_atomic_store_ptr(&lnv_base_panic_handler_, (void *)(uintptr_t)handler, LNV_ORDER_RELEASE);
+    lnv_base_panic_lock_acquire_();
+    lnv_atomic_store_ptr(&lnv_base_panic_user_, user, LNV_ORDER_RELAXED);
+    lnv_atomic_store_ptr(&lnv_base_panic_handler_, (void *)(uintptr_t)handler, LNV_ORDER_RELAXED);
+    lnv_base_panic_lock_release_();
 }
 
 void lnv_panic(const char *file, int line, const char *message)
 {
-    LnvPanicHandler handler =
-        (LnvPanicHandler)(uintptr_t)lnv_atomic_load_ptr(&lnv_base_panic_handler_, LNV_ORDER_ACQUIRE);
+    LnvPanicHandler handler;
+    void *user;
+    lnv_base_panic_lock_acquire_();
+    handler = (LnvPanicHandler)(uintptr_t)lnv_atomic_load_ptr(&lnv_base_panic_handler_, LNV_ORDER_RELAXED);
+    user = lnv_atomic_load_ptr(&lnv_base_panic_user_, LNV_ORDER_RELAXED);
+    lnv_base_panic_lock_release_();
     if (handler != NULL) {
-        handler(file, line, message, lnv_atomic_load_ptr(&lnv_base_panic_user_, LNV_ORDER_ACQUIRE));
+        handler(file, line, message, user);
     }
     fprintf(stderr, "lunivect panic: %s (%s:%d)\n", message ? message : "(null)", file ? file : "?", line);
     fflush(stderr);

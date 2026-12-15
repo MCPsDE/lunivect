@@ -408,6 +408,148 @@ static void test_g2d_collision_and_grid(void)
 
 /* ==== 5. Headless GPU Rendering & Steady-State Zero Allocation (1k Sprites + TileMap + 2k Particles) */
 
+/* Parent allocator that refuses any single request above 64 MiB, so tests can ask for absurd
+ * sizes without the sanitizer runtime trying to satisfy them. */
+static void *g2d_small_alloc_(void *user, size_t size, size_t align)
+{
+    (void)user;
+    if (size > ((size_t)64u << 20)) return NULL;
+    return lnv_default_allocator()->alloc(lnv_default_allocator()->user, size, align);
+}
+static void *g2d_small_realloc_(void *user, void *ptr, size_t old_size, size_t new_size, size_t align)
+{
+    (void)user;
+    if (new_size > ((size_t)64u << 20)) return NULL;
+    return lnv_default_allocator()->realloc(lnv_default_allocator()->user, ptr, old_size, new_size, align);
+}
+static void g2d_small_free_(void *user, void *ptr, size_t size, size_t align)
+{
+    (void)user;
+    lnv_default_allocator()->free(lnv_default_allocator()->user, ptr, size, align);
+}
+static const LnvAllocator g2d_small_allocator_ = {
+    (uint32_t)sizeof(LnvAllocator), g2d_small_alloc_, g2d_small_realloc_, g2d_small_free_, NULL
+};
+
+/* T5-QA-01 (Gemini [14] g2d_collision.c lnv_g2d_grid_create): initial_bodies * 4 wrapped in 32 bits,
+ * the map size was truncated to 32 bits, and the out-of-memory path freed `bodies` with size 0. */
+static void test_g2d_grid_create_limits(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContext *ctx;
+    LnvG2dSpatialGrid *grid = NULL;
+    LnvG2dGridDesc gd;
+    int64_t n;
+    LnvResult r;
+
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tr, &g2d_small_allocator_) == LNV_OK);
+    {
+        LnvContextDesc cd = lnv_context_desc_default();
+        cd.allocator = &tr.iface;
+        ctx = NULL;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    }
+    memset(&gd, 0, sizeof(gd));
+    gd.size = (uint32_t)sizeof(gd);
+    gd.cell_size = 32.0f;
+
+    /* Every allocation failure point: an error, no leak, no mismatched free. */
+    gd.initial_bodies = 8u;
+    for (n = 0; n < 16; ++n) {
+        lnv_tracking_allocator_fail_after(&tr, n);
+        r = lnv_g2d_grid_create(ctx, &gd, &grid);
+        lnv_tracking_allocator_fail_after(&tr, -1);
+        if (r == LNV_OK) {
+            lnv_g2d_grid_destroy(grid);
+            break;
+        }
+        LNV_CHECK_EQ_INT(r, LNV_ERR_OUT_OF_MEMORY);
+        LNV_CHECK(grid == NULL);
+    }
+    LNV_CHECK(n < 16);
+
+    /* Sizes whose arithmetic wraps are refused up front, not allocated with wrapped sizes. */
+    gd.initial_bodies = 0x40000000u;   /* * 4 == 0 in 32 bits */
+    LNV_CHECK_EQ_INT(lnv_g2d_grid_create(ctx, &gd, &grid), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK(grid == NULL);
+    gd.initial_bodies = 0x80000001u;   /* next_pow2(* 2) == 2^33, truncated to 0 */
+    LNV_CHECK_EQ_INT(lnv_g2d_grid_create(ctx, &gd, &grid), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK(grid == NULL);
+
+    g2d_destroy_ctx_(ctx, &tr);
+}
+
+/* T5-QA-01 (Gemini [14][28#31] lnv_g2d_grid_upsert): when moving a body to new cells ran out of
+ * memory, the body was already unlinked from its old cells and vanished from cell queries. */
+static void test_g2d_grid_upsert_oom(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContext *ctx = g2d_make_ctx_(&tr);
+    LnvG2dSpatialGrid *grid = NULL;
+    LnvG2dGridDesc gd;
+    uint64_t ids[4];
+
+    LNV_REQUIRE(ctx != NULL);
+    memset(&gd, 0, sizeof(gd));
+    gd.size = (uint32_t)sizeof(gd);
+    gd.cell_size = 10.0f;
+    gd.initial_bodies = 1u;   /* 4 cell nodes */
+    LNV_CHECK_OK(lnv_g2d_grid_create(ctx, &gd, &grid));
+    LNV_CHECK_OK(lnv_g2d_grid_upsert(grid, 7u, lnv_rect(1.0f, 1.0f, 2.0f, 2.0f), 1u));
+    LNV_CHECK_EQ_U64(lnv_g2d_grid_query_point(grid, lnv_vec2(2.0f, 2.0f), 0u, ids, 4u), 1u);
+
+    /* Moving it over 10 x 10 cells needs more nodes than the pool has: fails, state unchanged. */
+    lnv_tracking_allocator_fail_after(&tr, 0);
+    LNV_CHECK_EQ_INT(lnv_g2d_grid_upsert(grid, 7u, lnv_rect(200.0f, 200.0f, 95.0f, 95.0f), 1u),
+                     LNV_ERR_OUT_OF_MEMORY);
+    lnv_tracking_allocator_fail_after(&tr, -1);
+    LNV_CHECK_EQ_U64(lnv_g2d_grid_query_point(grid, lnv_vec2(2.0f, 2.0f), 0u, ids, 4u), 1u);
+    LNV_CHECK_EQ_U64(lnv_g2d_grid_query_point(grid, lnv_vec2(250.0f, 250.0f), 0u, ids, 4u), 0u);
+    LNV_CHECK_EQ_U64(lnv_g2d_grid_query_aabb(grid, lnv_rect(0.0f, 0.0f, 5.0f, 5.0f), 0u, ids, 4u), 1u);
+
+    /* Without the failure the move succeeds. */
+    LNV_CHECK_OK(lnv_g2d_grid_upsert(grid, 7u, lnv_rect(200.0f, 200.0f, 95.0f, 95.0f), 1u));
+    LNV_CHECK_EQ_U64(lnv_g2d_grid_query_point(grid, lnv_vec2(2.0f, 2.0f), 0u, ids, 4u), 0u);
+    LNV_CHECK_EQ_U64(lnv_g2d_grid_query_point(grid, lnv_vec2(250.0f, 250.0f), 0u, ids, 4u), 1u);
+
+    lnv_g2d_grid_destroy(grid);
+    g2d_destroy_ctx_(ctx, &tr);
+}
+
+/* T5-QA-01 (Gemini [14] g2d_collision.c:596-599,972,1061-1068): NaN or infinite cell coordinates
+ * were converted to int32_t (undefined behaviour; UBSan float-cast-overflow). */
+static void test_g2d_grid_nonfinite(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContext *ctx = g2d_make_ctx_(&tr);
+    LnvG2dSpatialGrid *grid = NULL;
+    LnvG2dGridDesc gd;
+    uint64_t ids[4];
+    const float inf = HUGE_VALF;
+    const float nan = inf - inf;
+
+    LNV_REQUIRE(ctx != NULL);
+    memset(&gd, 0, sizeof(gd));
+    gd.size = (uint32_t)sizeof(gd);
+    /* A cell size whose reciprocal overflows to infinity (0 * inf would be NaN) is refused. */
+    gd.cell_size = 1e-45f;
+    LNV_CHECK_EQ_INT(lnv_g2d_grid_create(ctx, &gd, &grid), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(grid == NULL);
+
+    gd.cell_size = 10.0f;
+    LNV_CHECK_OK(lnv_g2d_grid_create(ctx, &gd, &grid));
+    LNV_CHECK_OK(lnv_g2d_grid_upsert(grid, 1u, lnv_rect(0.0f, 0.0f, 5.0f, 5.0f), 1u));
+    LNV_CHECK_EQ_U64(lnv_g2d_grid_query_aabb(grid, lnv_rect(0.0f, 0.0f, nan, 1.0f), 0u, ids, 4u), 0u);
+    LNV_CHECK_EQ_U64(lnv_g2d_grid_query_aabb(grid, lnv_rect(0.0f, 0.0f, 1.0f, inf), 0u, ids, 4u), 0u);
+    LNV_CHECK_EQ_U64(lnv_g2d_grid_query_ray(grid, lnv_vec2(1.0f, 1.0f), lnv_vec2(1.0f, 0.0f), inf, 0u, ids, 4u), 0u);
+    LNV_CHECK_EQ_U64(lnv_g2d_grid_query_ray(grid, lnv_vec2(1.0f, 1.0f), lnv_vec2(1.0f, 0.0f), nan, 0u, ids, 4u), 0u);
+    /* Finite input whose sum overflows still works (clamped to the outermost cell). */
+    LNV_CHECK_EQ_U64(lnv_g2d_grid_query_aabb(grid, lnv_rect(0.0f, 0.0f, 3e38f, 3e38f), 0u, ids, 4u), 1u);
+
+    lnv_g2d_grid_destroy(grid);
+    g2d_destroy_ctx_(ctx, &tr);
+}
+
 static void test_g2d_render_and_zero_alloc(void)
 {
     LnvTrackingAllocator g2d_tr;
@@ -785,6 +927,235 @@ static void test_g2d_assets(void)
     lnv_render2d_destroy(r2d);
     lnv_gpu_device_destroy(dev);
     lnv_context_destroy(gpu_ctx);
+}
+
+/* Shared headless GPU + Render2D for tests that only need a valid LnvRender2D. */
+typedef struct G2dGpu_ {
+    LnvContext *ctx;
+    LnvGpuDevice *dev;
+    LnvRender2D *r2d;
+} G2dGpu_;
+
+static bool g2d_gpu_open_(G2dGpu_ *g, const char *test_name)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+    LnvResult r;
+    memset(g, 0, sizeof(*g));
+    if (lnv_context_create(&cd, &g->ctx) != LNV_OK) return false;
+    dd.backend = g2d_pick_backend_();
+    r = lnv_gpu_device_create(g->ctx, &dd, &g->dev);
+    if (r != LNV_OK) {
+        printf("  SKIP %s: no headless GPU (%s)\n", test_name, lnv_result_name(r));
+        lnv_context_destroy(g->ctx);
+        return false;
+    }
+    if (lnv_render2d_create(g->dev, NULL, &g->r2d) != LNV_OK) {
+        lnv_gpu_device_destroy(g->dev);
+        lnv_context_destroy(g->ctx);
+        return false;
+    }
+    return true;
+}
+
+static void g2d_gpu_close_(G2dGpu_ *g)
+{
+    lnv_gpu_wait_idle(g->dev);
+    lnv_render2d_destroy(g->r2d);
+    lnv_gpu_device_destroy(g->dev);
+    lnv_context_destroy(g->ctx);
+}
+
+static void g2d_assets_wait_(LnvG2dAssets *assets, LnvG2dAsset a)
+{
+    int spin;
+    for (spin = 0; spin < 500; ++spin) {
+        LNV_CHECK_OK(lnv_g2d_assets_poll(assets, 0u, NULL));
+        if (lnv_g2d_assets_state(assets, a, NULL) != LNV_G2D_ASSET_LOADING) return;
+        lnv_sleep_ns(2 * LNV_NS_PER_MS);
+    }
+}
+
+/* T5-QA-01 (Gemini [14] g2d_assets.c): lnv_g2d_assets_release must keep the per-group counts in
+ * step with refcount, or lnv_g2d_assets_unload_group releases a reference twice and destroys an
+ * asset that a global reference still holds; a 17th scene group must not be silently untracked. */
+static void test_g2d_assets_refcounts(void)
+{
+    G2dGpu_ gpu;
+    LnvTrackingAllocator tr;
+    LnvContext *ctx = NULL;
+    LnvDirFileSystem dfs;
+    LnvG2dAssets *assets = NULL;
+    LnvG2dAsset a1 = {0u}, a2 = {0u}, a3 = {0u};
+    const void *bptr = NULL;
+    size_t bsz = 0u;
+    uint32_t g;
+    FILE *fp;
+
+    if (!g2d_gpu_open_(&gpu, "game2d.assets_refcounts")) return;
+    fp = fopen("lnv_g2d_qa_raw.bin", "wb");
+    LNV_REQUIRE(fp != NULL);
+    (void)fwrite("qa", 1u, 2u, fp);
+    fclose(fp);
+    ctx = g2d_make_ctx_(&tr);
+    LNV_REQUIRE(ctx != NULL);
+    LNV_CHECK_OK(lnv_dir_file_system_init(&dfs, "."));
+    LNV_CHECK_OK(lnv_g2d_assets_create(ctx, gpu.r2d, &dfs.iface, &assets));
+
+    /* Two references in group 1; one is released by hand (unambiguously a group-1 reference, as
+     * the asset has no global reference yet); then a global reference is taken. */
+    LNV_CHECK_OK(lnv_g2d_assets_load_async(assets, "lnv_g2d_qa_raw.bin", LNV_G2D_ASSET_RAW_BYTES, 1u, &a1));
+    LNV_CHECK_OK(lnv_g2d_assets_load_async(assets, "lnv_g2d_qa_raw.bin", LNV_G2D_ASSET_RAW_BYTES, 1u, &a2));
+    g2d_assets_wait_(assets, a1);
+    lnv_g2d_assets_release(assets, a2);
+    LNV_CHECK_OK(lnv_g2d_assets_load_async(assets, "lnv_g2d_qa_raw.bin", LNV_G2D_ASSET_RAW_BYTES, 0u, &a3));
+    LNV_CHECK_EQ_U64(a1.id, a3.id);
+    /* Group 1 holds one reference now: unloading it must leave the global reference alive. */
+    lnv_g2d_assets_unload_group(assets, 1u);
+    LNV_CHECK_OK(lnv_g2d_assets_get_bytes(assets, a3, &bptr, &bsz));
+    LNV_CHECK(bsz == 2u);
+    lnv_g2d_assets_release(assets, a3);
+    LNV_CHECK_EQ_INT(lnv_g2d_assets_get_bytes(assets, a3, &bptr, &bsz), LNV_ERR_STALE_HANDLE);
+
+    /* 16 scene groups fit; a 17th is refused instead of being counted without a group. */
+    for (g = 1u; g <= 16u; ++g) {
+        LNV_CHECK_OK(lnv_g2d_assets_load_async(assets, "lnv_g2d_qa_raw.bin", LNV_G2D_ASSET_RAW_BYTES, g, &a1));
+    }
+    LNV_CHECK_EQ_INT(lnv_g2d_assets_load_async(assets, "lnv_g2d_qa_raw.bin", LNV_G2D_ASSET_RAW_BYTES, 17u, &a2),
+                     LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_EQ_U64(a2.id, 0u);
+    g2d_assets_wait_(assets, a1);
+    for (g = 1u; g <= 16u; ++g) lnv_g2d_assets_unload_group(assets, g);
+    /* Every reference was a group reference: the asset is gone once all 16 groups are unloaded. */
+    LNV_CHECK_EQ_INT(lnv_g2d_assets_get_bytes(assets, a1, &bptr, &bsz), LNV_ERR_STALE_HANDLE);
+
+    lnv_g2d_assets_destroy(assets);
+    g2d_destroy_ctx_(ctx, &tr);
+    (void)remove("lnv_g2d_qa_raw.bin");
+    g2d_gpu_close_(&gpu);
+}
+
+/* T5-QA-01 (Gemini [28#7] lnv_g2d_atlas_create): when the name-length array could not be
+ * allocated, cleanup walked the not-yet-zeroed name array and freed garbage pointers. */
+static void test_g2d_atlas_oom(void)
+{
+    G2dGpu_ gpu;
+    LnvTrackingAllocator tr;
+    LnvContext *ctx = NULL;
+    LnvG2dWorld *world = NULL;
+    LnvG2dAtlas atlas = {0u};
+    LnvG2dAtlasRegion regions[3];
+    LnvRender2DImage img = {0u};
+    int64_t n;
+    LnvResult r;
+
+    if (!g2d_gpu_open_(&gpu, "game2d.atlas_oom")) return;
+    ctx = g2d_make_ctx_(&tr);
+    LNV_REQUIRE(ctx != NULL);
+    LNV_CHECK_OK(lnv_g2d_world_create(ctx, gpu.r2d, &world));
+    memset(regions, 0, sizeof(regions));
+    regions[0].name = "idle";
+    regions[0].rect_px = lnv_rect(0.0f, 0.0f, 8.0f, 8.0f);
+    regions[1].rect_px = lnv_rect(8.0f, 0.0f, 8.0f, 8.0f);
+    regions[2].name = "run";
+    regions[2].rect_px = lnv_rect(16.0f, 0.0f, 8.0f, 8.0f);
+    /* Warm the handle table so that the sweep below fails each of the atlas's own allocations
+     * in turn (rects, names, name_lens, then each name copy). */
+    LNV_CHECK_OK(lnv_g2d_atlas_create(world, img, regions, 3u, &atlas));
+    lnv_g2d_atlas_destroy(world, atlas);
+    for (n = 0; n < 32; ++n) {
+        lnv_tracking_allocator_fail_after(&tr, n);
+        r = lnv_g2d_atlas_create(world, img, regions, 3u, &atlas);
+        lnv_tracking_allocator_fail_after(&tr, -1);
+        if (r == LNV_OK) break;
+        LNV_CHECK_EQ_INT(r, LNV_ERR_OUT_OF_MEMORY);
+        LNV_CHECK_EQ_U64(atlas.id, 0u);
+    }
+    LNV_CHECK(n < 32);
+    lnv_g2d_atlas_destroy(world, atlas);
+
+    lnv_g2d_world_destroy(world);
+    g2d_destroy_ctx_(ctx, &tr);
+    g2d_gpu_close_(&gpu);
+}
+
+/* T5-QA-01 (Gemini [14] g2d_camera_scene.c:351-352): lnv_g2d_atlas_create_grid computed
+ * c * cell_w and r * cell_h in 32 bits. */
+static void test_g2d_atlas_grid_coords(void)
+{
+    G2dGpu_ gpu;
+    LnvTrackingAllocator tr;
+    LnvContext *ctx = NULL;
+    LnvG2dWorld *world = NULL;
+    LnvG2dAtlas atlas = {0u};
+    LnvRender2DImage img = {0u};
+    LnvRect rc;
+
+    if (!g2d_gpu_open_(&gpu, "game2d.atlas_grid_coords")) return;
+    ctx = g2d_make_ctx_(&tr);
+    LNV_REQUIRE(ctx != NULL);
+    LNV_CHECK_OK(lnv_g2d_world_create(ctx, gpu.r2d, &world));
+    /* 2 * 0x80000000 wrapped to 0 in 32 bits: the third column started at x = 0. */
+    LNV_CHECK_OK(lnv_g2d_atlas_create_grid(world, img, 0x80000000u, 0x80000000u, 3u, 3u, &atlas));
+    LNV_CHECK_OK(lnv_g2d_atlas_region(world, atlas, 8u, &rc));
+    LNV_CHECK(rc.x == 4294967296.0f && rc.y == 4294967296.0f);
+    lnv_g2d_atlas_destroy(world, atlas);
+    lnv_g2d_world_destroy(world);
+    g2d_destroy_ctx_(ctx, &tr);
+    g2d_gpu_close_(&gpu);
+}
+
+/* T5-QA-01 (Gemini [14] g2d_tilemap_particles.c:310-313,406-408): the emitter accepted non-finite
+ * parameters, and lnv_g2d_emitter_step converted the emission accumulator to uint32_t unchecked
+ * (infinite with an infinite rate; above UINT32_MAX after a long step). */
+static void test_g2d_emitter_nonfinite(void)
+{
+    G2dGpu_ gpu;
+    LnvTrackingAllocator tr;
+    LnvContext *ctx = NULL;
+    LnvG2dWorld *world = NULL;
+    LnvG2dEmitter em = {0u};
+    LnvG2dEmitterDesc d;
+    const float inf = HUGE_VALF;
+
+    if (!g2d_gpu_open_(&gpu, "game2d.emitter_nonfinite")) return;
+    ctx = g2d_make_ctx_(&tr);
+    LNV_REQUIRE(ctx != NULL);
+    LNV_CHECK_OK(lnv_g2d_world_create(ctx, gpu.r2d, &world));
+    memset(&d, 0, sizeof(d));
+    d.size = (uint32_t)sizeof(d);
+    d.max_particles = 64u;
+    d.life_min_s = 1.0f;
+    d.life_max_s = 2.0f;
+    d.speed_min = 1.0f;
+    d.speed_max = 2.0f;
+    d.size_start = 1.0f;
+    d.size_end = 1.0f;
+
+    d.rate_per_sec = inf;
+    LNV_CHECK_EQ_INT(lnv_g2d_emitter_create(world, &d, &em), LNV_ERR_INVALID_ARGUMENT);
+    if (em.id != 0u) {   /* accepted before the fix: stepping it converted inf to uint32_t */
+        LNV_CHECK_OK(lnv_g2d_emitter_step(world, em, LNV_NS_PER_MS));
+        lnv_g2d_emitter_destroy(world, em);
+    }
+    d.rate_per_sec = 10.0f;
+    d.gravity.y = inf - inf;
+    LNV_CHECK_EQ_INT(lnv_g2d_emitter_create(world, &d, &em), LNV_ERR_INVALID_ARGUMENT);
+    d.gravity.y = 0.0f;
+    d.life_max_s = inf;
+    LNV_CHECK_EQ_INT(lnv_g2d_emitter_create(world, &d, &em), LNV_ERR_INVALID_ARGUMENT);
+    d.life_max_s = 2.0f;
+
+    /* A finite rate over a very long step: capped by capacity, no out-of-range conversion. */
+    d.rate_per_sec = 1000.0f;
+    LNV_CHECK_OK(lnv_g2d_emitter_create(world, &d, &em));
+    LNV_CHECK_OK(lnv_g2d_emitter_step(world, em, INT64_MAX));
+    LNV_CHECK_OK(lnv_g2d_emitter_step(world, em, LNV_NS_PER_MS));
+    lnv_g2d_emitter_destroy(world, em);
+
+    lnv_g2d_world_destroy(world);
+    g2d_destroy_ctx_(ctx, &tr);
+    g2d_gpu_close_(&gpu);
 }
 
 /* ==== 7. LnvG2dAssets + lnv_pak_as_file_system Integration (map & seek paths) =========== */
@@ -1287,14 +1658,114 @@ static void test_g2d_sfx_pool(void)
 #endif
 }
 
+/* T5-QA-01 (Gemini [14] g2d_sfx.c:92,262-269): clips of up to 30 s were accepted, but each voice's
+ * ring holds 500 ms and lnv_g2d_sfx_play writes the clip once, then marks end of stream: longer
+ * clips were cut off silently. An accepted clip must play in full; a longer one is refused. */
+static uint32_t g2d_sfx_audible_frames_(LnvAudioOutput *out, uint32_t max_frames)
+{
+    static float buf[1024u * 2u];
+    uint32_t done = 0u, audible = 0u;
+    while (done < max_frames) {
+        uint32_t j;
+        if (lnv_audio_output_render_offline(out, buf, 1024u) != LNV_OK) break;
+        for (j = 0u; j < 1024u; ++j) {
+            if (fabsf(buf[j * 2u]) > 0.05f) ++audible;
+        }
+        (void)lnv_audio_output_poll(out);
+        done += 1024u;
+    }
+    return audible;
+}
+
+static void test_g2d_sfx_clip_length(void)
+{
+#if defined(LNV_HAS_AUDIO)
+    LnvTrackingAllocator tr;
+    LnvContext *ctx = g2d_make_ctx_(&tr);
+    LnvAudioEngineDesc ed = lnv_audio_engine_desc_default();
+    LnvAudioOutputDesc od = lnv_audio_output_desc_default();
+    LnvAudioChainInfo ci;
+    LnvAudioEngine *eng = NULL;
+    LnvAudioOutput *out = NULL;
+    LnvG2dSfxPool *pool = NULL;
+    LnvG2dSfx sfx = {0u};
+    LnvAudioSpec sp;
+    float *pcm;
+    uint32_t rate, i, frames;
+    LnvResult r;
+
+    LNV_REQUIRE(ctx != NULL);
+    ed.flags = LNV_AUDIO_ENGINE_OFFLINE;
+    LNV_CHECK_OK(lnv_audio_engine_create(ctx, &ed, &eng));
+    od.mode = LNV_AUDIO_MODE_STANDARD;
+    LNV_CHECK_OK(lnv_audio_output_open(eng, &od, &out));
+    LNV_CHECK_OK(lnv_g2d_sfx_pool_create(ctx, out, 2u, &pool));
+    memset(&ci, 0, sizeof(ci));
+    LNV_CHECK_OK(lnv_audio_output_chain_info(out, &ci));
+    rate = ci.device_spec.sample_rate != 0u ? ci.device_spec.sample_rate : 48000u;
+
+    /* A 2 s constant-level mono clip at the output rate. */
+    pcm = (float *)malloc((size_t)rate * 2u * sizeof(float));
+    LNV_REQUIRE(pcm != NULL);
+    for (i = 0u; i < rate * 2u; ++i) pcm[i] = 0.5f;
+    sp.format = LNV_AUDIO_FMT_F32;
+    sp.sample_rate = rate;
+    sp.channels = 1u;
+    sp.valid_bits = 32u;
+
+    /* The longest clip a voice can hold (500 ms) is accepted and plays in full. */
+    frames = rate / 2u;
+    LNV_CHECK_OK(lnv_g2d_sfx_load_pcm(pool, &sp, pcm, frames, &sfx));
+    LNV_CHECK_OK(lnv_g2d_sfx_play(pool, sfx, 1.0f, 0.0f));
+    LNV_CHECK_EQ_U64(g2d_sfx_audible_frames_(out, frames + 4096u), frames);
+    lnv_g2d_sfx_destroy(pool, sfx);
+
+    /* A 2 s clip: refused, or else it must play in full (it used to stop after 500 ms). */
+    frames = rate * 2u;
+    r = lnv_g2d_sfx_load_pcm(pool, &sp, pcm, frames, &sfx);
+    if (r == LNV_OK) {
+        LNV_CHECK_OK(lnv_g2d_sfx_play(pool, sfx, 1.0f, 0.0f));
+        LNV_CHECK_EQ_U64(g2d_sfx_audible_frames_(out, frames + 4096u), frames);
+        lnv_g2d_sfx_destroy(pool, sfx);
+    } else {
+        LNV_CHECK_EQ_INT(r, LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_U64(sfx.id, 0u);
+    }
+    /* Resampling counts too: 0.5 s at a quarter of the rate becomes 2 s at the output rate. */
+    sp.sample_rate = rate / 4u;
+    r = lnv_g2d_sfx_load_pcm(pool, &sp, pcm, rate / 2u, &sfx);
+    if (r == LNV_OK) {
+        LNV_CHECK_OK(lnv_g2d_sfx_play(pool, sfx, 1.0f, 0.0f));
+        LNV_CHECK_EQ_U64(g2d_sfx_audible_frames_(out, rate * 2u + 4096u), rate * 2u);
+        lnv_g2d_sfx_destroy(pool, sfx);
+    } else {
+        LNV_CHECK_EQ_INT(r, LNV_ERR_LIMIT_EXCEEDED);
+    }
+
+    free(pcm);
+    lnv_g2d_sfx_pool_destroy(pool);
+    lnv_audio_output_close(out);
+    lnv_audio_engine_destroy(eng);
+    g2d_destroy_ctx_(ctx, &tr);
+#endif
+}
+
 LNV_TEST_SUITE(game2d) = {
     {"game2d.loop", test_g2d_loop},
     {"game2d.input", test_g2d_input},
     {"game2d.camera", test_g2d_camera},
     {"game2d.collision_and_grid", test_g2d_collision_and_grid},
+    {"game2d.grid_create_limits", test_g2d_grid_create_limits},
+    {"game2d.grid_upsert_oom", test_g2d_grid_upsert_oom},
+    {"game2d.grid_nonfinite", test_g2d_grid_nonfinite},
     {"game2d.render_and_zero_alloc", test_g2d_render_and_zero_alloc},
     {"game2d.assets", test_g2d_assets},
+    {"game2d.assets_refcounts", test_g2d_assets_refcounts},
+    {"game2d.atlas_oom", test_g2d_atlas_oom},
+    {"game2d.atlas_grid_coords", test_g2d_atlas_grid_coords},
+    {"game2d.emitter_nonfinite", test_g2d_emitter_nonfinite},
     {"game2d.assets_pak", test_g2d_assets_pak_integration},
     {"game2d.sfx_pool", test_g2d_sfx_pool},
+    {"game2d.sfx_clip_length", test_g2d_sfx_clip_length},
 };
 LNV_TEST_SUITE_COUNT(game2d);

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import bisect
+import datetime
 import json
 import pathlib
 import re
@@ -353,11 +354,20 @@ def render_comparison_markdown(
     d3d_sh = d3d11_only["shader_rdata_by_format"]
     dual_hi = dual["sub_highlights"]
 
+    if not commit or commit == "unknown":
+        commit_line = "- **提交**：`unknown`（未提供提交号）"
+    elif commit.endswith("-modified"):
+        commit_line = f"- **提交**：`{commit}`（含本地未提交改动，不可作为正式 1.0 基线）"
+    else:
+        commit_line = f"- **提交**：`{commit}`"
+
+    delta_pct_str = f"{delta_exe * 100.0 / dual_exe:+.2f}%" if dual_exe > 0 else "n/a"
+
     lines: List[str] = [
         "# B-SIZE 模块体积分解与 D3D11-only 对照报告（T4S-PERF-01 / 1.x 前置实测）",
         "",
         f"- **日期**：{date_str}",
-        f"- **干净提交**：`{commit}`（无本地未提交改动）",
+        commit_line,
         "- **工具链**：Windows x64 MSVC Release（`/O2 /Ob2`，自动启用 `/Gy` 与 `/OPT:REF,ICF`，外置 `/MAP` 不改写 `.exe` 字节）",
         "- **复现脚本**：`tools/bench/map_size_breakdown.py`",
         "- **关联决策**：`DECISIONS.md`（2026-12-14，`B-SIZE` 1.0 接受 4.24 MiB、发布回归门禁 4.5 MiB）与 `docs/performance/01-budget.md` §3",
@@ -383,7 +393,7 @@ def render_comparison_markdown(
             f"{d3d_sec.get('pdata', 0):,} B ({_fmt_kib(d3d_sec.get('pdata', 0))}) |"
         ),
         (
-            f"| 差值（单后端 − 双后端） | **{delta_exe:+,} B**（{delta_exe / 1024.0:+.1f} KiB，{delta_exe * 100.0 / dual_exe:+.2f}%） | "
+            f"| 差值（单后端 − 双后端） | **{delta_exe:+,} B**（{delta_exe / 1024.0:+.1f} KiB，{delta_pct_str}） | "
             f"{d3d_sec.get('text', 0) - dual_sec.get('text', 0):+,} B | "
             f"{d3d_sec.get('rdata', 0) - dual_sec.get('rdata', 0):+,} B | "
             f"{d3d_sec.get('xdata', 0) - dual_sec.get('xdata', 0):+,} B | "
@@ -442,17 +452,31 @@ def render_comparison_markdown(
         "Lunivect::Platform",
         "Lunivect::Core",
     ]
+    def _judge_range(d3d_v: int, dual_v: int, lo_mb: float, hi_mb: float) -> str:
+        lo_b = int(lo_mb * 1024 * 1024)
+        hi_b = int(hi_mb * 1024 * 1024)
+        def _one(v: int) -> str:
+            if v == 0:
+                return "未测量"
+            if v > hi_b:
+                return f"超出上限（{_fmt_mib(v)} > {hi_mb:g} MiB）"
+            if lo_b > 0 and v < lo_b:
+                return f"低于下沿（{_fmt_mib(v)}）"
+            return f"落在估算区间内（{_fmt_mib(v)}）"
+        return f"单后端：{_one(d3d_v)}；双后端：{_one(dual_v)}"
+
     lnv_dual_keys = lnv_core_keys + ["GPU: Vulkan (vulkan.c + volk + VMA)"]
     budget_rows = [
-        ("SDL3（精简静态）", "0.8–1.5 MB", _sum_tr(d3d_mods, ["SDL3"]), _sum_tr(dual_mods, ["SDL3"]), "落在估算区间内"),
-        ("FreeType", "0.4–0.7 MB", _sum_tr(d3d_mods, ["FreeType"]), _sum_tr(dual_mods, ["FreeType"]), "落在估算下沿"),
-        ("HarfBuzz", "0.6–1.2 MB", _sum_tr(d3d_mods, ["HarfBuzz"]), _sum_tr(dual_mods, ["HarfBuzz"]), "落在估算区间内"),
-        ("SheenBidi + libunibreak", "0.2–0.3 MB", _sum_tr(d3d_mods, ["SheenBidi", "libunibreak"]), _sum_tr(dual_mods, ["SheenBidi", "libunibreak"]), "略低于估算下沿"),
-        ("Lunivect 自研模块（含 UIA 与 Wuffs Image）", "0.5–1.0 MB", _sum_tr(d3d_mods, lnv_core_keys), _sum_tr(dual_mods, lnv_dual_keys), "单后端 0.96 MiB 落在估算区间内；双后端含 Vulkan 1.09 MiB（见 §4）"),
-        ("内置着色器（DXBC + SPIR-V + MSL）", "< 0.1 MB", _sum_tr(d3d_mods, ["Built-in Shaders"]), _sum_tr(dual_mods, ["Built-in Shaders"]), "超估算（同时编入了未启用后端字节码，见 §4）"),
-        ("整文件 `.exe`（含 `.xdata`/`.pdata`/`.data`/对齐）", "2.5–4.8 MB", d3d_exe, dual_exe, "均落在 2.5–4.8 MB 原估算区间内"),
+        ("SDL3（精简静态）", "0.8–1.5 MB", _sum_tr(d3d_mods, ["SDL3"]), _sum_tr(dual_mods, ["SDL3"]), 0.8, 1.5),
+        ("FreeType", "0.4–0.7 MB", _sum_tr(d3d_mods, ["FreeType"]), _sum_tr(dual_mods, ["FreeType"]), 0.4, 0.7),
+        ("HarfBuzz", "0.6–1.2 MB", _sum_tr(d3d_mods, ["HarfBuzz"]), _sum_tr(dual_mods, ["HarfBuzz"]), 0.6, 1.2),
+        ("SheenBidi + libunibreak", "0.2–0.3 MB", _sum_tr(d3d_mods, ["SheenBidi", "libunibreak"]), _sum_tr(dual_mods, ["SheenBidi", "libunibreak"]), 0.2, 0.3),
+        ("Lunivect 自研模块（含 UIA 与 Wuffs Image）", "0.5–1.0 MB", _sum_tr(d3d_mods, lnv_core_keys), _sum_tr(dual_mods, lnv_dual_keys), 0.5, 1.0),
+        ("内置着色器（DXBC + SPIR-V + MSL）", "< 0.1 MB", _sum_tr(d3d_mods, ["Built-in Shaders"]), _sum_tr(dual_mods, ["Built-in Shaders"]), 0.0, 0.1),
+        ("整文件 `.exe`（含 `.xdata`/`.pdata`/`.data`/对齐）", "2.5–4.8 MB", d3d_exe, dual_exe, 2.5, 4.8),
     ]
-    for name, est, d3d_v, dual_v, note in budget_rows:
+    for name, est, d3d_v, dual_v, lo_mb, hi_mb in budget_rows:
+        note = _judge_range(d3d_v, dual_v, lo_mb, hi_mb)
         lines.append(f"| {name} | {est} | {_fmt_mib(d3d_v)} ({_fmt_kib(d3d_v)}) | {_fmt_mib(dual_v)} ({_fmt_kib(dual_v)}) | {note} |")
 
     sh_total_dual = sum(dual_sh.values())
@@ -485,7 +509,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--compare-map", help="Optional second (D3D11-only) MSVC .map file")
     ap.add_argument("--compare-exe", help="Optional second .exe file")
     ap.add_argument("--commit", default="unknown", help="Clean git commit SHA recorded in report")
-    ap.add_argument("--date", default="2026-12-14", help="Report date YYYY-MM-DD")
+    ap.add_argument("--date", default=datetime.date.today().isoformat(), help="Report date YYYY-MM-DD (default: today)")
     ap.add_argument("--json-out", help="Write structured JSON breakdown to path")
     ap.add_argument("--md-out", help="Write Markdown comparison report to path (requires --compare-map)")
     args = ap.parse_args(argv)

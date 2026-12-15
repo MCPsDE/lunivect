@@ -3,17 +3,19 @@
 # required checks, which a private repository on the free plan cannot set (DECISIONS.md 2026-12-03).
 # Two triggers:
 # - a CI/Shaders/CodeQL workflow finishing (workflow_run, which runs the default branch's copy);
-# - label added or new commits pushed (pull_request_target: [labeled, synchronize], which also runs
-#   the default branch's copy so PR branches cannot tamper with this write-privileged workflow; see
-#   16-ci.md 6.2).
+# - label added or new commits pushed (pull_request: [labeled, synchronize]).
+# Not pull_request_target: GitHub refuses it on public repositories (startup_failure on every run,
+# KI-036, KI-118), which silently disabled both jobs below. pull_request runs the PR branch's copy
+# of this file, but only same-repo PRs get a write token, and anyone who can push a branch here can
+# already run a write-privileged workflow through a `push` trigger; so this adds no access (16-ci.md
+# 6.2, DECISIONS.md 2026-12-14). Fork PRs get a read-only token and are filtered out below.
 # Security invariants:
 # - `unlabel-on-push` runs on `synchronize` for same-repo PRs carrying `merge-on-green`, checks out
 #   NO code, holds ONLY `pull-requests: write`, and removes `merge-on-green` immediately so commits
 #   authored before labeling but pushed after labeling can never auto-merge (16-ci.md 6.1).
 # - `merge` filters strictly to same-repo PRs and ONLY checks out the default branch with
 #   `persist-credentials: false` — it NEVER checks out or executes PR code.
-# Note (KI-036): if GitHub restricts pull_request_target on a public repo, workflow_run still
-# drives merges automatically when checks finish, and maintainers can run merge_on_green.py --pr N.
+# If a trigger fails, maintainers can run tools/ci/merge_on_green.py --pr N, which merges the same way.
 # SPDX-License-Identifier: MIT
 name: Merge on green
 
@@ -21,7 +23,7 @@ on:
   workflow_run:
     workflows: [CI, "Shaders (macOS)", CodeQL]
     types: [completed]
-  pull_request_target:
+  pull_request:
     types: [labeled, synchronize]
 
 permissions: {}
@@ -30,7 +32,7 @@ jobs:
   unlabel-on-push:
     name: Remove merge-on-green on push
     if: >-
-      github.event_name == 'pull_request_target' &&
+      github.event_name == 'pull_request' &&
       github.event.action == 'synchronize' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       contains(github.event.pull_request.labels.*.name, 'merge-on-green')
@@ -59,7 +61,7 @@ jobs:
        github.event.workflow_run.event == 'pull_request' &&
        github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.head_repository.full_name == github.repository) ||
-      (github.event_name == 'pull_request_target' &&
+      (github.event_name == 'pull_request' &&
        github.event.action == 'labeled' &&
        github.event.label.name == 'merge-on-green' &&
        github.event.pull_request.head.repo.full_name == github.repository)

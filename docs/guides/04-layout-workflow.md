@@ -6,39 +6,72 @@
 
 ## 4.1 `.lnvl` 基础写法
 
-```lua
--- hello.lnvl
-return Window {
-    width = 100%, height = 100%,
-    Column {
-        padding = 16, gap = 12,
-        Text { id = "title", text = bind("app.title"), fontSize = 20 },
-        Row {
-            gap = 8,
-            Button { text = "Increment", onClick = handler("on_inc") },
-            Text { text = bind(fmt("Count: {}", count)) },
-        },
-        Grid {
-            columns = "1fr 1fr", gap = 8,
-            Panel { ["Grid.row"] = 0, ["Grid.column"] = 0, Text { text = "Left" } },
-            Panel { ["Grid.row"] = 0, ["Grid.column"] = 1, Text { text = "Right" } },
-        },
-    },
+`.lnvl` 的每个节点是一张表：第一项是控件类型名，后面是属性和子节点，项与项之间用 `;`（或 `,`）分隔。文件以版本指令 `--! lnvl 1` 开头，整个文件就是一个根节点（文法见 [`specs/layout.ebnf`](../../specs/layout.ebnf)）：
+
+```lnvl
+--! lnvl 1
+-- ui/hello.lnvl
+{ Column;
+    id = "root";
+    width = "100%";
+    height = "100%";
+    padding = 16;
+    gap = 12;
+    { Text;
+        id = "title";
+        text = bind "app.title";
+        fontSize = 20;
+    };
+    { Row;
+        gap = 8;
+        { Button;
+            text = "Increment";
+            onClick = "on_inc";
+        };
+        { Text;
+            text = bind "fmt('Count: {0}', count)";
+        };
+    };
+    { Grid;
+        columns = { "1*", "1*" };
+        columnGap = 8;
+        { Panel;
+            ["Grid.row"] = 0;
+            ["Grid.column"] = 0;
+            { Text;
+                text = "Left";
+            };
+        };
+        { Panel;
+            ["Grid.row"] = 0;
+            ["Grid.column"] = 1;
+            { Text;
+                text = "Right";
+            };
+        };
+    };
 }
 ```
 
 核心要点：
+- **长度**：裸数字是 dp（`16` = `16dp`）；百分比、像素和关键字必须写成字符串：`"100%"`、`"16px"`、`"auto"`、`"fill"`；
+- **事件处理器**直接写处理器名字符串（`onClick = "on_inc"`），C 侧用 `lnv_ui_register_handler` 按同一名字注册；事件发生时按名字查找，没有注册的名字不调用任何函数；
+- **绑定**用 `bind "表达式"`（或 `bind { "表达式", mode = "twoway" }`），表达式写在字符串里，例如 `bind "fmt('Count: {0}', count)"`；
 - **带点的附加属性必须使用方括号引号语法**：`["Grid.row"] = 0`、`["Dock.side"] = "left"`、`["SplitView.size"] = 260`、`["TabView.title"] = "General"`；
-- **组件与条件/重复**：支持顶层 `Component { name = "...", props = { ... }, ... }`、`Theme { ... }`、`when = bind(...)` 与 `Repeat { items = bind("items"), as = "item", index = "i", ... }`；
+- **组件与条件/重复**：组件写在 `{ Library; ... }` 中，形如 `{ Component; name = "SectionCard"; params = { ... }; { 模板根节点 }; }`；主题写作 `{ Theme; name = "custom"; base = "dark"; tokens = { ... }; }`；条件显示写作 `when = bind "flag"`；重复写作 `{ Repeat; items = bind "tracks"; key = "id"; { 行模板 }; }`，行模板中用 `item`、`index` 引用当前行；
 - **动态下标限制（v1）**：每条模型路径最多包含一个动态下标（如 `tracks[index].title`），总路径段数上限 16 段；
 - **数值格式**：浮点数解析与 `fmt` 格式化严格采用与 locale 无关的 `"C"` 规则（小数点始终为 `.`）。
 
+更多完整写法见 [`SKILL.md`](../../SKILL.md) §3 的 10 个 `.lnvl` 模式；每个文件都可以先用 `layoutc check` 校验（§4.3）。
+
 ## 4.2 在 C 代码中加载、绑定与差量热重载
+
+`res://` URI 通过加载描述里的文件系统解析：`lnv_layout_load_uri` 要求 `ld.fs` 非空（否则返回 `LNV_ERR_INVALID_ARGUMENT`）。下面用 `LnvDirFileSystem` 把 `res://` 映射到 `ui/` 目录，`res://hello.lnvl` 即 `ui/hello.lnvl`：
 
 ```c
 #include "lunivect/layout.h"
 
-LnvStoreDesc sd = lnv_store_desc_default();
+LnvDirFileSystem res_fs;
 LnvLayoutLoadDesc ld = lnv_layout_load_desc_default();
 LnvLayoutInstantiateDesc id = lnv_layout_instantiate_desc_default();
 LnvStore *store = NULL;
@@ -46,24 +79,57 @@ LnvLayoutDoc *doc = NULL;
 LnvLayoutInstance *inst = NULL;
 LnvLayoutDiagList *diags = NULL;
 LnvValue val;
+LnvResult r;
 
-TRY(ctx, lnv_store_create(ctx, &sd, &store));
+r = lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC);
+if (r != LNV_OK) goto fail;
+r = lnv_dir_file_system_init(&res_fs, "ui");
+if (r != LNV_OK) goto fail;
+r = lnv_store_create(ctx, NULL, &store);
+if (r != LNV_OK) goto fail;
+
 memset(&val, 0, sizeof(val));
 val.type = LNV_VALUE_STRING;
 val.u.str.ptr = "Lunivect Demo";
 val.u.str.len = strlen(val.u.str.ptr);
-TRY(ctx, lnv_store_set(store, "app.title", &val));
+r = lnv_store_set(store, "app.title", &val);
+if (r != LNV_OK) goto fail;
 
 memset(&val, 0, sizeof(val));
 val.type = LNV_VALUE_INT32;
 val.u.i = 0;
-TRY(ctx, lnv_store_set(store, "count", &val));
+r = lnv_store_set(store, "count", &val);
+if (r != LNV_OK) goto fail;
 
-TRY(ctx, lnv_ui_register_handler(ui, "on_inc", my_on_inc, store));
-TRY(ctx, lnv_layout_load_uri(ctx, "res://hello.lnvl", &ld, &doc, &diags));
+/* onClick = "on_inc" calls the handler registered under that name when the event fires. */
+r = lnv_ui_register_handler(ui, "on_inc", my_on_inc, store);
+if (r != LNV_OK) goto fail;
+
+ld.fs = &res_fs.iface;
+r = lnv_layout_load_uri(ctx, "res://hello.lnvl", &ld, &doc, &diags);
+if (r != LNV_OK) goto fail;
 
 id.model = lnv_store_model(store);
-TRY(ctx, lnv_layout_instantiate(ui, doc, &id, &inst));
+r = lnv_layout_instantiate(ui, doc, &id, &inst);
+if (r != LNV_OK) goto fail;
+
+/* ... run frames (lnv_ui_begin_frame / lnv_ui_update / lnv_ui_draw) ... */
+
+fail:
+if (r != LNV_OK) {
+    uint32_t i;
+    fprintf(stderr, "hello: %s: %s\n", lnv_result_name(r), lnv_context_last_error(ctx));
+    for (i = 0; i < lnv_layout_diag_count(diags); ++i) {
+        LnvLayoutDiag d;
+        if (lnv_layout_diag_get(diags, i, &d) == LNV_OK)
+            fprintf(stderr, "%s:%u:%u: %s: %s\n", d.file, d.line, d.column, d.code, d.message);
+    }
+}
+/* Teardown: the instance before the UI, the store after the instance that reads it. */
+lnv_layout_instance_destroy(inst);
+lnv_layout_doc_release(doc);
+lnv_layout_diag_list_destroy(diags);
+lnv_store_destroy(store);
 ```
 
 - 生产环境可将 `layoutc build` 生成的 `.lnvlb` 通过 `lnv_layout_load_binary` 加载，跳过文本词法/语法分析（实测 1000 节点仅约 1.6 ms，且与 `.lnvl` 渲染逐像素一致）；

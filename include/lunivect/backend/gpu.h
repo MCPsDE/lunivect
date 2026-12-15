@@ -146,8 +146,10 @@ typedef struct LnvGpuBackendInterface {
     /* Optional with completed_frame: block until frame `frame` has completed. */
     LnvResult (*wait_frame)(void *self, uint64_t frame);
 
-    /* Optional group: swapchains (NULL for backends that only render offscreen). */
-    LnvResult (*swapchain_create)(void *self, const LnvGpuSwapchainDesc *desc, LnvGpuNative *out);
+    /* Optional group: swapchains (NULL for backends that only render offscreen).
+     * When desc->format is LNV_GPU_FORMAT_UNDEFINED (0), the backend selects its preferred format for
+     * the surface and writes it to *out_format (RFC-0022 B-02). */
+    LnvResult (*swapchain_create)(void *self, const LnvGpuSwapchainDesc *desc, LnvGpuNative *out, LnvGpuFormat *out_format);
     void (*swapchain_destroy)(void *self, LnvGpuNative swapchain);
     LnvResult (*swapchain_resize)(void *self, LnvGpuNative swapchain, uint32_t width, uint32_t height);
     /* Return the back buffer as a texture native (render target, valid until present) and its size;
@@ -185,6 +187,10 @@ typedef struct LnvGpuBackendInterface {
     /* Only after `frame` has completed: `count` timestamps in ns from an arbitrary origin, or
      * *out_valid = false when the interval is unusable (disjoint). */
     LnvResult (*timing_read)(void *self, uint64_t frame, uint64_t *out_ns, uint32_t count, bool *out_valid);
+
+    /* Optional (RFC-0022 B-01): query supported usages for `format` at device creation/recovery.
+     * NULL = derive from desktop-baseline LnvGpuFormatInfo. */
+    LnvGpuFormatFeatures (*format_features)(void *self, LnvGpuFormat format);
 } LnvGpuBackendInterface;
 
 /**

@@ -17,3 +17,19 @@ All video test fixtures in this directory are **100% programmatically synthesize
 | `av1_bt709_8bit_gop15.ivf` | IVF / AV1 (`AV01`) | 128×64, 30 fps, 30 frames, 8-bit `yuv420p`, BT.709 Limited, GOP=15 | 1,340 B | `1b66533c7a7709125edbd4f21558138dd0c458a6fea577da8a7989852458ee40` |
 | `av1_bt601_8bit_gop15.mp4` | MP4 (`av01` + `colr`) | 128×64, 30 fps, 30 frames, 8-bit `yuv420p`, BT.601 Limited, GOP=15, `+faststart` | 1,856 B | `276a83b1c7d696f1efe1de026db9d85df28bca117231f0e332026d840106d36b` |
 | `av1_bt709_10bit_gop15.ivf` | IVF / AV1 (`AV01`) | 128×64, 30 fps, 15 frames, 10-bit `yuv420p10le` (`I420_10LE`), BT.709 Limited, GOP=15 | 730 B | `0b95ec8784177e0172af3719870fab305b73a0a2b15070dd52966383df83cb25` |
+
+## Audio Fixtures (`T5-QA-01`)
+
+Synthesized sine tones (no recorded or copyrighted material), encoded with FFmpeg's `libvorbis` encoder (`ffmpeg version 6.1.1-3ubuntu5`, Ubuntu 24.04 package). `-fflags +bitexact -flags:a +bitexact` and fixed `-serial_offset` values make the output byte-for-byte reproducible with the same FFmpeg/libvorbis build.
+
+| File | Container / Codec | Specs | Size | SHA-256 |
+|---|---|---|---:|---|
+| `ogg_vorbis_chained_2ch_then_1ch.ogg` | chained Ogg / Vorbis (2 logical streams, serials 1 and 2) | stream 1: 48 kHz stereo, 0.5 s (24,000 frames); stream 2: 48 kHz mono, 0.5 s; 100 ms pages | 10,157 B | `320818c3cf0a3cf055c95e4aafe03f448b778ad00b08fa778c914f986b3216e7` |
+
+```bash
+ffmpeg -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=0.5" -af "pan=stereo|c0=c0|c1=0.5*c0" -c:a libvorbis -q:a 0 -fflags +bitexact -flags:a +bitexact -map_metadata -1 -serial_offset 1 -page_duration 100000 l1.ogg
+ffmpeg -f lavfi -i "sine=frequency=660:sample_rate=48000:duration=0.5" -ac 1 -c:a libvorbis -q:a 0 -fflags +bitexact -flags:a +bitexact -map_metadata -1 -serial_offset 2 -page_duration 100000 l2.ogg
+cat l1.ogg l2.ogg > ogg_vorbis_chained_2ch_then_1ch.ogg
+```
+
+The fuzz seed `tests/fuzz/corpus/media_ogg_vorbis/a149eeb8f088f9799cf8b95edb5d0972e537b7ef` is built the same way with `duration=0.1` for both streams and without `-page_duration` (each stream then has a single audio page).

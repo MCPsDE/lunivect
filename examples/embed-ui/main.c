@@ -67,6 +67,7 @@ int main(int argc, char **argv)
     LnvNode root, box = {0u};
     EmbedHost host;
     LnvResult r;
+    const char *step = "";
 
     for (i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--software") == 0) {
@@ -79,19 +80,24 @@ int main(int argc, char **argv)
 
     memset(&host, 0, sizeof(host));
     r = lnv_context_create(NULL, &ctx);
-    if (r != LNV_OK) return 1;
-
-    if (software) gd.flags = LNV_GPU_DEVICE_SOFTWARE;
-    r = lnv_gpu_device_create(ctx, &gd, &dev);
     if (r != LNV_OK) {
-        fprintf(stderr, "embed-ui: GPU device creation failed: %s\n", lnv_context_last_error(ctx));
-        lnv_context_destroy(ctx);
-        return 1;
+        fprintf(stderr, "embed-ui: lnv_context_create: %s\n", lnv_result_name(r));
+        return 1;   /* no context to ask for details */
     }
 
-    r = lnv_text_engine_create(ctx, NULL, &text);
-    if (r == LNV_OK) r = lnv_render2d_create(dev, NULL, &r2d);
+    if (software) gd.flags = LNV_GPU_DEVICE_SOFTWARE;
+    step = "lnv_gpu_device_create";
+    r = lnv_gpu_device_create(ctx, &gd, &dev);
     if (r == LNV_OK) {
+        step = "lnv_text_engine_create";
+        r = lnv_text_engine_create(ctx, NULL, &text);
+    }
+    if (r == LNV_OK) {
+        step = "lnv_render2d_create";
+        r = lnv_render2d_create(dev, NULL, &r2d);
+    }
+    if (r == LNV_OK) {
+        step = "lnv_gpu_texture_create";
         memset(&td, 0, sizeof(td));
         td.size = (uint32_t)sizeof(td);
         td.width = 320u;
@@ -110,9 +116,13 @@ int main(int argc, char **argv)
         ud.render2d = r2d;
         ud.text = text;
         ud.host = &hs;
+        step = "lnv_ui_create";
         r = lnv_ui_create(ctx, &ud, &ui);
     }
-    if (r == LNV_OK) r = lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT);
+    if (r == LNV_OK) {
+        step = "lnv_ui_register_builtin_widgets";
+        r = lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT);
+    }
     if (r == LNV_OK) {
         LnvWidgetClassDesc wd;
         memset(&wd, 0, sizeof(wd));
@@ -122,24 +132,26 @@ int main(int argc, char **argv)
         wd.content = LNV_CONTENT_NONE;
         wd.focusable = true;
         wd.semantic_role = LNV_ROLE_BUTTON;
+        step = "lnv_ui_register_widget(EmbedButton)";
         r = lnv_ui_register_widget(ui, &wd, &box_cls);
     }
 
     if (r == LNV_OK) {
         LnvValue v;
         root = lnv_ui_root(ui);
+        step = "building the UI tree";
         r = lnv_node_create(ui, box_cls, &box);
         if (r == LNV_OK) r = lnv_node_append(ui, root, box);
+        if (r == LNV_OK) r = lnv_node_set_length(ui, box, LNV_PROP_WIDTH, lnv_length_dp(120.0f));
+        if (r == LNV_OK) r = lnv_node_set_length(ui, box, LNV_PROP_HEIGHT, lnv_length_dp(48.0f));
+        if (r == LNV_OK) r = lnv_node_set_enum(ui, box, LNV_PROP_CURSOR, LNV_CURSOR_POINTER);
         if (r == LNV_OK) {
-            (void)lnv_node_set_length(ui, box, LNV_PROP_WIDTH, lnv_length_dp(120.0f));
-            (void)lnv_node_set_length(ui, box, LNV_PROP_HEIGHT, lnv_length_dp(48.0f));
-            (void)lnv_node_set_enum(ui, box, LNV_PROP_CURSOR, LNV_CURSOR_POINTER);
             memset(&v, 0, sizeof(v));
             v.type = LNV_VALUE_BRUSH;
             v.u.brush = lnv_paint_solid(lnv_color8(40u, 110u, 220u, 255u));
-            (void)lnv_node_set(ui, box, LNV_PROP_BACKGROUND, &v);
-            (void)lnv_node_on(ui, box, LNV_UI_EVENT_CLICK, 0u, on_box_click, &host, NULL);
+            r = lnv_node_set(ui, box, LNV_PROP_BACKGROUND, &v);
         }
+        if (r == LNV_OK) r = lnv_node_on(ui, box, LNV_UI_EVENT_CLICK, 0u, on_box_click, &host, NULL);
     }
 
     for (fi = 0u; r == LNV_OK && fi < frames; ++fi) {
@@ -156,13 +168,15 @@ int main(int argc, char **argv)
             ev.u.pointer.pointer_id = 1u;
             ev.u.pointer.x = 20.0f;
             ev.u.pointer.y = 20.0f;
-            (void)lnv_ui_push_event(ui, &ev);
+            step = "lnv_ui_push_event";
+            r = lnv_ui_push_event(ui, &ev);
             ev.type = LNV_EVENT_POINTER_DOWN;
             ev.u.pointer.button = LNV_BUTTON_LEFT;
             ev.u.pointer.clicks = 1u;
-            (void)lnv_ui_push_event(ui, &ev);
+            if (r == LNV_OK) r = lnv_ui_push_event(ui, &ev);
             ev.type = LNV_EVENT_POINTER_UP;
-            (void)lnv_ui_push_event(ui, &ev);
+            if (r == LNV_OK) r = lnv_ui_push_event(ui, &ev);
+            if (r != LNV_OK) break;
         }
 
         memset(&fi_info, 0, sizeof(fi_info));
@@ -171,6 +185,7 @@ int main(int argc, char **argv)
         fi_info.height = 200.0f;
         fi_info.content_scale = 1.0f;
         fi_info.time_ns = t_ns;
+        step = "frame";
         r = lnv_ui_begin_frame(ui, &fi_info);
         if (r == LNV_OK) r = lnv_ui_update(ui);
         if (r == LNV_OK) r = lnv_gpu_begin_frame(dev, NULL);
@@ -195,7 +210,9 @@ int main(int argc, char **argv)
         }
     }
 
-    if (r == LNV_OK && frames >= 2u && (host.clicks != 1u || host.cursor != LNV_CURSOR_POINTER)) {
+    if (r != LNV_OK) {
+        fprintf(stderr, "embed-ui: %s: %s: %s\n", step, lnv_result_name(r), lnv_context_last_error(ctx));
+    } else if (frames >= 2u && (host.clicks != 1u || host.cursor != LNV_CURSOR_POINTER)) {
         fprintf(stderr, "embed-ui: unexpected host state (clicks=%u cursor=%u)\n", (unsigned)host.clicks,
                 (unsigned)host.cursor);
         r = LNV_ERR_PRECONDITION;
