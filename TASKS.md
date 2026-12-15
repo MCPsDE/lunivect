@@ -239,7 +239,7 @@
 | T6-ADR-01 | `ADR-0019`：D3D12 后端选型、D3D11/D3D12 选择规则与嵌入契约（R-13） | T4S-GPU-01, T6-RFC-01 | done (CI)（PR #219、#254、#255，Accepted；`T6-ADR-01b` 14 项官方规范复核修订与 `05-context` §4.1 同步随 #254 合入，`Rev-OQ-1/2` 定案措辞随 #255 合入） |
 | T6-ADR-02 | `ADR-0022`：3D 模型导入依赖选型（`cgltf` 与 OBJ） | — | not started |
 | T6-RFC-02 | `RFC-0024`：Render3D、Scene3D 与 Viewport3D 公共 API | T6-RFC-01, T6-ADR-02 | not started |
-| T6-DEP-01 | 3D 第三方依赖入库（`cgltf` 及可选 `D3D12MA`） | T6-ADR-01, T6-ADR-02 | not started |
+| T6-DEP-01 | 3D 第三方依赖入库（`cgltf` 及可选 `D3D12MA`） | T6-ADR-01, T6-ADR-02 | in progress (Neon, 2026-12-15；`cgltf` v1.15 与 `D3D12MA` v3.3.1 已按官方标签入库，`MANIFEST.json`/`THIRD_PARTY_NOTICES.txt`/`deps.3d`/`shared.exports` 本地通过，待全平台 CI) |
 | T6-GPU-01 | RHI 公共层与既有三后端落地 `RFC-0022`（含 `specs/abi-1.0.json` 刷新与 `KI-073` 修复） | T6-RFC-01 | in progress (Neon, 2026-12-14；第 1 部分已合并 PR #226：`RFC-0022` B-01–B-09 落地、`KI-073` 修复、原子能力快照与 ABI 基线同步；第 2 部分 PR #268：深度/模板、MSAA、Cube/CubeArray、`cmd_copy_texture`；第 3 部分：计算管线、存储缓冲/只写存储纹理、计算通道与间接绘制/派发) |
 | T6-GPU-02 | D3D12 后端实现、DXIL 工具链、嵌入契约 `gpu_d3d12.h` 与 Golden | T6-ADR-01, T6-DEP-01, T6-GPU-01 | in progress (Neon, 2026-12-15；第 1 部分：`tools/shaderc` SM 6.0 DXIL 输出、5 份内置着色器头按 `LNV_GPU_HAS_D3D12` 裁剪重生成、WARP 与本机硬件 DXIL PSO 加载门禁) |
 | T6-R3D-01 | Render3D 核心（6a–6c：网格、相机、反向 Z、MSAA、PBR、光照、IBL、CSM 阴影、四后端 Golden） | T6-RFC-02, T6-GPU-01, T6-GPU-02 | not started |
