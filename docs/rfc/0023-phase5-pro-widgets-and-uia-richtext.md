@@ -1,6 +1,6 @@
 # RFC-0023：Phase 5 专业控件公共 API、元数据与 Windows UIA 富文本补齐
 
-> 状态：**Proposed（Revision 2，2026-12-15，待 Claude 复核；首版已于 PR #221 审定 OQ-1–OQ-4，本次依 `T5-RFC-01b` 修订 14 项跨规范核对发现并含 1 项待定案 `Rev-OQ-1`）** · 起草：Neon · 审查：Claude（首席架构师）
+> 状态：**Proposed（Revision 2，2026-12-15，待 Claude 复核；首版 OQ-1–OQ-4 已于 PR #221 定案，Revision 2 依 `T5-RFC-01b` 修订 14 项发现且 `Rev-OQ-1` 已由 Claude 于 2026-12-15 定案为方案 A 并补齐 §2.7.1 多视口规范）** · 起草：Neon · 审查：Claude（首席架构师）
 > 关联任务：`T5-RFC-01`、`T5-RFC-01b`（`docs/tasks/phase5-7-taskbook.md` §2 第 4 项、§4.1）
 > 上游规范：`RFC-0011`（UI 核心与控件模型）、`RFC-0014`（Phase 3 控件与 `LnvListModel`）、`RFC-0016`（Animation 时间线）、`RFC-0017`（无障碍与语义树）、`RFC-0021`（C ABI 与结构体演进）、`docs/ui/01-ui-object-model.md`、`docs/validation/01-reference-apps.md` §4（`Binary Viewer`）、`docs/architecture/04-modules.md`
 
@@ -382,13 +382,159 @@
 - **多窗口浮动宿主协调、节点归属与跨平台定位降级（Revision 2 修订，见 §7.2 `Rev-OQ-1`）**：
   - **节点归属（解决 `LnvNode` 绑定单 `LnvUi` 的限制）**：按 §7.2 `Rev-OQ-1` 推荐方案 A，浮动面板的 `LnvNode` 子树始终保留在主 `LnvUi` 内（保持数据绑定、命令作用域、主题与句柄零迁移），由 `LnvUi` 新增次级视口布局/绘制/事件入口（以 `uint64_t viewport_id` 区分，主窗口为 `0`），不再构造独立 `sub_ui`；
   - **跨平台窗口定位降级（Wayland / 嵌入 `host` 后端）**：Wayland `xdg_toplevel` 与 SDL3（`SDL_SetWindowPosition`）不支持顶层窗口自定位，且嵌入式 `host` 后端不具备多窗口能力。因此 `placement_hint_dip` 的 `x`/`y` 仅为可选放置提示（Wayland 仅采纳 `w`/`h` 并忽略坐标；同步在 `T5-UI-07` 为 `LnvPlatformWindowDesc` 尾部按 `LNV_DESC_HAS` 扩展可选 `has_position_hint` / `x_dip` / `y_dip` 提示字段）；当宿主未提供 `create_floating_window` 或其返回 `LNV_ERR_UNSUPPORTED` 时，浮动功能安全降级为禁用（`lnv_dock_space_float_panel` 返回 `LNV_ERR_UNSUPPORTED`，拖拽保持在主窗口内停靠）；
-  - 在 `LnvUiHostServices`（`include/lunivect/ui.h:89`，首字段 `uint32_t size`）末尾按 `RFC-0021` 追加两个可选回调（经 `LNV_DESC_HAS` 判定，旧宿主传 `NULL` 时安全退化为仅限单窗口停靠，符合 `RFC-0021` §4.2）：
+  - 在 `LnvUiHostServices`（`include/lunivect/ui.h:89`，首字段 `uint32_t size`）末尾按 `RFC-0021` 追加三个可选回调（经 `LNV_DESC_HAS` 判定，旧宿主传 `NULL` 时安全退化为仅限单窗口停靠与主视口 IME，符合 `RFC-0021` §4.2）：
   ```c
   LnvResult (*create_floating_window)(void *user, const char *title_utf8, LnvRect placement_hint_dip,
-                                      uint64_t viewport_id, uint64_t *out_host_win_id);
+                                      LnvViewportId viewport, uint64_t *out_host_win_id);
   void (*destroy_floating_window)(void *user, uint64_t host_win_id);
+  LnvResult (*set_text_input_viewport)(void *user, LnvViewportId viewport, bool enabled, LnvRect caret_dip);
   ```
-  - `LnvApp` 实现这两个回调，负责维护辅助平台窗口的渲染与事件路由（调 `lnv_ui_push_event_viewport` / `lnv_ui_draw_viewport`）；辅助窗口关闭时通知 `DockSpace` 把面板收回到主工作区或触发面板关闭事件。
+  - `LnvApp` 实现上述回调，负责维护辅助平台窗口的渲染、DPI 同步与事件路由；辅助窗口关闭时通知 `DockSpace` 把面板收回到主工作区或触发面板关闭事件。
+
+#### 2.7.1 多视口（Secondary Viewports，依 `Rev-OQ-1` 方案 A 定案）
+
+本节定义 `LnvUi` 支撑 `DockSpace` 浮动窗口所需的全部多视口公共契约（新增符号位于 `include/lunivect/ui.h`，初始标注 `@stability experimental`，不破坏任何既有单窗口或 `stable` 结构体 ABI）：
+
+1. **视口定义、隔离规则与生命周期**：
+   - `typedef uint64_t LnvViewportId;`；主视口固定为 `#define LNV_VIEWPORT_MAIN 0ull`（对应 `lnv_ui_root(ui)`），次级视口为非零单调 ID，单 `LnvUi` 硬上限 `#define LNV_UI_MAX_VIEWPORTS 32u`（与最大浮动窗口数一致）。
+   - 每个次级视口绑定主 `LnvUi` 内的一棵节点子树根（由 `DockSpace` 浮动面板指定）。该视口根及其全部后代**自动从主视口（`LNV_VIEWPORT_MAIN`）的布局、绘制与指针命中测试中排除**，但继续留在主 `LnvUi` 的同一节点表、主题、数据绑定与命令作用域内。
+   - **创建与销毁归属**：次级视口的创建/销毁由 `DockSpace` 通过 `src/ui/ui_internal.h` 内部函数（`lnv_ui_viewport_create_` / `lnv_ui_viewport_destroy_`）完成，并与 `LnvUiHostServices::create_floating_window` / `destroy_floating_window` 一一配对，不对外暴露脱离 `DockSpace` 管理的裸视口创建函数；若视口根节点被 `lnv_node_destroy` 销毁，`LnvUi` 自动注销对应视口并通知宿主销毁浮动窗口。
+   - 既有单窗口入口（`lnv_ui_begin_frame`、`lnv_ui_push_event`、`lnv_ui_draw`、`lnv_ui_semantic_root`）语义完全不变，等价于 `viewport == LNV_VIEWPORT_MAIN`。
+
+2. **公共函数签名、线程与更新契约（`include/lunivect/ui.h`）**：
+   ```c
+   typedef uint64_t LnvViewportId;
+   #define LNV_VIEWPORT_MAIN 0ull
+   #define LNV_UI_MAX_VIEWPORTS 32u
+
+   typedef struct LnvUiViewportMetrics {
+       uint32_t size;          /* = sizeof(LnvUiViewportMetrics) */
+       float width;            /* 视口宽度（DIP，>= 0） */
+       float height;           /* 视口高度（DIP，>= 0） */
+       float content_scale;    /* 像素/DIP 缩放比（> 0，各视口独立以适配不同 DPI 显示器） */
+   } LnvUiViewportMetrics;
+
+   LNV_INLINE LnvUiViewportMetrics lnv_ui_viewport_metrics_default(void)
+   {
+       LnvUiViewportMetrics m;
+       m.size = (uint32_t)sizeof(LnvUiViewportMetrics);
+       m.width = 0.0f;
+       m.height = 0.0f;
+       m.content_scale = 1.0f;
+       return m;
+   }
+
+   /**
+    * 更新指定视口的逻辑尺寸与 DPI 缩放（在 lnv_ui_update 前调用；各视口可处于不同 DPI 显示器）。
+    * @thread owner-thread
+    * @ownership Borrows `ui` and `metrics`.
+    * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, or LNV_ERR_WRONG_THREAD.
+    * @stability experimental
+    */
+   LNV_API LnvResult lnv_ui_set_viewport_metrics(LnvUi *ui, LnvViewportId viewport,
+                                                 const LnvUiViewportMetrics *metrics);
+
+   /**
+    * 向指定视口投递输入事件（指针坐标为该视口局部 DIP；`viewport == LNV_VIEWPORT_MAIN` 等价于 lnv_ui_push_event）。
+    * @thread owner-thread
+    * @ownership Copies `event` and referenced strings into `ui`.
+    * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED,
+    *         LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+    * @stability experimental
+    */
+   LNV_API LnvResult lnv_ui_push_event_viewport(LnvUi *ui, LnvViewportId viewport,
+                                                const LnvEvent *event);
+
+   /**
+    * 将指定视口子树绘制到对应窗口的 LnvCanvas（`viewport == LNV_VIEWPORT_MAIN` 等价于 lnv_ui_draw）。
+    * @thread owner-thread
+    * @ownership Borrows `ui` and `canvas`.
+    * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_PRECONDITION,
+    *         or LNV_ERR_WRONG_THREAD.
+    * @stability experimental
+    */
+   LNV_API LnvResult lnv_ui_draw_viewport(LnvUi *ui, LnvViewportId viewport, LnvCanvas *canvas);
+
+   /**
+    * 切换当前 OS 激活窗口对应的活动视口（触发跨视口焦点转移规则，见第 3 条）。
+    * @thread owner-thread
+    * @ownership Borrows `ui`.
+    * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, or LNV_ERR_WRONG_THREAD.
+    * @stability experimental
+    */
+   LNV_API LnvResult lnv_ui_set_active_viewport(LnvUi *ui, LnvViewportId viewport);
+
+   /**
+    * 查询当前活动视口 ID（非法调用返回 LNV_VIEWPORT_MAIN）。
+    * @thread owner-thread
+    * @ownership Read-only query.
+    * @return Active LnvViewportId.
+    * @stability experimental
+    */
+   LNV_API LnvViewportId lnv_ui_active_viewport(const LnvUi *ui);
+
+   /**
+    * 查询指定视口的语义树根节点（未知视口或非法线程返回 {0}）。
+    * @thread owner-thread
+    * @ownership Read-only query.
+    * @return Semantic root id for `viewport`, or {0}.
+    * @stability experimental
+    */
+   LNV_API LnvSemanticId lnv_ui_semantic_root_for_viewport(const LnvUi *ui, LnvViewportId viewport);
+
+   /**
+    * 查询语义节点所属视口 ID（未知节点返回 LNV_VIEWPORT_MAIN）。
+    * @thread owner-thread
+    * @ownership Read-only query.
+    * @return Owning LnvViewportId.
+    * @stability experimental
+    */
+   LNV_API LnvViewportId lnv_ui_semantic_viewport(const LnvUi *ui, LnvSemanticId id);
+   ```
+   - **`lnv_ui_update` 统一驱动**：每帧仍只需调用**一次** `lnv_ui_update(ui)`——统一执行投递任务、推进共享动画时钟、按序派发所有带 `viewport` 标签的排队事件、调和样式/绑定、按各视口独立的 `LnvUiViewportMetrics` 排版主视口及全部脏次级视口，并在末尾统一派发语义事件。随后宿主按需对每个需要重绘的原生窗口调用 `lnv_ui_draw_viewport(ui, vp, canvas)`。
+
+3. **焦点与活动视口规则**：
+   - 整个 `LnvUi` 始终保持**单一全局键盘焦点节点**（`focused_node`），同时维护当前活动视口（`active_viewport`，初始为 `LNV_VIEWPORT_MAIN`）以及每个视口最近一次聚焦节点的弱句柄缓存。
+   - 操作系统激活主窗口或任意浮动窗口时，宿主调用 `lnv_ui_set_active_viewport(ui, vp)`（或经 `lnv_ui_push_event_viewport` 收到窗口获焦事件自动触发）：若当前 `focused_node` 不属于新 `vp`，先在旧焦点节点派发 `LNV_UI_EVENT_FOCUS_LOST`，再恢复新 `vp` 缓存的焦点节点（失效则聚焦该视口内首个可聚焦节点，否则焦点置空）。
+   - **键盘与文本输入路由**：所有键盘（`KEY_DOWN`/`KEY_UP`）与文本输入（`TEXT_INPUT`/`TEXT_EDITING`）事件**一律按当前 `focused_node` 路由**（而非按 OS 收到事件消息的窗口/视口），保障快捷键与输入法稳定送达焦点控件；`Tab`/`Shift+Tab` 顺序遍历限定在 `active_viewport` 对应子树内循环。
+
+4. **语义与无障碍**：
+   - 每个视口各自维护独立语义根（`lnv_ui_semantic_root_for_viewport(ui, vp)`），主视口语义树不包含已分离到次级视口的子树；`LnvSemanticInfo`（已带 `uint32_t size`）末尾按 `RFC-0021` 追加 `LnvViewportId viewport`。
+   - Windows UIA 桥（`src/app/a11y_win32.cpp`）：`LnvApp` 为每个浮动窗口的 `HWND` 维护 `HWND -> viewport_id` 映射，`WM_GETOBJECT` 返回对应 `lnv_ui_semantic_root_for_viewport(ui, vp)` 的根 Provider。
+   - **语义事件带视口（不破坏既有 `LnvSemanticEvent` 稳定 ABI）**：既有 `LnvSemanticEvent` 布局与 `lnv_ui_set_semantic_observer` 保持完全不变；新增带 `size` 与 `viewport` 字段的事件包装及 V2 观察者注册接口，确保即使在 `LNV_SEM_EVENT_NODE_DESTROYED`（节点已销毁）时也能精确获知原所属视口并路由到对应 `HWND`：
+     ```c
+     typedef struct LnvSemanticEventV2 {
+         uint32_t size;             /* = sizeof(LnvSemanticEventV2) */
+         LnvViewportId viewport;    /* 事件所属视口（含 NODE_DESTROYED 销毁前视口） */
+         LnvSemanticEvent base;     /* 既有事件载荷 */
+     } LnvSemanticEventV2;
+
+     typedef void (*LnvSemanticObserverV2Fn)(LnvUi *ui, const LnvSemanticEventV2 *events,
+                                             uint32_t count, void *user);
+
+     /**
+      * Register or clear (fn == NULL) a viewport-aware semantic observer (RFC-0023 §2.7.1).
+      * Replaces any previously registered observer (v1 or v2).
+      * @thread owner-thread
+      * @ownership Borrows `user` until replaced or `ui` is destroyed.
+      * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+      * @stability experimental
+      */
+     LNV_API LnvResult lnv_ui_set_semantic_observer_v2(LnvUi *ui, LnvSemanticObserverV2Fn fn, void *user);
+     ```
+
+5. **输入法（IME）**：
+   - 控件调用既有 `lnv_widget_set_text_input(self, enabled, caret)` 时，传入的 `caret` 仍为控件所在视口的局部 DIP 坐标。`LnvUi` 自动解析 `self->node` 所属 `viewport`：
+     - 若宿主在 `LnvUiHostServices` 中提供了 `set_text_input_viewport`（通过 `LNV_DESC_HAS` 判定），优先调用 `set_text_input_viewport(user, viewport, enabled, caret)`，由平台层（`LnvApp`）将其映射到对应原生窗口的物理像素坐标以定位系统 IME 候选框；
+     - 若旧宿主未提供 `set_text_input_viewport`，仅在 `viewport == LNV_VIEWPORT_MAIN` 时回退调用旧 `set_text_input`。
+   - 活动视口切换或焦点离开可编辑控件时，`LnvUi` 自动向原视口发送 `enabled = false` 关闭候选框。
+
+6. **跨视口拖放（与 `T5-PLAT-01` 对外拖放的分工）**：
+   - **职责边界**：`T5-UI-07` 的跨视口拖拽仅负责**同一进程、同一 `LnvUi` 内**主窗口与浮动窗口之间的 `DockSpace` 面板停靠/分离；`T5-PLAT-01` 负责面向外部进程的 OS 原生拖放（文件/文本/MIME 负载、OLE/Cocoa/Wayland DND）。两者互不重叠：只要拖动的是 `DockSpace` 内部面板且未启动外部 MIME 负载，走本节进程内视口转交；拖入外部文件或向外应用拖出数据走 `T5-PLAT-01`。
+   - **指针事件转交规则**：
+     - 拖拽开始（`LNV_UI_EVENT_DRAG_START`）时由源视口持有指针捕获，`DockSpace` 进入面板拖拽态；
+     - 在提供全局窗口坐标的桌面平台（Windows / macOS / X11）：拖拽期间 `LnvApp` 按指针全局坐标命中本进程内所有已注册视口窗口，将 `LNV_UI_EVENT_DRAG_MOVE` 以**目标视口的 `viewport_id` 及该视口局部 DIP 坐标**投递给 `lnv_ui_push_event_viewport`（跨出上一视口时清除其停靠引导高亮）；松开时将 `LNV_UI_EVENT_DRAG_END` 投递给目标视口完成停靠，若释放在所有本进程窗口之外且面板允许浮动，则触发 `create_floating_window` 分离为浮动窗口；
+     - 在禁止全局坐标的平台（Wayland）：指针在当前窗口内正常显示停靠引导；移入本进程另一已打开视口窗口时，由该窗口收到的 `POINTER_ENTER`/`POINTER_MOVE` 触发 `LnvApp` 将拖拽目标视口切换至新窗口继续停靠；若合成器不支持 `xdg-toplevel-drag-v1`，拖出窗口外不强行按坐标创建浮动窗，改为通过面板标题栏命令/菜单显式调用 `lnv_dock_space_float_panel`。
 
 ---
 
@@ -606,7 +752,7 @@ LNV_API LnvResult lnv_ui_semantic_text_hit_test(const LnvUi *ui, LnvSemanticId i
 
 1. **结构体向前兼容（`RFC-0021`）**：
    - 本 RFC 扩展的所有既有结构体（`LnvUiHostServices`、`LnvWidgetCallbacks`、`LnvSemanticInfo`）均已带首字段 `uint32_t size`，新增字段/回调仅允许追加在末尾且必须通过 `LNV_DESC_HAS` 判定；
-   - 本 RFC 新增的所有描述/虚表/条目结构体（`LnvToastDesc`、`LnvTreeModelVtbl`、`LnvTableColumnDesc`、`LnvTableCellDelegate`、`LnvPropertyEntry`、`LnvPropertySourceVtbl`、`LnvDockPanelDesc`、`LnvByteSourceVtbl`、`LnvCodeHighlighterVtbl`、`LnvDisasmLine`）一律以 `uint32_t size` 开头，描述符结构体配套提供 `*_default()` 内联初始化辅助。
+   - 本 RFC 新增的所有描述/虚表/条目结构体（`LnvToastDesc`、`LnvTreeModelVtbl`、`LnvTableColumnDesc`、`LnvTableCellDelegate`、`LnvPropertyEntry`、`LnvPropertySourceVtbl`、`LnvDockPanelDesc`、`LnvUiViewportMetrics`、`LnvSemanticEventV2`、`LnvByteSourceVtbl`、`LnvCodeHighlighterVtbl`、`LnvDisasmLine`）一律以 `uint32_t size` 开头，描述符结构体配套提供 `*_default()` 内联初始化辅助。
 2. **ABI 基线更新**：
    - `T5-UI-05/06/07` 均只向 `include/lunivect/ui.h` / `ui_widgets.h` **增量添加** 符号、角色常量与尾部字段，不修改或删除任何既有 `specs/abi-1.0.json` 冻结签名；
    - 新增 API 初始标注 `@stability experimental`，不影响 `check_abi.py` 既有 `stable` 基线，待 Phase R `TR-ADR-01` / `TR-ABI-01` 统一决定转正并刷新 `specs/abi-1.0.json`。
@@ -644,8 +790,6 @@ LNV_API LnvResult lnv_ui_semantic_text_hit_test(const LnvUi *ui, LnvSemanticId i
 | **OQ-3** | `LnvByteSource` 4 GB+ 文件读取策略 | **修订定案：默认按需读取 + 显式 `LNV_BYTE_SOURCE_ALLOW_MAP`** | 默认走 `LnvFileSystem::seek` + `read` + 固定容量 LRU 页缓存（64 KiB/页），避免并发截断或网络/可移动盘引发无法兜底的 `SIGBUS` / `EXCEPTION_IN_PAGE_ERROR`；整文件只读映射须调用方显式传 `LNV_BYTE_SOURCE_ALLOW_MAP` 并写明风险注释；配双路径单测与“读取中途截断返回 `LNV_ERR_IO` 不崩溃”回归测试。 |
 | **OQ-4** | 扩展控件元数据目录与 `Layout v1` 集成 | **采用方案 A** | 扩展控件元数据独立存放于 `metadata/ext/`，`metagen.py --ext-dir` 生成 `include/lunivect/ext/ext_widgets.h` 与 `src/ext/ext_widget_tables.c`，`Layout v1` 与 `lnvl-ls` 按外部元数据加载，不污染 `ui_widgets.h`。 |
 
-### 7.2 Revision 2 待架构师定案项（`Rev-OQ-1`）
+### 7.2 Revision 2 架构定案（`Rev-OQ-1`，2026-12-15 Claude 审查定案）
 
-1. **`Rev-OQ-1`：`DockSpace` 浮动窗口的节点与 `LnvUi` 归属模型（对应审查项 #3）**
-   - **方案 A（推荐）**：浮动面板的 `LnvNode` 子树始终留在主 `LnvUi` 中，由 `LnvUi` 新增多视口入口（`viewport_id`，主窗口为 `0`）支持对次级窗口独立排版/绘制/事件路由，`LnvUiHostServices::create_floating_window` 接收 `uint64_t viewport_id` 而非独立 `LnvUi *sub_ui`。优点：浮动与停靠切换零节点重建、数据绑定/主题/命令作用域/焦点状态无损保留，彻底符合单 `LnvUi` 代际句柄表模型。
-   - **方案 B**：将 `LnvDockPanelDesc::content` 替换为面板内容工厂回调 `create_content(LnvUi *target_ui, ...)`，每个浮动窗口拥有独立 `LnvUi`，浮动或拖回时在目标 `LnvUi` 上重新构建子树（需要应用层自行持久化面板内部状态与重新绑定数据）。
+1. **`Rev-OQ-1`（已定案，Claude，2026-12-15：采用方案 A）**：`DockSpace` 浮动面板的 `LnvNode` 子树始终留在主 `LnvUi` 中，`LnvUi` 通过多视口机制支持次级原生窗口的独立尺寸/DPI 排版、绘制、输入路由、焦点、无障碍语义、IME 与跨视口拖拽，完整公共 API 签名与 6 条契约规则见 **§2.7.1**。未采纳方案 B（每次浮动/拖回在独立 `sub_ui` 重建子树）的原因：避免应用自行保存/恢复绑定、主题、命令作用域、焦点与控件内部状态，并维护“句柄唯一归属单个 `LnvUi`”的核心对象模型。
