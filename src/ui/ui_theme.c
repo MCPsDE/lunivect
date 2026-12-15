@@ -1343,15 +1343,22 @@ static LnvUiStyleSet_ *lnv_uistyle_get_or_build_set_(LnvUi *ui, const LnvTheme *
     return ss;
 }
 
-static LnvResult lnv_uistyle_apply_node_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ *parent, const LnvTheme *eff_theme)
+static LnvResult lnv_uistyle_apply_node_(LnvUi *ui, LnvNode node_h, LnvNode parent_h, const LnvTheme *eff_theme)
 {
-    LnvUiStyleSet_ *old_set = n->style_set;
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, node_h);
+    const LnvUiNode_ *parent = parent_h.id != 0u ? lnv_ui_get_node_(ui, parent_h) : NULL;
+    LnvUiStyleSet_ *old_set;
     LnvUiStyleSet_ *new_set;
-    bool states_changed = (old_set != NULL) && (n->states != n->styled_states);
+    bool states_changed;
     uint32_t oi = 0u, ni = 0u;
-    uint32_t oc = old_set != NULL ? old_set->entry_count : 0u;
+    uint32_t oc;
     uint32_t nc = 0u;
     size_t i;
+
+    if (n == NULL) return LNV_OK;
+    old_set = n->style_set;
+    states_changed = (old_set != NULL) && (n->states != n->styled_states);
+    oc = old_set != NULL ? old_set->entry_count : 0u;
 
     new_set = lnv_uistyle_get_or_build_set_(ui, eff_theme, n->class_slot, n->style_classes, (uint32_t)n->style_class_count,
                                             n->states);
@@ -1412,65 +1419,93 @@ static LnvResult lnv_uistyle_apply_node_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNo
         }
     }
 
-    /* Atomic pointer swap with refcount update — ZERO value copies (even for multi-stop gradient brushes)! */
-    lnv_uistyle_set_node_style_(ui, n, new_set);
-    n->styled_states = n->states;
-    n->dirty &= (uint16_t)(0xFFFFu ^ LNV_UI_DIRTY_STYLE);
+    /* Capture semantic states before style swap so style-driven enabled/visibility/etc. changes emit accurate diffs. */
+    {
+        uint32_t old_sem = 0u;
+        bool had_old_sem = lnv_uisem_capture_states_(ui, node_h, &old_sem);
 
-    /* Trigger transitions where states changed and notify widgets of effective value changes. */
-    for (i = 0u; i < ui->style_diff_scratch.count; ++i) {
-        const LnvUiStyleDiff_ *diff = LNV_VEC_AT(&ui->style_diff_scratch, LnvUiStyleDiff_, i);
-        const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_slot_(ui, diff->prop_slot);
-        LnvValue new_base, new_disp;
-        LnvValueSource new_base_src;
-        if (pe == NULL) continue;
+        /* Semantics callback may have destroyed `n` or grown `ui->nodes`: re-lookup before mutating. */
+        n = lnv_ui_get_node_(ui, node_h);
+        if (n == NULL) return LNV_OK;
 
-        new_base_src = lnv_uiprop_eval_base_(ui, n, pe, &new_base);
-        if (states_changed && !lnv_uival_pub_equals_(&diff->old_base, &new_base)) {
-            if (diff->new_entry != NULL && diff->new_entry->transition_ns > 0 &&
-                new_base_src >= LNV_SOURCE_STYLE_TYPE && new_base_src <= LNV_SOURCE_STYLE_STATE) {
-                lnv_uianim_start_transition_(ui, n, pe, &diff->old_disp, &new_base, diff->new_entry->transition_ns,
-                                             diff->new_entry->transition_easing);
-            } else {
-                lnv_uianim_cancel_transition_(ui, n->self_handle, pe->id);
+        /* Atomic pointer swap with refcount update — ZERO value copies (even for multi-stop gradient brushes)! */
+        lnv_uistyle_set_node_style_(ui, n, new_set);
+        n->styled_states = n->states;
+        n->dirty &= (uint16_t)(0xFFFFu ^ LNV_UI_DIRTY_STYLE);
+
+        /* Trigger transitions where states changed and notify widgets of effective value changes. */
+        for (i = 0u; i < ui->style_diff_scratch.count; ++i) {
+            const LnvUiStyleDiff_ *diff = LNV_VEC_AT(&ui->style_diff_scratch, LnvUiStyleDiff_, i);
+            const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_slot_(ui, diff->prop_slot);
+            LnvValue new_base, new_disp;
+            LnvValueSource new_base_src;
+            if (pe == NULL) continue;
+
+            new_base_src = lnv_uiprop_eval_base_(ui, n, pe, &new_base);
+            if (states_changed && !lnv_uival_pub_equals_(&diff->old_base, &new_base)) {
+                if (diff->new_entry != NULL && diff->new_entry->transition_ns > 0 &&
+                    new_base_src >= LNV_SOURCE_STYLE_TYPE && new_base_src <= LNV_SOURCE_STYLE_STATE) {
+                    lnv_uianim_start_transition_(ui, n, pe, &diff->old_disp, &new_base, diff->new_entry->transition_ns,
+                                                 diff->new_entry->transition_easing);
+                } else {
+                    lnv_uianim_cancel_transition_(ui, node_h, pe->id);
+                }
+            }
+
+            (void)lnv_uiprop_eval_(ui, n, pe, &new_disp);
+            if (!lnv_uival_pub_equals_(&diff->old_disp, &new_disp)) {
+                if ((n->flags & LNV_UI_NODE_FLAG_HAS_PROP_SUB) != 0u) {
+                    lnv_uiev_record_prop_change_(ui, node_h, pe->id, &diff->old_disp);
+                }
+                /* property_changed may destroy `n` or grow `ui->nodes`: re-lookup by handle. */
+                if (!lnv_uiprop_notify_change_(ui, n, pe)) return LNV_OK;
+                n = lnv_ui_get_node_(ui, node_h);
+                if (n == NULL) return LNV_OK;
             }
         }
 
-        (void)lnv_uiprop_eval_(ui, n, pe, &new_disp);
-        if (!lnv_uival_pub_equals_(&diff->old_disp, &new_disp)) {
-            if ((n->flags & LNV_UI_NODE_FLAG_HAS_PROP_SUB) != 0u) {
-                lnv_uiev_record_prop_change_(ui, n->self_handle, pe->id, &diff->old_disp);
-            }
-            /* property_changed destroyed `n`: stop here; the caller checks the handle (re-entrancy rules). */
-            if (!lnv_uiprop_notify_change_(ui, n, pe)) return LNV_OK;
+        n = lnv_ui_get_node_(ui, node_h);
+        if (n == NULL) return LNV_OK;
+        parent = parent_h.id != 0u ? lnv_ui_get_node_(ui, parent_h) : NULL;
+        lnv_uiprop_refresh_node_caches_(ui, n, parent);
+        if (had_old_sem) {
+            lnv_uisem_notify_state_from_old_(ui, node_h, true, old_sem);
         }
     }
-
-    lnv_uiprop_refresh_node_caches_(ui, n, parent);
     return LNV_OK;
 }
 
-static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNode_ *parent,
+static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvNode self_h, LnvNode parent_h,
                                             const LnvTheme *inherited_theme, bool parent_disabled,
                                             bool cascade_inherit)
 {
-    const LnvTheme *eff_theme = n->theme != NULL ? n->theme : inherited_theme;
-    LnvNode self_h = n->self_handle;
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, self_h);
+    const LnvUiNode_ *parent;
+    const LnvTheme *eff_theme;
     const LnvUiPropEntry_ *p_enabled;
-    LnvUiHotInherited_ prev_inh = n->inherit_cache;
-    uint8_t prev_dir = n->layout_cache.direction;
-    bool track_inh_prop = (n->flags & LNV_UI_NODE_FLAG_HAS_PROP_SUB) != 0u;
+    LnvUiHotInherited_ prev_inh;
+    uint8_t prev_dir;
+    bool track_inh_prop;
     LnvValue ev;
     bool self_disabled = false;
     bool cmd_disabled = false;
     bool eff_disabled;
     LnvStates desired_disabled_bit;
     bool need_style;
-    bool child_cascade = cascade_inherit || ((n->dirty & LNV_UI_DIRTY_INHERIT) != 0u);
-    bool subtree_dirty = (n->dirty & LNV_UI_DIRTY_SUBTREE_STYLE) != 0u;
-    bool disabled_mismatch = parent_disabled && ((n->states & LNV_STATE_DISABLED) == 0u);
+    bool child_cascade;
+    bool subtree_dirty;
+    bool disabled_mismatch;
     LnvNode child;
-    LnvResult r;
+    LnvResult r = LNV_OK;
+
+    if (n == NULL) return LNV_OK;
+    eff_theme = n->theme != NULL ? n->theme : inherited_theme;
+    prev_inh = n->inherit_cache;
+    prev_dir = n->layout_cache.direction;
+    track_inh_prop = (n->flags & LNV_UI_NODE_FLAG_HAS_PROP_SUB) != 0u;
+    child_cascade = cascade_inherit || ((n->dirty & LNV_UI_DIRTY_INHERIT) != 0u);
+    subtree_dirty = (n->dirty & LNV_UI_DIRTY_SUBTREE_STYLE) != 0u;
+    disabled_mismatch = parent_disabled && ((n->states & LNV_STATE_DISABLED) == 0u);
 
     need_style = eff_theme != NULL &&
                  ((n->dirty & LNV_UI_DIRTY_STYLE) != 0u || n->style_set == NULL ||
@@ -1508,25 +1543,29 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvUiNode_ *n, const LnvU
     eff_disabled = parent_disabled || self_disabled;
     desired_disabled_bit = eff_disabled ? LNV_STATE_DISABLED : 0u;
     if ((n->states & LNV_STATE_DISABLED) != desired_disabled_bit) {
+        uint32_t old_sem = 0u;
+        bool had_old = lnv_uisem_capture_states_(ui, self_h, &old_sem);
+        n = lnv_ui_get_node_(ui, self_h);
+        if (n == NULL) goto release_inh;
         n->states = (n->states & ~LNV_STATE_DISABLED) | desired_disabled_bit;
         n->dirty |= (uint16_t)LNV_UI_DIRTY_STYLE;
         need_style = (eff_theme != NULL);
         child_cascade = true;
+        if (had_old) {
+            lnv_uisem_notify_state_from_old_(ui, self_h, true, old_sem);
+            n = lnv_ui_get_node_(ui, self_h);
+            if (n == NULL) goto release_inh;
+        }
     }
 
     /* 2. Apply cached style set on `n` if dirty, never styled, theme changed, or registry updated. */
     if (need_style) {
-        r = lnv_uistyle_apply_node_(ui, n, parent, eff_theme);
-        if (r != LNV_OK || lnv_ui_get_node_(ui, self_h) == NULL) {
-            /* Error, or a property_changed callback destroyed `n` (and so its subtree). */
-            if (track_inh_prop) {
-                lnv_uival_str_release_(&ui->strings, prev_inh.font_family_str);
-                lnv_uival_str_release_(&ui->strings, prev_inh.lang_str);
-            }
-            return r;
-        }
+        r = lnv_uistyle_apply_node_(ui, self_h, parent_h, eff_theme);
+        n = lnv_ui_get_node_(ui, self_h);
+        if (r != LNV_OK || n == NULL) goto release_inh;
 
         /* If a style rule changed `enabled` on `n`, sync LNV_STATE_DISABLED once more. */
+        p_enabled = lnv_uireg_prop_by_id_(ui, LNV_PROP_ENABLED);
         if (p_enabled != NULL) {
             bool new_self_disabled = cmd_disabled;
             bool new_eff_disabled;
@@ -1534,21 +1573,26 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvUiNode_ *n, const LnvU
             if (ev.type == LNV_VALUE_BOOL && !ev.u.b) new_self_disabled = true;
             new_eff_disabled = parent_disabled || new_self_disabled;
             if (new_eff_disabled != eff_disabled) {
+                uint32_t old_sem = 0u;
+                bool had_old = lnv_uisem_capture_states_(ui, self_h, &old_sem);
+                n = lnv_ui_get_node_(ui, self_h);
+                if (n == NULL) goto release_inh;
                 eff_disabled = new_eff_disabled;
                 n->states = (n->states & ~LNV_STATE_DISABLED) | (eff_disabled ? LNV_STATE_DISABLED : 0u);
                 n->dirty |= (uint16_t)LNV_UI_DIRTY_STYLE;
                 child_cascade = true;
-                r = lnv_uistyle_apply_node_(ui, n, parent, eff_theme);
-                if (r != LNV_OK || lnv_ui_get_node_(ui, self_h) == NULL) {
-                    if (track_inh_prop) {
-                        lnv_uival_str_release_(&ui->strings, prev_inh.font_family_str);
-                        lnv_uival_str_release_(&ui->strings, prev_inh.lang_str);
-                    }
-                    return r;
+                if (had_old) {
+                    lnv_uisem_notify_state_from_old_(ui, self_h, true, old_sem);
+                    n = lnv_ui_get_node_(ui, self_h);
+                    if (n == NULL) goto release_inh;
                 }
+                r = lnv_uistyle_apply_node_(ui, self_h, parent_h, eff_theme);
+                n = lnv_ui_get_node_(ui, self_h);
+                if (r != LNV_OK || n == NULL) goto release_inh;
             }
         }
     } else if (child_cascade) {
+        parent = parent_h.id != 0u ? lnv_ui_get_node_(ui, parent_h) : NULL;
         lnv_uiprop_refresh_node_caches_(ui, n, parent);
     }
     n->dirty &= (uint16_t)(0xFFFFu ^ (LNV_UI_DIRTY_INHERIT | LNV_UI_DIRTY_SUBTREE_STYLE));
@@ -1635,15 +1679,15 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvUiNode_ *n, const LnvU
         lnv_uipop_mark_children_dirty_(ui, n->self_handle);
     }
 
-    /* 3. Recurse into children top-down. A child's callbacks may destroy that child (which unlinks it):
-       continue from the sibling it had before, and stop if `n` itself was destroyed. */
+    /* 3. Recurse into children top-down. A child's callbacks may destroy that child or grow ui->nodes:
+       re-lookup by handle after each child, and stop if `self_h` itself was destroyed. */
     child = n->first_child;
     while (child.id != 0u) {
         LnvUiNode_ *cn = lnv_ui_get_node_(ui, child);
         LnvNode next;
         if (cn == NULL) break;
         next = cn->next_sibling;
-        r = lnv_uistyle_reconcile_rec_(ui, cn, n, eff_theme, eff_disabled, child_cascade);
+        r = lnv_uistyle_reconcile_rec_(ui, child, self_h, eff_theme, eff_disabled, child_cascade);
         if (r != LNV_OK) {
             /* Restore subtree/inherit dirty flags on ancestors so the next update retries the failed child (N1). */
             LnvUiNode_ *self_n = lnv_ui_get_node_(ui, self_h);
@@ -1653,10 +1697,18 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvUiNode_ *n, const LnvU
             return r;
         }
         if (lnv_ui_get_node_(ui, self_h) == NULL) return LNV_OK;
-        if (lnv_ui_get_node_(ui, child) != NULL) next = cn->next_sibling;
+        cn = lnv_ui_get_node_(ui, child);
+        if (cn != NULL) next = cn->next_sibling;
         child = next;
     }
     return LNV_OK;
+
+release_inh:
+    if (track_inh_prop) {
+        lnv_uival_str_release_(&ui->strings, prev_inh.font_family_str);
+        lnv_uival_str_release_(&ui->strings, prev_inh.lang_str);
+    }
+    return r;
 }
 
 static const LnvTheme *lnv_uistyle_effective_theme_(const LnvUi *ui, const LnvUiNode_ *n)
@@ -1685,33 +1737,34 @@ const LnvTheme *lnv_uistyle_effective_theme_ext_(const LnvUi *ui, const LnvUiNod
 LnvResult lnv_uistyle_reconcile_node_ext_(LnvUi *ui, LnvNode node)
 {
     LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    LnvNode parent_h = {0u};
     const LnvUiNode_ *parent;
     const LnvTheme *eff_theme;
     bool parent_disabled;
     if (n == NULL) return LNV_OK;
-    parent = n->parent.id != 0u ? lnv_ui_get_node_(ui, n->parent) : NULL;
+    parent_h = n->parent;
+    parent = parent_h.id != 0u ? lnv_ui_get_node_(ui, parent_h) : NULL;
     eff_theme = lnv_uistyle_effective_theme_(ui, parent);
     parent_disabled = (parent != NULL && (parent->states & LNV_STATE_DISABLED) != 0u);
-    return lnv_uistyle_reconcile_rec_(ui, n, parent, eff_theme, parent_disabled, false);
+    return lnv_uistyle_reconcile_rec_(ui, node, parent_h, eff_theme, parent_disabled, false);
 }
 
 LnvResult lnv_uistyle_reconcile_(LnvUi *ui)
 {
-    LnvUiNode_ *root = lnv_ui_get_node_(ui, ui->root);
+    LnvNode no_parent = {0u};
     LnvResult r = LNV_OK;
     size_t i;
-    if (root != NULL) {
-        r = lnv_uistyle_reconcile_rec_(ui, root, NULL, ui->theme, false, false);
+    if (lnv_ui_get_node_(ui, ui->root) != NULL) {
+        r = lnv_uistyle_reconcile_rec_(ui, ui->root, no_parent, ui->theme, false, false);
     }
     for (i = 0u; r == LNV_OK && i < ui->popups.count; ++i) {
         LnvNode ph = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i)->content;
-        LnvUiNode_ *pn = lnv_ui_get_node_(ui, ph);
-        if (pn != NULL) {
+        if (lnv_ui_get_node_(ui, ph) != NULL) {
             LnvNode ip_h = lnv_uipop_inherit_parent_(ui, ph);
             const LnvUiNode_ *ip_n = ip_h.id != 0u ? lnv_ui_get_node_(ui, ip_h) : NULL;
             const LnvTheme *ip_theme = lnv_uistyle_effective_theme_(ui, ip_n);
             bool ip_disabled = (ip_n != NULL && (ip_n->states & LNV_STATE_DISABLED) != 0u);
-            r = lnv_uistyle_reconcile_rec_(ui, pn, ip_n, ip_theme, ip_disabled, false);
+            r = lnv_uistyle_reconcile_rec_(ui, ph, ip_h, ip_theme, ip_disabled, false);
         }
     }
     return r;
@@ -1859,11 +1912,24 @@ LnvResult lnv_node_set_state(LnvUi *ui, LnvNode node, LnvStates states, bool on)
     next = on ? (n->states | states) : (n->states & ~states);
     if (next != n->states) {
         LnvStates prev = n->states;
+        bool sem_relevant = ((prev ^ next) & (LNV_STATE_CHECKED | LNV_STATE_SELECTED | LNV_STATE_INVALID)) != 0u;
+        uint32_t old_sem = 0u;
+        bool had_old = sem_relevant && lnv_uisem_capture_states_(ui, node, &old_sem);
+        if (sem_relevant) {
+            /* Semantics callback may destroy `node` or grow `ui->nodes`: re-lookup by handle. */
+            n = lnv_ui_get_node_(ui, node);
+            if (n == NULL) {
+                lnv_ui_flush_deferred_destroys_(ui);
+                return LNV_OK;
+            }
+            next = on ? (n->states | states) : (n->states & ~states);
+        }
         n->states = next;
         lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_SEMANTICS);
-        if (((prev ^ next) & (LNV_STATE_CHECKED | LNV_STATE_SELECTED | LNV_STATE_INVALID)) != 0u) {
-            lnv_uisem_notify_state_(ui, lnv_semantic_id_node(node), prev, next);
+        if (had_old) {
+            lnv_uisem_notify_state_from_old_(ui, node, true, old_sem);
         }
+        lnv_ui_flush_deferred_destroys_(ui);
     }
     return LNV_OK;
 }

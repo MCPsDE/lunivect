@@ -1672,6 +1672,125 @@ static void test_reentry_deferred_destroy_oom(void)
     lnv_tracking_allocator_destroy(&tracker);
 }
 
+/* [KI-098 / 10#11] Dirty flags raised inside Step 5b (PROPERTY_CHANGED) or Step 7 (semantic observer)
+   must NOT be wiped by an unconditional `tree_dirty = 0` at the end of lnv_ui_update. */
+typedef struct LateDirtyCtx {
+    LnvNode target;
+    bool fired;
+} LateDirtyCtx;
+
+static void late_dirty_prop_handler(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LateDirtyCtx *c = (LateDirtyCtx *)user;
+    (void)ev;
+    if (!c->fired) {
+        c->fired = true;
+        LNV_CHECK_OK(lnv_node_set_float(ui, c->target, LNV_PROP_OPACITY, 0.25f));
+    }
+}
+
+static void late_dirty_sem_observer(LnvUi *ui, const LnvSemanticEvent *events, uint32_t count, void *user)
+{
+    LateDirtyCtx *c = (LateDirtyCtx *)user;
+    (void)events;
+    (void)count;
+    if (!c->fired) {
+        c->fired = true;
+        LNV_CHECK_OK(lnv_node_set_float(ui, c->target, LNV_PROP_OPACITY, 0.75f));
+    }
+}
+
+static void test_update_preserves_dirty_from_late_callbacks(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode root, src, dst;
+    LateDirtyCtx prop_ctx, sem_ctx;
+    int64_t t = 16 * LNV_NS_PER_MS;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+
+    root = lnv_ui_root(ui);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &src) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &dst) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, root, src));
+    LNV_CHECK_OK(lnv_node_append(ui, root, dst));
+    re_step(ui, t);
+    t += 16 * LNV_NS_PER_MS;
+    LNV_CHECK(!lnv_ui_needs_frame(ui, NULL));
+
+    /* Case A: PROPERTY_CHANGED callback (Step 5b) mutates `dst`. */
+    memset(&prop_ctx, 0, sizeof(prop_ctx));
+    prop_ctx.target = dst;
+    LNV_CHECK_OK(lnv_node_on(ui, src, LNV_UI_EVENT_PROPERTY_CHANGED, 0u, late_dirty_prop_handler, &prop_ctx, NULL));
+    LNV_CHECK_OK(lnv_node_set_float(ui, src, LNV_PROP_OPACITY, 0.5f));
+    re_step(ui, t);
+    t += 16 * LNV_NS_PER_MS;
+    LNV_CHECK(prop_ctx.fired);
+    LNV_CHECK(lnv_ui_needs_frame(ui, NULL));
+    re_step(ui, t);
+    t += 16 * LNV_NS_PER_MS;
+    LNV_CHECK(!lnv_ui_needs_frame(ui, NULL));
+
+    /* Case B: Semantic observer callback (Step 7) mutates `dst`. */
+    memset(&sem_ctx, 0, sizeof(sem_ctx));
+    sem_ctx.target = dst;
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(ui, late_dirty_sem_observer, &sem_ctx));
+    LNV_CHECK_OK(lnv_node_set_string(ui, src, LNV_PROP_ACCESSIBLE_NAME, "Updated"));
+    re_step(ui, t);
+    t += 16 * LNV_NS_PER_MS;
+    LNV_CHECK(sem_ctx.fired);
+    LNV_CHECK(lnv_ui_needs_frame(ui, NULL));
+    re_step(ui, t);
+    LNV_CHECK(!lnv_ui_needs_frame(ui, NULL));
+
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
+
+/* [28#28] A custom widget whose init callback destroys itself and returns LNV_OK must cause
+   lnv_node_create to return LNV_ERR_STALE_HANDLE with *out_node == {0}. */
+static LnvResult self_destroy_init_cb(const LnvWidgetSelf *self)
+{
+    lnv_node_destroy(self->ui, self->node);
+    return LNV_OK;
+}
+
+static void test_widget_init_self_destroy_returns_stale(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvWidgetCallbacks cbs;
+    LnvWidgetClassDesc desc;
+    LnvWidgetClassId cid = 0u;
+    LnvNode out;
+    LnvResult r;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+
+    memset(&cbs, 0, sizeof(cbs));
+    cbs.size = (uint32_t)sizeof(cbs);
+    cbs.init = self_destroy_init_cb;
+    memset(&desc, 0, sizeof(desc));
+    desc.size = (uint32_t)sizeof(desc);
+    desc.name = "SelfDestroyWidget";
+    desc.base = "Node";
+    desc.callbacks = &cbs;
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &desc, &cid) == LNV_OK);
+
+    out.id = 0xDEADBEEFu;
+    r = lnv_node_create(ui, cid, &out);
+    LNV_CHECK_EQ_INT(r, LNV_ERR_STALE_HANDLE);
+    LNV_CHECK_EQ_U64(out.id, 0u);
+    LNV_CHECK(!lnv_node_is_valid(ui, out));
+
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
+
 /* [10#17 / 28#28] A widget whose init destroys self->node and returns LNV_OK must not return LNV_OK
    with a stale handle (or read freed node memory). */
 static LnvResult qa_self_destroy_init(const LnvWidgetSelf *self)
@@ -1786,6 +1905,8 @@ LNV_TEST_SUITE(ui_core) = {
     {"ui.core.registry_and_callbacks", test_registry_and_callbacks},
     {"ui.core.register_widget_oom_sweep", test_register_widget_oom_sweep},
     {"ui.core.widget_init_failure_undoes_init", test_widget_init_failure_undoes_init},
+    {"ui.core.widget_init_self_destroy_returns_stale", test_widget_init_self_destroy_returns_stale},
+    {"ui.core.update_preserves_dirty_from_late_callbacks", test_update_preserves_dirty_from_late_callbacks},
     {"ui.core.node_tree", test_node_tree},
     {"ui.core.property_system", test_property_system},
     {"ui.core.animation_and_zero_alloc", test_animation_layer_and_zero_alloc},

@@ -263,7 +263,9 @@ static LnvResult lnv_uitree_create_node_(LnvUi *ui, const LnvUiClassEntry_ *cls,
             return r;
         }
         lnv_ui_flush_deferred_destroys_(ui);
+        /* [28#28] If init destroyed itself and returned LNV_OK, do not hand back a stale handle. */
         if (lnv_ui_get_node_(ui, created) == NULL) {
+            out_node->id = 0u;
             return lnv_ui_fail_(ui, LNV_ERR_STALE_HANDLE,
                                 "lnv_node_create: widget '%s' init destroyed its own node", cls->name);
         }
@@ -683,8 +685,11 @@ LnvResult lnv_ui_update(LnvUi *ui)
     r = lnv_uianim_step_(ui);
 
     /* 4. Reconcile styles, subtree themes, disabled propagation, and hot layout/inherited caches top-down. */
-    if (r == LNV_OK && (ui->tree_dirty & (LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_INHERIT)) != 0u) {
+    if (r == LNV_OK && (ui->tree_dirty & (LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_INHERIT | LNV_UI_DIRTY_SUBTREE_STYLE)) != 0u) {
         r = lnv_uistyle_reconcile_(ui);
+        if (r == LNV_OK) {
+            ui->tree_dirty &= ~(uint32_t)(LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_INHERIT | LNV_UI_DIRTY_SUBTREE_STYLE);
+        }
     }
 
     /* 4b. Move focus out if the focused node became hidden/collapsed/disabled during reconcile (RFC-0011 §7.3). */
@@ -695,6 +700,12 @@ LnvResult lnv_ui_update(LnvUi *ui)
     /* 5. Measure & arrange dirty subtrees against current viewport (RFC-0011 §5). */
     if (r == LNV_OK && ui->has_frame && (ui->tree_dirty & (LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE)) != 0u) {
         r = lnv_uilay_run_(ui);
+    }
+    /* Clear layout/render/semantic dirty bits handled by steps 1..5 BEFORE Step 5b/7 callbacks so
+       mutations made by PROPERTY_CHANGED handlers or semantic observers stay dirty (KI-098 / 10#11). */
+    if (r == LNV_OK) {
+        ui->tree_dirty &= ~(uint32_t)(LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER |
+                                      LNV_UI_DIRTY_SEMANTICS);
     }
 
     /* 5b. Emit deferred LNV_UI_EVENT_PROPERTY_CHANGED after layout so subscribers see new bounds (RFC-0011 §7.1). */
@@ -707,14 +718,12 @@ LnvResult lnv_ui_update(LnvUi *ui)
         lnv_uistyle_gc_(ui);
     }
 
-    /* 7. Deliver batched incremental semantic change events once layout/style/focus settled (RFC-0017 §3.2). */
+    /* 7. Deliver batched incremental semantic change events once layout/style/focus settled (RFC-0017 §3.2).
+       lnv_uisem_flush_ clears LNV_UI_DIRTY_SEMANTICS before invoking the observer so observer mutations persist. */
     if (r == LNV_OK) {
         lnv_uisem_flush_(ui);
     }
 
-    if (r == LNV_OK) {
-        ui->tree_dirty = 0u;
-    }
     ui->in_update = false;
     lnv_ui_flush_deferred_destroys_(ui);
     return r;

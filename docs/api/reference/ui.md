@@ -1278,7 +1278,8 @@ LNV_API LnvResult lnv_node_create(LnvUi *ui, LnvWidgetClassId widget, LnvNode *o
 ```
 
 Create a detached node of registered class `widget` (RFC-0011 §3).
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or widget init error.
+If the widget's `init` callback destroys the node itself, returns LNV_ERR_STALE_HANDLE with `*out_node = {0}`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_STALE_HANDLE, or widget init error.
 @ownership Owned by `ui`; destroy with lnv_node_destroy or wait for lnv_ui_destroy.
 @thread owner-thread
 @stability stable
@@ -1290,7 +1291,8 @@ LNV_API LnvResult lnv_node_create_by_name(LnvUi *ui, const char *widget_name, Ln
 ```
 
 Create a detached node by registered class name (RFC-0011 §3).
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or widget init error.
+If the widget's `init` callback destroys the node itself, returns LNV_ERR_STALE_HANDLE with `*out_node = {0}`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_STALE_HANDLE, or widget init error.
 @ownership Owned by `ui`.
 @thread owner-thread
 @stability stable
