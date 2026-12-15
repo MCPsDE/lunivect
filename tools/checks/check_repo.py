@@ -59,8 +59,8 @@ CODE_SUFFIXES = {".c", ".h", ".cpp", ".hpp", ".m", ".mm"}
 OS_HEADERS = re.compile(r'#\s*include\s*[<"](windows\.h|pthread\.h|unistd\.h|sys/[^>"]+|dlfcn\.h|X11/[^>"]+|'
                         r'wayland-[^>"]+|android/[^>"]+|Cocoa/[^>"]+|AppKit/[^>"]+)[>"]')
 INCLUDE_QUOTED = re.compile(r'#\s*include\s*"([^"]+)"')
-INCLUDE_LUNIVECT = re.compile(r'#\s*include\s*[<"]lunivect/([A-Za-z0-9_]+)(/|\.h)')
-CMAKE_TARGET = re.compile(r"\bLunivect::([A-Za-z0-9_]+)")
+INCLUDE_LUNIVECT = re.compile(r'#\s*include\s*[<"]lunivect/(ext/[A-Za-z0-9_]+|[A-Za-z0-9_]+)(/|\.h)')
+CMAKE_TARGET = re.compile(r"\bLunivect::([A-Za-z0-9_]+(?:::[A-Za-z0-9_]+)?)")
 TODO = re.compile(r"\b(TODO|FIXME)\b")
 TODO_OK = re.compile(r"\b(TODO|FIXME)\(T\d+-[A-Z0-9]+(-[A-Z0-9]+)*\)")
 CONFLICT_MARKER = re.compile(r"^(<{7}|\|{7}|>{7})(?: |$)")
@@ -205,14 +205,21 @@ def allowed_for(modules, module, subdir):
 
 
 def header_module(name):
-    """lunivect/<name>/... or lunivect/<name>.h -> module ('gpu_d3d11.h' belongs to gpu)."""
+    """lunivect/<name>/... or lunivect/<name>.h -> module ('ext/x' -> 'ext_x')."""
+    if name.startswith("ext/"):
+        return "ext_" + name.split("/", 1)[1].split(".", 1)[0]
     return name.split("_", 1)[0]
 
 
 def owner_of(rel_parts):
     """(module, subdir) for files whose module is defined by location, else (None, None)."""
+    if len(rel_parts) >= 4 and rel_parts[0] == "src" and rel_parts[1] == "ext":
+        return f"ext_{rel_parts[2]}", (rel_parts[3] if len(rel_parts) >= 5 else None)
     if len(rel_parts) >= 3 and rel_parts[0] == "src":
         return rel_parts[1], (rel_parts[2] if len(rel_parts) >= 4 else None)
+    if len(rel_parts) >= 4 and rel_parts[0] == "include" and rel_parts[1] == "lunivect" and rel_parts[2] == "ext":
+        name = rel_parts[3][:-2] if rel_parts[3].endswith(".h") else rel_parts[3]
+        return f"ext_{name}", None
     if len(rel_parts) >= 3 and rel_parts[0] == "include" and rel_parts[1] == "lunivect":
         name = rel_parts[2]
         if len(rel_parts) == 3:
@@ -444,7 +451,13 @@ def run_checks(root, allow_missing_configs=False):
 
     if modules is not None and (root / "src").is_dir():
         for d in sorted((root / "src").iterdir()):
-            if d.is_dir() and d.name not in modules:
+            if not d.is_dir():
+                continue
+            if d.name == "ext":
+                for sub in sorted(d.iterdir()):
+                    if sub.is_dir() and f"ext_{sub.name}" not in modules:
+                        errors.append(f"src/ext/{sub.name}: not a module declared in tools/checks/modules.json")
+            elif d.name not in modules:
                 errors.append(f"src/{d.name}: not a module declared in tools/checks/modules.json")
 
     for path in walk(root):

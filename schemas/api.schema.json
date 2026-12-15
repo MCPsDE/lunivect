@@ -5144,6 +5144,56 @@
         }
       ]
     },
+    "ext_model_import": {
+      "headers": [
+        "lunivect/ext/model_import.h"
+      ],
+      "functions": [
+        {
+          "name": "lnv_model_import_gltf_memory",
+          "header": "lunivect/ext/model_import.h",
+          "signature": "LNV_API LnvResult lnv_model_import_gltf_memory(LnvScene3D *scene, const void *data, size_t byte_len, const LnvFileSystem *external_fs, const char *base_dir, const LnvModelImportOptions *opts, LnvS3dAsset *out_asset, LnvModelImportStats *out_stats);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_model_import_gltf_fs",
+          "header": "lunivect/ext/model_import.h",
+          "signature": "LNV_API LnvResult lnv_model_import_gltf_fs(LnvScene3D *scene, const LnvFileSystem *fs, const char *path, const LnvModelImportOptions *opts, LnvS3dAsset *out_asset, LnvModelImportStats *out_stats);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_model_import_obj_memory",
+          "header": "lunivect/ext/model_import.h",
+          "signature": "LNV_API LnvResult lnv_model_import_obj_memory(LnvScene3D *scene, const void *data, size_t byte_len, const LnvFileSystem *external_fs, const char *base_dir, const LnvModelImportOptions *opts, LnvS3dAsset *out_asset, LnvModelImportStats *out_stats);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_model_import_obj_fs",
+          "header": "lunivect/ext/model_import.h",
+          "signature": "LNV_API LnvResult lnv_model_import_obj_fs(LnvScene3D *scene, const LnvFileSystem *fs, const char *path, const LnvModelImportOptions *opts, LnvS3dAsset *out_asset, LnvModelImportStats *out_stats);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_model_import_fs",
+          "header": "lunivect/ext/model_import.h",
+          "signature": "LNV_API LnvResult lnv_model_import_fs(LnvScene3D *scene, const LnvFileSystem *fs, const char *path, const LnvModelImportOptions *opts, LnvS3dAsset *out_asset, LnvModelImportStats *out_stats);",
+          "stability": "experimental"
+        }
+      ],
+      "types": [
+        {
+          "name": "LnvModelImportOptions",
+          "header": "lunivect/ext/model_import.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvModelImportStats",
+          "header": "lunivect/ext/model_import.h",
+          "stability": "experimental"
+        }
+      ],
+      "constants": []
+    },
     "game2d": {
       "headers": [
         "lunivect/game2d.h"

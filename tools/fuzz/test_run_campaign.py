@@ -180,7 +180,7 @@ class RunCampaignTests(unittest.TestCase):
         self.assertEqual(verdict, "PASS", reasons)
         md = rc.render_markdown(full_pass)
         self.assertIn("**PASS**", md)
-        self.assertIn("27 / 27", md)
+        self.assertIn(f"{len(rc.TARGETS)} / {len(rc.TARGETS)}", md)
 
         # Windows ASan-only report must be marked INCOMPLETE, never PASS.
         win_rep = dict(full_pass, meta=dict(full_pass["meta"], os="Windows", sanitizers="fuzzer-no-link,address"))
