@@ -326,7 +326,9 @@ LNV_API LnvResult lnv_layout_instantiate(LnvUi *ui, LnvLayoutDoc *doc,
 ```
 
 Instantiate a `LNV_LAYOUT_DOC_UI` document into `ui` under `desc->parent` (or `lnv_ui_root(ui)`).
-On failure (including OOM), atomically rolls back all created nodes and model subscriptions.
+On failure (including OOM, or if a callback invoked during instantiation destroys the instance),
+atomically rolls back all created nodes and model subscriptions (returning `LNV_ERR_PRECONDITION`
+on callback-triggered destruction).
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_NOT_FOUND,
         LNV_ERR_PRECONDITION, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
 @ownership Retains `doc`; borrows `ui`, `desc->model`, `hooks->user`, and `desc->user`.
@@ -342,6 +344,11 @@ LNV_API void lnv_layout_instance_destroy(LnvLayoutInstance *inst);
 
 Destroy an instantiated layout, cancelling all model/UI subscriptions and destroying its created
 UI subtree (NULL is a no-op). Must be called before `lnv_ui_destroy(ui)`.
+If called re-entrantly from one of `inst`'s own callbacks (e.g. `resolve_tr`, `on_eval_error`,
+or a `LnvModel` callback) or while a tree mutation on `inst` is in progress, destruction is
+deferred until the outermost callback/mutation returns; while destruction is pending,
+`lnv_layout_instance_set_model` and `lnv_layout_apply_patch` return `LNV_ERR_PRECONDITION` and
+`lnv_layout_instance_root` returns `{0}`.
 @return None.
 @ownership Releases `inst` and its retained `LnvLayoutDoc` reference(s).
 @thread owner-thread
@@ -353,7 +360,8 @@ UI subtree (NULL is a no-op). Must be called before `lnv_ui_destroy(ui)`.
 LNV_API LnvNode lnv_layout_instance_root(const LnvLayoutInstance *inst);
 ```
 
-Return the root `LnvNode` created for `inst` (or `{0}` if `inst` is NULL / wrong thread).
+Return the root `LnvNode` created for `inst` (or `{0}` if `inst` is NULL, being destroyed /
+pending deferred destruction, or called on the wrong thread).
 @return Borrowed `LnvNode` handle.
 @ownership Borrowed handle owned by `ui`.
 @thread owner-thread
@@ -367,7 +375,10 @@ LNV_API LnvResult lnv_layout_instance_set_model(LnvLayoutInstance *inst, LnvMode
 
 Replace the borrowed `LnvModel` on `inst` (passing NULL detaches model subscriptions so bindings
 keep their fallback/default values) and re-evaluate all bindings, `when`, and `Repeat` blocks.
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
+Calling re-entrantly from `inst`'s own callbacks, while a tree mutation is active, or while
+deferred destruction is pending fails with `LNV_ERR_PRECONDITION`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_OUT_OF_MEMORY,
+        LNV_ERR_WRONG_THREAD.
 @ownership Borrows `model` until replaced or `inst` is destroyed.
 @thread owner-thread
 @stability stable
@@ -384,6 +395,8 @@ scroll offset, TextField content/cursor/undo, active animations) while updating 
 properties, bindings, and subtrees (RFC-0015 §6.3).
 On partial failure (e.g. OOM), `inst` remains valid, consistent, convergent on retry, and retains
 all still-referenced `LnvLayoutDoc` instances to guarantee zero UAF if caller releases `new_doc`.
+Calling re-entrantly from `inst`'s own callbacks, while a tree mutation is active, or while
+deferred destruction is pending fails with `LNV_ERR_PRECONDITION`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_PRECONDITION,
         LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
 @ownership Retains `new_doc` and releases superseded documents upon full convergence.

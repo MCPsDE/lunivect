@@ -27,8 +27,20 @@
 
 ---
 
-## 2. 其余条目状态（`not started`，留待后续 PR）
+## 2. 第二批高危修复（PR 2，分支 `neon/T5-QA-01-layout-2`）
 
-- **高危（运行时重入与生命周期，4 项）**：`11#4`（`tr()` 多字符串绑定共享 `vm.out_str` UAF/覆写）、`11#7`（`set_model` 部分失败遗留 `TWO_WAY` 订阅 UAF）、`11#8`（回调重入 `destroy`/`apply_patch`/`set_model` UAF）、`11#9`（嵌套组件模板根覆写 `param_vals`/`param_strs` 泄漏与作用域错乱）— `not started`。
+本批覆盖 `11-layout.md` 中剩余全部 4 项高危运行时缺陷（至此 `11-layout.md` 全部 13 项高危已核实并修复）：
+
+| 编号 | 来源报告 | 结论 | 核实后级别 | 证据（`文件:行号`） | 处理方式（测试 / KI） |
+|---|---|---|---|---|---|
+| L-10 | `11#4` | 确认 | 高 | `src/layout/runtime/layout_runtime.c:383-437`（`eval_slot_prop_or_tr_`）：`tr()` 多个字符串绑定参数共用单一 `inst->vm.out_str`，后续参数求值覆写或扩容重分配后先前的 `arg_vals[i].u.str.ptr` 悬空（修复前 `win-msvc-asan` 在 `tr_concat_two_cb_` 报 `heap-use-after-free`） | 在 `LnvLayoutInstance` 新增复用缓冲 `tr_args_scratch`，将每个字符串绑定参数以 NUL 结尾追加到 `tr_args_scratch` 并记录偏移，循环结束不再扩容后统一回填指针（稳态零额外分配）。测试 `layout.runtime.qa_tr_multiple_string_bindings`。`KI-126` |
+| L-11 | `11#7` | 确认 | 高 | `src/layout/runtime/layout_runtime.c:2073-2132`（`inst_unsub_model_rec_`）：`lnv_layout_instance_set_model` 仅取消 `dep_tokens`，未提前取消 `TWO_WAY` 绑定的 `ui_bind_sub`；`inst_rebind_model_rec_` 在前置槽失败时，后续 `TWO_WAY` 绑定仍指向旧 `LnvModel`，释放旧模型后触发 UAF（修复前 `win-msvc-asan` 在 `lnv_uibind_on_prop_set_` 报 `heap-use-after-free`） | 在 `inst_unsub_model_rec_` 中同步取消全部 `LNV_LAYOUT_BIND_KIND_TWOWAY` 的 `ui_bind_sub` 再切换 `inst->model`。测试 `layout.runtime.qa_set_model_partial_failure_unsubs_twoway`。`KI-127` |
+| L-12 | `11#8` | 确认 | 高 | `src/layout/runtime/layout_runtime.c`（`proxy_model_get_` / `dep_model_changed_cb_` / `lnv_layout_apply_patch` / `lnv_layout_instance_set_model` / `lnv_layout_instance_destroy`）：缺少重入深度保护，`resolve_tr`/`on_eval_error`/`LnvModel` 回调中调用 `lnv_layout_instance_destroy`、`lnv_layout_apply_patch` 或 `lnv_layout_instance_set_model` 立刻释放或破坏外层正在使用的 `inst`（修复前 `win-msvc-asan` 在 `reentry_tr_cb_` 报 `heap-use-after-free`） | 新增 `busy_depth` 与 `destroy_pending`（`inst_leave_busy_`）：回调或变更期间重入 `apply_patch`/`set_model` 返回 `LNV_ERR_PRECONDITION`，重入 `destroy` 延迟到最外层归零后再销毁且避免返回指向已销毁 `tr_scratch` 的悬空指针；事件转发器 `layout_event_forwarder_` 先拷贝局部目标再派发，保留事件内合法热重载/切模型/销毁能力。测试 `layout.runtime.qa_callback_reentry_destroy_patch_set_model`。`KI-128` |
+| L-13 | `11#9` | 确认 | 高 | `src/layout/runtime/layout_runtime.c:73-75,1789-1791`（`inst_build_comp_ref_node_`）：当外层组件的模板根本身是另一个带参数组件时，直接覆写 `in->param_vals`/`in->param_strs`/`in->param_count`，同时泄漏内层参数数组并破坏 `inst_find_params_`（修复前 `inner_txt` 读出外层参数并泄漏 3 块分配） | 将单份参数字段改为拥有链表 `LnvLayoutParamFrame_ *param_frames`（最内层在链表头，外层挂到链表尾，节点销毁时逐帧释放，帧结构体在 `inst_build_node_` 前分配保证 OOM 安全）。测试 `layout.runtime.qa_nested_component_root_params_scope_and_no_leak`（含跟踪分配器零泄漏校验）。`KI-129` |
+
+---
+
+## 3. 其余条目状态（`not started`，留待后续 PR）
+
 - **中危（20 项）**：`11#14`–`11#33` — `not started`。
 - **低危（9 项）**：`11#34`–`11#42` — `not started`。
