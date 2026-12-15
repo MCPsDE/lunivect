@@ -189,23 +189,23 @@ LnvResult lnv_gpu_timing_recreate_(LnvGpuDevice *dev)
     return LNV_OK;
 }
 
-/* Release retired objects whose frame has completed. */
+/* Release retired objects whose frame has completed.
+ * Re-entrancy safe (KI-163): copy the entry and advance retired_head before invoking the backend
+ * destructor, and re-read retired.count on each iteration in case a callback retires more objects. */
 static void lnv_gpu_collect_(LnvGpuDevice *dev)
 {
-    size_t count;
     lnv_gpu_timing_harvest_(dev);
-    count = dev->retired.count;
-    while (dev->retired_head < count) {
-        const LnvGpuRetired_ *e = LNV_VEC_AT(&dev->retired, LnvGpuRetired_, dev->retired_head);
-        if (e->frame > dev->completed) break;
-        lnv_gpu_release_native_(dev, e->type, e->native);
+    while (dev->retired_head < dev->retired.count) {
+        LnvGpuRetired_ item = *LNV_VEC_AT(&dev->retired, LnvGpuRetired_, dev->retired_head);
+        if (item.frame > dev->completed) break;
         dev->retired_head++;
+        lnv_gpu_release_native_(dev, item.type, item.native);
     }
-    if (dev->retired_head == count) {
+    if (dev->retired_head == dev->retired.count) {
         lnv_vec_clear(&dev->retired);
         dev->retired_head = 0;
-    } else if (dev->retired_head >= 64u && dev->retired_head * 2u >= count) {
-        size_t keep = count - dev->retired_head;
+    } else if (dev->retired_head >= 64u && dev->retired_head * 2u >= dev->retired.count) {
+        size_t keep = dev->retired.count - dev->retired_head;
         memmove(dev->retired.data, LNV_VEC_AT(&dev->retired, LnvGpuRetired_, dev->retired_head),
                 keep * sizeof(LnvGpuRetired_));
         dev->retired.count = keep;
@@ -214,7 +214,7 @@ static void lnv_gpu_collect_(LnvGpuDevice *dev)
 }
 
 /* Block until `frame` has completed. LNV_ERR_BUSY: completion is host-reported and not there yet. */
-static LnvResult lnv_gpu_wait_frame_(LnvGpuDevice *dev, uint64_t frame)
+LnvResult lnv_gpu_wait_frame_(LnvGpuDevice *dev, uint64_t frame)
 {
     LnvResult r;
     lnv_gpu_update_completed_(dev);
@@ -1155,9 +1155,13 @@ LnvResult lnv_gpu_submit(LnvGpuDevice *device, LnvGpuCommandBuffer *cmd)
         }
         if (r == LNV_OK) {
             r = lnv_gpu_execute_(device, (const LnvGpuCmd *)device->scratch.data, device->scratch.count);
-            lnv_vec_clear(&device->pending);
-            if (device->diag_submits != 0) lnv_diag_counter_add(device->ctx, device->diag_submits, 1);
-            if (device->diag_draws != 0 && cmd->draws != 0) lnv_diag_counter_add(device->ctx, device->diag_draws, cmd->draws);
+            if (r == LNV_OK || r == LNV_ERR_DEVICE_LOST) {
+                lnv_vec_clear(&device->pending);
+            }
+            if (r == LNV_OK) {
+                if (device->diag_submits != 0) lnv_diag_counter_add(device->ctx, device->diag_submits, 1);
+                if (device->diag_draws != 0 && cmd->draws != 0) lnv_diag_counter_add(device->ctx, device->diag_draws, cmd->draws);
+            }
         }
         if (r != LNV_OK) {
             tslot->scope_count = prev_scope_count;

@@ -415,8 +415,17 @@ static void lnv_mtl_note_cb_error_(LnvMtl_ *d, id<MTLCommandBuffer> cb, uint64_t
     }
 }
 
+static LnvResult lnv_mtl_check_lost_(const LnvMtl_ *d, const char *what)
+{
+    if (d->device_lost) {
+        return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "Metal: device lost (%s)", what);
+    }
+    return LNV_OK;
+}
+
 static void lnv_mtl_poll_(LnvMtl_ *d)
 {
+    if (d->device_lost) return;
     while (d->pending_count != 0) {
         LnvMtlPendingFrame_ *e = &d->pending[d->pending_head];
         if (e->cb != nil) {
@@ -425,6 +434,8 @@ static void lnv_mtl_poll_(LnvMtl_ *d)
             if (st == MTLCommandBufferStatusError) lnv_mtl_note_cb_error_(d, e->cb, e->frame, "command buffer");
             LNV_MTL_RELEASE(e->cb);
         }
+        /* Do not advance d->completed past a command buffer that failed with device loss (KI-154). */
+        if (d->device_lost) break;
         d->completed = e->frame;
         d->pending_head = (d->pending_head + 1u) % LNV_MTL_MAX_PENDING_FRAMES;
         d->pending_count--;
@@ -670,6 +681,7 @@ static LnvGpuFormatFeatures lnv_mtl_format_features(void *self, LnvGpuFormat for
 static LnvResult lnv_mtl_buffer_create(void *self, const LnvGpuBufferDesc *desc, const void *initial, LnvGpuNative *out)
 {
     LnvMtl_ *d = lnv_mtl_(self);
+    if (d->device_lost) return lnv_mtl_check_lost_(d, "buffer_create");
     @autoreleasepool {
         LnvMtlBuffer_ *b;
         MTLResourceOptions opts;
@@ -704,6 +716,7 @@ static LnvResult lnv_mtl_buffer_create(void *self, const LnvGpuBufferDesc *desc,
 static LnvResult lnv_mtl_upload_buffer_create(void *self, uint64_t size, LnvGpuNative *out, void **out_mapped)
 {
     LnvMtl_ *d = lnv_mtl_(self);
+    if (d->device_lost) return lnv_mtl_check_lost_(d, "upload_buffer_create");
     @autoreleasepool {
         LnvMtlBuffer_ *b = (LnvMtlBuffer_ *)lnv_alloc(d->allocator, sizeof(LnvMtlBuffer_), LNV_ALIGNOF(LnvMtlBuffer_));
         if (b == NULL) return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Metal: out of memory");
@@ -746,9 +759,13 @@ static void lnv_mtl_upload_flush(void *self, LnvGpuNative n, uint64_t offset, ui
 
 static LnvResult lnv_mtl_buffer_read(void *self, LnvGpuNative n, uint64_t offset, void *dst, uint64_t size)
 {
+    LnvMtl_ *d = lnv_mtl_(self);
     const LnvMtlBuffer_ *b = LNV_MTL_PTR(const LnvMtlBuffer_, n);
     const unsigned char *src;
-    LNV_UNUSED(self);
+    @autoreleasepool {
+        lnv_mtl_poll_(d);
+    }
+    if (d->device_lost) return lnv_mtl_check_lost_(d, "buffer_read");
     src = (const unsigned char *)[b->buffer contents];
     memcpy(dst, src + offset, (size_t)size);
     return LNV_OK;
@@ -787,6 +804,7 @@ static LnvResult lnv_mtl_texture_create(void *self, const LnvGpuTextureDesc *des
                                         LnvGpuNative *out)
 {
     LnvMtl_ *d = lnv_mtl_(self);
+    if (d->device_lost) return lnv_mtl_check_lost_(d, "texture_create");
     @autoreleasepool {
         MTLPixelFormat pf = lnv_mtl_format_(desc->format);
         MTLTextureDescriptor *td;
@@ -878,6 +896,7 @@ static void lnv_mtl_texture_destroy(void *self, LnvGpuNative n)
 static LnvResult lnv_mtl_sampler_create(void *self, const LnvGpuSamplerDesc *desc, LnvGpuNative *out)
 {
     LnvMtl_ *d = lnv_mtl_(self);
+    if (d->device_lost) return lnv_mtl_check_lost_(d, "sampler_create");
     @autoreleasepool {
         MTLSamplerDescriptor *sd = [[MTLSamplerDescriptor alloc] init];
         LnvMtlSampler_ *s;
@@ -925,6 +944,7 @@ static void lnv_mtl_sampler_destroy(void *self, LnvGpuNative n)
 static LnvResult lnv_mtl_shader_create(void *self, const LnvGpuShaderDesc *desc, LnvGpuNative *out)
 {
     LnvMtl_ *d = lnv_mtl_(self);
+    if (d->device_lost) return lnv_mtl_check_lost_(d, "shader_create");
     @autoreleasepool {
         NSString *src;
         MTLCompileOptions *opts;
@@ -999,6 +1019,7 @@ static LnvResult lnv_mtl_pipeline_create(void *self, const LnvGpuPipelineDesc *d
     LnvMtl_ *d = lnv_mtl_(self);
     const LnvMtlShader_ *vs = LNV_MTL_PTR(const LnvMtlShader_, vsn);
     const LnvMtlShader_ *fs = LNV_MTL_PTR(const LnvMtlShader_, fsn);
+    if (d->device_lost) return lnv_mtl_check_lost_(d, "pipeline_create");
     @autoreleasepool {
         MTLRenderPipelineDescriptor *rpd = [[MTLRenderPipelineDescriptor alloc] init];
         NSError *err = nil;
@@ -1184,6 +1205,7 @@ static void lnv_mtl_flush_inits_(LnvMtl_ *d, uint64_t frame, id<MTLBlitCommandEn
 static LnvResult lnv_mtl_execute(void *self, uint64_t frame, const LnvGpuCmd *cmds, size_t count)
 {
     LnvMtl_ *d = lnv_mtl_(self);
+    if (d->device_lost) return lnv_mtl_check_lost_(d, "execute");
     if (count == 0 && d->init_count == 0) return LNV_OK;
     @autoreleasepool {
         id<MTLCommandBuffer> cb;
@@ -1433,10 +1455,12 @@ static LnvResult lnv_mtl_end_frame(void *self, uint64_t frame)
     @autoreleasepool {
         uint32_t slot;
         lnv_mtl_poll_(d);
+        if (d->device_lost) return lnv_mtl_check_lost_(d, "end_frame");
         if (d->pending_count == LNV_MTL_MAX_PENDING_FRAMES) {
             LnvMtlPendingFrame_ *head = &d->pending[d->pending_head];
             if (head->cb != nil) [head->cb waitUntilCompleted];
             lnv_mtl_poll_(d);
+            if (d->device_lost) return lnv_mtl_check_lost_(d, "end_frame");
         }
         slot = (d->pending_head + d->pending_count) % LNV_MTL_MAX_PENDING_FRAMES;
         d->pending[slot].frame = frame;
@@ -1470,7 +1494,7 @@ static LnvResult lnv_mtl_wait_frame(void *self, uint64_t frame)
     LnvMtl_ *d = lnv_mtl_(self);
     @autoreleasepool {
         lnv_mtl_poll_(d);
-        while (d->completed < frame && d->pending_count != 0) {
+        while (d->completed < frame && d->pending_count != 0 && !d->device_lost) {
             LnvMtlPendingFrame_ *head = &d->pending[d->pending_head];
             if (head->cb != nil) [head->cb waitUntilCompleted];
             lnv_mtl_poll_(d);
@@ -1515,6 +1539,7 @@ static LnvResult lnv_mtl_swapchain_create(void *self, const LnvGpuSwapchainDesc 
                                           LnvGpuFormat *out_format)
 {
     LnvMtl_ *d = lnv_mtl_(self);
+    if (d->device_lost) return lnv_mtl_check_lost_(d, "swapchain_create");
     @autoreleasepool {
         LnvMtlSwapchain_ *s;
         LnvGpuFormat chosen = desc->format != LNV_GPU_FORMAT_UNDEFINED ? desc->format : LNV_GPU_FORMAT_BGRA8_UNORM;
@@ -1671,7 +1696,7 @@ static LnvResult lnv_mtl_swapchain_wait(void *self, LnvGpuNative n, int64_t time
     LnvMtl_ *d = lnv_mtl_(self);
     LnvMtlSwapchain_ *s = LNV_MTL_PTR(LnvMtlSwapchain_, n);
     @autoreleasepool {
-        int64_t deadline;
+        int64_t start;
         lnv_mtl_swapchain_drain_(d, s);
         if (d->device_lost) {
             return lnv_context_fail(d->ctx, LNV_ERR_DEVICE_LOST, "Metal: device lost during swapchain wait");
@@ -1692,7 +1717,7 @@ static LnvResult lnv_mtl_swapchain_wait(void *self, LnvGpuNative n, int64_t time
             s->slot_ready = true;
             return LNV_OK;
         }
-        deadline = lnv_time_now_ns() + timeout_ns;
+        start = lnv_time_now_ns();
         for (;;) {
             lnv_mtl_swapchain_drain_(d, s);
             if (d->device_lost) {
@@ -1702,7 +1727,7 @@ static LnvResult lnv_mtl_swapchain_wait(void *self, LnvGpuNative n, int64_t time
                 s->slot_ready = true;
                 return LNV_OK;
             }
-            if (lnv_time_now_ns() >= deadline) return LNV_ERR_TIMEOUT;
+            if (lnv_time_now_ns() - start >= timeout_ns) return LNV_ERR_TIMEOUT;
             lnv_sleep_ns(500000);
         }
     }
@@ -1711,8 +1736,9 @@ static LnvResult lnv_mtl_swapchain_wait(void *self, LnvGpuNative n, int64_t time
 static LnvResult lnv_mtl_swapchain_acquire(void *self, LnvGpuNative n, LnvGpuNative *out_texture,
                                            uint32_t *out_width, uint32_t *out_height)
 {
+    LnvMtl_ *d = lnv_mtl_(self);
     LnvMtlSwapchain_ *s = LNV_MTL_PTR(LnvMtlSwapchain_, n);
-    LNV_UNUSED(self);
+    if (d->device_lost) return lnv_mtl_check_lost_(d, "swapchain_acquire");
     @autoreleasepool {
         id<CAMetalDrawable> drawable;
         id<MTLTexture> tex;

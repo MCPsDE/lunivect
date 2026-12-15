@@ -118,10 +118,34 @@ LnvResult lnv_gpu_swapchain_create(LnvGpuDevice *device, const LnvGpuSwapchainDe
     return LNV_OK;
 }
 
+static bool lnv_gpu_cmd_refs_swapchain_img_(const LnvGpuCommandBuffer *cmd, uint64_t tex_id, LnvGpuNative img_native)
+{
+    uint32_t k;
+    size_t i;
+    for (k = 0; k < cmd->pass_count; ++k) {
+        if (cmd->pass_textures[k] == tex_id) return true;
+    }
+    if (img_native == 0) return false;
+    for (i = 0; i < cmd->cmds.count; ++i) {
+        const LnvGpuCmd *c = LNV_VEC_AT(&cmd->cmds, LnvGpuCmd, i);
+        if (c->type == LNV_GPU_CMD_BEGIN_PASS) {
+            for (k = 0; k < c->u.begin_pass.count; ++k) {
+                if (c->u.begin_pass.attachments[k].texture == img_native) return true;
+            }
+        } else if (c->type == LNV_GPU_CMD_COPY_BUFFER_TO_TEXTURE || c->type == LNV_GPU_CMD_COPY_TEXTURE_TO_BUFFER) {
+            if (c->u.copy_texture.texture == img_native) return true;
+        }
+    }
+    return false;
+}
+
 void lnv_gpu_swapchain_destroy(LnvGpuSwapchain *swapchain)
 {
     LnvGpuDevice *dev;
     LnvGpuSwapchain **link;
+    LnvGpuTextureRec_ *img;
+    LnvGpuNative img_native;
+    uint64_t wait_target;
     if (swapchain == NULL) return;
     dev = swapchain->device;
     if (lnv_context_check_thread(dev->ctx) != LNV_OK) {
@@ -132,6 +156,18 @@ void lnv_gpu_swapchain_destroy(LnvGpuSwapchain *swapchain)
         (void)lnv_gpu_fail_(dev, LNV_ERR_PRECONDITION, "lnv_gpu_swapchain_destroy: '%s' is destroyed between acquire and present",
                             swapchain->name);
     }
+    img = lnv_gpu_swapchain_image_(swapchain);
+    img_native = img != NULL ? img->native : 0;
+    if (dev->in_frame) {
+        uint32_t ci;
+        for (ci = 0; ci < LNV_GPU_MAX_COMMAND_BUFFERS; ++ci) {
+            LnvGpuCommandBuffer *cmd = &dev->cmd_pool[ci];
+            if (cmd->in_use && cmd->error == LNV_OK &&
+                lnv_gpu_cmd_refs_swapchain_img_(cmd, swapchain->image.id, img_native)) {
+                cmd->error = LNV_ERR_STALE_HANDLE;
+            }
+        }
+    }
     for (link = &dev->swapchains; *link != NULL; link = &(*link)->next) {
         if (*link == swapchain) {
             *link = swapchain->next;
@@ -139,7 +175,14 @@ void lnv_gpu_swapchain_destroy(LnvGpuSwapchain *swapchain)
         }
     }
     (void)lnv_handle_table_release(&dev->textures, swapchain->image.id);
-    lnv_gpu_retire_(dev, LNV_GPU_OBJECT_SWAPCHAIN, swapchain->native);
+    /* Swapchains bind borrowed host window/view handles (gpu.h: surface must stay valid until
+     * swapchain destroy). Wait synchronously for prior frames and release immediately rather than
+     * deferring across frames (KI-152). */
+    wait_target = dev->in_frame ? dev->last_ended : lnv_gpu_retire_frame_(dev);
+    if (wait_target > dev->completed && !dev->lost) {
+        (void)lnv_gpu_wait_frame_(dev, wait_target);
+    }
+    lnv_gpu_release_native_(dev, LNV_GPU_OBJECT_SWAPCHAIN, swapchain->native);
     lnv_free(dev->allocator, swapchain, sizeof(LnvGpuSwapchain), LNV_ALIGNOF(LnvGpuSwapchain));
 }
 
@@ -157,8 +200,12 @@ LnvResult lnv_gpu_swapchain_resize(LnvGpuSwapchain *swapchain, uint32_t width, u
     dev = swapchain->device;
     r = lnv_gpu_enter_(dev, fn);
     if (r != LNV_OK) return r;
-    if (swapchain->acquired && dev->in_frame && swapchain->acquired_frame == dev->frame) {
-        return lnv_gpu_fail_(dev, LNV_ERR_PRECONDITION, "%s: '%s' has an acquired image; present it first", fn, swapchain->name);
+    if (dev->in_frame) {
+        if (swapchain->acquired && swapchain->acquired_frame == dev->frame) {
+            return lnv_gpu_fail_(dev, LNV_ERR_PRECONDITION, "%s: '%s' has an acquired image; present it first", fn,
+                                 swapchain->name);
+        }
+        return lnv_gpu_fail_(dev, LNV_ERR_PRECONDITION, "%s: cannot resize '%s' inside a frame", fn, swapchain->name);
     }
     if ((width == 0) != (height == 0) || width > dev->caps.max_texture_2d || height > dev->caps.max_texture_2d) {
         return lnv_gpu_fail_(dev, LNV_ERR_INVALID_ARGUMENT, "%s: size %ux%u must be 0x0 or 1..%u in each dimension", fn,

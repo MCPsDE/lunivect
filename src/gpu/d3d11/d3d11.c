@@ -68,6 +68,9 @@
 
 typedef struct LnvD3DPendingRead_ {
     ID3D11Resource *staging;
+    unsigned char *cpu_copy; /* UPLOAD->READBACK queued behind pending GPU readbacks (KI-157) */
+    size_t cpu_copy_size;
+    uint64_t frame;
     bool is_texture;
     uint64_t dst_offset;
     uint32_t row_pitch;     /* texture: destination row pitch */
@@ -604,10 +607,20 @@ static LnvResult lnv_d3d_buffer_new_(LnvD3D11_ *d, LnvD3DBufferKind_ kind, uint6
     return LNV_OK;
 }
 
+static void lnv_d3d_pending_release_(LnvD3D11_ *d, LnvD3DPendingRead_ *p)
+{
+    LNV_D3D_RELEASE(p->staging);
+    if (p->cpu_copy != NULL) {
+        lnv_d3d_free_(d, p->cpu_copy, p->cpu_copy_size);
+        p->cpu_copy = NULL;
+        p->cpu_copy_size = 0;
+    }
+}
+
 static void lnv_d3d_buffer_free_(LnvD3D11_ *d, LnvD3DBuffer_ *b)
 {
     size_t i;
-    for (i = 0; i < b->pending_count; ++i) LNV_D3D_RELEASE(b->pending[i].staging);
+    for (i = 0; i < b->pending_count; ++i) lnv_d3d_pending_release_(d, &b->pending[i]);
     if (b->pending != NULL) lnv_free(d->allocator, b->pending, b->pending_cap * sizeof(LnvD3DPendingRead_), LNV_ALIGNOF(LnvD3DPendingRead_));
     LNV_D3D_RELEASE(b->buffer);
     LNV_D3D_RELEASE(b->cbuffer);
@@ -695,14 +708,17 @@ static void lnv_d3d_upload_flush(void *self, LnvGpuNative n, uint64_t offset, ui
     b->flushed_end = offset + size;
 }
 
-/* Copy the flushed part of an upload buffer that a twin does not have yet. Twins are created on first use. */
-static ID3D11Buffer *lnv_d3d_upload_twin_(LnvD3D11_ *d, LnvD3DBuffer_ *b, bool constant)
+/* Copy the flushed part of an upload buffer that a twin does not have yet. Twins are created on first use.
+ * Propagates CreateBuffer failures (KI-161) so OOM / device removal is never silently turned into NULL binds. */
+static LnvResult lnv_d3d_upload_twin_(LnvD3D11_ *d, LnvD3DBuffer_ *b, bool constant, ID3D11Buffer **out_buf)
 {
     ID3D11Buffer **twin = constant ? &b->cbuffer : &b->buffer;
     uint64_t *valid = constant ? &b->cb_valid : &b->vb_valid;
+    *out_buf = NULL;
     if (*twin == NULL) {
         D3D11_BUFFER_DESC bd;
         D3D11_SUBRESOURCE_DATA init;
+        HRESULT hr;
         memset(&bd, 0, sizeof(bd));
         bd.ByteWidth = (UINT)b->size;
         bd.Usage = D3D11_USAGE_DEFAULT;
@@ -710,10 +726,12 @@ static ID3D11Buffer *lnv_d3d_upload_twin_(LnvD3D11_ *d, LnvD3DBuffer_ *b, bool c
         init.pSysMem = b->cpu;
         init.SysMemPitch = 0;
         init.SysMemSlicePitch = 0;
-        if (FAILED(LNV_COM(d->device, CreateBuffer, &bd, &init, twin))) return NULL;
+        hr = LNV_COM(d->device, CreateBuffer, &bd, &init, twin);
+        if (FAILED(hr)) return lnv_d3d_result_(d, hr, "CreateBuffer (upload twin)");
         *valid = b->flushed_end;
         lnv_d3d_name_((ID3D11DeviceChild *)*twin, constant ? "lnv-upload-cb" : "lnv-upload-vb");
-        return *twin;
+        *out_buf = *twin;
+        return LNV_OK;
     }
     if (*valid < b->flushed_end) {
         /* Constant buffers update in 16-byte units; the extra bytes come from the same CPU copy. */
@@ -730,20 +748,32 @@ static ID3D11Buffer *lnv_d3d_upload_twin_(LnvD3D11_ *d, LnvD3DBuffer_ *b, bool c
         LNV_COM(d->context1, UpdateSubresource1, (ID3D11Resource *)*twin, 0, &box, b->cpu + lo, 0, 0, D3D11_COPY_NO_OVERWRITE);
         *valid = b->flushed_end;
     }
-    return *twin;
+    *out_buf = *twin;
+    return LNV_OK;
 }
 
-static LnvResult lnv_d3d_buffer_read(void *self, LnvGpuNative n, uint64_t offset, void *dst, uint64_t size)
+/* Drain pending readback entries with frame <= max_frame in submission order (KI-157).
+ * On Map failure, preserve unconsumed entries from index i onward so data is not lost. */
+static LnvResult lnv_d3d_drain_pending_(LnvD3D11_ *d, LnvD3DBuffer_ *b, uint64_t max_frame)
 {
-    LnvD3D11_ *d = lnv_d3d_(self);
-    LnvD3DBuffer_ *b = LNV_D3D_PTR(LnvD3DBuffer_, n);
-    size_t i;
+    size_t i = 0;
     LnvResult result = LNV_OK;
-    for (i = 0; i < b->pending_count; ++i) {
+    while (i < b->pending_count) {
         LnvD3DPendingRead_ *p = &b->pending[i];
-        D3D11_MAPPED_SUBRESOURCE m;
-        HRESULT hr = LNV_COM(d->context, Map, p->staging, 0, D3D11_MAP_READ, 0, &m);
-        if (SUCCEEDED(hr)) {
+        if (p->frame > max_frame) break;
+        if (p->cpu_copy != NULL) {
+            memcpy(b->cpu + p->dst_offset, p->cpu_copy, p->cpu_copy_size);
+            lnv_d3d_pending_release_(d, p);
+            i++;
+            continue;
+        }
+        {
+            D3D11_MAPPED_SUBRESOURCE m;
+            HRESULT hr = LNV_COM(d->context, Map, p->staging, 0, D3D11_MAP_READ, 0, &m);
+            if (FAILED(hr)) {
+                result = lnv_d3d_result_(d, hr, "Map (readback)");
+                break;
+            }
             if (p->is_texture) {
                 uint32_t row;
                 for (row = 0; row < p->rows; ++row) {
@@ -754,12 +784,25 @@ static LnvResult lnv_d3d_buffer_read(void *self, LnvGpuNative n, uint64_t offset
                 memcpy(b->cpu + p->dst_offset, m.pData, p->row_bytes);
             }
             LNV_COM(d->context, Unmap, p->staging, 0);
-        } else if (result == LNV_OK) {
-            result = lnv_d3d_result_(d, hr, "Map (readback)");
+            lnv_d3d_pending_release_(d, p);
+            i++;
         }
-        LNV_D3D_RELEASE(p->staging);
     }
-    b->pending_count = 0;
+    if (i > 0) {
+        size_t rem = b->pending_count - i;
+        if (rem > 0) {
+            memmove(&b->pending[0], &b->pending[i], rem * sizeof(LnvD3DPendingRead_));
+        }
+        b->pending_count = rem;
+    }
+    return result;
+}
+
+static LnvResult lnv_d3d_buffer_read(void *self, LnvGpuNative n, uint64_t offset, void *dst, uint64_t size)
+{
+    LnvD3D11_ *d = lnv_d3d_(self);
+    LnvD3DBuffer_ *b = LNV_D3D_PTR(LnvD3DBuffer_, n);
+    LnvResult result = lnv_d3d_drain_pending_(d, b, UINT64_MAX);
     if (result != LNV_OK) return result;
     memcpy(dst, b->cpu + offset, (size_t)size);
     return LNV_OK;
@@ -1247,7 +1290,7 @@ static void lnv_d3d_unbind_srvs_(LnvD3D11_ *d)
     memset(d->ps_cache.srv, 0, sizeof(d->ps_cache.srv));
 }
 
-static void lnv_d3d_apply_bindings_(LnvD3D11_ *d, const LnvGpuBindingDecl *decls, uint32_t count, bool vertex_stage)
+static LnvResult lnv_d3d_apply_bindings_(LnvD3D11_ *d, const LnvGpuBindingDecl *decls, uint32_t count, bool vertex_stage)
 {
     LnvD3DStageCache_ *cache = vertex_stage ? &d->vs_cache : &d->ps_cache;
     uint32_t i;
@@ -1258,9 +1301,13 @@ static void lnv_d3d_apply_bindings_(LnvD3D11_ *d, const LnvGpuBindingDecl *decls
         UINT slot = b->slot;
         if (b->kind == LNV_GPU_BINDING_UNIFORM_BUFFER) {
             LnvD3DBuffer_ *buf = LNV_D3D_PTR(LnvD3DBuffer_, obj);
-            ID3D11Buffer *cb = buf->kind == LNV_D3D_BUFFER_UPLOAD ? lnv_d3d_upload_twin_(d, buf, true) : buf->buffer;
+            ID3D11Buffer *cb = buf->buffer;
             UINT first = (UINT)(g->offset[b->binding] / 16u);
             UINT num = (UINT)(((g->range[b->binding] + 255u) & ~(uint64_t)255u) / 16u);
+            if (buf->kind == LNV_D3D_BUFFER_UPLOAD) {
+                LnvResult r = lnv_d3d_upload_twin_(d, buf, true, &cb);
+                if (r != LNV_OK) return r;
+            }
             if (cache->cb[slot] != cb || cache->cb_first[slot] != first || cache->cb_count[slot] != num) {
                 if (vertex_stage) LNV_COM(d->context1, VSSetConstantBuffers1, slot, 1, &cb, &first, &num);
                 else LNV_COM(d->context1, PSSetConstantBuffers1, slot, 1, &cb, &first, &num);
@@ -1284,28 +1331,40 @@ static void lnv_d3d_apply_bindings_(LnvD3D11_ *d, const LnvGpuBindingDecl *decls
             }
         }
     }
+    return LNV_OK;
 }
 
-static void lnv_d3d_before_draw_(LnvD3D11_ *d)
+static LnvResult lnv_d3d_before_draw_(LnvD3D11_ *d)
 {
     const LnvD3DPipeline_ *p = d->pipeline;
+    LnvResult r;
     if (d->vb_dirty && p->vb_count != 0) {
         ID3D11Buffer *bufs[LNV_GPU_MAX_VERTEX_BUFFERS];
         uint32_t i;
         for (i = 0; i < p->vb_count; ++i) {
             LnvD3DBuffer_ *b = d->vb[i];
-            bufs[i] = b->kind == LNV_D3D_BUFFER_UPLOAD ? lnv_d3d_upload_twin_(d, b, false) : b->buffer;
+            if (b->kind == LNV_D3D_BUFFER_UPLOAD) {
+                r = lnv_d3d_upload_twin_(d, b, false, &bufs[i]);
+                if (r != LNV_OK) return r;
+            } else {
+                bufs[i] = b->buffer;
+            }
         }
         LNV_COM(d->context, IASetVertexBuffers, 0, p->vb_count, bufs, p->strides, d->vb_offset);
         d->vb_dirty = false;
     } else if (p->vb_count != 0) {
         uint32_t i;   /* new data may have been flushed into an upload buffer since it was bound */
         for (i = 0; i < p->vb_count; ++i) {
-            if (d->vb[i]->kind == LNV_D3D_BUFFER_UPLOAD) (void)lnv_d3d_upload_twin_(d, d->vb[i], false);
+            if (d->vb[i]->kind == LNV_D3D_BUFFER_UPLOAD) {
+                ID3D11Buffer *tmp = NULL;
+                r = lnv_d3d_upload_twin_(d, d->vb[i], false, &tmp);
+                if (r != LNV_OK) return r;
+            }
         }
     }
-    lnv_d3d_apply_bindings_(d, p->vs_bindings, p->vs_binding_count, true);
-    lnv_d3d_apply_bindings_(d, p->ps_bindings, p->ps_binding_count, false);
+    r = lnv_d3d_apply_bindings_(d, p->vs_bindings, p->vs_binding_count, true);
+    if (r != LNV_OK) return r;
+    return lnv_d3d_apply_bindings_(d, p->ps_bindings, p->ps_binding_count, false);
 }
 
 static void lnv_d3d_begin_pass_(LnvD3D11_ *d, const LnvGpuCmd *c)
@@ -1356,19 +1415,47 @@ static void lnv_d3d_end_pass_(LnvD3D11_ *d, const LnvGpuCmd *begin)
     d->pass_rt_count = 0;
 }
 
-static LnvResult lnv_d3d_copy_to_readback_(LnvD3D11_ *d, const LnvGpuCmd *c)
+static void lnv_d3d_poll_(LnvD3D11_ *d, UINT flags);
+
+static LnvResult lnv_d3d_copy_to_readback_(LnvD3D11_ *d, uint64_t frame, const LnvGpuCmd *c)
 {
     LnvD3DBuffer_ *dst;
     LnvD3DPendingRead_ p;
     HRESULT hr;
     memset(&p, 0, sizeof(p));
+    p.frame = frame;
+    dst = (c->type == LNV_GPU_CMD_COPY_BUFFER) ? LNV_D3D_PTR(LnvD3DBuffer_, c->u.copy_buffer.dst)
+                                               : LNV_D3D_PTR(LnvD3DBuffer_, c->u.copy_texture.buffer);
+    /* Drain already-completed staging entries so repeated copies without buffer_read stay bounded (KI-157). */
+    if (dst->pending_count != 0 && !d->imported) {
+        lnv_d3d_poll_(d, D3D11_ASYNC_GETDATA_DONOTFLUSH);
+        if (d->completed != 0) {
+            LnvResult dr = lnv_d3d_drain_pending_(d, dst, d->completed);
+            if (dr != LNV_OK) return dr;
+        }
+    }
     if (c->type == LNV_GPU_CMD_COPY_BUFFER) {
         LnvD3DBuffer_ *src = LNV_D3D_PTR(LnvD3DBuffer_, c->u.copy_buffer.src);
         D3D11_BUFFER_DESC bd;
         D3D11_BOX box;
-        dst = LNV_D3D_PTR(LnvD3DBuffer_, c->u.copy_buffer.dst);
-        if (src->kind == LNV_D3D_BUFFER_UPLOAD) {   /* CPU to CPU: no GPU work needed */
-            memcpy(dst->cpu + c->u.copy_buffer.dst_offset, src->cpu + c->u.copy_buffer.src_offset, (size_t)c->u.copy_buffer.size);
+        if (src->kind == LNV_D3D_BUFFER_UPLOAD) {
+            if (dst->pending_count == 0) {   /* no earlier GPU copies pending: direct CPU copy */
+                memcpy(dst->cpu + c->u.copy_buffer.dst_offset, src->cpu + c->u.copy_buffer.src_offset,
+                       (size_t)c->u.copy_buffer.size);
+                return LNV_OK;
+            }
+            /* Preserve submission order behind earlier pending GPU->READBACK copies (KI-157). */
+            p.cpu_copy_size = (size_t)c->u.copy_buffer.size;
+            p.cpu_copy = (unsigned char *)lnv_d3d_alloc_(d, p.cpu_copy_size);
+            if (p.cpu_copy == NULL) {
+                return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "D3D11: out of memory");
+            }
+            memcpy(p.cpu_copy, src->cpu + c->u.copy_buffer.src_offset, p.cpu_copy_size);
+            p.dst_offset = c->u.copy_buffer.dst_offset;
+            if (lnv_d3d_add_pending_(d, dst, &p) != LNV_OK) {
+                lnv_d3d_pending_release_(d, &p);
+                return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "D3D11: out of memory");
+            }
             return LNV_OK;
         }
         memset(&bd, 0, sizeof(bd));
@@ -1394,7 +1481,6 @@ static LnvResult lnv_d3d_copy_to_readback_(LnvD3D11_ *d, const LnvGpuCmd *c)
         D3D11_TEXTURE2D_DESC td;
         D3D11_BOX box;
         if (info == NULL) return LNV_ERR_INVALID_DATA;
-        dst = LNV_D3D_PTR(LnvD3DBuffer_, c->u.copy_texture.buffer);
         memset(&td, 0, sizeof(td));
         td.Width = r->width;
         td.Height = r->height;
@@ -1421,7 +1507,7 @@ static LnvResult lnv_d3d_copy_to_readback_(LnvD3D11_ *d, const LnvGpuCmd *c)
         p.rows = r->height;
     }
     if (lnv_d3d_add_pending_(d, dst, &p) != LNV_OK) {
-        LNV_D3D_RELEASE(p.staging);
+        lnv_d3d_pending_release_(d, &p);
         return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "D3D11: out of memory");
     }
     return LNV_OK;
@@ -1492,7 +1578,11 @@ static LnvResult lnv_d3d_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
             break;
         case LNV_GPU_CMD_SET_INDEX_BUFFER: {
             LnvD3DBuffer_ *b = LNV_D3D_PTR(LnvD3DBuffer_, c->u.index_buffer.buffer);
-            ID3D11Buffer *ib = b->kind == LNV_D3D_BUFFER_UPLOAD ? lnv_d3d_upload_twin_(d, b, false) : b->buffer;
+            ID3D11Buffer *ib = b->buffer;
+            if (b->kind == LNV_D3D_BUFFER_UPLOAD) {
+                r = lnv_d3d_upload_twin_(d, b, false, &ib);
+                if (r != LNV_OK) break;
+            }
             LNV_COM(d->context, IASetIndexBuffer, ib,
                     c->u.index_buffer.format == LNV_GPU_INDEX_U16 ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT,
                     (UINT)c->u.index_buffer.offset);
@@ -1512,7 +1602,8 @@ static LnvResult lnv_d3d_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
             break;
         }
         case LNV_GPU_CMD_DRAW:
-            lnv_d3d_before_draw_(d);
+            r = lnv_d3d_before_draw_(d);
+            if (r != LNV_OK) break;
             if (c->u.draw.instance_count == 1u && c->u.draw.first_instance == 0) {
                 LNV_COM(d->context, Draw, c->u.draw.vertex_count, c->u.draw.first_vertex);
             } else {
@@ -1521,7 +1612,8 @@ static LnvResult lnv_d3d_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
             }
             break;
         case LNV_GPU_CMD_DRAW_INDEXED:
-            lnv_d3d_before_draw_(d);
+            r = lnv_d3d_before_draw_(d);
+            if (r != LNV_OK) break;
             if (c->u.draw_indexed.instance_count == 1u && c->u.draw_indexed.first_instance == 0) {
                 LNV_COM(d->context, DrawIndexed, c->u.draw_indexed.index_count, c->u.draw_indexed.first_index,
                         c->u.draw_indexed.base_vertex);
@@ -1535,7 +1627,7 @@ static LnvResult lnv_d3d_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
             LnvD3DBuffer_ *dst = LNV_D3D_PTR(LnvD3DBuffer_, c->u.copy_buffer.dst);
             D3D11_BOX box;
             if (dst->kind == LNV_D3D_BUFFER_READBACK) {
-                r = lnv_d3d_copy_to_readback_(d, c);
+                r = lnv_d3d_copy_to_readback_(d, frame, c);
                 break;
             }
             box.top = 0;
@@ -1551,11 +1643,9 @@ static LnvResult lnv_d3d_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
                 /* A partial constant-buffer update needs NO_OVERWRITE or DISCARD, and neither is
                  * safe while earlier frames may read the buffer. Copy on the GPU instead, in order,
                  * from the upload memory's vertex-buffer twin. */
-                ID3D11Buffer *twin = lnv_d3d_upload_twin_(d, src, false);
-                if (twin == NULL) {
-                    r = lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "D3D11: could not create upload buffer");
-                    break;
-                }
+                ID3D11Buffer *twin = NULL;
+                r = lnv_d3d_upload_twin_(d, src, false, &twin);
+                if (r != LNV_OK) break;
                 box.left = (UINT)c->u.copy_buffer.src_offset;
                 box.right = (UINT)(c->u.copy_buffer.src_offset + c->u.copy_buffer.size);
                 LNV_COM(d->context, CopySubresourceRegion, (ID3D11Resource *)dst->buffer, 0, (UINT)c->u.copy_buffer.dst_offset, 0,
@@ -1583,7 +1673,7 @@ static LnvResult lnv_d3d_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
                     src->cpu + c->u.copy_texture.buffer_offset, c->u.copy_texture.row_pitch, 0);
             break;
         }
-        case LNV_GPU_CMD_COPY_TEXTURE_TO_BUFFER: r = lnv_d3d_copy_to_readback_(d, c); break;
+        case LNV_GPU_CMD_COPY_TEXTURE_TO_BUFFER: r = lnv_d3d_copy_to_readback_(d, frame, c); break;
         case LNV_GPU_CMD_TIMESTAMP: {
             LnvD3DTimingSlot_ *slot = &d->timing[frame % LNV_GPU_MAX_FRAMES_IN_FLIGHT];
             if (slot->ts != NULL && c->u.timestamp.index < d->timing_count && slot->ts[c->u.timestamp.index] != NULL) {
@@ -1594,6 +1684,7 @@ static LnvResult lnv_d3d_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
         default: break;
         }
     }
+    if (pass != NULL) lnv_d3d_end_pass_(d, NULL);
     if (d->preserve_state) lnv_d3d_restore_state_(d);
     return r;
 }
@@ -1797,15 +1888,38 @@ static LnvResult lnv_d3d_swapchain_resize(void *self, LnvGpuNative n, uint32_t w
 {
     LnvD3D11_ *d = lnv_d3d_(self);
     LnvD3DSwapchain_ *s = LNV_D3D_PTR(LnvD3DSwapchain_, n);
+    ID3D11RenderTargetView *saved_rtv[D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT] = {NULL};
+    ID3D11DepthStencilView *saved_dsv = NULL;
     HRESULT hr;
-    s->width = width;
-    s->height = height;
-    if (width == 0 || height == 0) return LNV_OK;   /* minimized: keep the buffers until a real size */
+    if (width == 0 || height == 0) {
+        s->width = 0;
+        s->height = 0;
+        return LNV_OK;   /* minimized: keep the buffers until a real size */
+    }
+    if (d->preserve_state) {
+        uint32_t i;
+        LNV_COM(d->context, OMGetRenderTargets, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, saved_rtv, &saved_dsv);
+        for (i = 0; i < D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT; ++i) {
+            if (saved_rtv[i] != NULL && saved_rtv[i] == s->back.rtv) {
+                LNV_D3D_RELEASE(saved_rtv[i]);
+            }
+        }
+    }
     lnv_d3d_swapchain_release_back_(s);
     /* Every reference to the old back buffers must be gone, including bindings on the context. */
     LNV_COM(d->context, OMSetRenderTargets, 0, NULL, NULL);
     LNV_COM0(d->context, Flush);
     hr = LNV_COM(s->swapchain, ResizeBuffers, 0, width, height, DXGI_FORMAT_UNKNOWN, s->flags);
+    if (d->preserve_state) {
+        uint32_t i;
+        LNV_COM(d->context, OMSetRenderTargets, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT, saved_rtv, saved_dsv);
+        for (i = 0; i < D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT; ++i) LNV_D3D_RELEASE(saved_rtv[i]);
+        LNV_D3D_RELEASE(saved_dsv);
+    }
+    if (SUCCEEDED(hr)) {
+        s->width = width;
+        s->height = height;
+    }
     return lnv_d3d_result_(d, hr, "ResizeBuffers");
 }
 
@@ -1820,8 +1934,9 @@ static LnvResult lnv_d3d_swapchain_wait(void *self, LnvGpuNative n, int64_t time
     if (timeout_ns < 0) {
         ms = INFINITE;
     } else {
-        int64_t m = (timeout_ns + 999999) / 1000000;
-        ms = m >= (int64_t)INFINITE ? INFINITE - 1u : (DWORD)m;
+        uint64_t ns = (uint64_t)timeout_ns;
+        uint64_t m = ns / 1000000ull + (ns % 1000000ull != 0u ? 1ull : 0ull);
+        ms = m >= (uint64_t)INFINITE ? INFINITE - 1u : (DWORD)m;
     }
     w = WaitForSingleObjectEx(s->waitable, ms, TRUE);
     if (w == WAIT_OBJECT_0) {
