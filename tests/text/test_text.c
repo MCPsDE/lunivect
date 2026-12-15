@@ -4587,6 +4587,124 @@ static void test_color_colrv1_affine_invert_nonfinite(void)
     LNV_CHECK_NEAR(out[5], 2.0f, 1e-6f);
 }
 
+#if defined(__linux__) && !defined(__ANDROID__)
+typedef struct LinuxIoLockTestCtx_ {
+    LnvTextEngine *engine;
+    LnvAtomicU32 armed;
+    LnvAtomicU32 entered;
+    LnvAtomicU32 peer_done;
+    LnvAtomicU32 timed_out;
+    LnvAtomicU32 worker_done;
+    LnvTextBlob_ *worker_blob;
+    bool worker_ok;
+} LinuxIoLockTestCtx_;
+
+static LnvResult linux_slow_file_loader_cb_(const LnvAllocator *alloc, const char *path,
+                                            LnvTextBlob_ **out_blob, void *user)
+{
+    LinuxIoLockTestCtx_ *tc = (LinuxIoLockTestCtx_ *)user;
+    uint32_t expected = 1u;
+    if (lnv_atomic_cas_u32(&tc->armed, &expected, 0u, LNV_ORDER_ACQ_REL)) {
+        int waited_ms = 0;
+        lnv_atomic_store_u32(&tc->entered, 1u, LNV_ORDER_RELEASE);
+        while (lnv_atomic_load_u32(&tc->peer_done, LNV_ORDER_ACQUIRE) == 0u && waited_ms < 2000) {
+            lnv_sleep_ns(LNV_NS_PER_MS);
+            waited_ms++;
+        }
+        if (lnv_atomic_load_u32(&tc->peer_done, LNV_ORDER_ACQUIRE) == 0u) {
+            lnv_atomic_store_u32(&tc->timed_out, 1u, LNV_ORDER_RELEASE);
+        }
+    }
+    return lnv_text_blob_from_file_(alloc, path, out_blob);
+}
+
+static void linux_io_worker_fn_(void *user)
+{
+    LinuxIoLockTestCtx_ *tc = (LinuxIoLockTestCtx_ *)user;
+    uint32_t fi = 0u;
+    char fam[64];
+    tc->worker_ok = lnv_text_plat_match_family_(tc->engine->plat, tc->engine->alloc, "sans-serif", 400u,
+                                                LNV_FONT_STYLE_NORMAL, 100.0f, "en", &tc->worker_blob,
+                                                &fi, fam, sizeof(fam));
+    lnv_atomic_store_u32(&tc->worker_done, 1u, LNV_ORDER_RELEASE);
+}
+
+/* KI-117 (27#6): Fontconfig file I/O must happen outside plat->lock so concurrent matches are not blocked,
+ * and racing threads loading the same uncached path deduplicate cleanly without leaking the losing blob. */
+static void test_plat_linux_io_outside_lock(void)
+{
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvTextEngineDesc ed = lnv_text_engine_desc_default();
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvTrackingAllocator tracker;
+    LnvAllocStats st;
+    LinuxIoLockTestCtx_ tc;
+    LnvThread *th = NULL;
+    LnvTextBlob_ *peer_blob = NULL;
+    LnvTextBlob_ *fb_blob = NULL;
+    uint32_t peer_fi = 0u, fb_fi = 0u;
+    uint32_t cp = (uint32_t)'A';
+    char fam[64];
+    int waited_ms = 0;
+
+    lnv_tracking_allocator_init(&tracker, lnv_default_allocator());
+    cd.allocator = &tracker.allocator;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, &ed, &eng) == LNV_OK);
+
+    if (eng->plat != NULL) {
+        memset(&tc, 0, sizeof(tc));
+        tc.engine = eng;
+        lnv_atomic_store_u32(&tc.armed, 1u, LNV_ORDER_RELAXED);
+        lnv_text_plat_set_file_loader_for_test_(eng->plat, linux_slow_file_loader_cb_, &tc);
+
+        LNV_REQUIRE(lnv_thread_create(NULL, linux_io_worker_fn_, &tc, "ki117_io_worker", &th) == LNV_OK);
+        while (lnv_atomic_load_u32(&tc.entered, LNV_ORDER_ACQUIRE) == 0u &&
+               lnv_atomic_load_u32(&tc.worker_done, LNV_ORDER_ACQUIRE) == 0u && waited_ms < 2000) {
+            lnv_sleep_ns(LNV_NS_PER_MS);
+            waited_ms++;
+        }
+
+        if (lnv_atomic_load_u32(&tc.entered, LNV_ORDER_ACQUIRE) != 0u) {
+            /* Worker is blocked inside slow file loader; if plat->lock were held, this call would deadlock. */
+            bool peer_ok = lnv_text_plat_match_family_(eng->plat, eng->alloc, "sans-serif", 400u,
+                                                       LNV_FONT_STYLE_NORMAL, 100.0f, "en", &peer_blob,
+                                                       &peer_fi, fam, sizeof(fam));
+            lnv_atomic_store_u32(&tc.peer_done, 1u, LNV_ORDER_RELEASE);
+            LNV_CHECK(peer_ok);
+            LNV_CHECK(peer_blob != NULL);
+        } else {
+            lnv_atomic_store_u32(&tc.peer_done, 1u, LNV_ORDER_RELEASE);
+        }
+
+        lnv_thread_join(th);
+        LNV_CHECK(lnv_atomic_load_u32(&tc.timed_out, LNV_ORDER_ACQUIRE) == 0u);
+        if (peer_blob != NULL && tc.worker_ok) {
+            /* Racing loads of the same path must deduplicate to the same cached blob. */
+            LNV_CHECK(tc.worker_blob == peer_blob);
+        }
+        if (tc.worker_blob != NULL) lnv_text_blob_release_(tc.worker_blob);
+        if (peer_blob != NULL) lnv_text_blob_release_(peer_blob);
+
+        /* Also exercise fallback_cluster_ unlocked path cleanly. */
+        lnv_text_plat_set_file_loader_for_test_(eng->plat, NULL, NULL);
+        if (lnv_text_plat_fallback_cluster_(eng->plat, eng->alloc, &cp, 1u, "sans-serif", 400u,
+                                            LNV_FONT_STYLE_NORMAL, 100.0f, "en", false, &fb_blob, &fb_fi,
+                                            fam, sizeof(fam))) {
+            LNV_CHECK(fb_blob != NULL);
+            if (fb_blob != NULL) lnv_text_blob_release_(fb_blob);
+        }
+    }
+
+    lnv_text_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tracker, &st);
+    LNV_CHECK_EQ_U64(st.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tracker);
+}
+#endif
+
 LNV_TEST_SUITE(text_core) = {
     {"text.engine_validate", test_engine_validate},
     {"text.app_fonts_matching_metrics", test_app_fonts_matching_metrics},
@@ -4623,6 +4741,9 @@ LNV_TEST_SUITE(text_core) = {
     {"text.color_colrv1_affine_invert_nonfinite", test_color_colrv1_affine_invert_nonfinite},
 #if defined(_WIN32)
     {"text.win_seguiemj_51_glyphs", test_win_seguiemj_51_glyphs},
+#endif
+#if defined(__linux__) && !defined(__ANDROID__)
+    {"text.plat_linux_io_outside_lock", test_plat_linux_io_outside_lock},
 #endif
 };
 LNV_TEST_SUITE_COUNT(text_core);

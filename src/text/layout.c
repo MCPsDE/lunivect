@@ -477,10 +477,14 @@ typedef struct LyBuilder_ {
     uint32_t *dec_lines;
     uint32_t dec_count;
     uint32_t dec_cap;
+    uint64_t perf_scan_steps;
 } LyBuilder_;
 
 static void ly_builder_free(LyBuilder_ *b)
 {
+    if (b->perf_scan_steps > 0u) {
+        lnv_text_perf_add_layout_scan_steps_(b->perf_scan_steps);
+    }
     if (b->lines != NULL) {
         lnv_free(b->alloc, b->lines, (size_t)b->line_cap * sizeof(LnvTextLine), LNV_TEXT_ALIGNOF(LnvTextLine));
     }
@@ -795,7 +799,7 @@ static LnvResult ly_emit_shaped_run(LyBuilder_ *b, uint32_t line_idx, const LnvF
             bool visible = false;
             while (lo < hi) {
                 size_t mid = lo + (hi - lo) / 2u;
-                lnv_text_perf_add_layout_scan_steps_(1u);
+                b->perf_scan_steps++;
                 if (byte_starts[mid] < cl_byte) lo = mid + 1u;
                 else hi = mid;
             }
@@ -1644,12 +1648,12 @@ LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc 
                         if (avail < 0.0f) avail = 0.0f;
                         while (lo < hi) {
                             size_t mid = lo + (hi - lo) / 2u;
-                            lnv_text_perf_add_layout_scan_steps_(1u);
+                            b.perf_scan_steps++;
                             if (clusters[mid].cp_start < dr->cp_start) lo = mid + 1u;
                             else hi = mid;
                         }
                         for (ci = lo; ci < nclusters; ++ci) {
-                            lnv_text_perf_add_layout_scan_steps_(1u);
+                            b.perf_scan_steps++;
                             if (clusters[ci].cp_end > vis_cp_end) break;
                             if (acc + clusters[ci].advance <= avail + 1e-4f) {
                                 acc += clusters[ci].advance;
@@ -1664,14 +1668,14 @@ LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc 
                         size_t lo = 0u, hi = nclusters, ci;
                         while (lo < hi) {
                             size_t mid = lo + (hi - lo) / 2u;
-                            lnv_text_perf_add_layout_scan_steps_(1u);
+                            b.perf_scan_steps++;
                             if (clusters[mid].cp_end <= vis_cp_end) lo = mid + 1u;
                             else hi = mid;
                         }
                         ci = lo;
                         while (ci > 0u) {
                             ci--;
-                            lnv_text_perf_add_layout_scan_steps_(1u);
+                            b.perf_scan_steps++;
                             if (clusters[ci].cp_start < dr->cp_start) break;
                             if (clusters[ci].is_space) vis_cp_end = clusters[ci].cp_start;
                             else break;
@@ -1685,14 +1689,14 @@ LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc 
                     size_t lo = 0u, hi = nclusters, ci;
                     while (lo < hi) {
                         size_t mid = lo + (hi - lo) / 2u;
-                        lnv_text_perf_add_layout_scan_steps_(1u);
+                        b.perf_scan_steps++;
                         if (clusters[mid].cp_end <= trim_vis_end) lo = mid + 1u;
                         else hi = mid;
                     }
                     ci = lo;
                     while (ci > 0u) {
                         ci--;
-                        lnv_text_perf_add_layout_scan_steps_(1u);
+                        b.perf_scan_steps++;
                         if (clusters[ci].cp_start < dr->cp_start) break;
                         if (clusters[ci].is_space) trim_vis_end = clusters[ci].cp_start;
                         else break;
@@ -1752,7 +1756,7 @@ LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc 
                             size_t lo = 0u, hi = nitems, first_it, last_it, span;
                             while (lo < hi) {
                                 size_t mid = lo + (hi - lo) / 2u;
-                                lnv_text_perf_add_layout_scan_steps_(1u);
+                                b.perf_scan_steps++;
                                 if (items[mid].cp_end <= r0) lo = mid + 1u;
                                 else hi = mid;
                             }
@@ -1760,7 +1764,7 @@ LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc 
                             hi = nitems;
                             while (lo < hi) {
                                 size_t mid = lo + (hi - lo) / 2u;
-                                lnv_text_perf_add_layout_scan_steps_(1u);
+                                b.perf_scan_steps++;
                                 if (items[mid].cp_start < r1) lo = mid + 1u;
                                 else hi = mid;
                             }
@@ -1772,7 +1776,7 @@ LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc 
                                 size_t s0 = it->cp_start > r0 ? it->cp_start : r0;
                                 size_t s1 = it->cp_end < r1 ? it->cp_end : r1;
                                 const LnvTextStyle *st;
-                                lnv_text_perf_add_layout_scan_steps_(1u);
+                                b.perf_scan_steps++;
                                 if (s0 >= s1 || it->is_hard_break) continue;
                                 st = &desc->styles[it->style_idx];
 
