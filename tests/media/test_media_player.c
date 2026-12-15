@@ -845,6 +845,9 @@ static void test_media_player_qa_threaded_seek_resets_audio(void)
    on a source attached to an active LnvMediaPlayer must return LNV_ERR_BUSY. */
 static void test_media_player_qa_short_desc_and_busy_metadata(void)
 {
+#if !defined(LNV_HAS_AUDIO)
+    printf("  SKIP media.player.qa_short_desc_and_busy_metadata: LNV_HAS_AUDIO=OFF\n");
+#else
     LnvContextDesc cd = lnv_context_desc_default();
     LnvContext *ctx = NULL;
     size_t short_sz = offsetof(LnvMediaPlayerDesc, flags) + sizeof(LnvMediaPlayerFlags);
@@ -887,6 +890,7 @@ static void test_media_player_qa_short_desc_and_busy_metadata(void)
     lnv_media_source_destroy(src);
     lnv_context_destroy(ctx);
     free(wav);
+#endif
 }
 
 /* [12#6, 12#16 / KI-131, KI-137] Threaded playback state/rate mutation must be race-free, and
