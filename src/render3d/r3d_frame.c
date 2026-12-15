@@ -150,6 +150,7 @@ LnvResult lnv_r3d_begin(LnvRender3D *r3d, const LnvR3dTarget *target, const LnvR
     lnv_vec_clear(&f->order);
     lnv_vec_clear(&f->skin_draws);
     lnv_vec_clear(&f->skin_joints);
+    lnv_vec_clear(&f->particle_draws);
 
     *out_frame = f;
     return LNV_OK;
@@ -480,9 +481,28 @@ void lnv_r3d_frame_draw_mesh_skinned(LnvR3dFrame *frame, LnvR3dMesh mesh, uint32
 
 void lnv_r3d_frame_draw_particles(LnvR3dFrame *frame, LnvR3dParticleSystem particles, const LnvMat4 *world_matrix)
 {
-    (void)particles; (void)world_matrix;
-    r3d_frame_fail_(frame, LNV_ERR_NOT_IMPLEMENTED,
-                    "lnv_r3d_frame_draw_particles: implemented in T6-R3D-02 (Phase 6e)");
+    LnvRender3D *r3d;
+    LnvR3dPartDrawItem_ item;
+    if (frame == NULL || !frame->active || frame->sticky_error != LNV_OK) return;
+    r3d = frame->r3d;
+    if (lnv_context_check_thread(r3d->ctx) != LNV_OK) {
+        r3d_frame_fail_(frame, LNV_ERR_WRONG_THREAD, "lnv_r3d_frame_draw_particles: wrong thread");
+        return;
+    }
+    if (world_matrix == NULL || !lnv_r3d_mat4_is_finite_(world_matrix)) {
+        r3d_frame_fail_(frame, LNV_ERR_INVALID_ARGUMENT, "lnv_r3d_frame_draw_particles: invalid world_matrix");
+        return;
+    }
+    if (lnv_handle_table_get(&r3d->particles, particles.id) == NULL) {
+        r3d_frame_fail_(frame, LNV_ERR_STALE_HANDLE, "lnv_r3d_frame_draw_particles: stale LnvR3dParticleSystem handle");
+        return;
+    }
+    item.ps_id = particles.id;
+    item.world = *world_matrix;
+    if (lnv_vec_push(&frame->particle_draws, &item) != LNV_OK) {
+        r3d_frame_fail_(frame, LNV_ERR_OUT_OF_MEMORY, "lnv_r3d_frame_draw_particles: out of memory");
+        return;
+    }
 }
 
 /* ---- Deterministic in-place heapsort for draw-item order (zero allocation, C17/C++17) -------- */
@@ -818,6 +838,11 @@ LnvResult lnv_r3d_end(LnvRender3D *r3d, LnvR3dFrame *frame, LnvGpuCommandBuffer 
 
     r = lnv_r3d_ibl_ensure_ready_(r3d, use_cmd);
     if (r != LNV_OK) goto fail;
+
+    if (frame->particle_draws.count > 0u) {
+        r = lnv_r3d_particles_dispatch_pending_(r3d, use_cmd);
+        if (r != LNV_OK) goto fail;
+    }
 
     ubo_align = r3d->gpu_caps.uniform_offset_alignment;
     if (ubo_align == 0u) ubo_align = 256u;
@@ -1241,12 +1266,19 @@ LnvResult lnv_r3d_end(LnvRender3D *r3d, LnvR3dFrame *frame, LnvGpuCommandBuffer 
             if (!skybox_drawn && frame->target.draw_skybox && env != NULL) {
                 lnv_r3d_record_skybox_(r3d, use_cmd, env, &frame->camera, aspect, env_int, frame->msaa_samples);
             }
+            if (frame->particle_draws.count > 0u) {
+                r = lnv_r3d_particles_record_draws_(r3d, use_cmd, frame, &stats);
+                if (r != LNV_OK) {
+                    lnv_gpu_cmd_end_render_pass(use_cmd);
+                    goto fail;
+                }
+            }
         }
 
         lnv_gpu_cmd_end_render_pass(use_cmd);
     }
 
-    /* ---- Pass 2: Full-screen HDR Tone Mapping & Color Grading into target->color_texture ----- */
+    /* ---- Pass 2: Optional Bloom + HDR Tone Mapping & Color Grading + optional FXAA/SMAA ------ */
     {
         LnvR3dPostPipeKey_ ppk;
         LnvGpuPipeline post_pipe = {0};
@@ -1254,7 +1286,7 @@ LnvResult lnv_r3d_end(LnvRender3D *r3d, LnvR3dFrame *frame, LnvGpuCommandBuffer 
         LnvGpuRenderPassDesc rp = lnv_gpu_render_pass_desc_default();
         LnvGpuTransient post_tr;
         LnvR3dPostUbo_ pubo;
-        LnvGpuBindGroupEntry bg0, bg1[2];
+        LnvGpuBindGroupEntry bg0, bg1[3];
         LnvGpuBindGroupDesc bgd;
         const LnvR3dPostProcess *pp = &frame->target.post;
         bool use_defaults = (pp->size == 0u);
@@ -1265,11 +1297,24 @@ LnvResult lnv_r3d_end(LnvRender3D *r3d, LnvR3dFrame *frame, LnvGpuCommandBuffer 
                            ? pp->tint
                            : lnv_vec3(1.0f, 1.0f, 1.0f);
         LnvR3dToneMap tm = use_defaults ? LNV_R3D_TONEMAP_NEUTRAL : pp->tone_map;
-        bool encode_srgb = !frame->target_is_srgb && !frame->target_is_float;
+        bool bloom_on = (!use_defaults && pp->bloom_enabled && pp->bloom_intensity > 0.0f);
+        LnvR3dAntiAlias aa_mode = use_defaults ? LNV_R3D_AA_NONE : pp->anti_alias;
+        bool aa_on = (aa_mode == LNV_R3D_AA_FXAA || aa_mode == LNV_R3D_AA_SMAA);
+        bool encode_srgb = aa_on ? true : (!frame->target_is_srgb && !frame->target_is_float);
+
+        if (bloom_on) {
+            r = lnv_r3d_pp_ensure_bloom_(r3d, frame->vp_w, frame->vp_h);
+            if (r != LNV_OK) goto fail;
+            lnv_r3d_pp_record_bloom_(r3d, use_cmd, pp->bloom_threshold, pp->bloom_radius);
+        }
+        if (aa_on) {
+            r = lnv_r3d_pp_ensure_aa_(r3d, frame->vp_w, frame->vp_h);
+            if (r != LNV_OK) goto fail;
+        }
 
         memset(&ppk, 0, sizeof(ppk));
-        ppk.color_format = frame->target_format;
-        ppk.alpha_blend = (frame->target.load == LNV_GPU_LOAD_LOAD) ? 1u : 0u;
+        ppk.color_format = aa_on ? LNV_GPU_FORMAT_RGBA8_UNORM : frame->target_format;
+        ppk.alpha_blend = (!aa_on && frame->target.load == LNV_GPU_LOAD_LOAD) ? 1u : 0u;
         r = lnv_r3d_get_post_pipeline_(r3d, &ppk, &post_pipe);
         if (r != LNV_OK) goto fail;
 
@@ -1279,6 +1324,7 @@ LnvResult lnv_r3d_end(LnvRender3D *r3d, LnvR3dFrame *frame, LnvGpuCommandBuffer 
         pubo.post0[2] = encode_srgb ? 1.0f : 0.0f;
         pubo.post0[3] = sat;
         pubo.post1[0] = con;
+        pubo.post1[1] = bloom_on ? pp->bloom_intensity : 0.0f;
         pubo.post_tint[0] = tint.x;
         pubo.post_tint[1] = tint.y;
         pubo.post_tint[2] = tint.z;
@@ -1293,21 +1339,32 @@ LnvResult lnv_r3d_end(LnvRender3D *r3d, LnvR3dFrame *frame, LnvGpuCommandBuffer 
         stats.upload_bytes += sizeof(pubo);
 
         memset(&ca, 0, sizeof(ca));
-        ca.texture = frame->target.color_texture;
-        ca.load = frame->target.load;
-        ca.store = LNV_GPU_STORE_STORE;
-        ca.clear[0] = frame->target.clear_color.r;
-        ca.clear[1] = frame->target.clear_color.g;
-        ca.clear[2] = frame->target.clear_color.b;
-        ca.clear[3] = frame->target.clear_color.a;
+        if (aa_on) {
+            ca.texture = r3d->aa_ldr;
+            ca.load = LNV_GPU_LOAD_DONT_CARE;
+            ca.store = LNV_GPU_STORE_STORE;
+        } else {
+            ca.texture = frame->target.color_texture;
+            ca.load = frame->target.load;
+            ca.store = LNV_GPU_STORE_STORE;
+            ca.clear[0] = frame->target.clear_color.r;
+            ca.clear[1] = frame->target.clear_color.g;
+            ca.clear[2] = frame->target.clear_color.b;
+            ca.clear[3] = frame->target.clear_color.a;
+        }
 
         rp.color = &ca;
         rp.color_count = 1u;
 
         lnv_gpu_cmd_begin_render_pass(use_cmd, &rp);
-        lnv_gpu_cmd_set_viewport(use_cmd, (float)frame->vp_x, (float)frame->vp_y,
-                                 (float)frame->vp_w, (float)frame->vp_h, 0.0f, 1.0f);
-        lnv_gpu_cmd_set_scissor(use_cmd, frame->vp_x, frame->vp_y, frame->vp_w, frame->vp_h);
+        if (aa_on) {
+            lnv_gpu_cmd_set_viewport(use_cmd, 0.0f, 0.0f, (float)frame->vp_w, (float)frame->vp_h, 0.0f, 1.0f);
+            lnv_gpu_cmd_set_scissor(use_cmd, 0u, 0u, frame->vp_w, frame->vp_h);
+        } else {
+            lnv_gpu_cmd_set_viewport(use_cmd, (float)frame->vp_x, (float)frame->vp_y,
+                                     (float)frame->vp_w, (float)frame->vp_h, 0.0f, 1.0f);
+            lnv_gpu_cmd_set_scissor(use_cmd, frame->vp_x, frame->vp_y, frame->vp_w, frame->vp_h);
+        }
         lnv_gpu_cmd_set_pipeline(use_cmd, post_pipe);
 
         memset(&bg0, 0, sizeof(bg0));
@@ -1324,12 +1381,22 @@ LnvResult lnv_r3d_end(LnvRender3D *r3d, LnvR3dFrame *frame, LnvGpuCommandBuffer 
         bg1[0].texture = r3d->hdr_color;
         bg1[1].binding = 1u;
         bg1[1].sampler = r3d->clamp_sampler;
+        bg1[2].binding = 2u;
+        bg1[2].texture = bloom_on ? r3d->bloom_a : r3d->default_black;
         bgd.entries = bg1;
-        bgd.entry_count = 2u;
+        bgd.entry_count = 3u;
         lnv_gpu_cmd_set_bind_group(use_cmd, 1u, &bgd);
 
         lnv_gpu_cmd_draw(use_cmd, 3u, 1u, 0u, 0u);
         lnv_gpu_cmd_end_render_pass(use_cmd);
+
+        if (aa_on) {
+            r = lnv_r3d_pp_record_aa_(r3d, use_cmd, frame->target.color_texture, frame->target_format,
+                                      frame->target_is_srgb, frame->target_is_float,
+                                      frame->target.load, frame->target.clear_color,
+                                      frame->vp_x, frame->vp_y, frame->vp_w, frame->vp_h, aa_mode);
+            if (r != LNV_OK) goto fail;
+        }
     }
 
     if (own_cmd != NULL) {

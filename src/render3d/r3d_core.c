@@ -98,8 +98,13 @@ static LnvResult r3d_populate_caps_(LnvRender3D *r3d)
     c->max_lights_per_frame = LNV_R3D_MAX_FORWARD_LIGHTS;
     c->max_joints_per_skin = LNV_R3D_MAX_JOINTS;
     c->max_morph_targets = LNV_R3D_MAX_MORPH_TARGETS;
-    c->gpu_particles_compute = false; /* T6-R3D-02 */
-    c->max_particles_gpu = 0u;
+    {
+        const LnvGpuFeatureFlags need_part = LNV_GPU_FEATURE_COMPUTE | LNV_GPU_FEATURE_STORAGE_BUFFERS |
+                                             LNV_GPU_FEATURE_VERTEX_STORAGE_BUFFERS;
+        c->gpu_particles_compute = ((gc.features & need_part) == need_part) &&
+                                   !r3d_env_is_one_("LNV_R3D_FORCE_CPU_PARTICLES");
+    }
+    c->max_particles_gpu = c->gpu_particles_compute ? LNV_R3D_MAX_PARTICLES : 0u;
     c->max_particles_cpu = LNV_R3D_MAX_PARTICLES_CPU;
     c->reverse_z_active = ((gc.features & LNV_GPU_FEATURE_DEPTH_CLIP_ZERO_TO_ONE) != 0u) &&
                           ((r3d->desc.flags & LNV_R3D_FLAG_FORCE_STANDARD_Z) == 0u);
@@ -504,6 +509,7 @@ LnvResult lnv_r3d_recover_if_needed_(LnvRender3D *r3d)
         }
     }
     lnv_r3d_ibl_mark_dirty_(r3d);
+    lnv_r3d_pp_part_mark_dirty_(r3d);
     r3d->gpu_generation = gen;
     return LNV_OK;
 }
@@ -609,6 +615,8 @@ LnvResult lnv_r3d_create(LnvGpuDevice *device, const LnvR3dDesc *desc, LnvRender
     if (r != LNV_OK) goto fail;
     r = lnv_r3d_ibl_init_(r3d);
     if (r != LNV_OK) goto fail;
+    r = lnv_r3d_pp_part_init_(r3d);
+    if (r != LNV_OK) goto fail;
 
     *out_r3d = r3d;
     return LNV_OK;
@@ -659,6 +667,7 @@ void lnv_r3d_destroy(LnvRender3D *r3d)
     lnv_vec_destroy(&r3d->frame.skin_joints);
 
     r3d_destroy_targets_(r3d);
+    lnv_r3d_pp_part_shutdown_(r3d);
     lnv_r3d_ibl_shutdown_(r3d);
     lnv_gpu_buffer_destroy(r3d->device, r3d->default_morph_buf);
     lnv_gpu_texture_destroy(r3d->device, r3d->default_morph_tex);
@@ -706,40 +715,7 @@ LnvResult lnv_r3d_stats(const LnvRender3D *r3d, LnvR3dStats *out_stats)
     return LNV_OK;
 }
 
-/* ---- Planned T6-R3D-02 (Particles / Custom Shaders) honest stubs ----------------------------- */
-
-LnvResult lnv_r3d_particles_create(LnvRender3D *r3d, const LnvR3dParticleDesc *desc, LnvR3dParticleSystem *out_ps)
-{
-    (void)desc;
-    if (out_ps != NULL) out_ps->id = 0u;
-    if (r3d == NULL || out_ps == NULL) return LNV_ERR_INVALID_ARGUMENT;
-    return lnv_context_fail(r3d->ctx, LNV_ERR_NOT_IMPLEMENTED,
-                            "lnv_r3d_particles_create: implemented in T6-R3D-02 (Phase 6e)");
-}
-
-LnvResult lnv_r3d_particles_step(LnvRender3D *r3d, LnvR3dParticleSystem ps, float dt_sec)
-{
-    (void)ps;
-    (void)dt_sec;
-    if (r3d == NULL) return LNV_ERR_INVALID_ARGUMENT;
-    return lnv_context_fail(r3d->ctx, LNV_ERR_NOT_IMPLEMENTED,
-                            "lnv_r3d_particles_step: implemented in T6-R3D-02 (Phase 6e)");
-}
-
-LnvResult lnv_r3d_particles_burst(LnvRender3D *r3d, LnvR3dParticleSystem ps, uint32_t count)
-{
-    (void)ps;
-    (void)count;
-    if (r3d == NULL) return LNV_ERR_INVALID_ARGUMENT;
-    return lnv_context_fail(r3d->ctx, LNV_ERR_NOT_IMPLEMENTED,
-                            "lnv_r3d_particles_burst: implemented in T6-R3D-02 (Phase 6e)");
-}
-
-void lnv_r3d_particles_destroy(LnvRender3D *r3d, LnvR3dParticleSystem ps)
-{
-    (void)r3d;
-    (void)ps;
-}
+/* ---- Planned T6-R3D-02 (Custom Shaders, Phase 6f) honest stubs ------------------------------- */
 
 LnvResult lnv_r3d_shader_create(LnvRender3D *r3d, const LnvR3dShaderDesc *desc, LnvR3dShader *out_shader)
 {

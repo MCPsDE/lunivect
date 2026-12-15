@@ -29,6 +29,7 @@
 #define LNV_R3D_IBL_IRRADIANCE_SIZE   32u
 #define LNV_R3D_BRDF_LUT_SIZE         128u
 #define LNV_R3D_DEFAULT_SHADOW_SIZE   2048u
+#define LNV_R3D_PART_CPU_BATCH_MAX    256u /* 256 * 32 B = 8,192 B <= 16,384 B GLES3 UBO ceiling */
 
 /* Packed interleaved vertex layout (60 bytes, 5 attributes: locations 0..4). */
 typedef struct LnvR3dVertex_ {
@@ -122,6 +123,88 @@ typedef struct LnvR3dPostUbo_ {
     float post_tint[4];
     float post_uv[4];
 } LnvR3dPostUbo_;
+
+typedef struct LnvR3dPpUbo_ {
+    float pp_p0[4];
+    float pp_uv[4];
+} LnvR3dPpUbo_;
+
+typedef struct LnvR3dPartStepUbo_ {
+    float pstep0[4];
+    float pstep1[4];
+    float pstep2[4];
+    float pgravity[4];
+    float pvel_min[4];
+    float pvel_max[4];
+    float pcol_start[4];
+    float pcol_end[4];
+} LnvR3dPartStepUbo_;
+
+typedef struct LnvR3dPartDrawUbo_ {
+    float view_proj[16];
+    float world[16];
+    float cam_right[4];
+    float cam_up[4];
+    float flags[4];
+} LnvR3dPartDrawUbo_;
+
+typedef struct LnvR3dPartBatchUbo_ {
+    float pos_size[LNV_R3D_PART_CPU_BATCH_MAX * 4u];
+    float color[LNV_R3D_PART_CPU_BATCH_MAX * 4u];
+} LnvR3dPartBatchUbo_;
+
+/* 64-byte particle record matching cs_particle_step / vs_particle_gpu. */
+typedef struct LnvR3dParticleRec_ {
+    float pos_age[4];
+    float vel_life[4];
+    float color[4];
+    float size_seed[4];
+} LnvR3dParticleRec_;
+
+/* Particle system payload in LnvHandleTable (tag 0x95). */
+typedef struct LnvR3dParticleSystem_ {
+    LnvR3dParticleDesc desc;
+    bool use_gpu_compute;
+    LnvGpuBuffer gpu_buf;           /* STORAGE | COPY_DST when use_gpu_compute */
+    LnvR3dParticleRec_ *cpu_recs;   /* allocated once when !use_gpu_compute */
+    size_t cpu_recs_bytes;
+    uint32_t spawn_cursor;
+    uint32_t rng_state;
+    float emit_accum;
+    float pending_dt;
+    uint32_t pending_spawn;
+    bool gpu_needs_clear;
+    char debug_name[LNV_GPU_DEBUG_NAME_MAX];
+} LnvR3dParticleSystem_;
+
+typedef struct LnvR3dPartDrawItem_ {
+    uint64_t ps_id;
+    LnvMat4 world;
+} LnvR3dPartDrawItem_;
+
+typedef struct LnvR3dPartPipeKey_ {
+    LnvGpuFormat color_format;
+    LnvGpuFormat depth_format;
+    uint32_t sample_count;
+    uint32_t reverse_z;
+    LnvR3dParticleBlend blend;
+    uint32_t use_gpu_buf; /* 0 = CPU UBO batch VS, 1 = GPU storage buffer VS */
+} LnvR3dPartPipeKey_;
+
+typedef struct LnvR3dPartPipeEntry_ {
+    LnvR3dPartPipeKey_ key;
+    LnvGpuPipeline pipe;
+} LnvR3dPartPipeEntry_;
+
+typedef struct LnvR3dAaPipeKey_ {
+    LnvGpuFormat color_format;
+    uint32_t alpha_blend;
+} LnvR3dAaPipeKey_;
+
+typedef struct LnvR3dAaPipeEntry_ {
+    LnvR3dAaPipeKey_ key;
+    LnvGpuPipeline pipe;
+} LnvR3dAaPipeEntry_;
 
 /* Frustum: 6 normalized inward-facing planes (ax + by + cz + d >= 0 is inside). */
 typedef struct LnvR3dFrustum_ {
@@ -282,8 +365,9 @@ struct LnvR3dFrame {
     LnvVec items;       /* LnvR3dDrawItem_ */
     LnvVec instances;   /* LnvR3dInstanceGpu_ */
     LnvVec order;       /* uint32_t indices into items */
-    LnvVec skin_draws;  /* LnvR3dSkinDraw_ */
-    LnvVec skin_joints; /* float (12 floats per joint: 3x4 affine rows) */
+    LnvVec skin_draws;     /* LnvR3dSkinDraw_ */
+    LnvVec skin_joints;    /* float (12 floats per joint: 3x4 affine rows) */
+    LnvVec particle_draws; /* LnvR3dPartDrawItem_ */
     uint32_t culled_count;
 };
 
@@ -302,6 +386,7 @@ struct LnvRender3D {
     LnvHandleTable meshes;    /* LnvR3dMesh_, tag 0x91 */
     LnvHandleTable materials; /* LnvR3dMaterial_, tag 0x92 */
     LnvHandleTable envs;      /* LnvR3dEnv_, tag 0x93 */
+    LnvHandleTable particles; /* LnvR3dParticleSystem_, tag 0x95 */
 
     /* Built-in shaders & defaults */
     LnvGpuShader vs_main;
@@ -320,6 +405,14 @@ struct LnvRender3D {
     LnvGpuShader ps_prefilter;
     LnvGpuShader vs_skybox;
     LnvGpuShader ps_skybox;
+    LnvGpuShader vs_pp_tri;
+    LnvGpuShader ps_bloom_extract;
+    LnvGpuShader ps_bloom_blur;
+    LnvGpuShader ps_aa;
+    LnvGpuShader cs_particle_step;
+    LnvGpuShader vs_particle_cpu;
+    LnvGpuShader vs_particle_gpu;
+    LnvGpuShader ps_particle;
 
     LnvGpuTexture default_white;
     LnvGpuTexture default_normal;
@@ -352,20 +445,32 @@ struct LnvRender3D {
     LnvGpuPipeline pipe_procedural_sky;
     LnvGpuPipeline pipe_irradiance;
     LnvGpuPipeline pipe_prefilter;
+    LnvGpuPipeline pipe_bloom_extract;
+    LnvGpuPipeline pipe_bloom_blur;
+    LnvGpuComputePipeline pipe_part_step;
 
-    /* Cached offscreen scene targets (rebuilt only on size / MSAA / format change) */
+    /* Cached offscreen scene & post-process targets (rebuilt only on size / MSAA / format change) */
     uint32_t rt_w;
     uint32_t rt_h;
     uint32_t rt_msaa;
     LnvGpuTexture hdr_color;      /* 1x resolved HDR/SDR color texture (SAMPLED | RENDER_TARGET) */
     LnvGpuTexture hdr_msaa_color; /* MSAA color attachment when rt_msaa > 1 */
     LnvGpuTexture depth_tex;      /* depth attachment matching rt_msaa */
+    uint32_t bloom_w;
+    uint32_t bloom_h;
+    LnvGpuTexture bloom_a;        /* half-res HDR bloom extract / final blurred result */
+    LnvGpuTexture bloom_b;        /* half-res HDR bloom horizontal blur ping-pong */
+    uint32_t aa_w;
+    uint32_t aa_h;
+    LnvGpuTexture aa_ldr;         /* full-res RGBA8_UNORM pre-AA tone-mapped buffer */
 
     /* Pipeline caches */
     LnvVec pbr_pipes;    /* LnvR3dPipeEntry_ */
     LnvVec post_pipes;   /* LnvR3dPostPipeEntry_ */
     LnvVec shadow_pipes; /* LnvR3dShadowPipeEntry_ */
     LnvVec skybox_pipes; /* LnvR3dSkyboxPipeEntry_ */
+    LnvVec aa_pipes;     /* LnvR3dAaPipeEntry_ */
+    LnvVec part_pipes;   /* LnvR3dPartPipeEntry_ */
 
     /* Single embedded reusable frame (steady-state zero heap allocation) */
     struct LnvR3dFrame frame;
@@ -406,5 +511,22 @@ void lnv_r3d_compute_csm_(const LnvR3dCamera *cam, float aspect, LnvVec3 light_d
                           uint32_t *out_cascade_count);
 void lnv_r3d_record_skybox_(LnvRender3D *r3d, LnvGpuCommandBuffer *cmd, const LnvR3dEnv_ *env,
                             const LnvR3dCamera *cam, float aspect, float env_intensity, uint32_t msaa);
+
+/* ---- Internal Post-Processing & Particles helpers (r3d_post_particles.c) --------------------- */
+LnvResult lnv_r3d_pp_part_init_(LnvRender3D *r3d);
+void lnv_r3d_pp_part_shutdown_(LnvRender3D *r3d);
+void lnv_r3d_pp_part_destroy_targets_(LnvRender3D *r3d);
+void lnv_r3d_pp_part_mark_dirty_(LnvRender3D *r3d);
+LnvResult lnv_r3d_pp_ensure_bloom_(LnvRender3D *r3d, uint32_t vp_w, uint32_t vp_h);
+LnvResult lnv_r3d_pp_ensure_aa_(LnvRender3D *r3d, uint32_t vp_w, uint32_t vp_h);
+void lnv_r3d_pp_record_bloom_(LnvRender3D *r3d, LnvGpuCommandBuffer *cmd, float threshold, float radius);
+LnvResult lnv_r3d_pp_record_aa_(LnvRender3D *r3d, LnvGpuCommandBuffer *cmd, LnvGpuTexture dst_tex,
+                                LnvGpuFormat dst_format, bool dst_is_srgb, bool dst_is_float,
+                                LnvGpuLoadOp load_op, LnvColor clear_color,
+                                uint32_t vx, uint32_t vy, uint32_t vw, uint32_t vh,
+                                LnvR3dAntiAlias mode);
+LnvResult lnv_r3d_particles_dispatch_pending_(LnvRender3D *r3d, LnvGpuCommandBuffer *cmd);
+LnvResult lnv_r3d_particles_record_draws_(LnvRender3D *r3d, LnvGpuCommandBuffer *cmd,
+                                          const LnvR3dFrame *frame, LnvR3dStats *stats);
 
 #endif /* LUNIVECT_RENDER3D_INTERNAL_H */

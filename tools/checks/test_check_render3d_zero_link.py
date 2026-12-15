@@ -20,6 +20,7 @@ SAMPLE_ON_MAP = SAMPLE_OFF_MAP + """
  0001:00012000       lnv_r3d_mesh_create                 0000000180013000 f   lunivect_render3d:r3d_mesh_mat.c.obj
  0001:00013000       lnv_r3d_begin                       0000000180014000 f   lunivect_render3d:r3d_frame.c.obj
  0001:00014000       lnv_r3d_env_create_procedural_sky   0000000180015000 f   lunivect_render3d:r3d_ibl_csm.c.obj
+ 0001:00015000       lnv_r3d_particles_create            0000000180016000 f   lunivect_render3d:r3d_post_particles.c.obj
 """
 
 

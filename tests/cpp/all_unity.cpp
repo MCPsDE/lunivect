@@ -23,6 +23,7 @@
 #  include "../../src/render3d/r3d_core.c"
 #  include "../../src/render3d/r3d_mesh_mat.c"
 #  include "../../src/render3d/r3d_ibl_csm.c"
+#  include "../../src/render3d/r3d_post_particles.c"
 #  include "../../src/render3d/r3d_frame.c"
 #endif
 #include "../../src/platform/platform.c"

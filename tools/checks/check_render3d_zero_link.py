@@ -29,21 +29,24 @@ FORBIDDEN_RENDER3D_MAP_PATTERNS = [
     r"r3d_mesh_mat\.c",
     r"r3d_frame\.c",
     r"r3d_ibl_csm\.c",
+    r"r3d_post_particles\.c",
     r"\b_?lnv_r3d_create\b",
     r"\b_?lnv_r3d_mesh_create\b",
     r"\b_?lnv_r3d_material_create\b",
     r"\b_?lnv_r3d_begin\b",
     r"\b_?lnv_r3d_end\b",
     r"\b_?lnv_r3d_env_create_procedural_sky\b",
+    r"\b_?lnv_r3d_particles_create\b",
     r"\b_?lnv_r3d_mat4_look_at\b",
 ]
 
 EXPECTED_RENDER3D_ON_GROUPS = {
-    "core":     [r"r3d_core", r"\b_?lnv_r3d_create\b", r"\b_?lnv_r3d_caps\b"],
-    "math":     [r"r3d_math", r"\b_?lnv_r3d_mat4_look_at\b"],
-    "mesh_mat": [r"r3d_mesh_mat", r"\b_?lnv_r3d_mesh_create\b", r"\b_?lnv_r3d_material_create\b"],
-    "frame":    [r"r3d_frame", r"\b_?lnv_r3d_begin\b", r"\b_?lnv_r3d_end\b"],
-    "ibl_csm":  [r"r3d_ibl_csm", r"\b_?lnv_r3d_env_create_procedural_sky\b"],
+    "core":           [r"r3d_core", r"\b_?lnv_r3d_create\b", r"\b_?lnv_r3d_caps\b"],
+    "math":           [r"r3d_math", r"\b_?lnv_r3d_mat4_look_at\b"],
+    "mesh_mat":       [r"r3d_mesh_mat", r"\b_?lnv_r3d_mesh_create\b", r"\b_?lnv_r3d_material_create\b"],
+    "frame":          [r"r3d_frame", r"\b_?lnv_r3d_begin\b", r"\b_?lnv_r3d_end\b"],
+    "ibl_csm":        [r"r3d_ibl_csm", r"\b_?lnv_r3d_env_create_procedural_sky\b"],
+    "post_particles": [r"r3d_post_particles", r"\b_?lnv_r3d_particles_create\b"],
 }
 
 EXPECTED_GPU_INTACT_PATTERNS = [
@@ -58,6 +61,7 @@ EXPECTED_RENDER3D_EXPORTS = [
     "lnv_r3d_begin",
     "lnv_r3d_end",
     "lnv_r3d_env_create_procedural_sky",
+    "lnv_r3d_particles_create",
     "lnv_r3d_mat4_look_at",
 ]
 

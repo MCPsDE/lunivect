@@ -938,7 +938,7 @@ LNV_API void lnv_r3d_frame_draw_particles(LnvR3dFrame *frame, LnvR3dParticleSyst
 ```
 
 Submit a 3D particle system draw (Phase 6e / T6-R3D-02).
-@return void (sets LNV_ERR_NOT_IMPLEMENTED before T6-R3D-02).
+@return void (errors recorded as sticky frame error).
 @ownership Borrows `frame` and `world_matrix`.
 @thread owner thread of `device`
 @stability experimental
@@ -997,8 +997,8 @@ LNV_API LnvResult lnv_r3d_particles_create(LnvRender3D *r3d, const LnvR3dParticl
 ```
 
 Create a 3D particle system (Phase 6e / T6-R3D-02).
-@return LNV_OK or LNV_ERR_NOT_IMPLEMENTED (before T6-R3D-02), LNV_ERR_INVALID_ARGUMENT,
-        LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
+@return LNV_OK or LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED,
+        LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
 @ownership Caller owns `*out_ps`; destroy with lnv_r3d_particles_destroy before `r3d`.
 @thread owner thread of `device`
 @stability experimental
@@ -1010,7 +1010,7 @@ LNV_API LnvResult lnv_r3d_particles_step(LnvRender3D *r3d, LnvR3dParticleSystem 
 ```
 
 Advance particle simulation by `dt_sec` seconds (Phase 6e / T6-R3D-02).
-@return LNV_OK or LNV_ERR_NOT_IMPLEMENTED (before T6-R3D-02).
+@return LNV_OK or LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
 @ownership Borrows `r3d`.
 @thread owner thread of `device`
 @stability experimental
@@ -1022,7 +1022,7 @@ LNV_API LnvResult lnv_r3d_particles_burst(LnvRender3D *r3d, LnvR3dParticleSystem
 ```
 
 Emit `count` particles immediately (Phase 6e / T6-R3D-02).
-@return LNV_OK or LNV_ERR_NOT_IMPLEMENTED (before T6-R3D-02).
+@return LNV_OK or LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
 @ownership Borrows `r3d`.
 @thread owner thread of `device`
 @stability experimental

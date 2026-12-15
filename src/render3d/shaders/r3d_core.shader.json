@@ -41,6 +41,7 @@
     "R3dShadowPassUBO": { "group": 0, "binding": 0 },
     "R3dPostUBO":       { "group": 0, "binding": 0 },
     "tex_hdr":          { "group": 1, "binding": 0 },
-    "smp_hdr":          { "group": 1, "binding": 1 }
+    "smp_hdr":          { "group": 1, "binding": 1 },
+    "tex_bloom":        { "group": 1, "binding": 2 }
   }
 }
