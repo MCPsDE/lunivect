@@ -3741,6 +3741,573 @@ static void test_rfc0021_glyph_raster_desc_versioning(void)
     free(ttf);
 }
 
+/* ---- T5-QA-01 regressions (Gemini review triage, docs/security/2026-12-14-gemini-triage-text-docs.md) */
+
+/* Allocator that refuses any single request above `cap` bytes (instead of handing a multi-GiB
+ * request to the system allocator) and records the largest request it saw. */
+typedef struct QaCappedAlloc_ {
+    LnvAllocator iface;
+    const LnvAllocator *parent;
+    size_t cap;
+    size_t largest;
+} QaCappedAlloc_;
+
+static void *qa_capped_alloc_(void *user, size_t size, size_t align)
+{
+    QaCappedAlloc_ *c = (QaCappedAlloc_ *)user;
+    if (size > c->largest) c->largest = size;
+    if (size > c->cap) return NULL;
+    return lnv_alloc(c->parent, size, align);
+}
+
+static void *qa_capped_realloc_(void *user, void *ptr, size_t old_size, size_t new_size, size_t align)
+{
+    QaCappedAlloc_ *c = (QaCappedAlloc_ *)user;
+    if (new_size > c->largest) c->largest = new_size;
+    if (new_size > c->cap) return NULL;
+    return lnv_realloc(c->parent, ptr, old_size, new_size, align);
+}
+
+static void qa_capped_free_(void *user, void *ptr, size_t size, size_t align)
+{
+    QaCappedAlloc_ *c = (QaCappedAlloc_ *)user;
+    lnv_free(c->parent, ptr, size, align);
+}
+
+/* 09#1: fallback_cache_entries has an upper bound, and the open-addressing index always keeps at
+ * least half of its buckets empty (a full table made every probe loop forever under the lock). */
+static void test_fallback_cache_entries_bounds(void)
+{
+    static const uint32_t k_bad[3] = {LNV_TEXT_MAX_FALLBACK_CACHE_ENTRIES + 1u, 0x80000008u, UINT32_MAX};
+    LnvTrackingAllocator tracker;
+    QaCappedAlloc_ capped;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvTextEngineDesc ed;
+    LnvAllocStats st;
+    uint32_t i;
+
+    lnv_tracking_allocator_init(&tracker, lnv_default_allocator());
+    memset(&capped, 0, sizeof(capped));
+    capped.iface.size = (uint32_t)sizeof(LnvAllocator);
+    capped.iface.alloc = qa_capped_alloc_;
+    capped.iface.realloc = qa_capped_realloc_;
+    capped.iface.free = qa_capped_free_;
+    capped.iface.user = &capped;
+    capped.parent = &tracker.iface;
+    capped.cap = (size_t)256u << 20;
+    cd.allocator = &capped.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+
+    memset(&ed, 0, sizeof(ed));
+    ed.size = (uint32_t)sizeof(ed);
+    for (i = 0u; i < 3u; ++i) {
+        ed.fallback_cache_entries = k_bad[i];
+        eng = (LnvTextEngine *)(uintptr_t)1u;
+        LNV_CHECK_EQ_INT(lnv_text_engine_create(ctx, &ed, &eng), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK(eng == NULL);
+    }
+    /* Rejected before any cache allocation was attempted. */
+    LNV_CHECK(capped.largest < ((size_t)64u << 20));
+
+    /* Default, minimum and maximum: the index has at least twice as many buckets as nodes. */
+    {
+        static const uint32_t k_ok[4] = {0u, 1u, 4096u, LNV_TEXT_MAX_FALLBACK_CACHE_ENTRIES};
+        for (i = 0u; i < 4u; ++i) {
+            ed.fallback_cache_entries = k_ok[i];
+            LNV_REQUIRE(lnv_text_engine_create(ctx, &ed, &eng) == LNV_OK);
+            LNV_CHECK(eng->fb_node_cap >= 16u);
+            LNV_CHECK(eng->fb_node_cap <= LNV_TEXT_MAX_FALLBACK_CACHE_ENTRIES);
+            LNV_CHECK((uint64_t)eng->fb_bucket_cap >= 2u * (uint64_t)eng->fb_node_cap);
+            LNV_CHECK((eng->fb_bucket_cap & (eng->fb_bucket_cap - 1u)) == 0u);
+            lnv_text_engine_destroy(eng);
+            eng = NULL;
+        }
+    }
+
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tracker, &st);
+    LNV_CHECK_EQ_U64(st.live_bytes, (uint64_t)0);
+    lnv_tracking_allocator_destroy(&tracker);
+}
+
+/* 09#2: every allocation failure inside lnv_text_engine_create unwinds cleanly. The tracking
+ * allocator panics when a block is freed with a size other than the one it was allocated with
+ * (fb_nodes allocated but fb_buckets not: the caps were still 0 at destroy). */
+static void test_engine_create_oom_sweep(void)
+{
+    LnvTrackingAllocator tracker;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvTextEngineDesc ed;
+    LnvAllocStats base, st;
+    bool succeeded = false;
+    int64_t k;
+
+    lnv_tracking_allocator_init(&tracker, lnv_default_allocator());
+    cd.allocator = &tracker.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    memset(&ed, 0, sizeof(ed));
+    ed.size = (uint32_t)sizeof(ed);
+    ed.fallback_cache_entries = 64u;
+    lnv_tracking_allocator_stats(&tracker, &base);
+
+    for (k = 0; k < 4096 && !succeeded; ++k) {
+        LnvTextEngine *eng = (LnvTextEngine *)(uintptr_t)1u;
+        LnvResult r;
+        lnv_tracking_allocator_fail_after(&tracker, k);
+        r = lnv_text_engine_create(ctx, &ed, &eng);
+        lnv_tracking_allocator_fail_after(&tracker, -1);
+        if (r == LNV_OK) {
+            LNV_CHECK(eng != NULL);
+            lnv_text_engine_destroy(eng);
+            succeeded = true;
+        } else {
+            LNV_CHECK(eng == NULL);
+            LNV_CHECK(r == LNV_ERR_OUT_OF_MEMORY);
+        }
+        lnv_tracking_allocator_stats(&tracker, &st);
+        LNV_CHECK_EQ_U64(st.live_bytes, base.live_bytes);
+        LNV_CHECK_EQ_U64(st.live_count, base.live_count);
+    }
+    LNV_CHECK(succeeded);
+
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tracker, &st);
+    LNV_CHECK_EQ_U64(st.live_bytes, (uint64_t)0);
+    lnv_tracking_allocator_destroy(&tracker);
+}
+
+/* 09#4: releasing a collection purges its fallback entries; the freed slots must be reused.
+ * Before the fix purged nodes stayed counted in fb_node_used but were unreachable from the LRU
+ * list, so a full purge left a cache that could hold exactly one entry. */
+static uint32_t qa_count_fallback_nodes(LnvTextEngine *eng, uint64_t collection_id)
+{
+    uint32_t i, n = 0u;
+    lnv_mutex_lock(&eng->lock);
+    for (i = 0u; i < eng->fb_node_used; ++i) {
+        if (eng->fb_nodes[i].occupied && eng->fb_nodes[i].key.collection_id == collection_id) ++n;
+    }
+    lnv_mutex_unlock(&eng->lock);
+    return n;
+}
+
+static void test_fallback_cache_purge_reuses_slots(void)
+{
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvTextEngineDesc ed;
+    LnvFontCollection *col_a = NULL, *col_b = NULL, *col_c = NULL;
+    LnvFontCollectionDesc fcd;
+    LnvFontSource src;
+    LnvFontQuery q;
+    size_t sz = 0u;
+    uint32_t i;
+    TestFontSpec sp = {"PurgeSans", 400, 5, false, false, false, 800, -200, 0, 0, 0, 0, 'A', 'Z'};
+    uint8_t *ttf = build_test_ttf(&sp, &sz);
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    memset(&ed, 0, sizeof(ed));
+    ed.size = (uint32_t)sizeof(ed);
+    ed.fallback_cache_entries = 16u;
+    LNV_REQUIRE(lnv_text_engine_create(ctx, &ed, &eng) == LNV_OK);
+
+    memset(&src, 0, sizeof(src));
+    src.data = ttf;
+    src.data_size = sz;
+    memset(&fcd, 0, sizeof(fcd));
+    fcd.size = (uint32_t)sizeof(fcd);
+    fcd.sources = &src;
+    fcd.source_count = 1u;
+    fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    memset(&q, 0, sizeof(q));
+    q.family = "PurgeSans";
+
+    /* A and B fill the cache 8 + 8; releasing A purges half of it. */
+    LNV_REQUIRE(lnv_font_collection_create(eng, &fcd, &col_a) == LNV_OK);
+    LNV_REQUIRE(lnv_font_collection_create(eng, &fcd, &col_b) == LNV_OK);
+    for (i = 0u; i < 8u; ++i) {
+        uint32_t cp = (uint32_t)('A' + i);
+        LNV_CHECK(lnv_text_resolve_cluster_font_(col_a, &q, "en", 16.0f, &cp, 1u).face != NULL);
+        LNV_CHECK(lnv_text_resolve_cluster_font_(col_b, &q, "en", 16.0f, &cp, 1u).face != NULL);
+    }
+    LNV_CHECK_EQ_INT(qa_count_fallback_nodes(eng, col_b->collection_id), 8u);
+    lnv_font_collection_release(col_a);
+    LNV_CHECK_EQ_INT(qa_count_fallback_nodes(eng, col_b->collection_id), 8u);
+
+    /* The 8 purged slots are reused: B grows to 16 entries without evicting anything. */
+    for (i = 8u; i < 16u; ++i) {
+        uint32_t cp = (uint32_t)('A' + i);
+        LNV_CHECK(lnv_text_resolve_cluster_font_(col_b, &q, "en", 16.0f, &cp, 1u).face != NULL);
+    }
+    LNV_CHECK_EQ_INT(qa_count_fallback_nodes(eng, col_b->collection_id), 16u);
+
+    /* Full purge, then a new collection gets the whole capacity back. */
+    lnv_font_collection_release(col_b);
+    LNV_REQUIRE(lnv_font_collection_create(eng, &fcd, &col_c) == LNV_OK);
+    for (i = 0u; i < 16u; ++i) {
+        uint32_t cp = (uint32_t)('A' + i);
+        LNV_CHECK(lnv_text_resolve_cluster_font_(col_c, &q, "en", 16.0f, &cp, 1u).face != NULL);
+    }
+    LNV_CHECK_EQ_INT(qa_count_fallback_nodes(eng, col_c->collection_id), 16u);
+    /* LRU still evicts the least recently used entry once full ('A' is the oldest). */
+    {
+        uint32_t cp = (uint32_t)'Q';
+        LNV_CHECK(lnv_text_resolve_cluster_font_(col_c, &q, "en", 16.0f, &cp, 1u).face != NULL);
+        LNV_CHECK_EQ_INT(qa_count_fallback_nodes(eng, col_c->collection_id), 16u);
+    }
+
+    lnv_font_collection_release(col_c);
+    lnv_text_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    free(ttf);
+}
+
+/* 09#5: every allocation failure inside lnv_text_layout_create unwinds without leaking (the four
+ * glyph arrays were freed only when total_glyphs > 0, which was set after all four succeeded). */
+static void test_layout_create_oom_sweep(void)
+{
+    LnvTrackingAllocator tracker;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvFontCollection *col = NULL;
+    LnvFontCollectionDesc fcd;
+    LnvFontSource src;
+    LnvTextStyle st[2];
+    LnvTextStyleRun runs[2];
+    LnvTextLayoutDesc ld;
+    LnvAllocStats ast;
+    bool succeeded = false;
+    int64_t k;
+    size_t sz = 0u;
+    static const char k_text[] = "hello world, wrapped text with an underline";
+    TestFontSpec sp = {"OomFont", 400u, 5u, false, false, false, 800, -200, 0, 0, 0, 0, 0x20u, 0x7Au};
+    uint8_t *ttf = build_test_ttf(&sp, &sz);
+
+    lnv_tracking_allocator_init(&tracker, lnv_default_allocator());
+    cd.allocator = &tracker.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng) == LNV_OK);
+    memset(&src, 0, sizeof(src));
+    src.data = ttf;
+    src.data_size = sz;
+    memset(&fcd, 0, sizeof(fcd));
+    fcd.size = (uint32_t)sizeof(fcd);
+    fcd.sources = &src;
+    fcd.source_count = 1u;
+    fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    LNV_REQUIRE(lnv_font_collection_create(eng, &fcd, &col) == LNV_OK);
+
+    memset(st, 0, sizeof(st));
+    st[0].font.family = "OomFont";
+    st[0].size = 20.0f;
+    st[1] = st[0];
+    st[1].decoration = LNV_TEXT_UNDERLINE;
+    runs[0].start = 0u;
+    runs[0].end = 12u;
+    runs[0].style = 0u;
+    runs[1].start = 12u;
+    runs[1].end = sizeof(k_text) - 1u;
+    runs[1].style = 1u;
+    memset(&ld, 0, sizeof(ld));
+    ld.size = (uint32_t)sizeof(ld);
+    ld.fonts = col;
+    ld.text = k_text;
+    ld.text_len = sizeof(k_text) - 1u;
+    ld.styles = st;
+    ld.style_count = 2u;
+    ld.runs = runs;
+    ld.run_count = 2u;
+    ld.max_width = 150.0f;
+    ld.wrap = LNV_TEXT_WRAP_WORD;
+
+    for (k = 0; k < 4096 && !succeeded; ++k) {
+        LnvTextLayout *ly = (LnvTextLayout *)(uintptr_t)1u;
+        LnvResult r;
+        lnv_tracking_allocator_fail_after(&tracker, k);
+        r = lnv_text_layout_create(eng, &ld, &ly);
+        lnv_tracking_allocator_fail_after(&tracker, -1);
+        if (r == LNV_OK) {
+            LnvTextMetrics tm;
+            lnv_text_layout_metrics(ly, &tm);
+            LNV_CHECK(tm.line_count > 1u);
+            LNV_CHECK(lnv_text_layout_decoration_count(ly) > 0u);
+            lnv_text_layout_destroy(ly);
+            succeeded = true;
+        } else {
+            LNV_CHECK(ly == NULL);
+            LNV_CHECK(r == LNV_ERR_OUT_OF_MEMORY);
+        }
+    }
+    LNV_CHECK(succeeded);
+
+    lnv_font_collection_release(col);
+    lnv_text_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    free(ttf);
+    lnv_tracking_allocator_stats(&tracker, &ast);
+    LNV_CHECK_EQ_U64(ast.live_bytes, (uint64_t)0);
+    LNV_CHECK_EQ_U64(ast.live_count, (uint64_t)0);
+    lnv_tracking_allocator_destroy(&tracker);
+}
+
+/* 09#6: font query values that are out of range must not reach float -> integer conversions
+ * (UBSan float-cast-overflow): NaN/Inf variation values are rejected, and a huge but finite
+ * stretch is matched with a saturated distance. */
+static void test_layout_font_query_float_ranges(void)
+{
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvFontCollection *col = NULL;
+    const LnvFontFace *face;
+    LnvTextStyle st;
+    LnvTextLayoutDesc ld;
+    LnvTextLayout *ly = NULL;
+    LnvFontVariation var;
+    size_t sz = 0u;
+    uint8_t *ttf = lnv_build_synth_colrv1_var_ttf("QaVarFont", &sz);
+
+    LNV_REQUIRE(ttf != NULL);
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng) == LNV_OK);
+    face = load_single_face_from_ttf(eng, ttf, sz, &col);
+    LNV_REQUIRE(face != NULL);
+
+    memset(&st, 0, sizeof(st));
+    st.font.family = "QaVarFont";
+    st.size = 20.0f;
+    memset(&ld, 0, sizeof(ld));
+    ld.size = (uint32_t)sizeof(ld);
+    ld.fonts = col;
+    ld.text = "S";
+    ld.text_len = 1u;
+    ld.styles = &st;
+    ld.style_count = 1u;
+
+    var.tag = LNV_FONT_TAG('w', 'g', 'h', 't');
+    var.value = NAN;
+    st.font.variations = &var;
+    st.font.variation_count = 1u;
+    LNV_CHECK_EQ_INT(lnv_text_layout_create(eng, &ld, &ly), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(ly == NULL);
+    var.value = INFINITY;
+    LNV_CHECK_EQ_INT(lnv_text_layout_create(eng, &ld, &ly), LNV_ERR_INVALID_ARGUMENT);
+    var.value = -INFINITY;
+    LNV_CHECK_EQ_INT(lnv_text_layout_create(eng, &ld, &ly), LNV_ERR_INVALID_ARGUMENT);
+
+    /* Finite out-of-axis values are clamped to the axis range. */
+    var.value = 3.0e38f;
+    LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+    lnv_text_layout_destroy(ly);
+    ly = NULL;
+    var.tag = LNV_FONT_TAG('w', 'd', 't', 'h');
+    LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+    lnv_text_layout_destroy(ly);
+    ly = NULL;
+
+    /* Huge finite stretch: CSS distance saturates instead of overflowing uint32_t. */
+    st.font.variations = NULL;
+    st.font.variation_count = 0u;
+    st.font.stretch = 3.0e38f;
+    LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &ly) == LNV_OK);
+    lnv_text_layout_destroy(ly);
+
+    lnv_font_collection_release(col);
+    lnv_text_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    free(ttf);
+}
+
+/* 09#3: COLRv1 glyphs without a ClipBox whose transforms push the outline bounds outside the
+ * int32 range (or to Inf/NaN) are rejected with LNV_ERR_LIMIT_EXCEEDED. Before the fix the bounds
+ * were converted with (int32_t)floorf(...) (UBSan float-cast-overflow) and usually returned an
+ * empty bitmap with LNV_OK.
+ *   GID 1 ('1'): 10 nested PaintTransform(scale 30000) -> PaintGlyph -> PaintSolid (overflows to Inf)
+ *   GID 2 ('2'): 3 nested PaintTransform(scale 1000)   -> finite bounds far above INT32_MAX
+ *   GID 3 ('3'): PaintGlyph -> PaintSolid (valid, no ClipBox) */
+static uint8_t *qa_build_colrv1_unbounded_ttf(size_t *out_size)
+{
+    static const uint8_t pal0[1][4] = {{40u, 160u, 220u, 255u}};
+    static const uint32_t k_levels[3] = {10u, 3u, 0u};
+    static const double k_scale[3] = {30000.0, 1000.0, 1.0};
+    TcfCmapPair_ pairs[3];
+    TcfBaseTables_ bt;
+    TcfBuf_ cpal = {0}, colr = {0};
+    TcfTable_ tbls[12];
+    size_t bgl_off, bgl_patch[3];
+    uint32_t g, i;
+    uint8_t *ttf;
+
+    for (i = 0u; i < 3u; ++i) {
+        pairs[i].cp = (uint32_t)('1' + i);
+        pairs[i].gid = (uint16_t)(1u + i);
+    }
+    tcf_build_base("QaUnbounded", 4u, pairs, 3u, true, &bt);
+    tcf_build_cpal(pal0, NULL, 1u, &cpal);
+
+    /* COLR v1 header (34 B): no layer list, no clip list. */
+    tcf_u16(&colr, 1u);
+    tcf_u16(&colr, 0u); tcf_u32(&colr, 0u); tcf_u32(&colr, 0u); tcf_u16(&colr, 0u);
+    tcf_u32(&colr, 0u); /* [14] baseGlyphListOffset */
+    tcf_u32(&colr, 0u); /* [18] layerListOffset */
+    tcf_u32(&colr, 0u); /* [22] clipListOffset */
+    tcf_u32(&colr, 0u); tcf_u32(&colr, 0u);
+
+    bgl_off = colr.len;
+    tcf_patch_u32(&colr, 14u, (uint32_t)bgl_off);
+    tcf_u32(&colr, 3u);
+    for (g = 0u; g < 3u; ++g) {
+        tcf_u16(&colr, (uint16_t)(1u + g));
+        bgl_patch[g] = colr.len;
+        tcf_u32(&colr, 0u);
+    }
+    for (g = 0u; g < 3u; ++g) {
+        tcf_patch_u32(&colr, bgl_patch[g], (uint32_t)(colr.len - bgl_off));
+        for (i = 0u; i < k_levels[g]; ++i) {
+            /* PaintTransform: format 12, Offset24 paint (+31), Offset24 Affine2x3 (+7). */
+            tcf_u8(&colr, 12u); tcf_u24(&colr, 31u); tcf_u24(&colr, 7u);
+            tcf_i32(&colr, tcf_fixed(k_scale[g])); tcf_i32(&colr, 0);
+            tcf_i32(&colr, 0); tcf_i32(&colr, tcf_fixed(k_scale[g]));
+            tcf_i32(&colr, 0); tcf_i32(&colr, 0);
+        }
+        /* PaintGlyph(GID 3 outline) -> PaintSolid(palette 0). */
+        tcf_u8(&colr, 10u); tcf_u24(&colr, 6u); tcf_u16(&colr, 3u);
+        tcf_u8(&colr, 2u);  tcf_u16(&colr, 0u); tcf_i16(&colr, tcf_f2dot14(1.0));
+    }
+
+    memcpy(tbls[0].tag, "COLR", 4u); tbls[0].data = colr.data; tbls[0].len = colr.len;
+    memcpy(tbls[1].tag, "CPAL", 4u); tbls[1].data = cpal.data; tbls[1].len = cpal.len;
+    memcpy(tbls[2].tag, "OS/2", 4u); tbls[2].data = bt.os2.data; tbls[2].len = bt.os2.len;
+    memcpy(tbls[3].tag, "cmap", 4u); tbls[3].data = bt.cmap.data; tbls[3].len = bt.cmap.len;
+    memcpy(tbls[4].tag, "glyf", 4u); tbls[4].data = bt.glyf.data; tbls[4].len = bt.glyf.len;
+    memcpy(tbls[5].tag, "head", 4u); tbls[5].data = bt.head.data; tbls[5].len = bt.head.len;
+    memcpy(tbls[6].tag, "hhea", 4u); tbls[6].data = bt.hhea.data; tbls[6].len = bt.hhea.len;
+    memcpy(tbls[7].tag, "hmtx", 4u); tbls[7].data = bt.hmtx.data; tbls[7].len = bt.hmtx.len;
+    memcpy(tbls[8].tag, "loca", 4u); tbls[8].data = bt.loca.data; tbls[8].len = bt.loca.len;
+    memcpy(tbls[9].tag, "maxp", 4u); tbls[9].data = bt.maxp.data; tbls[9].len = bt.maxp.len;
+    memcpy(tbls[10].tag, "name", 4u); tbls[10].data = bt.name.data; tbls[10].len = bt.name.len;
+    memcpy(tbls[11].tag, "post", 4u); tbls[11].data = bt.post.data; tbls[11].len = bt.post.len;
+    ttf = tcf_assemble_sfnt(tbls, 12u, out_size);
+    tcf_buf_free(&colr);
+    tcf_buf_free(&cpal);
+    tcf_base_free(&bt);
+    return ttf;
+}
+
+static void test_color_colrv1_unbounded_bbox(void)
+{
+    static const float k_sizes[3] = {16.0f, 32.0f, 64.0f};
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvFontCollection *col = NULL;
+    const LnvFontFace *face;
+    LnvGlyphRasterDesc rd;
+    LnvGlyphBitmap bm;
+    size_t sz = 0u;
+    uint32_t i;
+    uint8_t *ttf = qa_build_colrv1_unbounded_ttf(&sz);
+
+    LNV_REQUIRE(ttf != NULL);
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng) == LNV_OK);
+    face = load_single_face_from_ttf(eng, ttf, sz, &col);
+    LNV_REQUIRE(face != NULL);
+
+    for (i = 0u; i < 3u; ++i) {
+        rd = lnv_glyph_raster_desc_default();
+        rd.size_px = k_sizes[i];
+        rd.mode = LNV_GLYPH_RASTER_COLOR;
+        LNV_CHECK_EQ_INT(lnv_text_rasterize_glyph(eng, face, 1u, &rd, &bm), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_INT(lnv_text_rasterize_glyph(eng, face, 2u, &rd, &bm), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_REQUIRE(lnv_text_rasterize_glyph(eng, face, 3u, &rd, &bm) == LNV_OK);
+        LNV_CHECK_EQ_INT(bm.format, LNV_GLYPH_BITMAP_RGBA8_PREMUL);
+        LNV_CHECK(bm.width > 0u && bm.height > 0u);
+    }
+
+    lnv_font_collection_release(col);
+    lnv_text_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    free(ttf);
+}
+
+/* 09#9: outlines below 1 px keep their requested scale. FreeType clamps char sizes below 1 px to
+ * 1 px, so the outline must be loaded at >= 1 px and scaled down (it came back at 1 px size). */
+static void test_glyph_outline_sub_pixel_size(void)
+{
+    static const float k_sizes[4] = {0.25f, 0.5f, 1.0f, 4.0f};
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvFontCollection *col = NULL;
+    const LnvFontFace *face;
+    LnvPathData path;
+    size_t sz = 0u;
+    uint32_t si, i;
+    uint8_t *ttf = build_square_contour_ttf(&sz);
+
+    LNV_REQUIRE(ttf != NULL);
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng) == LNV_OK);
+    face = load_single_face_from_ttf(eng, ttf, sz, &col);
+    LNV_REQUIRE(face != NULL);
+
+    for (si = 0u; si < 4u; ++si) {
+        float min_y = 1e30f;
+        LNV_REQUIRE(lnv_text_glyph_outline(eng, face, 34u, k_sizes[si], 0u, &path) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_path_validate(&path), LNV_OK);
+        for (i = 0u; i < path.point_count; ++i) {
+            if (path.points[i].y < min_y) min_y = path.points[i].y;
+        }
+        /* The contour top is y = 700 units at 1000 upem: -0.7 * size, y down. */
+        LNV_CHECK_NEAR(min_y, -0.7f * k_sizes[si], 0.02f * k_sizes[si] + 1e-4f);
+    }
+
+    lnv_font_collection_release(col);
+    lnv_text_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    free(ttf);
+}
+
+/* 09#10: lnv_font_collection_create off the engine's owner thread reports LNV_ERR_WRONG_THREAD
+ * like every other owner-thread text call (08-threading.md §5), not LNV_ERR_PRECONDITION. */
+typedef struct QaOffThreadCollection_ {
+    LnvTextEngine *eng;
+    LnvResult r;
+    LnvFontCollection *col;
+} QaOffThreadCollection_;
+
+static void qa_off_thread_collection_fn(void *user)
+{
+    QaOffThreadCollection_ *a = (QaOffThreadCollection_ *)user;
+    LnvFontCollectionDesc fcd;
+    memset(&fcd, 0, sizeof(fcd));
+    fcd.size = (uint32_t)sizeof(fcd);
+    fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+    a->col = (LnvFontCollection *)(uintptr_t)1u;
+    a->r = lnv_font_collection_create(a->eng, &fcd, &a->col);
+}
+
+static void test_collection_create_wrong_thread(void)
+{
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvThread *th = NULL;
+    QaOffThreadCollection_ args;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng) == LNV_OK);
+    memset(&args, 0, sizeof(args));
+    args.eng = eng;
+    LNV_REQUIRE(lnv_thread_create(NULL, qa_off_thread_collection_fn, &args, "qa_off_col", &th) == LNV_OK);
+    lnv_thread_join(th);
+    LNV_CHECK_EQ_INT(args.r, LNV_ERR_WRONG_THREAD);
+    LNV_CHECK(args.col == NULL);
+
+    lnv_text_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(text_core) = {
     {"text.engine_validate", test_engine_validate},
     {"text.app_fonts_matching_metrics", test_app_fonts_matching_metrics},
@@ -3764,6 +4331,14 @@ LNV_TEST_SUITE(text_core) = {
     {"text.color_colrv1_pixel_budget", test_color_colrv1_pixel_budget},
     {"text.emoji_presentation_uts51", test_emoji_presentation_uts51},
     {"text.rfc0021_glyph_raster_desc_versioning", test_rfc0021_glyph_raster_desc_versioning},
+    {"text.fallback_cache_entries_bounds", test_fallback_cache_entries_bounds},
+    {"text.engine_create_oom_sweep", test_engine_create_oom_sweep},
+    {"text.fallback_cache_purge_reuses_slots", test_fallback_cache_purge_reuses_slots},
+    {"text.layout_create_oom_sweep", test_layout_create_oom_sweep},
+    {"text.layout_font_query_float_ranges", test_layout_font_query_float_ranges},
+    {"text.color_colrv1_unbounded_bbox", test_color_colrv1_unbounded_bbox},
+    {"text.glyph_outline_sub_pixel_size", test_glyph_outline_sub_pixel_size},
+    {"text.collection_create_wrong_thread", test_collection_create_wrong_thread},
 #if defined(_WIN32)
     {"text.win_seguiemj_51_glyphs", test_win_seguiemj_51_glyphs},
 #endif

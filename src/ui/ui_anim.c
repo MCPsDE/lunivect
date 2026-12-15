@@ -113,7 +113,8 @@ const LnvUiStoredVal_ *lnv_uianim_find_val_(const LnvUi *ui, LnvNode node, LnvPr
     return NULL;
 }
 
-static void lnv_uianim_store_val_(LnvUi *ui, LnvUiAnimSlot_ *slot, LnvUiNode_ *n, const LnvUiPropEntry_ *pe,
+/* Returns whether the value was stored. With `notify`, property_changed runs last: `slot` may be invalid after it. */
+static bool lnv_uianim_store_val_(LnvUi *ui, LnvUiAnimSlot_ *slot, LnvUiNode_ *n, const LnvUiPropEntry_ *pe,
                                   const LnvValue *val, bool notify)
 {
     if ((n->flags & LNV_UI_NODE_FLAG_HAS_PROP_SUB) != 0u) {
@@ -124,8 +125,10 @@ static void lnv_uianim_store_val_(LnvUi *ui, LnvUiAnimSlot_ *slot, LnvUiNode_ *n
     if (lnv_uival_copy_in_(ui, val, &slot->current_val) == LNV_OK) {
         slot->has_val = true;
         lnv_uiprop_refresh_hot_prop_(ui, n, pe);
-        if (notify) lnv_uiprop_notify_change_(ui, n, pe);
+        if (notify) (void)lnv_uiprop_notify_change_(ui, n, pe);
+        return true;
     }
+    return false;
 }
 
 static void lnv_uianim_on_update_(const LnvAnimCallbackInfo *info, void *user)
@@ -146,7 +149,7 @@ static void lnv_uianim_on_update_(const LnvAnimCallbackInfo *info, void *user)
         if (val.u.f < pe->min_value) val.u.f = pe->min_value;
         if (val.u.f > pe->max_value) val.u.f = pe->max_value;
     }
-    lnv_uianim_store_val_(ui, slot, n, pe, &val, true);
+    (void)lnv_uianim_store_val_(ui, slot, n, pe, &val, true);
 }
 
 static void lnv_uianim_on_complete_(const LnvAnimCallbackInfo *info, void *user)
@@ -171,12 +174,15 @@ static void lnv_uianim_on_complete_(const LnvAnimCallbackInfo *info, void *user)
         if (ui->active_anim_count > 0u) ui->active_anim_count--;
         if (n != NULL && pe != NULL) {
             lnv_uiprop_refresh_hot_prop_(ui, n, pe);
-            lnv_uiprop_notify_change_(ui, n, pe);
+            (void)lnv_uiprop_notify_change_(ui, n, pe);
         }
     } else {
-        /* FORWARDS / BOTH holds final value in this pool slot until cancelled, replaced, or node destroyed. */
+        /* FORWARDS / BOTH holds final value in this pool slot until cancelled, replaced, or node destroyed.
+           property_changed (via notify) may start animations and grow anim_slots, so the slot is fully updated
+           before the notification and not touched after it (ui_internal.h, re-entrancy rules). */
         LnvUiNode_ *n = lnv_ui_get_node_(ui, slot->node);
         const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, slot->prop_id);
+        bool notify = false;
         if (n != NULL && pe != NULL) {
             LnvValue val;
             lnv_uival_from_anim_(slot->prop_type, slot->length_unit, &info->value, &val);
@@ -184,7 +190,7 @@ static void lnv_uianim_on_complete_(const LnvAnimCallbackInfo *info, void *user)
                 if (val.u.f < pe->min_value) val.u.f = pe->min_value;
                 if (val.u.f > pe->max_value) val.u.f = pe->max_value;
             }
-            lnv_uianim_store_val_(ui, slot, n, pe, &val, true);
+            notify = lnv_uianim_store_val_(ui, slot, n, pe, &val, false);
         }
         slot->holding = true;
         if (slot->auto_destroy) {
@@ -192,6 +198,7 @@ static void lnv_uianim_on_complete_(const LnvAnimCallbackInfo *info, void *user)
             slot->anim.id = 0u;
             if (ui->active_anim_count > 0u) ui->active_anim_count--;
         }
+        if (notify) (void)lnv_uiprop_notify_change_(ui, n, pe);
     }
 
     if (user_cb != NULL) {
@@ -223,7 +230,7 @@ static void lnv_uianim_on_cancel_(const LnvAnimCallbackInfo *info, void *user)
     if (ui->active_anim_count > 0u) ui->active_anim_count--;
     if (n != NULL && pe != NULL) {
         lnv_uiprop_refresh_hot_prop_(ui, n, pe);
-        lnv_uiprop_notify_change_(ui, n, pe);
+        (void)lnv_uiprop_notify_change_(ui, n, pe);
     }
 
     if (user_cb != NULL) {
@@ -460,7 +467,7 @@ void lnv_uianim_start_transition_(LnvUi *ui, LnvUiNode_ *n, const LnvUiPropEntry
     if (lnv_uianim_start_(ui, n, pe, u_to, &d, NULL, &slot_idx) == LNV_OK && slot_idx != LNV_UI_ANIM_SLOT_NONE) {
         LnvUiAnimSlot_ *s = LNV_VEC_AT(&ui->anim_slots, LnvUiAnimSlot_, slot_idx);
         s->is_transition = true;
-        lnv_uianim_store_val_(ui, s, n, pe, from_val, false);
+        (void)lnv_uianim_store_val_(ui, s, n, pe, from_val, false);
     }
 }
 

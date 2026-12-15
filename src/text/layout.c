@@ -891,6 +891,16 @@ static LnvResult ly_validate_desc(LnvTextEngine *engine, const LnvTextLayoutDesc
             return lnv_text_fail_(engine, LNV_ERR_INVALID_ARGUMENT,
                                   "lnv_text_layout_create: styles[%u].font.variations is NULL", (unsigned)i);
         }
+        {
+            uint32_t vi;
+            for (vi = 0u; vi < st->font.variation_count; ++vi) {
+                if (ly_is_bad_float(st->font.variations[vi].value)) {
+                    return lnv_text_fail_(engine, LNV_ERR_INVALID_ARGUMENT,
+                                          "lnv_text_layout_create: styles[%u].font.variations[%u] is NaN/Inf",
+                                          (unsigned)i, (unsigned)vi);
+                }
+            }
+        }
         if (st->feature_count > 0u && st->features == NULL) {
             return lnv_text_fail_(engine, LNV_ERR_INVALID_ARGUMENT,
                                   "lnv_text_layout_create: styles[%u].features is NULL", (unsigned)i);
@@ -1935,6 +1945,9 @@ assemble:
             size_t sp = (size_t)b.glyph_count * sizeof(LnvVec2);
             size_t sc = (size_t)b.glyph_count * sizeof(size_t);
             size_t sa = (size_t)b.glyph_count * sizeof(float);
+            /* Set first: lnv_text_layout_destroy frees each non-NULL array by total_glyphs, which
+             * must already be right when only some of the four allocations succeed. */
+            layout->total_glyphs = b.glyph_count;
             layout->glyphs = (uint32_t *)lnv_alloc(alloc, sg, LNV_TEXT_ALIGNOF(uint32_t));
             layout->positions = (LnvVec2 *)lnv_alloc(alloc, sp, LNV_TEXT_ALIGNOF(LnvVec2));
             layout->glyph_clusters = (size_t *)lnv_alloc(alloc, sc, LNV_TEXT_ALIGNOF(size_t));
@@ -1948,7 +1961,6 @@ assemble:
             memcpy(layout->positions, b.positions, sp);
             memcpy(layout->glyph_clusters, b.glyph_clusters, sc);
             memcpy(layout->glyph_advances, b.glyph_advances, sa);
-            layout->total_glyphs = b.glyph_count;
         }
         if (b.run_count > 0u) {
             size_t sr = (size_t)b.run_count * sizeof(LnvTextRunInternal_);

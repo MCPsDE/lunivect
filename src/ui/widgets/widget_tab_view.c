@@ -214,9 +214,13 @@ static void lnv_wtab_select_index_(LnvUi *ui, LnvNode tab_h, int32_t new_idx, bo
 
     st->suppressing_change = true;
     (void)lnv_node_set_int(ui, tab_h, LNV_PROP_SELECTED_INDEX, new_idx);
-    st->suppressing_change = false;
+    /* The write can run user code (bindings) that destroys the TabView, and lnv_node_set_int may then free
+       its state: look both up again before touching them (ui_internal.h, re-entrancy rules). */
     n = lnv_ui_get_node_(ui, tab_h);
     if (n == NULL) return;
+    st = (LnvUiTabViewState_ *)n->widget_state;
+    if (st == NULL) return;
+    st->suppressing_change = false;
     st->last_selected = new_idx;
     lnv_wtab_sync_child_visibility_(ui, n, new_idx);
     lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER |

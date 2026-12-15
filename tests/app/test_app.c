@@ -183,6 +183,8 @@ typedef struct WinState {
     uint32_t animate_left;       /* frames to ask for after this one */
     bool destroy_in_frame;       /* the frame callback destroys its own window */
     bool bad_timing;             /* present time or refresh interval not set */
+    void (*frame_hook)(struct WinState *ws, LnvApp *app);   /* optional: runs inside the frame callback */
+    void *hook_user;
 } WinState;
 
 typedef struct AppFx {
@@ -198,7 +200,6 @@ static bool fx_frame(void *user, LnvApp *app, const LnvAppFrame *fr)
     LnvGpuColorAttachment att;
     LnvGpuRenderPassDesc rp;
     LNV_UNUSED(user);
-    LNV_UNUSED(app);
     memset(&att, 0, sizeof(att));
     att.texture = fr->target;
     att.load = LNV_GPU_LOAD_CLEAR;
@@ -221,6 +222,7 @@ static bool fx_frame(void *user, LnvApp *app, const LnvAppFrame *fr)
         ws->destroy_in_frame = false;
         lnv_window_destroy(fr->window);   /* deferred to the end of the iteration */
     }
+    if (ws->frame_hook != NULL) ws->frame_hook(ws, app);
     if (ws->animate_left > 0) {
         ws->animate_left--;
         return true;
@@ -246,14 +248,17 @@ static bool fx_event(void *user, LnvApp *app, const LnvEvent *e)
     return false;
 }
 
-static bool fx_init(AppFx *f, bool *skipped)
+/* allocator: NULL = default; otherwise borrowed for the context (out-of-memory tests). */
+static bool fx_init_alloc(AppFx *f, bool *skipped, const LnvAllocator *allocator)
 {
+    LnvContextDesc cd = lnv_context_desc_default();
     LnvAppDesc d = lnv_app_desc_default();
     LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
     LnvResult r;
     *skipped = false;
     memset(f, 0, sizeof(*f));
-    if (lnv_context_create(NULL, &f->ctx) != LNV_OK) return false;
+    cd.allocator = allocator;
+    if (lnv_context_create(&cd, &f->ctx) != LNV_OK) return false;
 #if defined(__APPLE__)
     gd.flags = LNV_GPU_DEVICE_DEBUG;   /* Metal has no software device (RFC-0006) */
 #else
@@ -274,6 +279,8 @@ static bool fx_init(AppFx *f, bool *skipped)
     if (r != LNV_OK) printf("  app: %s\n", lnv_context_last_error(f->ctx));
     return r == LNV_OK;
 }
+
+static bool fx_init(AppFx *f, bool *skipped) { return fx_init_alloc(f, skipped, NULL); }
 
 static void fx_destroy(AppFx *f)
 {
@@ -370,6 +377,36 @@ static void test_app_args(void)
     LNV_CHECK(lnv_app_text_engine(NULL) == NULL);
     LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0);
     lnv_context_destroy(ctx);
+}
+
+/* lnv_app_create retains desc->theme before it allocates the frame statistics; when that allocation
+ * fails the reference must be dropped again, or the caller's last release leaves the theme alive. */
+static void test_app_create_oom_theme(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvTheme *theme = NULL;
+    LnvAppDesc d = lnv_app_desc_default();
+    LnvApp *app = (LnvApp *)(uintptr_t)1;
+    LnvAllocStats st;
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tr, NULL) == LNV_OK);
+    cd.allocator = &tr.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_theme_create_builtin(ctx, LNV_BUILTIN_THEME_LIGHT, NULL, &theme) == LNV_OK);
+    d.callbacks.frame = null_frame;
+    d.theme = theme;
+    /* The LnvApp block itself succeeds; the frame statistics array is the first allocation to fail. */
+    lnv_tracking_allocator_fail_after(&tr, 1);
+    LNV_CHECK_EQ_INT(lnv_app_create(ctx, &d, &app), LNV_ERR_OUT_OF_MEMORY);
+    lnv_tracking_allocator_fail_after(&tr, -1);
+    LNV_CHECK(app == NULL);
+    lnv_theme_release(theme);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tr, &st);
+    LNV_CHECK_EQ_U64(st.live_count, 0u);
+    lnv_tracking_allocator_destroy(&tr);
 }
 
 /* ==== conformance.app ============================================================================ */
@@ -625,7 +662,8 @@ static void test_frame_stats(void)
     memset(&s, 0, sizeof(s));
     wd_begin_("conformance.app.frame_stats");
     FX_INIT(&f);
-    lnv_gpu_device_caps(lnv_app_device(f.app), &caps);
+    caps = lnv_gpu_caps_init();
+    LNV_CHECK_OK(lnv_gpu_device_caps(lnv_app_device(f.app), &caps));
     wd_step_("mk_window");
     w = mk_window(&f, &s, LNV_FRAME_CONTINUOUS, 120, 90, 0);
     LNV_REQUIRE(w != NULL);
@@ -1213,8 +1251,193 @@ static void test_ui_frame_overlay(void)
     wd_end_();
 }
 
+/* Starts an app whose context allocates from `tr`; on failure frees what it made and returns false. */
+static bool fx_init_tracked_(AppFx *f, LnvTrackingAllocator *tr, const char *test_name)
+{
+    bool skipped = false;
+    wd_begin_(test_name);
+    if (lnv_tracking_allocator_init(tr, NULL) != LNV_OK) {
+        wd_end_();
+        lnv_test_failf(__FILE__, __LINE__, "tracking allocator init failed");
+        return false;
+    }
+    wd_step_("fx_init");
+    if (!fx_init_alloc(f, &skipped, &tr->iface)) {
+        wd_end_();
+        if (!skipped) lnv_test_failf(__FILE__, __LINE__, "no app (see above)");
+        if (!skipped && f->ctx != NULL) lnv_context_destroy(f->ctx);
+        lnv_tracking_allocator_destroy(tr);
+        return false;
+    }
+    wd_set_app_(f->app);
+    return true;
+}
+
+static void fx_destroy_tracked_(AppFx *f, LnvTrackingAllocator *tr)
+{
+    LnvAllocStats st;
+    fx_destroy(f);
+    wd_end_();
+    lnv_tracking_allocator_stats(tr, &st);
+    LNV_CHECK_EQ_U64(st.live_count, 0u);
+    lnv_tracking_allocator_destroy(tr);
+}
+
+/* lnv_app_set_theme(NULL) that fails must leave the app as it was: still holding the user theme. */
+static void test_set_theme_oom(void)
+{
+    LnvTrackingAllocator tr;
+    AppFx f;
+    LnvTheme *theme = NULL;
+    LnvAllocStats before, after;
+    if (!fx_init_tracked_(&f, &tr, "conformance.app.set_theme_oom")) return;
+    wd_step_("set_theme");
+    LNV_REQUIRE(lnv_theme_create_builtin(f.ctx, LNV_BUILTIN_THEME_DARK, NULL, &theme) == LNV_OK);
+    LNV_CHECK_OK(lnv_app_set_theme(f.app, theme));
+    lnv_theme_release(theme); /* the app holds the only reference now */
+    lnv_tracking_allocator_stats(&tr, &before);
+    lnv_tracking_allocator_fail_after(&tr, 0);
+    LNV_CHECK_EQ_INT(lnv_app_set_theme(f.app, NULL), LNV_ERR_OUT_OF_MEMORY);
+    lnv_tracking_allocator_fail_after(&tr, -1);
+    lnv_tracking_allocator_stats(&tr, &after);
+    LNV_CHECK_EQ_U64(after.live_count, before.live_count);
+    LNV_CHECK_OK(lnv_app_set_theme(f.app, NULL));
+    wd_step_("fx_destroy");
+    fx_destroy_tracked_(&f, &tr);
+}
+
+static LnvResult create_window_failing_after_(LnvApp *app, LnvTrackingAllocator *tr, bool ui, int64_t n,
+                                              LnvWindow **out)
+{
+    LnvWindowDesc d = lnv_window_desc_default();
+    LnvResult r;
+    d.title = "Lunivect OOM window";
+    d.width = 160;
+    d.height = 120;
+    d.frame_mode = LNV_FRAME_ON_DEMAND;
+    d.ui = ui;
+    lnv_tracking_allocator_fail_after(tr, n);
+    r = lnv_window_create(app, &d, out);
+    lnv_tracking_allocator_fail_after(tr, -1);
+    return r;
+}
+
+static LnvWindow *mk_ui_window_(AppFx *f, WinState *ws, LnvFrameMode mode)
+{
+    LnvWindowDesc d = lnv_window_desc_default();
+    LnvWindow *win = NULL;
+    d.title = "Lunivect app test";
+    d.width = 200;
+    d.height = 150;
+    d.frame_mode = mode;
+    d.user = ws;
+    d.ui = true;
+    if (lnv_window_create(f->app, &d, &win) != LNV_OK) printf("  window: %s\n", lnv_context_last_error(f->ctx));
+    return win;
+}
+
+/* Allocations made by one successful lnv_window_create, or 0 when it fails. */
+static int64_t count_window_allocations_(AppFx *f, LnvTrackingAllocator *tr, bool ui)
+{
+    LnvAllocStats a, b;
+    LnvWindow *w = NULL;
+    lnv_tracking_allocator_stats(tr, &a);
+    if (create_window_failing_after_(f->app, tr, ui, -1, &w) != LNV_OK) return 0;
+    lnv_tracking_allocator_stats(tr, &b);
+    lnv_window_destroy(w);
+    return (int64_t)(b.total_count - a.total_count);
+}
+
+#define CREATE_SWEEP_MAX_ 64
+
+typedef struct CreateSweep_ {
+    LnvTrackingAllocator *tr;
+    int64_t fail_after[CREATE_SWEEP_MAX_];
+    uint32_t count, next;
+    uint32_t failures, wrong_results;
+} CreateSweep_;
+
+/* The failure points: every allocation up to and including the first one inside lnv_ui_create, and
+ * the last 16 of a UI window (commands, hit-test). The ones inside lnv_ui_create are left out until
+ * KI-081 (src/ui) is fixed: an injected failure there panics in the tracking allocator. */
+static void create_sweep_plan_(CreateSweep_ *s, int64_t plain, int64_t full)
+{
+    int64_t n;
+    s->count = 0u;
+    s->next = 0u;
+    for (n = 0; n <= plain && s->count < CREATE_SWEEP_MAX_; ++n) s->fail_after[s->count++] = n;
+    for (n = full - 16 > plain ? full - 16 : plain + 1; n < full && s->count < CREATE_SWEEP_MAX_; ++n) {
+        s->fail_after[s->count++] = n;
+    }
+}
+
+static void create_sweep_step_(WinState *ws, LnvApp *app)
+{
+    CreateSweep_ *s = (CreateSweep_ *)ws->hook_user;
+    LnvWindow *w = (LnvWindow *)(uintptr_t)1;
+    LnvResult r;
+    if (s->next >= s->count) return;
+    r = create_window_failing_after_(app, s->tr, true, s->fail_after[s->next++], &w);
+    if (r == LNV_OK) {
+        lnv_window_destroy(w); /* the measured count was off by a few allocations */
+        return;
+    }
+    s->failures++;
+    if (r != LNV_ERR_OUT_OF_MEMORY || w != NULL) s->wrong_results++;
+}
+
+/* Out-of-memory failures inside lnv_window_create unwind cleanly while another window keeps
+ * presenting, both outside callbacks and inside a frame callback (GPU frame open). */
+static void test_window_create_oom(void)
+{
+    LnvTrackingAllocator tr;
+    AppFx f;
+    WinState ws;
+    CreateSweep_ sw;
+    LnvWindow *a;
+    int64_t plain, full;
+    int i;
+    memset(&ws, 0, sizeof(ws));
+    memset(&sw, 0, sizeof(sw));
+    if (!fx_init_tracked_(&f, &tr, "conformance.app.window_create_oom")) return;
+    wd_step_("first window");
+    a = mk_ui_window_(&f, &ws, LNV_FRAME_CONTINUOUS);
+    LNV_REQUIRE(a != NULL);
+    poll_n(&f, 3);
+    plain = count_window_allocations_(&f, &tr, false);
+    full = count_window_allocations_(&f, &tr, true);
+    LNV_REQUIRE(plain > 0 && full > plain);
+    printf("  window_create_oom: %lld allocations without UI, %lld with UI\n", (long long)plain, (long long)full);
+    sw.tr = &tr;
+    ws.hook_user = &sw;
+
+    wd_step_("sweep outside callbacks");
+    create_sweep_plan_(&sw, plain, full);
+    while (sw.next < sw.count) {
+        create_sweep_step_(&ws, f.app);
+        LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+    }
+    LNV_CHECK(sw.failures >= (uint32_t)plain);
+    LNV_CHECK_EQ_INT((int)sw.wrong_results, 0);
+
+    wd_step_("sweep inside frame callbacks");
+    sw.failures = 0u;
+    create_sweep_plan_(&sw, plain, full);
+    ws.frame_hook = create_sweep_step_;
+    for (i = 0; i < 2000 && sw.next < sw.count; ++i) LNV_CHECK_OK(lnv_app_poll(f.app, NULL));
+    ws.frame_hook = NULL;
+    LNV_CHECK_EQ_INT((int)sw.next, (int)sw.count);
+    LNV_CHECK(sw.failures >= (uint32_t)plain);
+    LNV_CHECK_EQ_INT((int)sw.wrong_results, 0);
+    poll_n(&f, 2);
+    lnv_window_destroy(a);
+    wd_step_("fx_destroy");
+    fx_destroy_tracked_(&f, &tr);
+}
+
 LNV_TEST_SUITE(app) = {
     {"app.args", test_app_args},
+    {"app.oom.create_theme", test_app_create_oom_theme},
     {"conformance.app.modes_requests_animation", test_modes_requests_animation},
     {"conformance.app.resize_follows", test_resize_follows},
     {"conformance.app.destroy_in_callbacks", test_destroy_in_callbacks},
@@ -1228,5 +1451,7 @@ LNV_TEST_SUITE(app) = {
     {"conformance.app.ui_input_layout_and_chrome", test_ui_input_layout_and_chrome},
     {"conformance.app.ui_idle_deadline_and_wake", test_ui_idle_deadline_and_wake},
     {"conformance.app.ui_frame_overlay", test_ui_frame_overlay},
+    {"conformance.app.set_theme_oom", test_set_theme_oom},
+    {"conformance.app.window_create_oom", test_window_create_oom},
 };
 LNV_TEST_SUITE_COUNT(app);

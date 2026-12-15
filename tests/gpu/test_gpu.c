@@ -256,7 +256,8 @@ static void test_device_create(void)
     LnvGpuCaps caps;
     TestBackend tb2;
     LNV_REQUIRE(fx_init(&f));
-    lnv_gpu_device_caps(f.dev, &caps);
+    caps = lnv_gpu_caps_init();
+    LNV_CHECK_OK(lnv_gpu_device_caps(f.dev, &caps));
     LNV_CHECK(caps.backend == LNV_GPU_BACKEND_CUSTOM && caps.shader_format == LNV_GPU_SHADER_SPIRV);
     LNV_CHECK(lnv_gpu_device_backend(f.dev) == LNV_GPU_BACKEND_CUSTOM && lnv_gpu_device_context(f.dev) == f.ctx);
     LNV_CHECK(!lnv_gpu_device_is_lost(f.dev));
@@ -1969,6 +1970,467 @@ static void test_timing_steady_state_no_allocations(void)
     lnv_tracking_allocator_destroy(&tracking);
 }
 
+/* ---- RFC-0022 Part 1 (B-01..B-09) common-layer tests --------------------------------------- */
+
+typedef struct AnyThreadCapsArgs_ {
+    const LnvGpuDevice *dev;
+    LnvResult caps_res;
+    LnvGpuFormatFeatures ff;
+    LnvGpuBackend backend;
+} AnyThreadCapsArgs_;
+
+static void any_thread_caps_worker_(void *arg)
+{
+    AnyThreadCapsArgs_ *a = (AnyThreadCapsArgs_ *)arg;
+    LnvGpuCaps c = lnv_gpu_caps_init();
+    a->caps_res = lnv_gpu_device_caps(a->dev, &c);
+    a->backend = c.backend;
+    a->ff = lnv_gpu_device_format_features(a->dev, LNV_GPU_FORMAT_RGBA8_UNORM);
+}
+
+static void test_rfc0022_caps_size_compat(void)
+{
+    Fx f;
+    LnvGpuCaps caps;
+    LnvThread *th = NULL;
+    AnyThreadCapsArgs_ args;
+    LNV_REQUIRE(fx_init(&f));
+
+    /* NULL / size < LNV_GPU_CAPS_SIZE_1_0: returns INVALID_ARGUMENT and writes 0 bytes */
+    memset(&caps, 0xCC, sizeof(caps));
+    caps.size = 0u;
+    LNV_CHECK_EQ_INT(lnv_gpu_device_caps(NULL, &caps), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_gpu_device_caps(f.dev, NULL), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_gpu_device_caps(f.dev, &caps), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_U64(caps.backend, 0xCCCCCCCCu);
+    caps.size = LNV_GPU_CAPS_SIZE_1_0 - 1u;
+    LNV_CHECK_EQ_INT(lnv_gpu_device_caps(f.dev, &caps), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_U64(caps.backend, 0xCCCCCCCCu);
+
+    /* Frozen 1.0 baseline size passes and writes back exact prefix size without touching tail padding */
+    memset(&caps, 0x55, sizeof(caps));
+    caps.size = LNV_GPU_CAPS_SIZE_1_0;
+    LNV_CHECK_OK(lnv_gpu_device_caps(f.dev, &caps));
+    LNV_CHECK_EQ_U64(caps.size, LNV_GPU_CAPS_SIZE_1_0);
+    LNV_CHECK_EQ_U64(caps.backend, LNV_GPU_BACKEND_CUSTOM);
+    {
+        const uint8_t *raw = (const uint8_t *)&caps;
+        size_t k;
+        for (k = LNV_GPU_CAPS_SIZE_1_0; k < sizeof(LnvGpuCaps); ++k) {
+            LNV_CHECK_EQ_U64(raw[k], 0x55u);
+        }
+    }
+
+    /* Oversized caller buffer: writes only sizeof(LnvGpuCaps) and leaves trailing 0xAA untouched */
+    {
+        struct {
+            LnvGpuCaps caps;
+            uint8_t tail[32];
+        } ext;
+        size_t k;
+        memset(&ext, 0xAA, sizeof(ext));
+        ext.caps.size = (uint32_t)sizeof(ext);
+        LNV_CHECK_OK(lnv_gpu_device_caps(f.dev, &ext.caps));
+        LNV_CHECK_EQ_U64(ext.caps.size, (uint32_t)sizeof(LnvGpuCaps));
+        LNV_CHECK_EQ_U64(ext.caps.max_uniform_block_size, LNV_GPU_MAX_UNIFORM_SIZE);
+        for (k = 0u; k < sizeof(ext.tail); ++k) {
+            LNV_CHECK_EQ_U64(ext.tail[k], 0xAAu);
+        }
+    }
+
+    /* @thread any-thread verification for caps and format_features */
+    memset(&args, 0, sizeof(args));
+    args.dev = f.dev;
+    LNV_REQUIRE(lnv_thread_create(NULL, any_thread_caps_worker_, &args, "caps-any-thread", &th) == LNV_OK);
+    lnv_thread_join(th);
+    LNV_CHECK_OK(args.caps_res);
+    LNV_CHECK_EQ_U64(args.backend, LNV_GPU_BACKEND_CUSTOM);
+    LNV_CHECK((args.ff & (LNV_GPU_FORMAT_FEATURE_SAMPLED | LNV_GPU_FORMAT_FEATURE_RENDER_TARGET |
+                          LNV_GPU_FORMAT_FEATURE_BLENDABLE)) ==
+              (LNV_GPU_FORMAT_FEATURE_SAMPLED | LNV_GPU_FORMAT_FEATURE_RENDER_TARGET |
+               LNV_GPU_FORMAT_FEATURE_BLENDABLE));
+
+    fx_destroy(&f);
+}
+
+static void test_rfc0022_format_features_and_swapchain_format(void)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *dev = NULL;
+    TestBackend tb;
+    LnvGpuTextureDesc td;
+    LnvGpuTexture tex = {0};
+    LnvGpuShader vs = {0}, fs = {0};
+    LnvGpuPipelineDesc pd;
+    LnvGpuColorTarget ct;
+    LnvGpuPipeline pipe = {0};
+    LnvGpuSwapchainDesc sd;
+    LnvGpuSwapchain *sc = NULL;
+    LnvGpuTexture back = {0};
+    LnvGpuTextureDesc back_desc;
+    int dummy = 1;
+
+    LNV_CHECK_EQ_U64(lnv_gpu_device_format_features(NULL, LNV_GPU_FORMAT_RGBA8_UNORM), 0u);
+    LNV_CHECK_EQ_U64(lnv_gpu_swapchain_format(NULL), LNV_GPU_FORMAT_UNDEFINED);
+
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    tb_init(&tb, false);
+    tb.has_format_features_override = true;
+    memset(tb.format_features_table, 0, sizeof(tb.format_features_table));
+    tb.format_features_table[LNV_GPU_FORMAT_RGBA8_UNORM] =
+        LNV_GPU_FORMAT_FEATURE_SAMPLED | LNV_GPU_FORMAT_FEATURE_FILTERABLE |
+        LNV_GPU_FORMAT_FEATURE_RENDER_TARGET | LNV_GPU_FORMAT_FEATURE_BLENDABLE |
+        LNV_GPU_FORMAT_FEATURE_SWAPCHAIN;
+    /* RGBA16_FLOAT: sampled + RT, but NOT blendable */
+    tb.format_features_table[LNV_GPU_FORMAT_RGBA16_FLOAT] =
+        LNV_GPU_FORMAT_FEATURE_SAMPLED | LNV_GPU_FORMAT_FEATURE_RENDER_TARGET;
+    /* R16_UNORM: neither sampled nor RT */
+    tb.format_features_table[LNV_GPU_FORMAT_R16_UNORM] = 0u;
+    /* Preferred swapchain format is RGBA8_UNORM (simulating Android Vulkan / GLES 3.0) */
+    tb.preferred_swapchain_format = LNV_GPU_FORMAT_RGBA8_UNORM;
+
+    LNV_REQUIRE(lnv_gpu_device_create_custom(ctx, NULL, &tb.iface, &tb, &dev) == LNV_OK);
+    LNV_CHECK_EQ_U64(lnv_gpu_device_format_features(dev, LNV_GPU_FORMAT_UNDEFINED), 0u);
+    LNV_CHECK_EQ_U64(lnv_gpu_device_format_features(dev, 999u), 0u);
+    LNV_CHECK_EQ_U64(lnv_gpu_device_format_features(dev, LNV_GPU_FORMAT_R16_UNORM), 0u);
+
+    /* Texture creation respects device format_features */
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.width = 16u;
+    td.height = 16u;
+    td.format = LNV_GPU_FORMAT_R16_UNORM;
+    td.usage = LNV_GPU_TEXTURE_SAMPLED;
+    LNV_CHECK_EQ_INT(lnv_gpu_texture_create(dev, &td, NULL, &tex), LNV_ERR_UNSUPPORTED);
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET;
+    LNV_CHECK_EQ_INT(lnv_gpu_texture_create(dev, &td, NULL, &tex), LNV_ERR_UNSUPPORTED);
+
+    /* Pipeline creation respects device format_features (BLENDABLE gated) */
+    {
+        LnvGpuShaderDesc sh;
+        memset(&sh, 0, sizeof(sh));
+        sh.size = (uint32_t)sizeof(sh);
+        sh.stage = LNV_GPU_STAGE_VERTEX;
+        sh.format = LNV_GPU_SHADER_SPIRV;
+        sh.code = tb_spirv_stub;
+        sh.code_size = sizeof(tb_spirv_stub);
+        LNV_REQUIRE(lnv_gpu_shader_create(dev, &sh, &vs) == LNV_OK);
+        sh.stage = LNV_GPU_STAGE_FRAGMENT;
+        LNV_REQUIRE(lnv_gpu_shader_create(dev, &sh, &fs) == LNV_OK);
+    }
+    memset(&ct, 0, sizeof(ct));
+    ct.format = LNV_GPU_FORMAT_RGBA16_FLOAT;
+    memset(&pd, 0, sizeof(pd));
+    pd.size = (uint32_t)sizeof(pd);
+    pd.vertex_shader = vs;
+    pd.fragment_shader = fs;
+    pd.color_targets = &ct;
+    pd.color_target_count = 1u;
+    LNV_CHECK_OK(lnv_gpu_pipeline_create(dev, &pd, &pipe));
+    lnv_gpu_pipeline_destroy(dev, pipe);
+    ct.blend.enabled = true;
+    ct.blend.src_color = LNV_GPU_BLEND_SRC_ALPHA;
+    ct.blend.dst_color = LNV_GPU_BLEND_ONE_MINUS_SRC_ALPHA;
+    LNV_CHECK_EQ_INT(lnv_gpu_pipeline_create(dev, &pd, &pipe), LNV_ERR_UNSUPPORTED);
+
+    /* B-02: format == 0 picks device preferred swapchain format (RGBA8_UNORM) */
+    memset(&sd, 0, sizeof(sd));
+    sd.size = (uint32_t)sizeof(sd);
+    sd.surface.kind = LNV_NATIVE_SURFACE_WIN32;
+    sd.surface.window = &dummy;
+    sd.width = 64u;
+    sd.height = 64u;
+    sd.format = LNV_GPU_FORMAT_UNDEFINED;
+    LNV_REQUIRE(lnv_gpu_swapchain_create(dev, &sd, &sc) == LNV_OK);
+    LNV_CHECK_EQ_U64(lnv_gpu_swapchain_format(sc), LNV_GPU_FORMAT_RGBA8_UNORM);
+    LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_swapchain_acquire(sc, &back) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_texture_desc(dev, back, &back_desc) == LNV_OK);
+    LNV_CHECK_EQ_U64(back_desc.format, LNV_GPU_FORMAT_RGBA8_UNORM);
+    LNV_REQUIRE(lnv_gpu_swapchain_present(sc) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_end_frame(dev) == LNV_OK);
+
+    lnv_gpu_swapchain_destroy(sc);
+    lnv_gpu_shader_destroy(dev, fs);
+    lnv_gpu_shader_destroy(dev, vs);
+    lnv_gpu_device_destroy(dev);
+    tb_free(&tb);
+    lnv_context_destroy(ctx);
+}
+
+static void test_rfc0022_feature_gates_and_limits(void)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *dev = NULL;
+    TestBackend tb;
+    LnvGpuShader vs = {0}, fs = {0}, sh_bad = {0};
+    LnvGpuPipeline pipe = {0};
+    LnvGpuColorTarget cts[2];
+    LnvGpuPipelineDesc pd;
+    LnvGpuSamplerDesc smpd;
+    LnvGpuSampler smp = {0};
+    LnvGpuTexture rt = {0};
+    LnvGpuBuffer vb = {0}, ib = {0};
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuColorAttachment att;
+    LnvGpuRenderPassDesc rp;
+    LnvGpuBindingDecl ubos[13];
+    uint32_t i;
+
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    tb_init(&tb, false);
+    /* Simulate constrained GLES 3.0-like device: no INDEPENDENT_BLEND, no DRAW_BASE_VERTEX,
+     * no ANISOTROPY, UBO size 16 KiB, 12 UBO slots */
+    tb.caps.features = 0u;
+    tb.caps.max_uniform_block_size = 16384u;
+    tb.caps.max_uniform_blocks_per_stage = 12u;
+    tb.caps.max_sampled_textures_per_stage = 16u;
+    tb.caps.max_samplers_per_stage = 16u;
+    tb.caps.max_anisotropy = 16u; /* must be normalized to 1 when ANISOTROPY bit is 0 */
+    LNV_REQUIRE(lnv_gpu_device_create_custom(ctx, NULL, &tb.iface, &tb, &dev) == LNV_OK);
+
+    {
+        LnvGpuCaps caps = lnv_gpu_caps_init();
+        LNV_CHECK_OK(lnv_gpu_device_caps(dev, &caps));
+        LNV_CHECK_EQ_U64(caps.max_anisotropy, 1u);
+        LNV_CHECK_EQ_U64(caps.max_uniform_block_size, 16384u);
+    }
+
+    /* B-09: sampler max_anisotropy silently clamped to 1 without error */
+    memset(&smpd, 0, sizeof(smpd));
+    smpd.size = (uint32_t)sizeof(smpd);
+    smpd.min_filter = LNV_GPU_FILTER_LINEAR;
+    smpd.mag_filter = LNV_GPU_FILTER_LINEAR;
+    smpd.mip_filter = LNV_GPU_FILTER_LINEAR;
+    smpd.max_anisotropy = 16u;
+    LNV_CHECK_OK(lnv_gpu_sampler_create(dev, &smpd, &smp));
+    LNV_CHECK_EQ_U64(tb.last_sampler_max_anisotropy, 1u);
+    lnv_gpu_sampler_destroy(dev, smp);
+
+    /* B-05: shader exceeding max_uniform_block_size or max_uniform_blocks_per_stage fails LIMIT_EXCEEDED */
+    {
+        LnvGpuShaderDesc sd;
+        LnvGpuBindingDecl big_ubo;
+        memset(&big_ubo, 0, sizeof(big_ubo));
+        big_ubo.group = 0u;
+        big_ubo.binding = 0u;
+        big_ubo.kind = LNV_GPU_BINDING_UNIFORM_BUFFER;
+        big_ubo.min_size = 16385u;
+        big_ubo.slot = 0u;
+        memset(&sd, 0, sizeof(sd));
+        sd.size = (uint32_t)sizeof(sd);
+        sd.stage = LNV_GPU_STAGE_VERTEX;
+        sd.format = LNV_GPU_SHADER_SPIRV;
+        sd.code = tb_spirv_stub;
+        sd.code_size = sizeof(tb_spirv_stub);
+        sd.bindings = &big_ubo;
+        sd.binding_count = 1u;
+        LNV_CHECK_EQ_INT(lnv_gpu_shader_create(dev, &sd, &sh_bad), LNV_ERR_LIMIT_EXCEEDED);
+
+        for (i = 0u; i < 13u; ++i) {
+            memset(&ubos[i], 0, sizeof(ubos[i]));
+            ubos[i].group = 0u;
+            ubos[i].binding = i;
+            ubos[i].kind = LNV_GPU_BINDING_UNIFORM_BUFFER;
+            ubos[i].min_size = 16u;
+            ubos[i].slot = i;
+        }
+        sd.bindings = ubos;
+        sd.binding_count = 13u;
+        LNV_CHECK_EQ_INT(lnv_gpu_shader_create(dev, &sd, &sh_bad), LNV_ERR_LIMIT_EXCEEDED);
+
+        sd.bindings = NULL;
+        sd.binding_count = 0u;
+        LNV_REQUIRE(lnv_gpu_shader_create(dev, &sd, &vs) == LNV_OK);
+        sd.stage = LNV_GPU_STAGE_FRAGMENT;
+        LNV_REQUIRE(lnv_gpu_shader_create(dev, &sd, &fs) == LNV_OK);
+    }
+
+    /* B-04: INDEPENDENT_BLEND disabled -> identical targets succeed, differing blend/write_mask fail UNSUPPORTED */
+    memset(cts, 0, sizeof(cts));
+    cts[0].format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    cts[1].format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    cts[0].write_mask = 0u; /* 0 = all channels */
+    cts[1].write_mask = LNV_GPU_WRITE_R | LNV_GPU_WRITE_G | LNV_GPU_WRITE_B | LNV_GPU_WRITE_A;
+    memset(&pd, 0, sizeof(pd));
+    pd.size = (uint32_t)sizeof(pd);
+    pd.vertex_shader = vs;
+    pd.fragment_shader = fs;
+    pd.color_targets = cts;
+    pd.color_target_count = 2u;
+    LNV_CHECK_OK(lnv_gpu_pipeline_create(dev, &pd, &pipe));
+    lnv_gpu_pipeline_destroy(dev, pipe);
+
+    cts[1].write_mask = LNV_GPU_WRITE_R;
+    LNV_CHECK_EQ_INT(lnv_gpu_pipeline_create(dev, &pd, &pipe), LNV_ERR_UNSUPPORTED);
+    cts[1].write_mask = 0u;
+    cts[1].blend.enabled = true;
+    LNV_CHECK_EQ_INT(lnv_gpu_pipeline_create(dev, &pd, &pipe), LNV_ERR_UNSUPPORTED);
+
+    /* Single-target pipeline for B-05 push_uniforms & B-06 base_vertex checks */
+    pd.color_target_count = 1u;
+    LNV_REQUIRE(lnv_gpu_pipeline_create(dev, &pd, &pipe) == LNV_OK);
+    {
+        LnvGpuTextureDesc td;
+        LnvGpuBufferDesc bd;
+        memset(&td, 0, sizeof(td));
+        td.size = (uint32_t)sizeof(td);
+        td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+        td.width = 16u;
+        td.height = 16u;
+        td.usage = LNV_GPU_TEXTURE_RENDER_TARGET;
+        LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, NULL, &rt) == LNV_OK);
+        memset(&bd, 0, sizeof(bd));
+        bd.size = (uint32_t)sizeof(bd);
+        bd.byte_size = 64u;
+        bd.usage = LNV_GPU_BUFFER_VERTEX;
+        LNV_REQUIRE(lnv_gpu_buffer_create(dev, &bd, NULL, &vb) == LNV_OK);
+        bd.usage = LNV_GPU_BUFFER_INDEX;
+        LNV_REQUIRE(lnv_gpu_buffer_create(dev, &bd, NULL, &ib) == LNV_OK);
+    }
+
+    /* B-06: base_vertex == 0 succeeds, base_vertex != 0 fails UNSUPPORTED */
+    LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+    att = attachment(rt, 0.0f, 0.0f, 0.0f, 1.0f);
+    rp.color = &att;
+    rp.color_count = 1u;
+    lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+    lnv_gpu_cmd_set_pipeline(cmd, pipe);
+    lnv_gpu_cmd_set_index_buffer(cmd, ib, 0u, LNV_GPU_INDEX_U16);
+    lnv_gpu_cmd_draw_indexed(cmd, 3u, 1u, 0u, 0, 0u);
+    LNV_CHECK_OK(lnv_gpu_cmd_error(cmd));
+    lnv_gpu_cmd_draw_indexed(cmd, 3u, 1u, 0u, 2, 0u);
+    LNV_CHECK_EQ_INT(lnv_gpu_cmd_error(cmd), LNV_ERR_UNSUPPORTED);
+    lnv_gpu_cmd_end_render_pass(cmd);
+    LNV_CHECK_EQ_INT(lnv_gpu_submit(dev, cmd), LNV_ERR_UNSUPPORTED);
+
+    /* B-05: push_uniforms exceeding 16 KiB fails LIMIT_EXCEEDED */
+    {
+        static uint8_t big_u[16400];
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_push_uniforms(cmd, 0u, 0u, big_u, 16384u);
+        LNV_CHECK_OK(lnv_gpu_cmd_error(cmd));
+        lnv_gpu_cmd_push_uniforms(cmd, 0u, 0u, big_u, sizeof(big_u));
+        LNV_CHECK_EQ_INT(lnv_gpu_cmd_error(cmd), LNV_ERR_LIMIT_EXCEEDED);
+        lnv_gpu_cmd_end_render_pass(cmd);
+        LNV_CHECK_EQ_INT(lnv_gpu_submit(dev, cmd), LNV_ERR_LIMIT_EXCEEDED);
+    }
+    LNV_REQUIRE(lnv_gpu_end_frame(dev) == LNV_OK);
+
+    /* B-09: device_recover may return LNV_ERR_BUSY while resetting and succeed on retry */
+    LNV_CHECK_OK(lnv_gpu_device_simulate_loss(dev));
+    tb.next_recreate_result = LNV_ERR_BUSY;
+    LNV_CHECK_EQ_INT(lnv_gpu_device_recover(dev), LNV_ERR_BUSY);
+    LNV_CHECK(lnv_gpu_device_is_lost(dev));
+    LNV_CHECK_OK(lnv_gpu_device_recover(dev));
+    LNV_CHECK(!lnv_gpu_device_is_lost(dev));
+
+    lnv_gpu_buffer_destroy(dev, ib);
+    lnv_gpu_buffer_destroy(dev, vb);
+    lnv_gpu_texture_destroy(dev, rt);
+    lnv_gpu_pipeline_destroy(dev, pipe);
+    lnv_gpu_shader_destroy(dev, fs);
+    lnv_gpu_shader_destroy(dev, vs);
+    lnv_gpu_device_destroy(dev);
+    tb_free(&tb);
+    lnv_context_destroy(ctx);
+}
+
+typedef struct RecoveryCapsReaderArgs_ {
+    const LnvGpuDevice *dev;
+    LnvAtomicU32 ready;
+    LnvAtomicU32 stop;
+    uint64_t iterations;
+    uint64_t failures;
+} RecoveryCapsReaderArgs_;
+
+static void recovery_caps_reader_worker_(void *arg)
+{
+    RecoveryCapsReaderArgs_ *a = (RecoveryCapsReaderArgs_ *)arg;
+    const LnvGpuFormatFeatures ff_a = LNV_GPU_FORMAT_FEATURE_SAMPLED | LNV_GPU_FORMAT_FEATURE_RENDER_TARGET;
+    const LnvGpuFormatFeatures ff_b = ff_a | LNV_GPU_FORMAT_FEATURE_BLENDABLE;
+    uint64_t iters = 0u, fails = 0u;
+    lnv_atomic_store_u32(&a->ready, 1u, LNV_ORDER_RELEASE);
+    while (lnv_atomic_load_u32(&a->stop, LNV_ORDER_ACQUIRE) == 0u || iters < 64u) {
+        LnvGpuCaps c = lnv_gpu_caps_init();
+        LnvResult r = lnv_gpu_device_caps(a->dev, &c);
+        LnvGpuFormatFeatures ff = lnv_gpu_device_format_features(a->dev, LNV_GPU_FORMAT_RGBA8_UNORM);
+        LnvGpuBackend be = lnv_gpu_device_backend(a->dev);
+        bool caps_a = (c.max_texture_2d == 4096u && c.max_anisotropy == 4u);
+        bool caps_b = (c.max_texture_2d == 8192u && c.max_anisotropy == 8u);
+        if (r != LNV_OK || c.size != (uint32_t)sizeof(LnvGpuCaps) || c.backend != LNV_GPU_BACKEND_CUSTOM ||
+            be != LNV_GPU_BACKEND_CUSTOM || (!caps_a && !caps_b) || (ff != ff_a && ff != ff_b)) {
+            fails++;
+        }
+        iters++;
+        if ((iters & 15u) == 0u) lnv_thread_yield();
+    }
+    a->iterations = iters;
+    a->failures = fails;
+}
+
+static void test_rfc0022_caps_recovery_concurrent(void)
+{
+    const LnvGpuFormatFeatures ff_a = LNV_GPU_FORMAT_FEATURE_SAMPLED | LNV_GPU_FORMAT_FEATURE_RENDER_TARGET;
+    const LnvGpuFormatFeatures ff_b = ff_a | LNV_GPU_FORMAT_FEATURE_BLENDABLE;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *dev = NULL;
+    TestBackend tb;
+    RecoveryCapsReaderArgs_ args;
+    LnvThread *th = NULL;
+    LnvGpuCaps final_caps;
+    uint32_t i;
+
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    tb_init(&tb, false);
+    tb.caps.max_texture_2d = 4096u;
+    tb.caps.features |= LNV_GPU_FEATURE_ANISOTROPY;
+    tb.caps.max_anisotropy = 4u;
+    tb.has_format_features_override = true;
+    memset(tb.format_features_table, 0, sizeof(tb.format_features_table));
+    tb.format_features_table[LNV_GPU_FORMAT_RGBA8_UNORM] = ff_a;
+    LNV_REQUIRE(lnv_gpu_device_create_custom(ctx, NULL, &tb.iface, &tb, &dev) == LNV_OK);
+
+    memset(&args, 0, sizeof(args));
+    args.dev = dev;
+    LNV_REQUIRE(lnv_thread_create(NULL, recovery_caps_reader_worker_, &args, "caps-recovery-reader", &th) == LNV_OK);
+    while (lnv_atomic_load_u32(&args.ready, LNV_ORDER_ACQUIRE) == 0u) {
+        lnv_thread_yield();
+    }
+
+    for (i = 1u; i <= 32u; ++i) {
+        bool use_b = (i & 1u) != 0u;
+        LNV_CHECK_OK(lnv_gpu_device_simulate_loss(dev));
+        tb.caps.max_texture_2d = use_b ? 8192u : 4096u;
+        tb.caps.max_anisotropy = use_b ? 8u : 4u;
+        tb.format_features_table[LNV_GPU_FORMAT_RGBA8_UNORM] = use_b ? ff_b : ff_a;
+        lnv_thread_yield();
+        LNV_CHECK_OK(lnv_gpu_device_recover(dev));
+        lnv_thread_yield();
+    }
+
+    lnv_atomic_store_u32(&args.stop, 1u, LNV_ORDER_RELEASE);
+    lnv_thread_join(th);
+
+    LNV_CHECK(args.iterations >= 64u);
+    LNV_CHECK_EQ_U64(args.failures, 0u);
+    LNV_CHECK_EQ_U64(lnv_gpu_device_generation(dev), 32u);
+    final_caps = lnv_gpu_caps_init();
+    LNV_CHECK_OK(lnv_gpu_device_caps(dev, &final_caps));
+    LNV_CHECK_EQ_U64(final_caps.max_texture_2d, 4096u);
+    LNV_CHECK_EQ_U64(final_caps.max_anisotropy, 4u);
+    LNV_CHECK_EQ_U64(lnv_gpu_device_format_features(dev, LNV_GPU_FORMAT_RGBA8_UNORM), ff_a);
+
+    lnv_gpu_device_destroy(dev);
+    tb_free(&tb);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(gpu_frames) = {
     {"gpu.frames.deferred_destruction", test_deferred_destruction},
     {"gpu.frames.host_completion", test_host_completion},
@@ -1984,5 +2446,9 @@ LNV_TEST_SUITE(gpu_frames) = {
     {"gpu.frames.counters", test_counters_and_names},
     {"gpu.frames.timing", test_timing},
     {"gpu.frames.timing_steady_state_no_alloc", test_timing_steady_state_no_allocations},
+    {"gpu.common.caps_size_compat", test_rfc0022_caps_size_compat},
+    {"gpu.common.format_features_and_swapchain_format", test_rfc0022_format_features_and_swapchain_format},
+    {"gpu.common.feature_gates_and_limits", test_rfc0022_feature_gates_and_limits},
+    {"gpu.common.caps_recovery_concurrent", test_rfc0022_caps_recovery_concurrent},
 };
 LNV_TEST_SUITE_COUNT(gpu_frames);

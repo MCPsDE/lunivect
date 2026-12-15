@@ -326,13 +326,27 @@ def check_abi(baseline, current):
     return errors
 
 
-def check_repo_abi(root):
-    """Entry point called by check_repo.py. Skips silently only when baseline does not exist yet."""
+def check_repo_abi(root, allow_missing_baseline=False):
+    """Entry point called by check_repo.py. Fails closed when specs/abi-1.0.json is missing
+    unless allow_missing_baseline=True (for synthetic minimal-directory unit tests)."""
     root = pathlib.Path(root)
     baseline_path = root / "specs" / "abi-1.0.json"
     schema_path = root / "schemas" / "api.schema.json"
+    errors = []
     if not baseline_path.is_file():
-        return []
+        if not allow_missing_baseline:
+            errors.append("specs/abi-1.0.json is missing (ABI gate cannot be skipped)")
+        # Even without a baseline, still enforce Rule 4 (stable -> experimental back-reference) if schema exists.
+        if schema_path.is_file():
+            try:
+                api_schema = json.loads(schema_path.read_text(encoding="utf-8"))
+                current = derive_from_api_schema(api_schema)
+                empty_base = {"stable_functions": {}, "stable_constants": {}}
+                r4_errors, _ = check_abi_detailed(empty_base, current)
+                errors.extend(r4_errors)
+            except (OSError, ValueError, KeyError) as exc:
+                errors.append(f"ABI check failed to load schemas/api.schema.json: {exc}")
+        return errors
     if not schema_path.is_file():
         return ["specs/abi-1.0.json exists but schemas/api.schema.json is missing"]
     try:
@@ -341,10 +355,10 @@ def check_repo_abi(root):
         current = derive_from_api_schema(api_schema)
     except (OSError, ValueError, KeyError) as exc:
         return [f"ABI check failed to load inputs: {exc}"]
-    errors, warnings = check_abi_detailed(baseline, current)
+    det_errors, warnings = check_abi_detailed(baseline, current)
     for w in warnings:
         print(w, file=sys.stderr)
-    return errors
+    return det_errors
 
 
 def write_baseline(path, snapshot):

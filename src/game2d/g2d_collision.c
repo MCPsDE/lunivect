@@ -540,6 +540,8 @@ bool lnv_g2d_raycast_shape(const LnvG2dShape *shape, LnvG2dTransform2D t,
 /* ==== 4. Uniform Spatial Hash Grid Broad-Phase (Zero Steady-State Alloc) ================= */
 
 #define G2D_GRID_NONE_ UINT32_MAX
+/* Keeps 4 x initial_bodies (cell nodes) and 2 x initial_bodies (map) well inside uint32_t. */
+#define G2D_GRID_MAX_INITIAL_BODIES_ (1u << 24)
 
 typedef struct GridBody_ {
     uint64_t body_id;
@@ -594,6 +596,7 @@ static uint32_t g2d_cell_hash_(int32_t cx, int32_t cy, uint32_t mask)
 static int32_t g2d_cell_coord_(float v, float inv_cell)
 {
     float f = floorf(v * inv_cell);
+    if (f != f) return 0;   /* NaN: converting it to int32_t is undefined; callers reject non-finite input */
     if (f < -1e7f) return -10000000;
     if (f > 1e7f) return 10000000;
     return (int32_t)f;
@@ -657,8 +660,11 @@ static LnvResult g2d_grid_alloc_node_(LnvG2dSpatialGrid *g, uint32_t *out_idx)
         return LNV_OK;
     }
     if (g->node_count == g->node_cap) {
-        uint32_t new_cap = g->node_cap == 0u ? 512u : g->node_cap * 2u;
-        GridCellNode_ *nn = (GridCellNode_ *)lnv_alloc_array(g->alloc, new_cap, sizeof(GridCellNode_),
+        uint32_t new_cap;
+        GridCellNode_ *nn;
+        if (g->node_cap > UINT32_MAX / 2u) return LNV_ERR_LIMIT_EXCEEDED;
+        new_cap = g->node_cap == 0u ? 512u : g->node_cap * 2u;
+        nn = (GridCellNode_ *)lnv_alloc_array(g->alloc, new_cap, sizeof(GridCellNode_),
                                                              LNV_ALIGNOF(GridCellNode_));
         if (nn == NULL) return LNV_ERR_OUT_OF_MEMORY;
         if (g->nodes != NULL) {
@@ -730,10 +736,16 @@ LnvResult lnv_g2d_grid_create(LnvContext *ctx, const LnvG2dGridDesc *desc, LnvG2
     if (out_grid != NULL) *out_grid = NULL;
     if (ctx == NULL || desc == NULL || out_grid == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (desc->size != sizeof(LnvG2dGridDesc)) return LNV_ERR_INVALID_ARGUMENT;
-    if (!isfinite(desc->cell_size) || desc->cell_size <= 0.0f) return LNV_ERR_INVALID_ARGUMENT;
+    /* The reciprocal must be finite too: a denormal cell size would make it infinite and turn
+     * 0 * inv_cell_size into NaN. */
+    if (!isfinite(desc->cell_size) || desc->cell_size <= 0.0f || !isfinite(1.0f / desc->cell_size)) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
     buckets = desc->bucket_count == 0u ? 1024u : desc->bucket_count;
     if (!lnv_is_pow2_size(buckets)) return LNV_ERR_INVALID_ARGUMENT;
     init_bodies = desc->initial_bodies == 0u ? 256u : desc->initial_bodies;
+    /* node_cap = 4 x bodies and the map capacity (next power of two of 2 x bodies) are uint32_t. */
+    if (init_bodies > G2D_GRID_MAX_INITIAL_BODIES_) return LNV_ERR_LIMIT_EXCEEDED;
 
     alloc = lnv_context_allocator(ctx);
     g = (LnvG2dSpatialGrid *)lnv_alloc(alloc, sizeof(LnvG2dSpatialGrid), LNV_ALIGNOF(LnvG2dSpatialGrid));
@@ -746,15 +758,17 @@ LnvResult lnv_g2d_grid_create(LnvContext *ctx, const LnvG2dGridDesc *desc, LnvG2
     g->node_free_head = G2D_GRID_NONE_;
     g->bucket_count = buckets;
 
+    /* Record each capacity with its array: lnv_g2d_grid_destroy frees with these sizes. */
     g->buckets = (uint32_t *)lnv_alloc_array(alloc, buckets, sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
     g->bodies = (GridBody_ *)lnv_alloc_array(alloc, init_bodies, sizeof(GridBody_), LNV_ALIGNOF(GridBody_));
-    g->node_cap = init_bodies * 4u;
-    g->nodes = (GridCellNode_ *)lnv_alloc_array(alloc, g->node_cap, sizeof(GridCellNode_), LNV_ALIGNOF(GridCellNode_));
+    if (g->bodies != NULL) g->body_cap = init_bodies;
+    g->nodes = (GridCellNode_ *)lnv_alloc_array(alloc, (size_t)init_bodies * 4u, sizeof(GridCellNode_),
+                                                LNV_ALIGNOF(GridCellNode_));
+    if (g->nodes != NULL) g->node_cap = init_bodies * 4u;
     if (g->buckets == NULL || g->bodies == NULL || g->nodes == NULL) {
         lnv_g2d_grid_destroy(g);
         return LNV_ERR_OUT_OF_MEMORY;
     }
-    g->body_cap = init_bodies;
     for (i = 0u; i < buckets; ++i) g->buckets[i] = G2D_GRID_NONE_;
 
     r = g2d_grid_rehash_map_(g, (uint32_t)lnv_next_pow2_size((size_t)init_bodies * 2u));
@@ -817,17 +831,25 @@ LnvResult lnv_g2d_grid_upsert(LnvG2dSpatialGrid *grid, uint64_t body_id, LnvRect
     idx = g2d_grid_find_body_(grid, body_id);
     if (idx != G2D_GRID_NONE_) {
         GridBody_ *b = &grid->bodies[idx];
-        b->aabb = world_aabb;
-        b->layer_mask = layer_mask;
         if (b->min_cx != min_cx || b->min_cy != min_cy || b->max_cx != max_cx || b->max_cy != max_cy) {
+            const GridBody_ old = *b;
             g2d_grid_unlink_body_cells_(grid, idx);
             b->min_cx = min_cx;
             b->min_cy = min_cy;
             b->max_cx = max_cx;
             b->max_cy = max_cy;
             r = g2d_grid_link_body_cells_(grid, idx);
-            if (r != LNV_OK) return r;
+            if (r != LNV_OK) {
+                /* Put the body back in its old cells. Their nodes went to the free list when they
+                 * were unlinked (and the rolled-back partial link returned its own), so relinking
+                 * them takes no allocation and cannot fail. */
+                *b = old;
+                (void)g2d_grid_link_body_cells_(grid, idx);
+                return r;
+            }
         }
+        b->aabb = world_aabb;
+        b->layer_mask = layer_mask;
         return LNV_OK;
     }
 
@@ -842,8 +864,11 @@ LnvResult lnv_g2d_grid_upsert(LnvG2dSpatialGrid *grid, uint64_t body_id, LnvRect
         grid->body_free_head = grid->bodies[idx].next_free;
     } else {
         if (grid->body_count == grid->body_cap) {
-            uint32_t new_cap = grid->body_cap * 2u;
-            GridBody_ *nb = (GridBody_ *)lnv_alloc_array(grid->alloc, new_cap, sizeof(GridBody_), LNV_ALIGNOF(GridBody_));
+            uint32_t new_cap;
+            GridBody_ *nb;
+            if (grid->body_cap > UINT32_MAX / 2u) return LNV_ERR_LIMIT_EXCEEDED;
+            new_cap = grid->body_cap * 2u;
+            nb = (GridBody_ *)lnv_alloc_array(grid->alloc, new_cap, sizeof(GridBody_), LNV_ALIGNOF(GridBody_));
             if (nb == NULL) return LNV_ERR_OUT_OF_MEMORY;
             memcpy(nb, grid->bodies, (size_t)grid->body_count * sizeof(GridBody_));
             lnv_free(grid->alloc, grid->bodies, (size_t)grid->body_cap * sizeof(GridBody_), LNV_ALIGNOF(GridBody_));
@@ -969,7 +994,10 @@ uint32_t lnv_g2d_grid_query_aabb(const LnvG2dSpatialGrid *grid, LnvRect aabb, ui
     uint32_t mask, total = 0u, i;
 
     if (grid == NULL || grid->body_live == 0u) return 0u;
-    if (!isfinite(aabb.x) || !isfinite(aabb.y) || aabb.w < 0.0f || aabb.h < 0.0f) return 0u;
+    if (!isfinite(aabb.x) || !isfinite(aabb.y) || !isfinite(aabb.w) || !isfinite(aabb.h) ||
+        aabb.w < 0.0f || aabb.h < 0.0f) {
+        return 0u;
+    }
 
     min_cx = g2d_cell_coord_(aabb.x, grid->inv_cell_size);
     min_cy = g2d_cell_coord_(aabb.y, grid->inv_cell_size);
@@ -1059,11 +1087,11 @@ uint32_t lnv_g2d_grid_query_ray(const LnvG2dSpatialGrid *grid, LnvVec2 origin, L
     uint32_t mask, total = 0u, steps = 0u, i;
 
     if (grid == NULL || grid->body_live == 0u || !g2d_vec2_finite_(origin) ||
-        !g2d_vec2_finite_(dir) || max_dist < 0.0f) {
+        !g2d_vec2_finite_(dir) || !isfinite(max_dist) || max_dist < 0.0f) {
         return 0u;
     }
     dlen = lnv_vec2_length(dir);
-    if (dlen < 1e-6f) return 0u;
+    if (!isfinite(dlen) || dlen < 1e-6f) return 0u;
     d = lnv_vec2(dir.x / dlen, dir.y / dlen);
     end_pt = lnv_vec2_add(origin, lnv_vec2_scale(d, max_dist));
 

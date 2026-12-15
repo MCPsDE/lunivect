@@ -5,6 +5,7 @@
 #include "lnv_test.h"
 #include "lunivect/core.h"
 
+#include <setjmp.h>
 #include <string.h>
 
 /* ---- base ---------------------------------------------------------------------- */
@@ -83,8 +84,84 @@ static void test_event_shared_types(void)
     LNV_CHECK_EQ_U64(LNV_WINDOW_HIT_CLOSE, 4u);
 }
 
+/* 07-memory-and-lifetime §1: every destroy accepts NULL and returns, like free(NULL). */
+static void test_destroy_accepts_null(void)
+{
+    lnv_vec_destroy(NULL);
+    lnv_hashmap_u64_destroy(NULL);
+    lnv_spsc_ring_destroy(NULL);
+    lnv_mpmc_queue_destroy(NULL);
+    lnv_arena_destroy(NULL);
+    lnv_pool_destroy(NULL);
+    lnv_handle_table_destroy(NULL);
+    lnv_strbuf_destroy(NULL);
+    lnv_str_intern_destroy(NULL);
+    lnv_mutex_destroy(NULL);
+    lnv_cond_destroy(NULL);
+    lnv_semaphore_destroy(NULL);
+    LNV_CHECK(true);
+}
+
+/* lnv_panic must hand each handler the user pointer installed with it, even while another thread
+ * replaces the pair. The handlers jump back into the test instead of letting lnv_panic abort. */
+static jmp_buf g_panic_jump;
+static int g_panic_user_a;
+static int g_panic_user_b;
+static uint32_t g_panic_mismatches;
+static LnvAtomicU32 g_panic_stop;
+
+static void panic_handler_a(const char *file, int line, const char *message, void *user)
+{
+    LNV_UNUSED(file);
+    LNV_UNUSED(line);
+    LNV_UNUSED(message);
+    if (user != &g_panic_user_a) g_panic_mismatches++;
+    longjmp(g_panic_jump, 1);
+}
+
+static void panic_handler_b(const char *file, int line, const char *message, void *user)
+{
+    LNV_UNUSED(file);
+    LNV_UNUSED(line);
+    LNV_UNUSED(message);
+    if (user != &g_panic_user_b) g_panic_mismatches++;
+    longjmp(g_panic_jump, 1);
+}
+
+static void panic_handler_swapper(void *user)
+{
+    LNV_UNUSED(user);
+    while (lnv_atomic_load_u32(&g_panic_stop, LNV_ORDER_ACQUIRE) == 0u) {
+        lnv_set_panic_handler(panic_handler_a, &g_panic_user_a);
+        lnv_set_panic_handler(panic_handler_b, &g_panic_user_b);
+    }
+}
+
+static void test_panic_handler_pair(void)
+{
+    LnvThread *swapper = NULL;
+    volatile uint32_t rounds = 0;
+    int64_t deadline;
+    g_panic_mismatches = 0;
+    lnv_atomic_store_u32(&g_panic_stop, 0, LNV_ORDER_RELAXED);
+    lnv_set_panic_handler(panic_handler_a, &g_panic_user_a);
+    LNV_REQUIRE(lnv_thread_create(NULL, panic_handler_swapper, NULL, "panic-swap", &swapper) == LNV_OK);
+    deadline = lnv_time_now_ns() + 200 * LNV_NS_PER_MS;
+    while (lnv_time_now_ns() < deadline && g_panic_mismatches == 0) {
+        if (setjmp(g_panic_jump) == 0) lnv_panic(__FILE__, __LINE__, "test panic");
+        rounds = rounds + 1u;
+    }
+    lnv_atomic_store_u32(&g_panic_stop, 1, LNV_ORDER_RELEASE);
+    lnv_thread_join(swapper);
+    lnv_set_panic_handler(NULL, NULL);
+    LNV_CHECK(rounds > 0u);
+    LNV_CHECK_EQ_U64(g_panic_mismatches, 0);
+}
+
 LNV_TEST_SUITE(base) = {
     {"base.result_names", test_result_names},
+    {"base.panic_handler_pair", test_panic_handler_pair},
+    {"base.destroy_accepts_null", test_destroy_accepts_null},
     {"base.version", test_version},
     {"base.overflow", test_overflow},
     {"base.desc_has", test_desc_has},
@@ -173,9 +250,135 @@ static void test_tracking_fail_injection(void)
     lnv_tracking_allocator_destroy(&t);
 }
 
+/* The report callback may use the allocator it reports on (a log sink that allocates, a stats read). */
+typedef struct ReentrantReport {
+    LnvTrackingAllocator *t;
+    uint64_t calls;
+    uint64_t size_sum;
+    bool alloc_ok;
+} ReentrantReport;
+
+static void reentrant_leak(void *user, const void *ptr, size_t size, uint64_t sequence)
+{
+    ReentrantReport *rr = (ReentrantReport *)user;
+    LnvAllocStats st;
+    void *p;
+    LNV_UNUSED(ptr);
+    LNV_UNUSED(sequence);
+    rr->calls++;
+    rr->size_sum += size;
+    lnv_tracking_allocator_stats(rr->t, &st);
+    p = lnv_alloc(&rr->t->iface, 24, 8);
+    if (p == NULL) rr->alloc_ok = false;
+    lnv_free(&rr->t->iface, p, 24, 8);
+}
+
+static void test_tracking_report_reentrant(void)
+{
+    enum { BLOCKS = 150 };
+    LnvTrackingAllocator t;
+    ReentrantReport rr;
+    void *blocks[BLOCKS];
+    uint64_t expected_sum = 0;
+    int i;
+    LNV_REQUIRE(lnv_tracking_allocator_init(&t, NULL) == LNV_OK);
+    for (i = 0; i < BLOCKS; ++i) {
+        blocks[i] = lnv_alloc(&t.iface, (size_t)i + 1u, 8);
+        LNV_REQUIRE(blocks[i] != NULL);
+        expected_sum += (uint64_t)i + 1u;
+    }
+    memset(&rr, 0, sizeof(rr));
+    rr.t = &t;
+    rr.alloc_ok = true;
+    LNV_CHECK_EQ_U64(lnv_tracking_allocator_report(&t, reentrant_leak, &rr), BLOCKS);
+    LNV_CHECK_EQ_U64(rr.calls, BLOCKS);
+    LNV_CHECK_EQ_U64(rr.size_sum, expected_sum);
+    LNV_CHECK(rr.alloc_ok);
+    for (i = 0; i < BLOCKS; ++i) lnv_free(&t.iface, blocks[i], (size_t)i + 1u, 8);
+    LNV_CHECK_EQ_U64(lnv_tracking_allocator_report(&t, NULL, NULL), 0);
+    lnv_tracking_allocator_destroy(&t);
+}
+
+/* Parent allocator that holds the first caller until a second caller arrives (or 300 ms pass), so two
+ * allocations through the tracking allocator overlap deterministically. */
+static LnvAtomicU32 g_gate_armed;
+static LnvAtomicU32 g_gate_entered;
+
+static void *gate_alloc(void *user, size_t size, size_t align)
+{
+    int64_t deadline = lnv_time_now_ns() + 300 * LNV_NS_PER_MS;
+    LNV_UNUSED(user);
+    if (lnv_atomic_load_u32(&g_gate_armed, LNV_ORDER_ACQUIRE) == 0u) {
+        return lnv_default_allocator()->alloc(lnv_default_allocator()->user, size, align);
+    }
+    (void)lnv_atomic_fetch_add_u32(&g_gate_entered, 1, LNV_ORDER_ACQ_REL);
+    while (lnv_atomic_load_u32(&g_gate_entered, LNV_ORDER_ACQUIRE) < 2u && lnv_time_now_ns() < deadline) {
+        lnv_thread_yield();
+    }
+    return lnv_default_allocator()->alloc(lnv_default_allocator()->user, size, align);
+}
+
+static void gate_free(void *user, void *ptr, size_t size, size_t align)
+{
+    LNV_UNUSED(user);
+    lnv_default_allocator()->free(lnv_default_allocator()->user, ptr, size, align);
+}
+
+static void *gate_realloc(void *user, void *ptr, size_t old_size, size_t new_size, size_t align)
+{
+    LNV_UNUSED(user);
+    return lnv_default_allocator()->realloc(lnv_default_allocator()->user, ptr, old_size, new_size, align);
+}
+
+typedef struct GateAllocJob {
+    LnvTrackingAllocator *t;
+    void *result;
+} GateAllocJob;
+
+static void gate_alloc_thread(void *user)
+{
+    GateAllocJob *job = (GateAllocJob *)user;
+    job->result = lnv_alloc(&job->t->iface, 16, 8);
+}
+
+/* fail_after(1) lets exactly one allocation succeed, also when two threads allocate at the same time. */
+static void test_tracking_fail_after_concurrent(void)
+{
+    LnvAllocator parent = lnv_allocator_init();
+    LnvTrackingAllocator t;
+    GateAllocJob jobs[2];
+    LnvThread *threads[2];
+    int i, succeeded = 0;
+    parent.alloc = gate_alloc;
+    parent.realloc = gate_realloc;
+    parent.free = gate_free;
+    lnv_atomic_store_u32(&g_gate_armed, 0, LNV_ORDER_RELAXED);
+    lnv_atomic_store_u32(&g_gate_entered, 0, LNV_ORDER_RELAXED);
+    LNV_REQUIRE(lnv_tracking_allocator_init(&t, &parent) == LNV_OK);
+    lnv_tracking_allocator_fail_after(&t, 1);
+    lnv_atomic_store_u32(&g_gate_armed, 1, LNV_ORDER_RELEASE);
+    for (i = 0; i < 2; ++i) {
+        jobs[i].t = &t;
+        jobs[i].result = NULL;
+        LNV_REQUIRE(lnv_thread_create(NULL, gate_alloc_thread, &jobs[i], "alloc-gate", &threads[i]) == LNV_OK);
+    }
+    for (i = 0; i < 2; ++i) lnv_thread_join(threads[i]);
+    lnv_atomic_store_u32(&g_gate_armed, 0, LNV_ORDER_RELEASE);
+    for (i = 0; i < 2; ++i) {
+        if (jobs[i].result != NULL) {
+            succeeded++;
+            lnv_free(&t.iface, jobs[i].result, 16, 8);
+        }
+    }
+    LNV_CHECK_EQ_INT(succeeded, 1);
+    lnv_tracking_allocator_destroy(&t);
+}
+
 LNV_TEST_SUITE(alloc) = {
     {"alloc.default_alignment", test_default_alignment},
     {"alloc.tracking", test_tracking},
     {"alloc.tracking_fail_injection", test_tracking_fail_injection},
+    {"alloc.tracking_fail_after_concurrent", test_tracking_fail_after_concurrent},
+    {"alloc.tracking_report_reentrant", test_tracking_report_reentrant},
 };
 LNV_TEST_SUITE_COUNT(alloc);

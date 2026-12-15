@@ -75,8 +75,12 @@ static bool next_css_family(const char **cursor, char *out, size_t cap)
 static uint32_t css_stretch_dist(float want, float have)
 {
     float d = fabsf(want - have);
-    uint32_t base = (uint32_t)(d * 10.0f + 0.5f);
+    uint32_t base;
     if (d < 0.01f) return 0u;
+    /* Saturate before converting: callers pass any finite stretch (up to FLT_MAX), and a float
+     * outside the uint32_t range is undefined behaviour to convert. Faces differ by < 1000%. */
+    if (!(d < 100000.0f)) d = 100000.0f;
+    base = (uint32_t)(d * 10.0f + 0.5f);
     if (want <= 100.0f) return have < want ? base : base + 10000u;
     return have > want ? base : base + 10000u;
 }
@@ -560,7 +564,13 @@ static void fb_cache_put(LnvTextEngine *e, const LnvTextFallbackKey_ *key, LnvTe
         s = (s + 1u) & mask;
     }
 
-    if (e->fb_node_used < e->fb_node_cap) {
+    if (e->fb_free_head != UINT32_MAX) {
+        /* Reuse a slot freed by engine_purge_fallback_for_collection. */
+        idx = e->fb_free_head;
+        e->fb_free_head = e->fb_nodes[idx].next;
+        e->fb_nodes[idx].prev = UINT32_MAX;
+        e->fb_nodes[idx].next = UINT32_MAX;
+    } else if (e->fb_node_used < e->fb_node_cap) {
         idx = e->fb_node_used++;
         e->fb_nodes[idx].prev = UINT32_MAX;
         e->fb_nodes[idx].next = UINT32_MAX;
