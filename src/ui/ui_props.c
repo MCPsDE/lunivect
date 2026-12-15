@@ -781,6 +781,7 @@ LnvResult lnv_node_get(const LnvUi *ui, LnvNode node, LnvPropId prop, LnvValue *
     const LnvUiPropEntry_ *pe;
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL && out_value != NULL);
+    memset(out_value, 0, sizeof(*out_value));
     r = lnv_ui_enter_(ui, "lnv_node_get");
     if (r != LNV_OK) return r;
     n = lnv_ui_get_node_(ui, node);

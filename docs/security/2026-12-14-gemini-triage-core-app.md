@@ -16,12 +16,12 @@
 | 6 | [06] `platform.c`、`backend_sdl3.c` `timeout_ns` 加法溢出 | 确认 | 中 | `now + timeout_ns` 未饱和 | PR #233；`platform.host.wait_huge_timeout`；KI-083 |
 | 7 | [06] `platform.c` `lnv_platform_window_set_title` 先写后查线程 | 确认 | 中 | 线程检查在写 title 之后 | PR #233；`platform.host.set_title_wrong_thread`；KI-083 |
 | 8 | [06] `text.c` C locale 在 atexit 中释放 | 确认 | 中 | 修复前 TSan 3/3 次报数据竞争（`lnv_numfmt_c_locale_atexit_`） | 分支 3；ctest `core.numfmt_exit`；KI-087 |
-| 9 | [06] `time.c:109` `lnv_sleep_ns` Sleep 回退分支溢出与 DWORD 截断 | 确认（未在 Windows 上测试） | 低 | `Sleep((DWORD)((ns + LNV_NS_PER_MS - 1) / LNV_NS_PER_MS))`：ns 接近 `INT64_MAX` 时有符号溢出，超过约 49.7 天时截断，可能恰好变成 `INFINITE`；只在高精度计时器不可用时走到 | not started |
+| 9 | [06] `time.c:109` `lnv_sleep_ns` Sleep 回退分支溢出与 DWORD 截断 | 确认 | 低 | `Sleep((DWORD)((ns + LNV_NS_PER_MS - 1) / LNV_NS_PER_MS))`：ns 接近 `INT64_MAX` 时有符号溢出，超过约 49.7 天时截断，可能恰好变成 `INFINITE`；只在高精度计时器不可用时走到 | 修复（Neon，`neon/T5-QA-01-core-low`）：改用无符号无溢出向上取整并在循环内按 `<= 0x7FFFFFFFu` 分块调用 `Sleep`，杜绝溢出与 `INFINITE` |
 | 10 | [06] `raw_input_win32.c:250` `WM_INPUT` 未调用 `DefWindowProcW` | 确认（未在 Windows 上测试） | 低 | 微软文档要求处理 `WM_INPUT` 后调用 `DefWindowProc` 做清理 | PR #233（无自动化测试：需要真实输入设备） |
-| 11 | [06] `job.c:386,394` `lnv_job_parallel_for` uint64 回绕 | 确认（仅 386 行） | 低 | 386 行 `count + target - 1` 在 count 接近 `SIZE_MAX` 时回绕，grain 退化为 1（结果仍正确，只是分块极多）；394 行 `count - 1` 在 count ≥ 1 时不回绕 | not started |
-| 12 | [06] `log.c:181` snprintf 失败时 message 无 NUL | 确认 | 低 | `lnv_log_ring_flush_one_` 中 `if (n < 0) n = 0;` 没有写 `buffer[0] = '\0'`（`log.c:85` 的同类代码写了）；只有事件名超过 `INT_MAX` 字节时才会失败，CI 中无法构造 | not started |
+| 11 | [06] `job.c:386,394` `lnv_job_parallel_for` uint64 回绕 | 确认（仅 386 行） | 低 | 386 行 `count + target - 1` 在 count 接近 `SIZE_MAX` 时回绕，grain 退化为 1（结果仍正确，只是分块极多）；394 行 `count - 1` 在 count ≥ 1 时不回绕 | 修复（Neon，`neon/T5-QA-01-core-low`）：改为无溢出向上取整 `(count / target) + (count % target != 0 ? 1 : 0)`；回归测试 `job.qa_parallel_for_size_max_no_wrap` |
+| 12 | [06] `log.c:181` snprintf 失败时 message 无 NUL | 确认 | 低 | `lnv_log_ring_flush_one_` 中 `if (n < 0) n = 0;` 没有写 `buffer[0] = '\0'`（`log.c:85` 的同类代码写了）；只有事件名超过 `INT_MAX` 字节时才会失败，CI 中无法构造 | 修复（Neon，`neon/T5-QA-01-core-low`）：`if (n < 0) { n = 0; buffer[0] = '\0'; }` |
 | 13 | [06] `alloc.c:125-147` `fail_after` TOCTOU | 确认 | 低 | 检查和递减分在两次加锁里；修复前两线程并发时 `fail_after(1)` 放行 2 次分配 | 分支 3；`alloc.tracking_fail_after_concurrent` |
-| 14 | [06] `thread.h:109` 注释说 Apple 未实现 | 确认 | 低 | `src/core/thread.c` 的 Apple 分支用 `pthread_set_qos_class_self_np` 实现了 `lnv_thread_set_current_priority` | not started（只改注释） |
+| 14 | [06] `thread.h:109` 注释说 Apple 未实现 | 确认 | 低 | `src/core/thread.c` 的 Apple 分支用 `pthread_set_qos_class_self_np` 实现了 `lnv_thread_set_current_priority` | 修复（Neon，`neon/T5-QA-01-core-low`）：更新 `include/lunivect/core/thread.h:109` 注释并重新生成 API 文档 |
 | 15 | [14] `a11y_win32.cpp` `Release()` 归零后被 `find_existing` 复活 | 确认（未在 Windows 上测试） | 高 | 计数归零与 `unlink_provider` 拿锁之间无保护 | PR #233；`a11y.win32.provider_release_lookup`（`try_add_ref` 拒绝 0）；KI-085 |
 | 16 | [14] `a11y_win32.cpp` `Compare`/`CompareEndpoints`/`MoveEndpointByRange` 类型混淆 | 确认（未在 Windows 上测试） | 中 | 直接 `static_cast` 外来接口；只读越界 | PR #233；`a11y.win32.text_range_foreign_arguments`（私有 IID 校验）；KI-086 |
 | 17 | [14] `g2d_assets.c` 引用计数不同步、超过 16 组泄漏 | 确认 | 高 | 见 PR #227 | PR #227；`g2d.assets_refcounts`；KI-082 |
@@ -41,8 +41,8 @@
 | 31 | [27#4] `alloc.c` `lnv_tracking_allocator_report` 持锁调用回调 | 确认 | 中 | 修复前测试挂死（`timeout 10` 退出 143） | 分支 3；`alloc.tracking_report_reentrant`；KI-087 |
 | 32 | [27#8] `base.c` panic handler 与 user 分两个原子变量 | 确认 | 低 | 修复前测试每次都读到错配的一对 | 分支 3；`base.panic_handler_pair` |
 | 33 | [27#9] owner-thread 入口缺线程检查（全目录排查） | — | — | 本轮只核实了 `lnv_platform_window_set_title`（第 7 条）与 `lnv_a11y_win32_create`（第 20 条） | 其余排查 not started |
-| 34 | [27#10] `app.h:56,65`、`core/alloc.h:132`、`core/base.h:98` 回调未写调用线程 | 确认 | 低 | 注释缺失 | `app.h`：PR #233；`alloc.h`：分支 3；`base.h:98`：not started |
+| 34 | [27#10] `app.h:56,65`、`core/alloc.h:132`、`core/base.h:98` 回调未写调用线程 | 确认 | 低 | 注释缺失 | `app.h`：PR #233；`alloc.h`：分支 3；`base.h:98`：修复（Neon，`neon/T5-QA-01-core-low`，写明同步在触发线程调用且须线程安全） |
 | 35 | [28#16] 11 个 `*_destroy` 不接受 NULL | 确认 | 低 | 违反 `07-memory-and-lifetime.md` §1；修复前 UBSan 在 `containers.c:22` 终止 | 分支 3；`base.destroy_accepts_null` |
 | 36 | [28#18] `a11y_win32.cpp:2066-2089` 持 SRWLOCK 时 OOM 分支调用 `Release()` | 确认（未在 Windows 上测试） | 中 | 同上 | PR #233（先扩容再加引用）；KI-085 |
-| 37 | [28#36] 失败路径不清零 `*out_*`、`lnv_vec_emplace(NULL)` 崩溃（全目录排查） | — | — | 未核实 | not started |
+| 37 | [28#36] 失败路径不清零 `*out_*`、`lnv_vec_emplace(NULL)` 崩溃（Core 部分） | 确认 | 低 | `lnv_vec_emplace`/`lnv_str_intern` 传 NULL 直接空指针崩溃（ASan 复现 `containers.c:77`）；`lnv_pak_entry_info`/`lnv_path_normalize`/`lnv_res_uri_to_path`/`lnv_fs_read_all`/`lnv_handle_table_create`/`lnv_thread_create` 失败路径未先清零输出参数 | 修复（Neon，`neon/T5-QA-01-core-low`）：全部在参数检查前清零非空输出参数并为 `lnv_vec_emplace`/`lnv_str_intern` 补齐 `LNV_VERIFY_ARG`；回归测试 `containers.qa_out_params_zeroed_on_failure` |
 | 新 | 核实中发现：`src/ui/ui_registry.c` OOM 释放尺寸不符 | 确认 | 中 | `value_names_const` 分配失败时用计数 0 释放 `value_names`，跟踪分配器 panic | 不在本任务范围，未修复；KI-081 |

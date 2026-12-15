@@ -12,6 +12,36 @@
 #include <string.h>
 
 static LnvOnce g_unibreak_once = LNV_ONCE_INIT;
+static LnvAtomicU64 g_text_layout_scan_steps = { 0u };
+static LnvAtomicU64 g_text_boundary_passes = { 0u };
+
+void lnv_text_perf_reset_counters_(void)
+{
+    lnv_atomic_store_u64(&g_text_layout_scan_steps, 0u, LNV_ORDER_RELAXED);
+    lnv_atomic_store_u64(&g_text_boundary_passes, 0u, LNV_ORDER_RELAXED);
+}
+
+void lnv_text_perf_add_layout_scan_steps_(uint64_t steps)
+{
+    if (steps > 0u) {
+        (void)lnv_atomic_fetch_add_u64(&g_text_layout_scan_steps, steps, LNV_ORDER_RELAXED);
+    }
+}
+
+void lnv_text_perf_add_boundary_pass_(void)
+{
+    (void)lnv_atomic_fetch_add_u64(&g_text_boundary_passes, 1u, LNV_ORDER_RELAXED);
+}
+
+uint64_t lnv_text_perf_layout_scan_steps_(void)
+{
+    return lnv_atomic_load_u64(&g_text_layout_scan_steps, LNV_ORDER_RELAXED);
+}
+
+uint64_t lnv_text_perf_boundary_passes_(void)
+{
+    return lnv_atomic_load_u64(&g_text_boundary_passes, LNV_ORDER_RELAXED);
+}
 
 static void r_init_unibreak_cb(void *user)
 {
@@ -26,8 +56,8 @@ void lnv_text_init_unibreak_once_(void)
     lnv_once(&g_unibreak_once, r_init_unibreak_cb, NULL);
 }
 
-static size_t text_boundary_step(const char *text, size_t len, size_t offset, const char *lang,
-                                 bool is_word, bool forward)
+size_t lnv_text_boundary_step_alloc_(const LnvAllocator *alloc, const char *text, size_t len,
+                                     size_t offset, const char *lang, bool is_word, bool forward)
 {
     char stack_buf[512];
     char *brks = stack_buf;
@@ -46,7 +76,11 @@ static size_t text_boundary_step(const char *text, size_t len, size_t offset, co
     lnv_text_init_unibreak_once_();
 
     if (len > sizeof(stack_buf)) {
-        brks = (char *)malloc(len);
+        if (alloc != NULL) {
+            brks = (char *)lnv_alloc(alloc, len, 1u);
+        } else {
+            brks = (char *)malloc(len);
+        }
         if (brks == NULL) {
             /* Graceful OOM fallback: step one UTF-8 code point. */
             if (forward) {
@@ -61,6 +95,7 @@ static size_t text_boundary_step(const char *text, size_t len, size_t offset, co
         }
     }
 
+    lnv_text_perf_add_boundary_pass_();
     if (is_word) {
         set_wordbreaks_utf8((const utf8_t *)text, len, lang != NULL ? lang : "", brks);
     } else {
@@ -88,26 +123,29 @@ static size_t text_boundary_step(const char *text, size_t len, size_t offset, co
         }
     }
 
-    if (brks != stack_buf) free(brks);
+    if (brks != stack_buf) {
+        if (alloc != NULL) lnv_free(alloc, brks, len, 1u);
+        else free(brks);
+    }
     return res;
 }
 
 size_t lnv_text_next_grapheme(const char *text, size_t len, size_t offset)
 {
-    return text_boundary_step(text, len, offset, NULL, false, true);
+    return lnv_text_boundary_step_alloc_(NULL, text, len, offset, NULL, false, true);
 }
 
 size_t lnv_text_prev_grapheme(const char *text, size_t len, size_t offset)
 {
-    return text_boundary_step(text, len, offset, NULL, false, false);
+    return lnv_text_boundary_step_alloc_(NULL, text, len, offset, NULL, false, false);
 }
 
 size_t lnv_text_next_word(const char *text, size_t len, size_t offset, const char *lang)
 {
-    return text_boundary_step(text, len, offset, lang, true, true);
+    return lnv_text_boundary_step_alloc_(NULL, text, len, offset, lang, true, true);
 }
 
 size_t lnv_text_prev_word(const char *text, size_t len, size_t offset, const char *lang)
 {
-    return text_boundary_step(text, len, offset, lang, true, false);
+    return lnv_text_boundary_step_alloc_(NULL, text, len, offset, lang, true, false);
 }

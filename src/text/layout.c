@@ -477,10 +477,14 @@ typedef struct LyBuilder_ {
     uint32_t *dec_lines;
     uint32_t dec_count;
     uint32_t dec_cap;
+    uint64_t perf_scan_steps;
 } LyBuilder_;
 
 static void ly_builder_free(LyBuilder_ *b)
 {
+    if (b->perf_scan_steps > 0u) {
+        lnv_text_perf_add_layout_scan_steps_(b->perf_scan_steps);
+    }
     if (b->lines != NULL) {
         lnv_free(b->alloc, b->lines, (size_t)b->line_cap * sizeof(LnvTextLine), LNV_TEXT_ALIGNOF(LnvTextLine));
     }
@@ -791,13 +795,16 @@ static LnvResult ly_emit_shaped_run(LyBuilder_ *b, uint32_t line_idx, const LnvF
 
         /* Count drawn .notdef glyphs for non-whitespace/non-ignorable codepoints (RFC-0008 §5). */
         if (!is_ellipsis && sg[gi].glyph_id == 0u && io_missing_glyphs != NULL && cps != NULL && byte_starts != NULL) {
-            size_t k;
+            size_t lo = cp_start, hi = cp_end;
             bool visible = false;
-            for (k = cp_start; k < cp_end; ++k) {
-                if (byte_starts[k] == cl_byte) {
-                    if (!ly_is_whitespace_cp(cps[k]) && !ly_is_default_ignorable(cps[k])) visible = true;
-                    break;
-                }
+            while (lo < hi) {
+                size_t mid = lo + (hi - lo) / 2u;
+                b->perf_scan_steps++;
+                if (byte_starts[mid] < cl_byte) lo = mid + 1u;
+                else hi = mid;
+            }
+            if (lo < cp_end && byte_starts[lo] == cl_byte) {
+                if (!ly_is_whitespace_cp(cps[lo]) && !ly_is_default_ignorable(cps[lo])) visible = true;
             }
             if (visible) (*io_missing_glyphs)++;
         }
@@ -1637,10 +1644,16 @@ LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc 
                         float avail = desc->max_width - ell_w;
                         float acc = 0.0f;
                         size_t keep_cp_end = dr->cp_start;
-                        size_t ci;
+                        size_t lo = 0u, hi = nclusters, ci;
                         if (avail < 0.0f) avail = 0.0f;
-                        for (ci = 0u; ci < nclusters; ++ci) {
-                            if (clusters[ci].cp_start < dr->cp_start) continue;
+                        while (lo < hi) {
+                            size_t mid = lo + (hi - lo) / 2u;
+                            b.perf_scan_steps++;
+                            if (clusters[mid].cp_start < dr->cp_start) lo = mid + 1u;
+                            else hi = mid;
+                        }
+                        for (ci = lo; ci < nclusters; ++ci) {
+                            b.perf_scan_steps++;
                             if (clusters[ci].cp_end > vis_cp_end) break;
                             if (acc + clusters[ci].advance <= avail + 1e-4f) {
                                 acc += clusters[ci].advance;
@@ -1652,13 +1665,20 @@ LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc 
                         vis_cp_end = keep_cp_end;
                     } else {
                         /* Unlimited width but max_lines truncated: strip trailing spaces before ellipsis. */
-                        size_t ci = nclusters;
+                        size_t lo = 0u, hi = nclusters, ci;
+                        while (lo < hi) {
+                            size_t mid = lo + (hi - lo) / 2u;
+                            b.perf_scan_steps++;
+                            if (clusters[mid].cp_end <= vis_cp_end) lo = mid + 1u;
+                            else hi = mid;
+                        }
+                        ci = lo;
                         while (ci > 0u) {
                             ci--;
-                            if (clusters[ci].cp_end <= vis_cp_end && clusters[ci].cp_start >= dr->cp_start) {
-                                if (clusters[ci].is_space) vis_cp_end = clusters[ci].cp_start;
-                                else break;
-                            }
+                            b.perf_scan_steps++;
+                            if (clusters[ci].cp_start < dr->cp_start) break;
+                            if (clusters[ci].is_space) vis_cp_end = clusters[ci].cp_start;
+                            else break;
                         }
                     }
                 }
@@ -1666,13 +1686,20 @@ LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc 
                 /* Compute visual end excluding trailing collapsible spaces on soft-wrapped lines. */
                 trim_vis_end = vis_cp_end;
                 if (dr->soft_wrapped && !dr->has_ellipsis) {
-                    size_t ci = nclusters;
+                    size_t lo = 0u, hi = nclusters, ci;
+                    while (lo < hi) {
+                        size_t mid = lo + (hi - lo) / 2u;
+                        b.perf_scan_steps++;
+                        if (clusters[mid].cp_end <= trim_vis_end) lo = mid + 1u;
+                        else hi = mid;
+                    }
+                    ci = lo;
                     while (ci > 0u) {
                         ci--;
-                        if (clusters[ci].cp_end <= trim_vis_end && clusters[ci].cp_start >= dr->cp_start) {
-                            if (clusters[ci].is_space) trim_vis_end = clusters[ci].cp_start;
-                            else break;
-                        }
+                        b.perf_scan_steps++;
+                        if (clusters[ci].cp_start < dr->cp_start) break;
+                        if (clusters[ci].is_space) trim_vis_end = clusters[ci].cp_start;
+                        else break;
                     }
                 }
 
@@ -1725,13 +1752,31 @@ LnvResult lnv_text_layout_create(LnvTextEngine *engine, const LnvTextLayoutDesc 
                             bool run_rtl = (rlevel & 1u) != 0u;
                             size_t k;
 
-                            /* Walk overlapping item runs in visual order (forward for LTR, reverse for RTL). */
-                            for (k = 0u; k < nitems; ++k) {
-                                size_t it_idx = run_rtl ? (nitems - 1u - k) : k;
+                            /* Binary-search overlapping item runs in O(log nitems) and walk in visual order. */
+                            size_t lo = 0u, hi = nitems, first_it, last_it, span;
+                            while (lo < hi) {
+                                size_t mid = lo + (hi - lo) / 2u;
+                                b.perf_scan_steps++;
+                                if (items[mid].cp_end <= r0) lo = mid + 1u;
+                                else hi = mid;
+                            }
+                            first_it = lo;
+                            hi = nitems;
+                            while (lo < hi) {
+                                size_t mid = lo + (hi - lo) / 2u;
+                                b.perf_scan_steps++;
+                                if (items[mid].cp_start < r1) lo = mid + 1u;
+                                else hi = mid;
+                            }
+                            last_it = lo;
+                            span = last_it - first_it;
+                            for (k = 0u; k < span; ++k) {
+                                size_t it_idx = run_rtl ? (last_it - 1u - k) : (first_it + k);
                                 const LyItemRun_ *it = &items[it_idx];
                                 size_t s0 = it->cp_start > r0 ? it->cp_start : r0;
                                 size_t s1 = it->cp_end < r1 ? it->cp_end : r1;
                                 const LnvTextStyle *st;
+                                b.perf_scan_steps++;
                                 if (s0 >= s1 || it->is_hard_break) continue;
                                 st = &desc->styles[it->style_idx];
 

@@ -125,10 +125,15 @@ static int dr_io_seek_common_(DrIoShim_ *io, int64_t offset, LnvMediaSeekOrigin 
     int64_t abs_target = 0;
     int64_t landed;
     if (!io->reader->is_seekable) {
-        /* Forward skip on unseekable stream when seeking from current. */
+        /* Forward skip on unseekable stream when seeking forward from current or absolute start (KI-138). */
+        int64_t rem = -1;
         if (origin == LNV_MEDIA_SEEK_CUR && offset >= 0) {
+            rem = offset;
+        } else if (origin == LNV_MEDIA_SEEK_SET && offset >= io->cur_pos) {
+            rem = offset - io->cur_pos;
+        }
+        if (rem >= 0) {
             uint8_t sink[1024];
-            int64_t rem = offset;
             while (rem > 0) {
                 size_t want = rem > (int64_t)sizeof(sink) ? sizeof(sink) : (size_t)rem;
                 int64_t got = lnv_mr_read_(io->reader, sink, want);

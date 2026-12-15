@@ -1,6 +1,6 @@
 # 任务看板
 
-> 任务规格在 `docs/tasks/phase1-taskbook.md`（Phase 0b、1）、`docs/tasks/phase2-taskbook.md`（Phase 2）、`docs/tasks/phase3-taskbook.md`（Phase 3）、`docs/tasks/phase4-taskbook.md`（Phase 4，v1.0）、`docs/tasks/phase4s-taskbook.md`（Phase 4S 稳定化，v1.0 已审定，PR #173）与 `docs/tasks/phase5-7-taskbook.md`（Phase 5–7 与 Phase R，v0.1 草案待审定）。本文件只记录状态。状态值：`not started` / `in progress (<名字>, 日期)` / `review` / `done (PR)` / `blocked (原因)`。
+> 任务规格在 `docs/tasks/phase1-taskbook.md`（Phase 0b、1）、`docs/tasks/phase2-taskbook.md`（Phase 2）、`docs/tasks/phase3-taskbook.md`（Phase 3）、`docs/tasks/phase4-taskbook.md`（Phase 4，v1.0）、`docs/tasks/phase4s-taskbook.md`（Phase 4S 稳定化，v1.0 已审定，PR #173）与 `docs/tasks/phase5-7-taskbook.md`（Phase 5–7 与 Phase R，v0.2 已审定，PR #217/#225）。本文件只记录状态。状态值：`not started` / `in progress (<名字>, 日期)` / `review` / `done (PR)` / `blocked (原因)`。
 
 ## Phase 0（架构，Claude）
 
@@ -189,7 +189,7 @@
 | T4S-MAC-01 | macOS `Core Text` 系统字体发现与 `CFStringTokenizer` SA 断行 | — | done (CI)（PR #203、#208；Apple Silicon 真机目视归 `TR-VAL-01`） |
 | T4S-MAC-02 | macOS Tier 1 能力补齐（APFS 大小写、Core 线程 CI、反证检查与 CI 对齐） | T4S-MAC-01 | done (CI)（PR #204；Apple Silicon 真机 Metal 验证归 `TR-VAL-01`） |
 | T4S-PLAT-01 | 跨平台已知缺陷清理（`KI-008`、`#164`、`KI-009`/`TD-009`、`KI-011`/`012`/`013`/`016`、`#166`） | — | done (CI)（PR #183、#189、#190；`KI-056` Wayland CI 持续观察中） |
-| T4S-SEC-01 | 不可信输入解析器加固（含 osu! 设备名变体与自审）与 27 目标长时间 Fuzz 门禁 | T4S-PLAT-01 | in progress（#181/#187/#191–#193/#198–#202 已合并；待 G-07 第二轮 5 目标长时 fuzz 结果出来后归档） |
+| T4S-SEC-01 | 不可信输入解析器加固（含 osu! 设备名变体与自审）与 27 目标长时间 Fuzz 门禁 | T4S-PLAT-01 | done (CI)（PR #181、#187、#191–#193、#198–#202、#223、#240；G-07 27/27 目标全饱和 PASS） |
 | T4S-LIC-01 | 许可证审计、`THIRD_PARTY_NOTICES.txt`（含 `KI-031`）与 `LICENSE`/`TRADEMARK.md` | — | done (CI)（PR #195、#199；2026-12-14 负责人完成法律终审并改版权人为 `cux-rn`，见 PR #215） |
 | T4S-PERF-01 | 1.0 性能回归门槛建立、体积分解、着色器按后端裁剪与基准复测 | — | done (CI)（PR #209、#210、#211、#213；R2 与无干扰参考机复测归 `TR-VAL-01`） |
 | T4S-TEST-01 | 未测路径补测与 `docs/status/feature-matrix.md` 全量收敛 | T4S-MAC-02 | done (CI)（PR #207） |
@@ -203,8 +203,8 @@
 
 > 规格见 `docs/tasks/phase5-7-taskbook.md`（v0.2，含 §8 `17-gaps.md` 全量 27 项归口表）。活跃模块 ≤ 3，待审 PR ≤ 3。
 
-1. **安全与质量门禁优先**：`T5-QA-01`（Gemini 分批审查核实与修复，批次 A 为 PR `#224`）、`T5-SEC-02`（OSV-Scanner、`clang-tidy`、MSVC `/analyze`、`.clang-format`、`CONTRIBUTING.md` DCO）；`T5-SEC-01`（PR `#220`）与 `T4S-SEC-01` 第二轮归档（PR `#223`）审查已通过待 CI 合并；
-2. **关键路径先行（Phase 6 GPU/D3D12）**：`T6-GPU-01`（按已定案 `RFC-0022` 落地 RHI 与三后端扩展 + 刷新 ABI 基线 + 修复 `KI-073`）→ `T6-ADR-02`（`cgltf`/OBJ ADR）→ `T6-DEP-01` + `T6-GPU-02`（D3D12 后端）；
+1. **安全与质量门禁优先**：`T5-QA-01`（Gemini 分批审查核实与修复，已合并 19 个 PR，继续收尾剩余批次）与 `T5-SEC-02`（OSV-Scanner、`clang-tidy`、MSVC `/analyze`、`.clang-format`、`CONTRIBUTING.md` DCO）；`T5-SEC-01`（#220）与 `T4S-SEC-01` G-07 27/27（#240）均已合并 `done (CI)`；
+2. **关键路径先行（Phase 6 GPU/D3D12）**：`T6-GPU-01`（第 1 部分 B-01–B-09 + `KI-073` + ABI 基线已合并 `#226`，后续部分落地深度/模板/MSAA/Cube/计算/间接绘制）→ `T6-ADR-02`（`cgltf`/OBJ ADR）→ `T6-DEP-01` + `T6-GPU-02`（D3D12 后端）；
 3. **并行主线（Phase 5 专业控件、桌面平台与检查器）**：`T5-UI-05`（含右键菜单、`SpinBox`/只读 `RichText`、内置文案表、RTL Golden 与 UIA 富文本）→ `T5-UI-06` → `T5-UI-07`；`T5-RFC-02`（`RFC-0026`）→ `T5-PLAT-01`（多窗口元数据/MIME 剪贴板/对外拖放/托盘/系统偏好/Locale）与 `T5-DEV-01`（运行时 `Lunivect::Inspect`）；`T5-ADR-01` → `T5-EXT-01` / `T5-EXT-02` → `T5-VAL-01`（Binary Viewer）；
 4. **紧随主线（Phase 7 GLES 3.0、触控手势、移动端、非 Windows 无障碍与 Win ARM64）**：`T7-ADR-01` → `T7-GPU-01`（GLES 3.0 / GL 3.3）；`T7-RFC-01`（`RFC-0025`）→ `T7-TOUCH-01`（多点触控手势与惯性滚动）、`T7-AND-01`（含 Prefab AAR）、`T7-IOS-01`（含 `XCFramework`/SPM 与 `PrivacyInfo.xcprivacy`）、`T7-A11Y-01`（macOS/iOS/Android 无障碍桥）、`T7-WIN-01` → `T7-COMPAT-01`（低端兼容 + `tests/soak/`）；
 5. **3D 上层（Phase 6）**：`T6-RFC-02` → `T6-R3D-01` → `T6-R3D-02` → `T6-S3D-01` → `T6-VAL-01`（Viewport3D + Model Viewer + 3D 基准）；
@@ -215,11 +215,11 @@
 | ID | 任务 | 依赖 | 状态 |
 |---|---|---|---|
 | T5-PLAN-01 | 起草并审定 Phase 5–7 与 Phase R 任务书 `docs/tasks/phase5-7-taskbook.md`（含 `01-budget.md` §5 3D 预算草案） | PR #215 | done (CI)（PR #217） |
-| T5-PLAN-02 | 纳入 `17-gaps.md` 全部 27 项查漏条目并逐项归口至任务书（含 1.0 必做项与 1.x 延后理由） | T5-PLAN-01 | in progress (Neon, 2026-12-14) |
-| T5-QA-01 | Gemini 按模块缺陷审查逐批核实与修复（每条确认缺陷先写失败测试再修并建 KI） | T5-PLAN-01 | in progress (Neon, 2026-12-14；批次 A PR #224 待审查) |
-| T5-SEC-01 | 早期接入 GitHub CodeQL（C/C++、Python）与 OpenSSF Scorecard 工作流并按 KI 清理告警（批次 0–1） | T5-PLAN-01 | in progress (Neon, 2026-12-14；PR #220 审查通过待 CI 合并) |
+| T5-PLAN-02 | 纳入 `17-gaps.md` 全部 27 项查漏条目并逐项归口至任务书（含 1.0 必做项与 1.x 延后理由） | T5-PLAN-01 | done (CI)（PR #225） |
+| T5-QA-01 | Gemini 按模块缺陷审查逐批核实与修复（每条确认缺陷先写失败测试再修并建 KI） | T5-PLAN-01 | in progress (Neon, 2026-12-14；已合并 PR #224、#227–#237、#241–#243、#247、#250–#252、#256–#258，覆盖 tools/Core/Platform/App/Game2D/Animation/UI/Text/Docs/Audio/Media/Layout 主体修复) |
+| T5-SEC-01 | 早期接入 GitHub CodeQL（C/C++、Python）与 OpenSSF Scorecard 工作流并按 KI 清理告警（批次 0–1） | T5-PLAN-01 | done (CI)（PR #220；另 PR #222 发布私密安全漏洞报告渠道 `SECURITY.md`） |
 | T5-SEC-02 | 接入 OSV-Scanner 依赖漏洞扫描、`clang-tidy`、MSVC `/analyze`、`.clang-format` 与 `CONTRIBUTING.md` DCO（`17-gaps.md` #19/#26/#27） | T5-SEC-01, T5-PLAN-02 | not started |
-| T5-RFC-01 | `RFC-0023`：Phase 5 专业控件公共 API、元数据与 UIA 富文本补齐 | T5-PLAN-01 | done (CI)（PR #221，定为 Accepted；状态行随 `T5-UI-05` 首个提交更新） |
+| T5-RFC-01 | `RFC-0023`：Phase 5 专业控件公共 API、元数据与 UIA 富文本补齐 | T5-PLAN-01 | done (CI)（PR #221、#255，定为 Accepted；含 `T5-RFC-01b` 跨规范复核 14 项修订与 §2.7.1 多视口定案，头部状态行随 `T5-UI-05` 首个提交更新） |
 | T5-RFC-02 | `RFC-0026`：桌面平台集成补齐（多窗口元数据/MIME 剪贴板/对外拖放/托盘/系统偏好/Locale）与运行时检查器 `Lunivect::Inspect` 公共 API | T5-PLAN-02 | not started |
 | T5-PLAT-01 | 桌面平台集成补齐：多窗口元数据（位置/尺寸约束/图标/置顶/父子模态）、多格式 MIME 剪贴板、对外拖放、可选托盘、高对比度/强调色/减少动画跟随与系统 Locale/RTL（`17-gaps.md` #5/#6/#7/#8/#12/#14/#16） | T5-RFC-02 | not started |
 | T5-DEV-01 | 运行时 UI 检查器与调试叠加层 `Lunivect::Inspect`（`LNV_ENABLE_INSPECT` 关闭零链接，`17-gaps.md` #17） | T5-RFC-02 | not started |
@@ -235,12 +235,12 @@
 
 | ID | 任务 | 依赖 | 状态 |
 |---|---|---|---|
-| T6-RFC-01 | `RFC-0022`：GPU 扩展（深度/模板、MSAA、Cube、计算、间接绘制、`2D_ARRAY` RT）与 `T4S-GPU-01` B-01–B-10 适配修订 | T4S-GPU-01 | done (CI)（PR #218，定为 Accepted；状态行与 `DECISIONS.md` 随 `T6-GPU-01` 首个提交更新） |
-| T6-ADR-01 | `ADR-0019`：D3D12 后端选型、D3D11/D3D12 选择规则与嵌入契约（R-13） | T4S-GPU-01, T6-RFC-01 | done (CI)（PR #219，定为 Accepted） |
+| T6-RFC-01 | `RFC-0022`：GPU 扩展（深度/模板、MSAA、Cube、计算、间接绘制、`2D_ARRAY` RT）与 `T4S-GPU-01` B-01–B-10 适配修订 | T4S-GPU-01 | done (CI)（PR #218、#226、#244，Accepted；状态行与 `DECISIONS.md` 已随 #226 同步，`T6-RFC-01b` 跨规范复核 10 项修订与 `Rev-OQ-1`–`3` 定案随 #244 合入） |
+| T6-ADR-01 | `ADR-0019`：D3D12 后端选型、D3D11/D3D12 选择规则与嵌入契约（R-13） | T4S-GPU-01, T6-RFC-01 | done (CI)（PR #219、#254、#255，Accepted；`T6-ADR-01b` 14 项官方规范复核修订与 `05-context` §4.1 同步随 #254 合入，`Rev-OQ-1/2` 定案措辞随 #255 合入） |
 | T6-ADR-02 | `ADR-0022`：3D 模型导入依赖选型（`cgltf` 与 OBJ） | — | not started |
 | T6-RFC-02 | `RFC-0024`：Render3D、Scene3D 与 Viewport3D 公共 API | T6-RFC-01, T6-ADR-02 | not started |
 | T6-DEP-01 | 3D 第三方依赖入库（`cgltf` 及可选 `D3D12MA`） | T6-ADR-01, T6-ADR-02 | not started |
-| T6-GPU-01 | RHI 公共层与既有三后端落地 `RFC-0022`（含 `specs/abi-1.0.json` 刷新与 `KI-073` 修复） | T6-RFC-01 | not started |
+| T6-GPU-01 | RHI 公共层与既有三后端落地 `RFC-0022`（含 `specs/abi-1.0.json` 刷新与 `KI-073` 修复） | T6-RFC-01 | in progress (Neon, 2026-12-14；第 1 部分已合并 PR #226：`RFC-0022` B-01–B-09 落地、`KI-073` 修复、原子能力快照与 ABI 基线同步；深度/模板/MSAA/Cube/计算/间接绘制待后续 PR) |
 | T6-GPU-02 | D3D12 后端实现、DXIL 工具链、嵌入契约 `gpu_d3d12.h` 与 Golden | T6-ADR-01, T6-DEP-01, T6-GPU-01 | not started |
 | T6-R3D-01 | Render3D 核心（6a–6c：网格、相机、反向 Z、MSAA、PBR、光照、IBL、CSM 阴影、四后端 Golden） | T6-RFC-02, T6-GPU-01, T6-GPU-02 | not started |
 | T6-R3D-02 | Render3D 进阶（6d–6f：骨骼蒙皮、变形目标、后处理、3D 粒子、自定义着色器） | T6-R3D-01 | not started |

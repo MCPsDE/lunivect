@@ -11,7 +11,8 @@
 #include "media_internal.h"
 #include "lunivect/core/overflow.h"
 
-#define LNV_VID_MAX_SAMPLES 524288u
+#define LNV_VID_MAX_SAMPLES         524288u
+#define LNV_VID_MAX_EXTRADATA_BYTES 65536u
 
 /* ==== Helper utilities ======================================================================= */
 
@@ -133,6 +134,10 @@ void lnv_media_video_demux_free_(LnvMediaSource *src)
                 lnv_free(src->alloc, src->video_tables[i].samples,
                          (size_t)src->video_tables[i].cap * sizeof(LnvMediaVideoSample_),
                          LNV_ALIGNOF(LnvMediaVideoSample_));
+            }
+            if (src->video_tables[i].extradata != NULL) {
+                lnv_free(src->alloc, src->video_tables[i].extradata,
+                         (size_t)src->video_tables[i].extradata_size, 1u);
             }
         }
         lnv_free(src->alloc, src->video_tables,
@@ -424,6 +429,8 @@ typedef struct Mp4TrackBuild_ {
     uint32_t      *stss;
     uint32_t       stss_count;
     bool           has_stss;
+    uint8_t       *extradata;
+    uint32_t       extradata_size;
     int64_t        stbl_start;
     int64_t        stbl_end;
 } Mp4TrackBuild_;
@@ -436,6 +443,7 @@ static void mp4_tb_free_(const LnvAllocator *alloc, Mp4TrackBuild_ *tb)
     if (tb->stsz_sizes != NULL) lnv_free(alloc, tb->stsz_sizes, (size_t)tb->stsz_sample_count * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
     if (tb->chunk_offsets != NULL) lnv_free(alloc, tb->chunk_offsets, (size_t)tb->chunk_count * sizeof(uint64_t), LNV_ALIGNOF(uint64_t));
     if (tb->stss != NULL) lnv_free(alloc, tb->stss, (size_t)tb->stss_count * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+    if (tb->extradata != NULL) lnv_free(alloc, tb->extradata, (size_t)tb->extradata_size, 1u);
     memset(tb, 0, sizeof(*tb));
 }
 
@@ -469,13 +477,14 @@ static bool mp4_read_box_hdr_(LnvMediaReader_ *r, int64_t pos, int64_t end,
 
 #define MP4_FCC(a, b, c, d) (((uint32_t)(a) << 24) | ((uint32_t)(b) << 16) | ((uint32_t)(c) << 8) | (uint32_t)(d))
 
-static void mp4_parse_stsd_(LnvMediaReader_ *r, int64_t start, int64_t end, Mp4TrackBuild_ *tb)
+static LnvResult mp4_parse_stsd_(const LnvAllocator *alloc, LnvMediaReader_ *r,
+                                 int64_t start, int64_t end, Mp4TrackBuild_ *tb)
 {
     uint8_t hdr[8];
     uint32_t entry_count, e;
     int64_t pos;
-    if (end - start < 8) return;
-    if (lnv_mr_seek_(r, start, LNV_MEDIA_SEEK_SET) < 0 || !lnv_mr_read_exact_(r, hdr, 8u)) return;
+    if (end - start < 8) return LNV_OK;
+    if (lnv_mr_seek_(r, start, LNV_MEDIA_SEEK_SET) < 0 || !lnv_mr_read_exact_(r, hdr, 8u)) return LNV_OK;
     entry_count = lnv_media_rd_u32be_(hdr + 4);
     if (entry_count > 16u) entry_count = 16u;
     pos = start + 8;
@@ -536,6 +545,20 @@ static void mp4_parse_stsd_(LnvMediaReader_ *r, int64_t start, int64_t end, Mp4T
                                 else if (sub_x && !sub_y) tb->native_layout = LNV_YUV_LAYOUT_I422;
                                 else tb->native_layout = LNV_YUV_LAYOUT_I420;
                             }
+                        } else if ((cfcc == MP4_FCC('a','v','c','C') || cfcc == MP4_FCC('h','v','c','C')) &&
+                                   tb->extradata == NULL && cnext > cpay &&
+                                   (uint64_t)(cnext - cpay) <= LNV_VID_MAX_EXTRADATA_BYTES) {
+                            /* Capture H.264/HEVC decoder configuration record (KI-139) so FFmpeg
+                             * receives SPS/PPS/VPS extradata via avcodec_parameters_to_context. */
+                            uint32_t esz = (uint32_t)(cnext - cpay);
+                            uint8_t *ebuf = (uint8_t *)lnv_alloc(alloc, (size_t)esz, 1u);
+                            if (ebuf == NULL) return LNV_ERR_OUT_OF_MEMORY;
+                            if (lnv_mr_seek_(r, cpay, LNV_MEDIA_SEEK_SET) < 0 || !lnv_mr_read_exact_(r, ebuf, esz)) {
+                                lnv_free(alloc, ebuf, (size_t)esz, 1u);
+                                return LNV_ERR_INVALID_DATA;
+                            }
+                            tb->extradata = ebuf;
+                            tb->extradata_size = esz;
                         }
                         cpos = cnext;
                     }
@@ -549,6 +572,7 @@ static void mp4_parse_stsd_(LnvMediaReader_ *r, int64_t start, int64_t end, Mp4T
         }
         pos = next;
     }
+    return LNV_OK;
 }
 
 static LnvResult mp4_parse_stbl_(const LnvAllocator *alloc, LnvMediaReader_ *r, int64_t start, int64_t end,
@@ -562,7 +586,8 @@ static LnvResult mp4_parse_stbl_(const LnvAllocator *alloc, LnvMediaReader_ *r, 
         if (!mp4_read_box_hdr_(r, pos, end, &fcc, &pay, &next)) break;
 
         if (fcc == MP4_FCC('s','t','s','d')) {
-            mp4_parse_stsd_(r, pay, next, tb);
+            LnvResult sr = mp4_parse_stsd_(alloc, r, pay, next, tb);
+            if (sr != LNV_OK) return sr;
         } else if (fcc == MP4_FCC('s','t','t','s') && next - pay >= 8 && tb->stts == NULL) {
             uint8_t h[8];
             uint32_t n, i;
@@ -1017,6 +1042,10 @@ LnvResult lnv_media_mp4_probe_video_and_subs_(LnvMediaSource *src)
                                     vi->is_seekable = true;
                                     snprintf(vi->container_name, sizeof(vi->container_name), "%s", "mp4");
                                     snprintf(vi->language, sizeof(vi->language), "%s", tb.language);
+                                    stbl.extradata = tb.extradata;
+                                    stbl.extradata_size = tb.extradata_size;
+                                    tb.extradata = NULL;
+                                    tb.extradata_size = 0u;
                                     tbls[vcount] = stbl;
                                     vcount++;
                                 } else if (stbl.samples != NULL) {
@@ -1086,9 +1115,14 @@ LnvResult lnv_media_mp4_probe_video_and_subs_(LnvMediaSource *src)
 
 fail:
     for (uint32_t i = 0u; i < vcount; ++i) {
-        if (tbls[i].samples != NULL && (src->video_tables == NULL)) {
-            lnv_free(src->alloc, tbls[i].samples, (size_t)tbls[i].cap * sizeof(LnvMediaVideoSample_),
-                     LNV_ALIGNOF(LnvMediaVideoSample_));
+        if (src->video_tables == NULL) {
+            if (tbls[i].samples != NULL) {
+                lnv_free(src->alloc, tbls[i].samples, (size_t)tbls[i].cap * sizeof(LnvMediaVideoSample_),
+                         LNV_ALIGNOF(LnvMediaVideoSample_));
+            }
+            if (tbls[i].extradata != NULL) {
+                lnv_free(src->alloc, tbls[i].extradata, (size_t)tbls[i].extradata_size, 1u);
+            }
         }
     }
     lnv_media_video_demux_free_(src);

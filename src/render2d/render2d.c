@@ -536,6 +536,9 @@ static void r2d_layer_pool_finish_canvas(LnvRender2D *r, bool aborted)
             r->layer_pool[i].in_use_in_canvas = false;
         }
     }
+    if (aborted) {
+        lnv_r2d_atlas_flush_dedicated_destroys_(r);
+    }
 }
 
 static LnvResult r2d_ensure_pass_cap(LnvRender2D *r, uint32_t need)
@@ -1042,6 +1045,7 @@ LnvResult lnv_render2d_create(LnvGpuDevice *device, const LnvRender2DDesc *desc,
             lnv_render2d_destroy(r);
             return LNV_ERR_OUT_OF_MEMORY;
         }
+        r->grad_hash_cap = hcap;
         r->grad_entries = (LnvR2dGradEntry_ *)lnv_r2d_alloc_zero_(alloc, grad_bytes, LNV_R2D_ALIGNOF(LnvR2dGradEntry_));
         r->grad_hash_slots = (uint32_t *)lnv_r2d_alloc_zero_(alloc, hash_bytes, LNV_R2D_ALIGNOF(uint32_t));
         r->ramp_pixels = (uint8_t *)lnv_r2d_alloc_zero_(alloc, ramp_bytes, 16u);
@@ -1049,7 +1053,6 @@ LnvResult lnv_render2d_create(LnvGpuDevice *device, const LnvRender2DDesc *desc,
             lnv_render2d_destroy(r);
             return LNV_ERR_OUT_OF_MEMORY;
         }
-        r->grad_hash_cap = hcap;
         r2d_grad_hash_reset(r);
     }
 
@@ -1296,13 +1299,14 @@ LnvResult lnv_render2d_begin(LnvRender2D *r, const LnvRender2DTarget *target, Ln
     lnv_r2d_atlas_reclaim_retired_(r);
     r2d_layer_pool_reclaim_idle(r);
 
-    /* Detect device loss recovery via generation change (RFC-0001, RFC-0007). */
+    /* Detect device loss recovery via generation change (RFC-0001, RFC-0007).
+     * Commit r->device_gen only after atlas recovery succeeds so OOM retries cleanly (08#3 / 28#22). */
     gen = lnv_gpu_device_generation(r->device);
     if (gen != r->device_gen) {
-        r->device_gen = gen;
         r2d_clear_caches_on_recovery(r);
         res = lnv_r2d_atlas_on_recovery_(r, gen);
         if (res != LNV_OK) return res;
+        r->device_gen = gen;
     }
 
     /* Flush image uploads queued outside or inside GPU frames (RFC-0007 §5). */
@@ -1556,8 +1560,9 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
     stats.instances = total_sdf_items + total_custom_items;
     stats.path_triangles = total_path_verts / 3u;
 
-    /* Bucket items by pass (zero-overhead direct path when only main pass 0 exists). */
-    if (active_pass_count <= 1u) {
+    /* Bucket items by pass (zero-overhead direct path only when every recorded item belongs to pass 0;
+     * discarded empty clip-path passes may leave inactive items in r->items, 08#1). */
+    if (active_pass_count <= 1u && r->passes[0].item_count == r->item_count) {
         exec_items = r->items;
         exec_count = r->passes[0].item_count;
     } else if (r->item_count > 0u) {
@@ -1997,9 +2002,11 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
 
     if (own_cmd) {
         res = lnv_gpu_submit(r->device, use_cmd);
+        lnv_r2d_atlas_flush_dedicated_destroys_(r);
         if (res != LNV_OK) return res;
     } else {
         res = lnv_gpu_cmd_error(use_cmd);
+        lnv_r2d_atlas_flush_dedicated_destroys_(r);
         if (res != LNV_OK) return res;
     }
 

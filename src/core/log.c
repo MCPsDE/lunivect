@@ -178,7 +178,10 @@ static void lnv_log_ring_flush_one_(void *user, const LnvLogEvent *ev)
         n = snprintf(buffer, sizeof(buffer), "event %u(%lld, %lld, %lld)", (unsigned)ev->code,
                      (long long)ev->args[0], (long long)ev->args[1], (long long)ev->args[2]);
     }
-    if (n < 0) n = 0;
+    if (n < 0) {
+        n = 0;
+        buffer[0] = '\0';
+    }
     rec.level = ev->level;
     rec.module = f->ring->module;
     rec.message = buffer;

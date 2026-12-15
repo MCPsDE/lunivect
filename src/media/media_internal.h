@@ -25,9 +25,10 @@ LNV_INLINE uint32_t lnv_media_clamp_limit_(uint32_t requested, uint32_t hard_cap
 LNV_INLINE LnvMediaLimits lnv_media_resolve_limits_(const LnvMediaLimits *in)
 {
     LnvMediaLimits out;
+    LnvMediaLimits src_copy;
     memset(&out, 0, sizeof(out));
     out.size = (uint32_t)sizeof(out);
-    if (in == NULL || in->size == 0u) {
+    if (in == NULL || in->size < (uint32_t)sizeof(uint32_t)) {
         out.max_tag_value_bytes    = LNV_MEDIA_MAX_TAG_VALUE_BYTES;
         out.max_text_total_bytes   = LNV_MEDIA_MAX_TEXT_TOTAL_BYTES;
         out.max_tag_entries        = LNV_MEDIA_MAX_TAG_ENTRIES;
@@ -37,14 +38,58 @@ LNV_INLINE LnvMediaLimits lnv_media_resolve_limits_(const LnvMediaLimits *in)
         out.max_nonseek_meta_bytes = LNV_MEDIA_MAX_NONSEEK_META_BYTES;
         return out;
     }
-    out.max_tag_value_bytes    = lnv_media_clamp_limit_(in->max_tag_value_bytes,    LNV_MEDIA_MAX_TAG_VALUE_BYTES);
-    out.max_text_total_bytes   = lnv_media_clamp_limit_(in->max_text_total_bytes,   LNV_MEDIA_MAX_TEXT_TOTAL_BYTES);
-    out.max_tag_entries        = lnv_media_clamp_limit_(in->max_tag_entries,        LNV_MEDIA_MAX_TAG_ENTRIES);
-    out.max_cover_bytes        = lnv_media_clamp_limit_(in->max_cover_bytes,        LNV_MEDIA_MAX_COVER_BYTES);
-    out.max_covers_total_bytes = lnv_media_clamp_limit_(in->max_covers_total_bytes, LNV_MEDIA_MAX_COVERS_TOTAL_BYTES);
-    out.max_covers             = lnv_media_clamp_limit_(in->max_covers,             LNV_MEDIA_MAX_COVERS);
-    out.max_nonseek_meta_bytes = lnv_media_clamp_limit_(in->max_nonseek_meta_bytes, LNV_MEDIA_MAX_NONSEEK_META_BYTES);
+    memset(&src_copy, 0, sizeof(src_copy));
+    memcpy(&src_copy, in, in->size < sizeof(src_copy) ? in->size : sizeof(src_copy));
+    out.max_tag_value_bytes    = lnv_media_clamp_limit_(src_copy.max_tag_value_bytes,    LNV_MEDIA_MAX_TAG_VALUE_BYTES);
+    out.max_text_total_bytes   = lnv_media_clamp_limit_(src_copy.max_text_total_bytes,   LNV_MEDIA_MAX_TEXT_TOTAL_BYTES);
+    out.max_tag_entries        = lnv_media_clamp_limit_(src_copy.max_tag_entries,        LNV_MEDIA_MAX_TAG_ENTRIES);
+    out.max_cover_bytes        = lnv_media_clamp_limit_(src_copy.max_cover_bytes,        LNV_MEDIA_MAX_COVER_BYTES);
+    out.max_covers_total_bytes = lnv_media_clamp_limit_(src_copy.max_covers_total_bytes, LNV_MEDIA_MAX_COVERS_TOTAL_BYTES);
+    out.max_covers             = lnv_media_clamp_limit_(src_copy.max_covers,             LNV_MEDIA_MAX_COVERS);
+    out.max_nonseek_meta_bytes = lnv_media_clamp_limit_(src_copy.max_nonseek_meta_bytes, LNV_MEDIA_MAX_NONSEEK_META_BYTES);
     return out;
+}
+
+/* Exact floor(a * b / d) without 64-bit overflow; returns false if d == 0 or quotient > UINT64_MAX (KI-136). */
+LNV_INLINE bool lnv_media_mul_div_u64_(uint64_t a, uint64_t b, uint64_t d, uint64_t *out)
+{
+    uint64_t q, r, hi, rem_q;
+    if (d == 0u || out == NULL) return false;
+    q = a / d;
+    r = a % d;
+    if (b > 0u && q > UINT64_MAX / b) return false;
+    hi = q * b;
+    if (b == 0u || r == 0u) {
+        *out = hi;
+        return true;
+    }
+    if (r <= UINT64_MAX / b) {
+        rem_q = (r * b) / d;
+    } else {
+        uint64_t cur_q = 0u, cur_rem = 0u;
+        int bit;
+        for (bit = 63; bit >= 0; --bit) {
+            cur_q <<= 1;
+            if (cur_rem >= d - cur_rem) {
+                cur_rem -= (d - cur_rem);
+                cur_q += 1u;
+            } else {
+                cur_rem <<= 1;
+            }
+            if (((b >> bit) & 1u) != 0u) {
+                if (cur_rem >= d - r) {
+                    cur_rem -= (d - r);
+                    cur_q += 1u;
+                } else {
+                    cur_rem += r;
+                }
+            }
+        }
+        rem_q = cur_q;
+    }
+    if (hi > UINT64_MAX - rem_q) return false;
+    *out = hi + rem_q;
+    return true;
 }
 
 LNV_INLINE uint16_t lnv_media_rd_u16be_(const uint8_t *p)
@@ -170,6 +215,7 @@ typedef struct LnvMediaMp4Info_ {
     uint64_t duration_ticks;
     uint32_t bitrate_bps;
     bool     has_gapless;
+    bool     duration_overflow;
     uint32_t encoder_delay;
     uint32_t encoder_padding;
     uint64_t original_samples;
@@ -240,6 +286,8 @@ typedef struct LnvMediaVideoSampleTable_ {
     uint32_t              count;
     uint32_t              cap;
     bool                  is_ivf;
+    uint8_t              *extradata;      /* MP4 avcC/hvcC codec config bytes (owned by source->alloc) */
+    uint32_t              extradata_size;
 } LnvMediaVideoSampleTable_;
 
 typedef void (*LnvMediaVideoFrameReleaseFn_)(LnvMediaVideoFrame *frame);
@@ -335,6 +383,22 @@ LnvMediaVideoFrame *lnv_media_video_frame_alloc_cpu_(const LnvAllocator *alloc,
                                                      uint8_t *out_ptrs[3],
                                                      uint32_t out_pitch[3]);
 
+/* Cross-platform NV12 CPU buffer bounds validation & checked copy helpers (KI-109). */
+bool lnv_media_nv12_clamp_dims_(uint32_t track_w, uint32_t track_h,
+                                uint32_t coded_w, uint32_t coded_h,
+                                uint32_t *out_w, uint32_t *out_h);
+bool lnv_media_nv12_subspan_(const uint8_t *buf_start, size_t buf_len,
+                             const uint8_t *scan0, size_t *out_usable_len);
+bool lnv_media_nv12_validate_src_(const uint8_t *src, size_t src_len,
+                                  int32_t src_pitch, uint32_t src_plane_h,
+                                  uint32_t copy_w, uint32_t copy_h,
+                                  size_t *out_uv_offset);
+bool lnv_media_nv12_copy_checked_(const uint8_t *src, size_t src_len,
+                                  int32_t src_pitch, uint32_t src_plane_h,
+                                  uint32_t copy_w, uint32_t copy_h,
+                                  uint8_t *dst_y, uint32_t dst_y_pitch,
+                                  uint8_t *dst_uv, uint32_t dst_uv_pitch);
+
 /* Built-in dav1d 1.5.5 AV1 decoder */
 void      lnv_media_dav1d_probe_caps_(LnvMediaVideoCaps *out_caps);
 LnvResult lnv_media_dav1d_create_(LnvMediaVideoDecoder *dec, uint32_t max_threads);
@@ -393,6 +457,7 @@ LnvResult lnv_media_video_decoder_read_frame_worker_(LnvMediaVideoDecoder *decod
                                                      LnvMediaVideoFrame **out_frame);
 LnvResult lnv_media_video_decoder_seek_worker_(LnvMediaVideoDecoder *decoder, int64_t target_ns,
                                                LnvMediaSeekMode mode, int64_t *out_actual_ns);
+LnvMediaVideoDecoder *lnv_media_player_video_decoder_for_test_(LnvMediaPlayer *player);
 
 LNV_EXTERN_C_END
 

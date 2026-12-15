@@ -219,6 +219,7 @@ static LnvResult lnv_uitree_create_node_(LnvUi *ui, const LnvUiClassEntry_ *cls,
     uint64_t raw = 0u;
     void *payload = NULL;
     LnvUiNode_ *n;
+    LnvNode created = {0u};
     LnvResult r;
     if (lnv_handle_table_count(&ui->nodes) >= LNV_UI_MAX_NODES) {
         return lnv_ui_fail_(ui, LNV_ERR_LIMIT_EXCEEDED, "lnv_node_create: max nodes (%u) reached",
@@ -228,7 +229,8 @@ static LnvResult lnv_uitree_create_node_(LnvUi *ui, const LnvUiClassEntry_ *cls,
     if (r != LNV_OK) return r;
     n = (LnvUiNode_ *)payload;
     memset(n, 0, sizeof(*n));
-    n->self_handle.id = lnv_ui_encode_handle_(ui, raw);
+    created.id = lnv_ui_encode_handle_(ui, raw);
+    n->self_handle = created;
     n->widget_id = cls->id;
     n->class_slot = cls->slot;
     n->flags = is_root ? LNV_UI_NODE_FLAG_ROOT : 0u;
@@ -244,10 +246,9 @@ static LnvResult lnv_uitree_create_node_(LnvUi *ui, const LnvUiClassEntry_ *cls,
         memset(n->widget_state, 0, cls->state_size);
     }
     if (cls->resolved_cb.init != NULL) {
-        LnvNode created_h = n->self_handle;
         LnvWidgetSelf self;
         self.ui = ui;
-        self.node = created_h;
+        self.node = created;
         self.state = n->widget_state;
         ui->callback_depth++;
         r = cls->resolved_cb.init(&self);
@@ -257,20 +258,20 @@ static LnvResult lnv_uitree_create_node_(LnvUi *ui, const LnvUiClassEntry_ *cls,
                bindings. Undo all of that through the normal destroy path, without fini. Nothing is reclaimed while
                init runs (callback_depth > 0), so `n` is still valid; it is DESTROYING if init destroyed it. */
             n->flags = (uint16_t)((n->flags & (0xFFFFu ^ LNV_UI_NODE_FLAG_ROOT)) | LNV_UI_NODE_FLAG_INIT_FAILED);
-            if ((n->flags & LNV_UI_NODE_FLAG_DESTROYING) == 0u) lnv_node_destroy(ui, created_h);
+            if ((n->flags & LNV_UI_NODE_FLAG_DESTROYING) == 0u) lnv_node_destroy(ui, created);
             lnv_ui_flush_deferred_destroys_(ui);
             return r;
         }
         lnv_ui_flush_deferred_destroys_(ui);
         /* [28#28] If init destroyed itself and returned LNV_OK, do not hand back a stale handle. */
-        n = lnv_ui_get_node_(ui, created_h);
-        if (n == NULL) {
+        if (lnv_ui_get_node_(ui, created) == NULL) {
             out_node->id = 0u;
-            return LNV_ERR_STALE_HANDLE;
+            return lnv_ui_fail_(ui, LNV_ERR_STALE_HANDLE,
+                                "lnv_node_create: widget '%s' init destroyed its own node", cls->name);
         }
     }
     ui->tree_dirty |= LNV_UI_DIRTY_ALL;
-    *out_node = n->self_handle;
+    *out_node = created;
     return LNV_OK;
 }
 
@@ -425,10 +426,6 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
     ui->alloc = alloc;
     ui->render2d = d.render2d;
     ui->text = d.text;
-    if (d.fonts != NULL) {
-        lnv_font_collection_retain(d.fonts);
-        ui->fonts = d.fonts;
-    }
     ui->fonts_version = 1u;
     if (d.host != NULL) {
         ui->host = *d.host;
@@ -442,6 +439,10 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
     if (r != LNV_OK) {
         lnv_free(alloc, ui, sizeof(LnvUi), LNV_ALIGNOF(LnvUi));
         return r;
+    }
+    if (d.fonts != NULL) {
+        lnv_font_collection_retain(d.fonts);
+        ui->fonts = d.fonts;
     }
     lnv_vec_init(&ui->post_queue, alloc, sizeof(LnvUiPostedTask_), LNV_ALIGNOF(LnvUiPostedTask_));
     lnv_vec_init(&ui->post_drain, alloc, sizeof(LnvUiPostedTask_), LNV_ALIGNOF(LnvUiPostedTask_));

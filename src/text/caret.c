@@ -5,7 +5,9 @@
  */
 #include "text_internal.h"
 
+#include <graphemebreak.h>
 #include <hb-ot.h>
+#include <wordbreak.h>
 
 #include <math.h>
 #include <stdlib.h>
@@ -101,13 +103,67 @@ static size_t ct_line_content_end(const LnvTextLayout *layout, const LnvTextLine
 static size_t ct_snap_offset(const LnvTextLayout *layout, size_t offset)
 {
     size_t len = layout->text_len;
-    size_t b0, b1;
+    size_t b0 = 0u, b1 = len;
+    size_t seg_start = 0u, seg_end = len;
+    size_t seg_len;
+    char stack_gb[512];
+    char *gb = NULL;
+
     if (offset >= len) return len;
     if (offset == 0u || layout->text == NULL) return 0u;
 
-    b0 = lnv_text_prev_grapheme(layout->text, len, offset);
-    b1 = lnv_text_next_grapheme(layout->text, len, b0);
-    if (b1 == offset) return offset; /* already on an exact grapheme boundary */
+    /* Restrict boundary scan to the owning line when possible (line starts/ends are grapheme boundaries). */
+    if (layout->line_count > 0u) {
+        uint32_t lo = 0u, hi = layout->line_count;
+        while (lo < hi) {
+            uint32_t mid = lo + (hi - lo) / 2u;
+            if (layout->lines[mid].end <= offset) lo = mid + 1u;
+            else hi = mid;
+        }
+        if (lo < layout->line_count && offset >= layout->lines[lo].start && offset <= layout->lines[lo].end) {
+            seg_start = layout->lines[lo].start;
+            seg_end = layout->lines[lo].end;
+            if (offset == seg_start || offset == seg_end) return offset;
+        }
+    }
+
+    seg_len = seg_end - seg_start;
+    lnv_text_init_unibreak_once_();
+    if (seg_len <= sizeof(stack_gb)) {
+        gb = stack_gb;
+    } else if (layout->alloc != NULL) {
+        gb = (char *)lnv_alloc(layout->alloc, seg_len, 1u);
+    }
+
+    if (gb != NULL) {
+        size_t rel = offset - seg_start;
+        size_t p;
+        lnv_text_perf_add_boundary_pass_();
+        set_graphemebreaks_utf8((const utf8_t *)(layout->text + seg_start), seg_len, "", gb);
+        if (rel > 0u && gb[rel - 1u] == (char)GRAPHEMEBREAK_BREAK) {
+            if (gb != stack_gb) lnv_free(layout->alloc, gb, seg_len, 1u);
+            return offset; /* already on an exact grapheme boundary */
+        }
+        b0 = seg_start;
+        for (p = rel; p > 0u; --p) {
+            if (gb[p - 1u] == (char)GRAPHEMEBREAK_BREAK) {
+                b0 = seg_start + p;
+                break;
+            }
+        }
+        b1 = seg_end;
+        for (p = rel; p < seg_len; ++p) {
+            if (gb[p] == (char)GRAPHEMEBREAK_BREAK) {
+                b1 = seg_start + p + 1u;
+                break;
+            }
+        }
+        if (gb != stack_gb) lnv_free(layout->alloc, gb, seg_len, 1u);
+    } else {
+        b0 = lnv_text_boundary_step_alloc_(layout->alloc, layout->text, len, offset, NULL, false, false);
+        b1 = lnv_text_boundary_step_alloc_(layout->alloc, layout->text, len, b0, NULL, false, true);
+        if (b1 == offset) return offset;
+    }
 
 #if !defined(NDEBUG)
     {
@@ -126,15 +182,42 @@ static size_t ct_snap_offset(const LnvTextLayout *layout, size_t offset)
 /* Build visual left-to-right grapheme cluster boxes for a single line. */
 static void ct_build_line_boxes(const LnvTextLayout *layout, uint32_t line_idx, CtBoxList_ *bl)
 {
-    uint32_t ri;
+    uint32_t lo = 0u, hi = layout->run_count, ri;
+    const LnvTextLine *ln = line_idx < layout->line_count ? &layout->lines[line_idx] : NULL;
+    size_t line_start = ln != NULL ? ln->start : 0u;
+    size_t line_end = ln != NULL ? ln->end : 0u;
+    size_t line_len = (line_end > line_start && line_end <= layout->text_len) ? (line_end - line_start) : 0u;
+    char stack_gb[512];
+    char *line_gb = NULL;
 
-    for (ri = 0u; ri < layout->run_count; ++ri) {
+    if (line_len > 0u && layout->text != NULL) {
+        lnv_text_init_unibreak_once_();
+        if (line_len <= sizeof(stack_gb)) {
+            line_gb = stack_gb;
+        } else if (layout->alloc != NULL) {
+            line_gb = (char *)lnv_alloc(layout->alloc, line_len, 1u);
+        }
+        if (line_gb != NULL) {
+            lnv_text_perf_add_boundary_pass_();
+            set_graphemebreaks_utf8((const utf8_t *)(layout->text + line_start), line_len, "", line_gb);
+        }
+    }
+
+    /* Runs are emitted in non-decreasing line order; binary-search first run of `line_idx`. */
+    while (lo < hi) {
+        uint32_t mid = lo + (hi - lo) / 2u;
+        if (layout->runs[mid].pub.line < line_idx) lo = mid + 1u;
+        else hi = mid;
+    }
+
+    for (ri = lo; ri < layout->run_count; ++ri) {
         const LnvTextRunInternal_ *run = &layout->runs[ri];
         bool rtl;
         uint32_t g0, ng, gi;
         float pen_x;
 
-        if (run->pub.line != line_idx || run->is_ellipsis || run->pub.glyph_count == 0u) continue;
+        if (run->pub.line > line_idx) break;
+        if (run->is_ellipsis || run->pub.glyph_count == 0u) continue;
         rtl = (run->pub.bidi_level & 1u) != 0u;
         g0 = run->glyph_offset;
         ng = run->pub.glyph_count;
@@ -181,7 +264,20 @@ static void ct_build_line_boxes(const LnvTextLayout *layout, uint32_t line_idx, 
                 size_t cur = b_start;
 
                 while (cur < b_end && k < 32u) {
-                    size_t nxt = lnv_text_next_grapheme(layout->text, layout->text_len, cur);
+                    size_t nxt;
+                    if (line_gb != NULL && cur >= line_start && b_end <= line_end) {
+                        size_t p;
+                        nxt = b_end;
+                        for (p = cur; p < b_end; ++p) {
+                            if (line_gb[p - line_start] == (char)GRAPHEMEBREAK_BREAK) {
+                                nxt = p + 1u;
+                                break;
+                            }
+                        }
+                    } else {
+                        nxt = lnv_text_boundary_step_alloc_(layout->alloc, layout->text, layout->text_len,
+                                                            cur, NULL, false, true);
+                    }
                     if (nxt <= cur) nxt = cur + 1u;
                     if (nxt > b_end) nxt = b_end;
                     sub_starts[k++] = cur;
@@ -262,6 +358,10 @@ static void ct_build_line_boxes(const LnvTextLayout *layout, uint32_t line_idx, 
 
             gi = gj;
         }
+    }
+
+    if (line_gb != NULL && line_gb != stack_gb) {
+        lnv_free(layout->alloc, line_gb, line_len, 1u);
     }
 }
 
@@ -607,12 +707,15 @@ uint32_t lnv_text_layout_selection_rects(const LnvTextLayout *layout, size_t sta
     return total;
 }
 
-static bool ct_is_word_start_byte(const LnvTextLayout *layout, size_t byte_off)
+static bool ct_is_word_start_byte(const LnvTextLayout *layout, const char *word_brks, size_t byte_off)
 {
     size_t prev, next;
     if (byte_off == 0u || byte_off >= layout->text_len) return true;
-    prev = lnv_text_prev_word(layout->text, layout->text_len, byte_off, NULL);
-    next = lnv_text_next_word(layout->text, layout->text_len, prev, NULL);
+    if (word_brks != NULL) {
+        return word_brks[byte_off - 1u] == (char)WORDBREAK_BREAK;
+    }
+    prev = lnv_text_boundary_step_alloc_(layout->alloc, layout->text, layout->text_len, byte_off, NULL, true, false);
+    next = lnv_text_boundary_step_alloc_(layout->alloc, layout->text, layout->text_len, prev, NULL, true, true);
     return next == byte_off;
 }
 
@@ -633,12 +736,14 @@ LnvTextPosition lnv_text_layout_move(const LnvTextLayout *layout, LnvTextPositio
     res.affinity = from.affinity;
 
     if (movement == LNV_TEXT_MOVE_NEXT) {
-        res.offset = lnv_text_next_grapheme(layout->text, layout->text_len, off);
+        res.offset = lnv_text_boundary_step_alloc_(layout->alloc, layout->text, layout->text_len,
+                                                   off, NULL, false, true);
         res.affinity = LNV_TEXT_AFFINITY_DOWNSTREAM;
         return res;
     }
     if (movement == LNV_TEXT_MOVE_PREV) {
-        res.offset = lnv_text_prev_grapheme(layout->text, layout->text_len, off);
+        res.offset = lnv_text_boundary_step_alloc_(layout->alloc, layout->text, layout->text_len,
+                                                   off, NULL, false, false);
         res.affinity = LNV_TEXT_AFFINITY_DOWNSTREAM;
         return res;
     }
@@ -674,47 +779,67 @@ LnvTextPosition lnv_text_layout_move(const LnvTextLayout *layout, LnvTextPositio
             res = ct_visual_line_end_pos(&layout->lines[li - 1u], &prev_bl);
             ct_boxlist_destroy(&prev_bl);
         }
-    } else if (movement == LNV_TEXT_MOVE_WORD_RIGHT) {
+    } else if (movement == LNV_TEXT_MOVE_WORD_RIGHT || movement == LNV_TEXT_MOVE_WORD_LEFT) {
         uint32_t slot = ct_find_visual_slot(ln, &bl, off, from.affinity);
-        uint32_t s = slot + 1u;
         bool found = false;
-        while (s <= bl.count) {
-            LnvTextPosition cand = ct_pos_at_visual_slot(ln, &bl, s, true);
-            if (s == bl.count || ct_is_word_start_byte(layout, cand.offset)) {
-                res = cand;
-                found = true;
-                break;
+        char stack_wb[512];
+        char *word_brks = NULL;
+
+        if (layout->text != NULL && layout->text_len > 0u) {
+            lnv_text_init_unibreak_once_();
+            if (layout->text_len <= sizeof(stack_wb)) {
+                word_brks = stack_wb;
+            } else if (layout->alloc != NULL) {
+                word_brks = (char *)lnv_alloc(layout->alloc, layout->text_len, 1u);
             }
-            s++;
+            if (word_brks != NULL) {
+                lnv_text_perf_add_boundary_pass_();
+                set_wordbreaks_utf8((const utf8_t *)layout->text, layout->text_len, "", word_brks);
+            }
         }
-        if (!found && li + 1u < layout->line_count) {
-            CtBoxList_ next_bl;
-            ct_boxlist_init(&next_bl, layout->alloc);
-            ct_build_line_boxes(layout, li + 1u, &next_bl);
-            res = ct_visual_line_start_pos(&layout->lines[li + 1u], &next_bl);
-            ct_boxlist_destroy(&next_bl);
-        }
-    } else if (movement == LNV_TEXT_MOVE_WORD_LEFT) {
-        uint32_t slot = ct_find_visual_slot(ln, &bl, off, from.affinity);
-        bool found = false;
-        if (slot > 0u) {
-            uint32_t s = slot - 1u;
-            for (;;) {
-                LnvTextPosition cand = ct_pos_at_visual_slot(ln, &bl, s, false);
-                if (s == 0u || ct_is_word_start_byte(layout, cand.offset)) {
+
+        if (movement == LNV_TEXT_MOVE_WORD_RIGHT) {
+            uint32_t s = slot + 1u;
+            while (s <= bl.count) {
+                LnvTextPosition cand = ct_pos_at_visual_slot(ln, &bl, s, true);
+                if (s == bl.count || ct_is_word_start_byte(layout, word_brks, cand.offset)) {
                     res = cand;
                     found = true;
                     break;
                 }
-                s--;
+                s++;
+            }
+            if (!found && li + 1u < layout->line_count) {
+                CtBoxList_ next_bl;
+                ct_boxlist_init(&next_bl, layout->alloc);
+                ct_build_line_boxes(layout, li + 1u, &next_bl);
+                res = ct_visual_line_start_pos(&layout->lines[li + 1u], &next_bl);
+                ct_boxlist_destroy(&next_bl);
+            }
+        } else {
+            if (slot > 0u) {
+                uint32_t s = slot - 1u;
+                for (;;) {
+                    LnvTextPosition cand = ct_pos_at_visual_slot(ln, &bl, s, false);
+                    if (s == 0u || ct_is_word_start_byte(layout, word_brks, cand.offset)) {
+                        res = cand;
+                        found = true;
+                        break;
+                    }
+                    s--;
+                }
+            }
+            if (!found && li > 0u) {
+                CtBoxList_ prev_bl;
+                ct_boxlist_init(&prev_bl, layout->alloc);
+                ct_build_line_boxes(layout, li - 1u, &prev_bl);
+                res = ct_visual_line_end_pos(&layout->lines[li - 1u], &prev_bl);
+                ct_boxlist_destroy(&prev_bl);
             }
         }
-        if (!found && li > 0u) {
-            CtBoxList_ prev_bl;
-            ct_boxlist_init(&prev_bl, layout->alloc);
-            ct_build_line_boxes(layout, li - 1u, &prev_bl);
-            res = ct_visual_line_end_pos(&layout->lines[li - 1u], &prev_bl);
-            ct_boxlist_destroy(&prev_bl);
+
+        if (word_brks != NULL && word_brks != stack_wb) {
+            lnv_free(layout->alloc, word_brks, layout->text_len, 1u);
         }
     }
 

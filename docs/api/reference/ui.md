@@ -1538,9 +1538,9 @@ Register a custom UI event type on `ui` (RFC-0011 §7.1).
 @stability stable
 
 ```c
-#define LNV_WIDGETS_LAYOUT 0x1u       /* Row, Column, Grid, Stack, Absolute, Dock, ScrollView */
-#define LNV_WIDGETS_BASIC 0x2u        /* Text, Button, CheckBox, RadioButton, Switch, Slider, ProgressBar, TextField, Image, Icon, Canvas, Panel, Divider, Spacer, Tooltip, MenuBar */
-#define LNV_WIDGETS_EXTENDED 0x4u     /* ListView, SplitView, Menu, MenuItem, Dialog, TabView (RFC-0014) */
+#define LNV_WIDGETS_LAYOUT 0x1u       /* Row, Column, Grid, Stack, Absolute, Dock, ScrollView (7) */
+#define LNV_WIDGETS_BASIC 0x2u        /* Panel, Window, Text, Icon, Button, Image, Canvas, CheckBox, RadioButton, Switch, ProgressBar, Slider, ToolTip, TextField (14) */
+#define LNV_WIDGETS_EXTENDED 0x4u     /* ListView, SplitView, Menu, MenuItem, MenuSeparator, Dialog, TabView, VideoView (8) */
 ```
 
 #### `lnv_ui_register_builtin_widgets`

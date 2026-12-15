@@ -106,7 +106,16 @@ void lnv_sleep_ns(int64_t ns)
             lnv_atomic_store_u32(&lnv_time_hires_timer_state_, 2u, LNV_ORDER_RELAXED);
         }
     }
-    Sleep((DWORD)((ns + LNV_NS_PER_MS - 1) / LNV_NS_PER_MS));
+    {
+        /* Overflow-free ceiling conversion to ms and chunked Sleep to avoid DWORD wrap or INFINITE (T5-QA-01 #9). */
+        uint64_t uns = (uint64_t)ns;
+        uint64_t ms = (uns / (uint64_t)LNV_NS_PER_MS) + ((uns % (uint64_t)LNV_NS_PER_MS) != 0u ? 1u : 0u);
+        while (ms > 0u) {
+            DWORD chunk = (ms > 0x7FFFFFFFu) ? (DWORD)0x7FFFFFFFu : (DWORD)ms;
+            Sleep(chunk);
+            ms -= (uint64_t)chunk;
+        }
+    }
 }
 
 #else

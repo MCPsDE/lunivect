@@ -389,12 +389,19 @@ static void r2d_intersect_scissor(LnvCanvas *c, float x0f, float y0f, float x1f,
 {
     int64_t ix0, iy0, ix1, iy1;
     int64_t cx0, cy0, cx1, cy1;
+    float max_w = (float)c->pass_w;
+    float max_h = (float)c->pass_h;
     if (c->scissor_empty) return;
-    if (!(x1f > x0f) || !(y1f > y0f)) {
+    if (!(x1f > x0f) || !(y1f > y0f) || x1f <= 0.0f || y1f <= 0.0f || x0f >= max_w || y0f >= max_h) {
         c->scissor_empty = true;
         c->scissor[0] = c->scissor[1] = c->scissor[2] = c->scissor[3] = 0u;
         return;
     }
+    /* Clamp in float domain before integer cast to prevent float-cast-overflow UB and x86/ARM64 divergence (08#5). */
+    if (x0f < 0.0f) x0f = 0.0f;
+    if (y0f < 0.0f) y0f = 0.0f;
+    if (x1f > max_w) x1f = max_w;
+    if (y1f > max_h) y1f = max_h;
     ix0 = (int64_t)floorf(x0f);
     iy0 = (int64_t)floorf(y0f);
     ix1 = (int64_t)ceilf(x1f);
@@ -488,7 +495,16 @@ static bool r2d_intersect_box_with_scissor(const LnvCanvas *c, float x0f, float 
 {
     int64_t ix0, iy0, ix1, iy1;
     int64_t cx0, cy0, cx1, cy1;
-    if (c->scissor_empty || !(x1f > x0f) || !(y1f > y0f)) return false;
+    float max_w = (float)c->pass_w;
+    float max_h = (float)c->pass_h;
+    if (c->scissor_empty || !(x1f > x0f) || !(y1f > y0f) || x1f <= 0.0f || y1f <= 0.0f ||
+        x0f >= max_w || y0f >= max_h) {
+        return false;
+    }
+    if (x0f < 0.0f) x0f = 0.0f;
+    if (y0f < 0.0f) y0f = 0.0f;
+    if (x1f > max_w) x1f = max_w;
+    if (y1f > max_h) y1f = max_h;
     ix0 = (int64_t)floorf(x0f);
     iy0 = (int64_t)floorf(y0f);
     ix1 = (int64_t)ceilf(x1f);
@@ -1557,8 +1573,9 @@ static void r2d_emit_line_seg(LnvCanvas *c, LnvVec2 from, LnvVec2 to, LnvStrokeC
         float pcx, pcy, hl_px, hw_px;
         float ang = horiz ? 0.0f : (LNV_R2D_PI * 0.5f);
 
-        if (w_px < 1.0f) w_px = 1.0f;
-        odd = (((uint32_t)w_px) & 1u) != 0u;
+        if (!(w_px >= 1.0f)) w_px = 1.0f;
+        /* Above 2^24 every single-precision float is an even integer; guard cast against uint32_t overflow (08#5). */
+        odd = (w_px < 16777216.0f) && ((((uint32_t)w_px) & 1u) != 0u);
         hw_px = w_px * 0.5f;
 
         if (horiz) {

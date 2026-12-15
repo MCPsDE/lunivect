@@ -1065,9 +1065,9 @@ LNV_API LnvResult lnv_ui_find_event(const LnvUi *ui, const char *name, LnvUiEven
  */
 LNV_API LnvResult lnv_ui_register_event(LnvUi *ui, const char *name, uint32_t routing, LnvUiEventType *out_type);
 
-#define LNV_WIDGETS_LAYOUT 0x1u       /* Row, Column, Grid, Stack, Absolute, Dock, ScrollView */
-#define LNV_WIDGETS_BASIC 0x2u        /* Text, Button, CheckBox, RadioButton, Switch, Slider, ProgressBar, TextField, Image, Icon, Canvas, Panel, Divider, Spacer, Tooltip, MenuBar */
-#define LNV_WIDGETS_EXTENDED 0x4u     /* ListView, SplitView, Menu, MenuItem, Dialog, TabView (RFC-0014) */
+#define LNV_WIDGETS_LAYOUT 0x1u       /* Row, Column, Grid, Stack, Absolute, Dock, ScrollView (7) */
+#define LNV_WIDGETS_BASIC 0x2u        /* Panel, Window, Text, Icon, Button, Image, Canvas, CheckBox, RadioButton, Switch, ProgressBar, Slider, ToolTip, TextField (14) */
+#define LNV_WIDGETS_EXTENDED 0x4u     /* ListView, SplitView, Menu, MenuItem, MenuSeparator, Dialog, TabView, VideoView (8) */
 
 /**
  * Register a bitmask of built-in widget groups (LNV_WIDGETS_LAYOUT, LNV_WIDGETS_BASIC, LNV_WIDGETS_EXTENDED) on `ui` (RFC-0011 §6).

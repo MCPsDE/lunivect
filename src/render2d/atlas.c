@@ -111,6 +111,7 @@ static bool r2d_page_try_alloc(LnvRender2D *r, LnvR2dAtlasPage_ *p, uint16_t rw,
     }
     if (best_idx == UINT32_MAX) return false;
 
+    uint32_t saved_free_count = p->free_count;
     chosen = p->free_rects[best_idx];
     p->free_rects[best_idx] = p->free_rects[--p->free_count];
 
@@ -128,8 +129,10 @@ static bool r2d_page_try_alloc(LnvRender2D *r, LnvR2dAtlasPage_ *p, uint16_t rw,
     }
 
     if (r2d_page_push_free(r, p, s0) != LNV_OK || r2d_page_push_free(r, p, s1) != LNV_OK) {
-        /* Restore chosen rectangle on OOM (best effort: push back if room). */
-        (void)r2d_page_push_free(r, p, chosen);
+        /* Roll back any pushed s0 and restore chosen into its original slot without allocating (28#10). */
+        p->free_count = saved_free_count;
+        p->free_rects[saved_free_count - 1u] = p->free_rects[best_idx];
+        p->free_rects[best_idx] = chosen;
         *out_err = LNV_ERR_OUT_OF_MEMORY;
         return false;
     }
@@ -755,19 +758,74 @@ static LnvResult r2d_enqueue_free(LnvRender2D *r, const LnvR2dPendingFree_ *pf)
     return LNV_OK;
 }
 
+static LnvResult r2d_enqueue_dedicated_destroy(LnvRender2D *r, LnvGpuTexture tex)
+{
+    if (r->pending_dedicated_destroy_count == r->pending_dedicated_destroy_cap) {
+        uint32_t new_cap = r->pending_dedicated_destroy_cap == 0u ? 8u : r->pending_dedicated_destroy_cap * 2u;
+        size_t bytes = 0;
+        LnvGpuTexture *grown;
+        if (new_cap < r->pending_dedicated_destroy_cap ||
+            lnv_mul_overflow_size((size_t)new_cap, sizeof(LnvGpuTexture), &bytes)) {
+            return LNV_ERR_OUT_OF_MEMORY;
+        }
+        grown = (LnvGpuTexture *)lnv_realloc(r->alloc, r->pending_dedicated_destroys,
+                                             (size_t)r->pending_dedicated_destroy_cap * sizeof(LnvGpuTexture),
+                                             bytes, LNV_R2D_ALIGNOF(LnvGpuTexture));
+        if (grown == NULL) return LNV_ERR_OUT_OF_MEMORY;
+        r->pending_dedicated_destroys = grown;
+        r->pending_dedicated_destroy_cap = new_cap;
+    }
+    r->pending_dedicated_destroys[r->pending_dedicated_destroy_count++] = tex;
+    return LNV_OK;
+}
+
+void lnv_r2d_atlas_flush_dedicated_destroys_(LnvRender2D *r)
+{
+    uint32_t i;
+    for (i = 0u; i < r->pending_dedicated_destroy_count; ++i) {
+        if (r->pending_dedicated_destroys[i].id != 0u) {
+            lnv_gpu_texture_destroy(r->device, r->pending_dedicated_destroys[i]);
+        }
+    }
+    r->pending_dedicated_destroy_count = 0u;
+}
+
 void lnv_r2d_atlas_reclaim_retired_(LnvRender2D *r)
 {
     uint64_t completed = lnv_gpu_completed_frame(r->device);
-    uint32_t i = 0u;
+    uint32_t i = 0u, fi, a, l;
     while (i < r->pending_free_count) {
         const LnvR2dPendingFree_ *pf = &r->pending_frees[i];
         if (completed >= pf->used_frame) {
-            uint32_t fi = r2d_atlas_fmt_index(pf->format);
-            LnvR2dAtlasPage_ *p = &r->atlases[fi].arrays[pf->array_idx].pages[pf->layer_idx];
+            uint32_t pfi = r2d_atlas_fmt_index(pf->format);
+            LnvR2dAtlasPage_ *p = &r->atlases[pfi].arrays[pf->array_idx].pages[pf->layer_idx];
             r2d_page_free_rect(r, p, pf->x, pf->y, pf->w, pf->h);
             r->pending_frees[i] = r->pending_frees[--r->pending_free_count];
         } else {
             ++i;
+        }
+    }
+    /* Reclaim pages whose only remaining live_allocs were in-flight frees that hit OOM (28#33). */
+    for (fi = 0u; fi < 2u; ++fi) {
+        LnvR2dAtlasPool_ *pool = &r->atlases[fi];
+        for (a = 0u; a < pool->array_count; ++a) {
+            LnvR2dAtlasArray_ *arr = &pool->arrays[a];
+            for (l = 0u; l < arr->layer_count; ++l) {
+                LnvR2dAtlasPage_ *p = &arr->pages[l];
+                if (p->orphaned_allocs > 0u && p->live_allocs <= p->orphaned_allocs &&
+                    completed >= p->orphaned_frame) {
+                    p->live_allocs = 0u;
+                    p->orphaned_allocs = 0u;
+                    p->orphaned_frame = 0u;
+                    if (p->initialized) {
+                        p->free_count = 1u;
+                        p->free_rects[0].x = 0u;
+                        p->free_rects[0].y = 0u;
+                        p->free_rects[0].w = (uint16_t)r->atlas_page_size;
+                        p->free_rects[0].h = (uint16_t)r->atlas_page_size;
+                    }
+                }
+            }
         }
     }
 }
@@ -905,6 +963,13 @@ void lnv_r2d_atlas_destroy_(LnvRender2D *r)
                  (size_t)r->pending_upload_cap * sizeof(LnvR2dPendingUpload_),
                  LNV_R2D_ALIGNOF(LnvR2dPendingUpload_));
         r->pending_uploads = NULL;
+    }
+    lnv_r2d_atlas_flush_dedicated_destroys_(r);
+    if (r->pending_dedicated_destroys != NULL) {
+        lnv_free(r->alloc, r->pending_dedicated_destroys,
+                 (size_t)r->pending_dedicated_destroy_cap * sizeof(LnvGpuTexture),
+                 LNV_R2D_ALIGNOF(LnvGpuTexture));
+        r->pending_dedicated_destroys = NULL;
     }
     if (r->pending_frees != NULL) {
         lnv_free(r->alloc, r->pending_frees,
@@ -1257,7 +1322,14 @@ void lnv_render2d_image_destroy(LnvRender2D *r, LnvRender2DImage image)
 
     if (rec->dedicated) {
         if (rec->dedicated_tex.id != 0u) {
-            lnv_gpu_texture_destroy(r->device, rec->dedicated_tex);
+            if (r->canvas_open) {
+                /* Defer GPU texture destroy until after lnv_render2d_end submits (08#2). */
+                if (r2d_enqueue_dedicated_destroy(r, rec->dedicated_tex) != LNV_OK) {
+                    lnv_gpu_texture_destroy(r->device, rec->dedicated_tex);
+                }
+            } else {
+                lnv_gpu_texture_destroy(r->device, rec->dedicated_tex);
+            }
         }
     } else {
         uint16_t rw = (uint16_t)(rec->width + 2u);
@@ -1277,7 +1349,16 @@ void lnv_render2d_image_destroy(LnvRender2D *r, LnvRender2DImage image)
             pf.w = rw;
             pf.h = rh;
             pf.used_frame = rec->last_used_frame;
-            (void)r2d_enqueue_free(r, &pf);
+            if (r->pending_free_count == r->pending_free_cap) {
+                lnv_r2d_atlas_reclaim_retired_(r);
+            }
+            if (r2d_enqueue_free(r, &pf) != LNV_OK) {
+                /* Track orphaned in-flight alloc so the page still resets once GPU finishes (28#33). */
+                uint32_t fi = r2d_atlas_fmt_index(rec->format);
+                LnvR2dAtlasPage_ *p = &r->atlases[fi].arrays[rec->array_idx].pages[rec->layer_idx];
+                p->orphaned_allocs++;
+                if (rec->last_used_frame > p->orphaned_frame) p->orphaned_frame = rec->last_used_frame;
+            }
         }
     }
 

@@ -910,6 +910,7 @@ uint32_t lnv_pak_entry_count(const LnvPak *pak)
 LnvResult lnv_pak_entry_info(const LnvPak *pak, uint32_t index, LnvPakEntryInfo *out_info)
 {
     const PakEntry_ *e;
+    if (out_info != NULL) memset(out_info, 0, sizeof(*out_info));
     if (pak == NULL || out_info == NULL) return LNV_ERR_INVALID_ARGUMENT;
     if (index >= pak->entry_count) return LNV_ERR_INVALID_ARGUMENT;
     e = &pak->entries[index];

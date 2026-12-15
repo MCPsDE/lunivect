@@ -797,10 +797,17 @@ static uint32_t bc_parse_primary_(BCompiler_ *C, uint32_t depth)
         size_t dlen = 0u;
         uint32_t sidx = 0u, id;
         bc_next_(C);
-        if (lnvl_unescape_string(C->alloc, raw, &dec, &dlen) != LNV_OK) {
-            bc_set_err_(C, LNV_ERR_PARSE, "LNVL4001", t.off, t.len,
-                        "invalid escape sequence in binding string literal", NULL);
-            return UINT32_MAX;
+        {
+            LnvResult ur = lnvl_unescape_string(C->alloc, raw, &dec, &dlen);
+            if (ur != LNV_OK) {
+                if (ur == LNV_ERR_OUT_OF_MEMORY) {
+                    bc_set_err_(C, LNV_ERR_OUT_OF_MEMORY, "LNVL4004", t.off, t.len, "out of memory", NULL);
+                } else {
+                    bc_set_err_(C, LNV_ERR_PARSE, "LNVL4001", t.off, t.len,
+                                "invalid escape sequence in binding string literal", NULL);
+                }
+                return UINT32_MAX;
+            }
         }
         if (!bc_add_str_(C, dec, (uint32_t)dlen, &sidx)) {
             lnv_free(C->alloc, dec, dlen + 1u, 1u);
@@ -1017,12 +1024,14 @@ static uint32_t bc_parse_unary_(BCompiler_ *C, uint32_t depth)
             return UINT32_MAX;
         }
         bc_next_(C);
-        /* Constant fold negative integer literal so -9223372036854775808 works cleanly too. */
+        /* Constant fold negative integer literal so -9223372036854775808 works cleanly too.
+         * Peek first and consume only on success so overflow/malformed tokens are not swallowed (KI-123). */
         if (t.kind == BT_MINUS && bc_peek_(C).kind == BT_INT) {
-            BTok_ nt = bc_next_(C);
+            BTok_ nt = bc_peek_(C);
             LnvlStr s = { C->src + nt.off, nt.len };
             int64_t iv = 0;
             if (lnvl_parse_number_i64(s, true, &iv)) {
+                (void)bc_next_(C);
                 id = bc_new_node_(C, BA_I64, t.off, (nt.off + nt.len) - t.off);
                 if (id != UINT32_MAX) C->ast[id].i64val = iv;
                 return id;

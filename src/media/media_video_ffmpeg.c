@@ -12,6 +12,7 @@
  */
 #include "media_internal.h"
 #include "lunivect/core/overflow.h"
+#include <errno.h>
 
 #if defined(LNV_MEDIA_HAS_FFMPEG)
 
@@ -85,6 +86,24 @@ LNV_STATIC_ASSERT(offsetof(FfAvFrame57_59_, sample_aspect_ratio) == 128u, "AVFra
 LNV_STATIC_ASSERT(offsetof(FfAvFrame57_59_, pts) == 136u, "AVFrame.pts offset");
 #endif
 
+/* Stable prefix of AVCodecParameters across libavcodec 59 / 60 / 61 (FFmpeg 5.1 / 6.1 / 7.1). */
+typedef struct FfAvCodecParameters_ {
+    int      codec_type;
+    int      codec_id;
+    uint32_t codec_tag;
+    uint8_t *extradata;
+    int      extradata_size;
+} FfAvCodecParameters_;
+
+#if defined(__LP64__) || defined(_WIN64) || defined(__aarch64__) || defined(__x86_64__)
+LNV_STATIC_ASSERT(offsetof(FfAvCodecParameters_, codec_tag) == 8u, "AVCodecParameters.codec_tag offset");
+LNV_STATIC_ASSERT(offsetof(FfAvCodecParameters_, extradata) == 16u, "AVCodecParameters.extradata offset");
+LNV_STATIC_ASSERT(offsetof(FfAvCodecParameters_, extradata_size) == 24u, "AVCodecParameters.extradata_size offset");
+#endif
+
+/* FFmpeg AVERROR_EOF = -MKTAG('E','O','F',' '). */
+#define FF_AVERROR_EOF_ (-((int)((uint32_t)'E' | ((uint32_t)'O' << 8) | ((uint32_t)'F' << 16) | ((uint32_t)' ' << 24))))
+
 typedef unsigned (*PFN_ff_ver_)(void);
 typedef const void *(*PFN_avcodec_find_decoder_by_name_)(const char *name);
 typedef void *(*PFN_avcodec_alloc_context3_)(const void *codec);
@@ -93,6 +112,10 @@ typedef int (*PFN_avcodec_open2_)(void *avctx, const void *codec, void **options
 typedef int (*PFN_avcodec_send_packet_)(void *avctx, const FfAvPacket_ *pkt);
 typedef int (*PFN_avcodec_receive_frame_)(void *avctx, void *frame);
 typedef void (*PFN_avcodec_flush_buffers_)(void *avctx);
+typedef FfAvCodecParameters_ *(*PFN_avcodec_parameters_alloc_)(void);
+typedef void (*PFN_avcodec_parameters_free_)(FfAvCodecParameters_ **par);
+typedef int (*PFN_avcodec_parameters_from_context_)(FfAvCodecParameters_ *par, const void *avctx);
+typedef int (*PFN_avcodec_parameters_to_context_)(void *avctx, const FfAvCodecParameters_ *par);
 typedef FfAvPacket_ *(*PFN_av_packet_alloc_)(void);
 typedef void (*PFN_av_packet_free_)(FfAvPacket_ **pkt);
 typedef int (*PFN_av_new_packet_)(FfAvPacket_ *pkt, int size);
@@ -139,8 +162,12 @@ typedef struct FfRuntime_ {
     PFN_avcodec_open2_                 open2;
     PFN_avcodec_send_packet_           send_packet;
     PFN_avcodec_receive_frame_         receive_frame;
-    PFN_avcodec_flush_buffers_         flush_buffers;
-    PFN_av_packet_alloc_               packet_alloc;
+    PFN_avcodec_flush_buffers_           flush_buffers;
+    PFN_avcodec_parameters_alloc_        parameters_alloc;
+    PFN_avcodec_parameters_free_         parameters_free;
+    PFN_avcodec_parameters_from_context_ parameters_from_context;
+    PFN_avcodec_parameters_to_context_   parameters_to_context;
+    PFN_av_packet_alloc_                 packet_alloc;
     PFN_av_packet_free_                packet_free;
     PFN_av_new_packet_                 new_packet;
     PFN_av_packet_unref_               packet_unref;
@@ -233,6 +260,10 @@ static bool ff_rt_open_(FfRuntime_ *rt)
         ff_lib_sym_(hc, "avcodec_send_packet", &rt->send_packet);
         ff_lib_sym_(hc, "avcodec_receive_frame", &rt->receive_frame);
         ff_lib_sym_(hc, "avcodec_flush_buffers", &rt->flush_buffers);
+        ff_lib_sym_(hc, "avcodec_parameters_alloc", &rt->parameters_alloc);
+        ff_lib_sym_(hc, "avcodec_parameters_free", &rt->parameters_free);
+        ff_lib_sym_(hc, "avcodec_parameters_from_context", &rt->parameters_from_context);
+        ff_lib_sym_(hc, "avcodec_parameters_to_context", &rt->parameters_to_context);
         ff_lib_sym_(hc, "av_packet_alloc", &rt->packet_alloc);
         ff_lib_sym_(hc, "av_packet_free", &rt->packet_free);
         ff_lib_sym_(hc, "av_new_packet", &rt->new_packet);
@@ -319,7 +350,8 @@ typedef struct FfVidImpl_ {
     LnvMediaVideoFrame  *pending_frame;
 } FfVidImpl_;
 
-static LnvMediaVideoFrame *ff_frame_to_lnv_(LnvMediaVideoDecoder *dec, const FfVidImpl_ *im)
+static LnvResult ff_frame_to_lnv_(LnvMediaVideoDecoder *dec, const FfVidImpl_ *im,
+                                  LnvMediaVideoFrame **out_frame)
 {
     uint8_t *const *data;
     const int *linesize;
@@ -330,6 +362,7 @@ static LnvMediaVideoFrame *ff_frame_to_lnv_(LnvMediaVideoDecoder *dec, const FfV
     LnvMediaVideoFrame *f = NULL;
 
     const FfAvFrame57_59_ *fr = (const FfAvFrame57_59_ *)im->frame;
+    *out_frame = NULL;
     data = fr->data;
     linesize = fr->linesize;
     w_i = fr->width;
@@ -337,12 +370,12 @@ static LnvMediaVideoFrame *ff_frame_to_lnv_(LnvMediaVideoDecoder *dec, const FfV
     fmt = fr->format;
     pts_ns = fr->pts;
 
-    if (w_i <= 0 || h_i <= 0) return NULL;
+    if (w_i <= 0 || h_i <= 0) return LNV_ERR_INVALID_DATA;
     w = (uint32_t)w_i;
     h = (uint32_t)h_i;
     if (w > LNV_MEDIA_MAX_VIDEO_WIDTH || h > LNV_MEDIA_MAX_VIDEO_HEIGHT ||
         (uint64_t)w * (uint64_t)h > (uint64_t)LNV_MEDIA_MAX_VIDEO_WIDTH * 4320ULL) {
-        return NULL;
+        return LNV_ERR_LIMIT_EXCEEDED;
     }
     cw = (w + 1u) / 2u;
     ch = (h + 1u) / 2u;
@@ -365,17 +398,18 @@ static LnvMediaVideoFrame *ff_frame_to_lnv_(LnvMediaVideoDecoder *dec, const FfV
         fi.layout = (bpp_v == 2u) ? LNV_YUV_LAYOUT_I420_10LE : LNV_YUV_LAYOUT_I420;
         if (data[0] == NULL || data[1] == NULL || data[2] == NULL ||
             linesize[0] < (int)(w * bpp_v) || linesize[1] < (int)(cw * bpp_v) || linesize[2] < (int)(cw * bpp_v)) {
-            return NULL;
+            return LNV_ERR_INVALID_DATA;
         }
         f = lnv_media_video_frame_alloc_cpu_(dec->alloc, &fi, pw, ph, bpp, 3u, dp, dpitch);
-        if (f == NULL) return NULL;
+        if (f == NULL) return LNV_ERR_OUT_OF_MEMORY;
         for (p = 0u; p < 3u; ++p) {
             size_t row_b = (size_t)pw[p] * (size_t)bpp[p];
             for (r = 0u; r < ph[p]; ++r) {
                 memcpy(dp[p] + (size_t)r * dpitch[p], data[p] + (size_t)r * (size_t)linesize[p], row_b);
             }
         }
-        return f;
+        *out_frame = f;
+        return LNV_OK;
     }
 
     if (fmt == im->rt.pix_nv12 || fmt == im->rt.pix_p010le) {
@@ -389,20 +423,21 @@ static LnvMediaVideoFrame *ff_frame_to_lnv_(LnvMediaVideoDecoder *dec, const FfV
         fi.layout = (bpp_y == 2u) ? LNV_YUV_LAYOUT_P010 : LNV_YUV_LAYOUT_NV12;
         if (data[0] == NULL || data[1] == NULL ||
             linesize[0] < (int)(w * bpp_y) || linesize[1] < (int)(cw * bpp_y * 2u)) {
-            return NULL;
+            return LNV_ERR_INVALID_DATA;
         }
         f = lnv_media_video_frame_alloc_cpu_(dec->alloc, &fi, pw, ph, bpp, 2u, dp, dpitch);
-        if (f == NULL) return NULL;
+        if (f == NULL) return LNV_ERR_OUT_OF_MEMORY;
         for (r = 0u; r < h; ++r) {
             memcpy(dp[0] + (size_t)r * dpitch[0], data[0] + (size_t)r * (size_t)linesize[0], (size_t)w * bpp_y);
         }
         for (r = 0u; r < ch; ++r) {
             memcpy(dp[1] + (size_t)r * dpitch[1], data[1] + (size_t)r * (size_t)linesize[1], (size_t)cw * bpp_y * 2u);
         }
-        return f;
+        *out_frame = f;
+        return LNV_OK;
     }
 
-    return NULL;
+    return LNV_ERR_UNSUPPORTED;
 }
 
 static LnvResult ff_vid_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFrame **out_frame)
@@ -420,11 +455,18 @@ static LnvResult ff_vid_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFram
     for (;;) {
         int rc = im->rt.receive_frame(im->avctx, im->frame);
         if (rc == 0) {
-            LnvMediaVideoFrame *f = ff_frame_to_lnv_(dec, im);
+            LnvMediaVideoFrame *f = NULL;
+            LnvResult fr_res = ff_frame_to_lnv_(dec, im, &f);
             im->rt.frame_unref(im->frame);
-            if (f == NULL) return LNV_ERR_UNSUPPORTED;
+            if (fr_res != LNV_OK) return fr_res;
             *out_frame = f;
             return LNV_OK;
+        }
+        if (rc == FF_AVERROR_EOF_) {
+            return LNV_OK; /* EOF */
+        }
+        if (rc != -EAGAIN) {
+            return LNV_ERR_INVALID_DATA;
         }
 
         if (im->next_sample >= tbl->count) {
@@ -571,6 +613,37 @@ LnvResult lnv_media_ffmpeg_video_create_(LnvMediaVideoDecoder *dec, const LnvMed
         dec->impl = im;
         ff_vid_destroy_(dec);
         return LNV_ERR_OUT_OF_MEMORY;
+    }
+    /* Pass MP4 avcC/hvcC decoder config (extradata) into AVCodecContext before avcodec_open2
+     * using FFmpeg's own avcodec_parameters_to_context so there is zero cross-heap alloc (KI-139). */
+    {
+        const LnvMediaVideoSampleTable_ *tbl = &dec->source->video_tables[dec->track_index];
+        if (tbl->extradata != NULL && tbl->extradata_size > 0u &&
+            im->rt.parameters_alloc != NULL && im->rt.parameters_free != NULL &&
+            im->rt.parameters_from_context != NULL && im->rt.parameters_to_context != NULL) {
+            FfAvCodecParameters_ *par = im->rt.parameters_alloc();
+            if (par == NULL) {
+                dec->impl = im;
+                ff_vid_destroy_(dec);
+                return LNV_ERR_OUT_OF_MEMORY;
+            }
+            if (im->rt.parameters_from_context(par, im->avctx) >= 0) {
+                int prc;
+                par->extradata = tbl->extradata;
+                par->extradata_size = (int)tbl->extradata_size;
+                prc = im->rt.parameters_to_context(im->avctx, par);
+                /* Clear borrowed pointer before avcodec_parameters_free so FFmpeg does not av_free it. */
+                par->extradata = NULL;
+                par->extradata_size = 0;
+                if (prc < 0) {
+                    im->rt.parameters_free(&par);
+                    dec->impl = im;
+                    ff_vid_destroy_(dec);
+                    return LNV_ERR_INVALID_DATA;
+                }
+            }
+            im->rt.parameters_free(&par);
+        }
     }
     if (im->rt.open2(im->avctx, codec, NULL) < 0) {
         dec->impl = im;
