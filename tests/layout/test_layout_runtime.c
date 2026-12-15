@@ -1584,6 +1584,368 @@ static void test_qa_theme_pool_amplification_limit(void)
     LNV_CHECK_EQ_U64(tac.alloc_calls, tac.free_calls);
 }
 
+/* ==== Test 9: 11#4 tr() multiple string bindings must not alias/UAF vm.out_str =============== */
+
+static LnvResult tr_concat_two_cb_(void *user, const char *key, const LnvValue *args, uint32_t arg_count,
+                                   LnvStrBuf *out_utf8)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(key);
+    if (arg_count != 2u || args[0].type != LNV_VALUE_STRING || args[1].type != LNV_VALUE_STRING) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    if (lnv_strbuf_append(out_utf8, lnv_str_make(args[0].u.str.ptr, args[0].u.str.len)) != LNV_OK) {
+        return LNV_ERR_OUT_OF_MEMORY;
+    }
+    if (lnv_strbuf_append_char(out_utf8, '|') != LNV_OK) return LNV_ERR_OUT_OF_MEMORY;
+    return lnv_strbuf_append(out_utf8, lnv_str_make(args[1].u.str.ptr, args[1].u.str.len));
+}
+
+static void test_qa_tr_multiple_string_bindings(void)
+{
+    static const char k_src[] =
+        "--! lnvl 1\n"
+        "{ Column;\n"
+        "    { Text; id = \"msg\"; text = tr(\"greet\", bind \"a\", bind \"b\"); };\n"
+        "}\n";
+    LnvContext *ctx = NULL;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvStore *store = NULL;
+    LnvUi *ui = NULL;
+    LnvLayoutDoc *doc = NULL;
+    LnvLayoutDiagList *diags = NULL;
+    LnvLayoutInstance *inst = NULL;
+    LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+    LnvLayoutResolveHooks hooks = lnv_layout_resolve_hooks_default();
+    char long_b[513];
+    LnvNode msg;
+    const char *got;
+
+    memset(long_b, 'B', 512u);
+    long_b[512] = '\0';
+
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &store) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    {
+        LnvValue va = mk_str_("Alice");
+        LnvValue vb = mk_str_(long_b);
+        LNV_CHECK_OK(lnv_store_set(store, "a", &va));
+        LNV_CHECK_OK(lnv_store_set(store, "b", &vb));
+    }
+
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_src, strlen(k_src), NULL, &doc, &diags) == LNV_OK);
+    lnv_layout_diag_list_destroy(diags);
+
+    hooks.resolve_tr = tr_concat_two_cb_;
+    idesc.model = lnv_store_model(store);
+    idesc.hooks = &hooks;
+    LNV_REQUIRE(lnv_layout_instantiate(ui, doc, &idesc, &inst) == LNV_OK);
+    step_ui_(ui, 400.0f, 300.0f, 16 * LNV_NS_PER_MS);
+
+    msg = lnv_ui_find(ui, lnv_ui_root(ui), "msg");
+    LNV_REQUIRE(msg.id != 0u);
+    got = lnv_node_get_string(ui, msg, LNV_PROP_TEXT, NULL);
+    LNV_REQUIRE(got != NULL);
+    LNV_CHECK_EQ_U64(strlen(got), 5u + 1u + 512u);
+    LNV_CHECK(strncmp(got, "Alice|BBBB", 10u) == 0);
+
+    lnv_layout_instance_destroy(inst);
+    lnv_layout_doc_release(doc);
+    lnv_ui_destroy(ui);
+    lnv_store_destroy(store);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+/* ==== Test 10: 11#7 set_model partial failure must not leave TWO_WAY bound to old model ====== */
+
+static LnvResult fail_sub_model_get_(LnvModel *m, const char *path, LnvValue *out_val)
+{
+    LNV_UNUSED(m);
+    LNV_UNUSED(path);
+    LNV_UNUSED(out_val);
+    return LNV_ERR_NOT_FOUND;
+}
+
+static LnvResult fail_sub_model_sub_(LnvModel *m, const char *path, LnvModelChangedFn fn, void *user,
+                                     uint64_t *out_tok)
+{
+    LNV_UNUSED(m);
+    LNV_UNUSED(path);
+    LNV_UNUSED(fn);
+    LNV_UNUSED(user);
+    LNV_UNUSED(out_tok);
+    return LNV_ERR_OUT_OF_MEMORY;
+}
+
+static void fail_sub_model_unsub_(LnvModel *m, uint64_t tok)
+{
+    LNV_UNUSED(m);
+    LNV_UNUSED(tok);
+}
+
+static void test_qa_set_model_partial_failure_unsubs_twoway(void)
+{
+    static const char k_src[] =
+        "--! lnvl 1\n"
+        "{ Column;\n"
+        "    { Text; id = \"lbl\"; text = bind \"title\"; };\n"
+        "    { TextField; id = \"inp\"; text = bind { \"input\", mode = \"twoway\" }; };\n"
+        "}\n";
+    static const LnvModelVtbl k_fail_vtbl = {
+        (uint32_t)sizeof(LnvModelVtbl),
+        fail_sub_model_get_,
+        NULL,
+        fail_sub_model_sub_,
+        fail_sub_model_unsub_
+    };
+    LnvModel fail_model;
+    LnvContext *ctx = NULL;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvStore *store1 = NULL;
+    LnvUi *ui = NULL;
+    LnvLayoutDoc *doc = NULL;
+    LnvLayoutDiagList *diags = NULL;
+    LnvLayoutInstance *inst = NULL;
+    LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+    LnvNode inp;
+
+    memset(&fail_model, 0, sizeof(fail_model));
+    fail_model.vtbl = &k_fail_vtbl;
+
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &store1) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    {
+        LnvValue v1 = mk_str_("hello");
+        LnvValue v2 = mk_str_("initial");
+        LNV_CHECK_OK(lnv_store_set(store1, "title", &v1));
+        LNV_CHECK_OK(lnv_store_set(store1, "input", &v2));
+    }
+
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_src, strlen(k_src), NULL, &doc, &diags) == LNV_OK);
+    lnv_layout_diag_list_destroy(diags);
+
+    idesc.model = lnv_store_model(store1);
+    LNV_REQUIRE(lnv_layout_instantiate(ui, doc, &idesc, &inst) == LNV_OK);
+    step_ui_(ui, 400.0f, 300.0f, 16 * LNV_NS_PER_MS);
+
+    /* Switching to fail_model fails on the first ONE_WAY slot, BEFORE reaching TextField's TWO_WAY slot. */
+    LNV_CHECK_EQ_INT(lnv_layout_instance_set_model(inst, &fail_model), LNV_ERR_OUT_OF_MEMORY);
+
+    /* Caller destroys old store1; TWO_WAY binding MUST already be detached from store1 (no UAF on write!). */
+    lnv_store_destroy(store1);
+    store1 = NULL;
+
+    inp = lnv_ui_find(ui, lnv_ui_root(ui), "inp");
+    LNV_REQUIRE(inp.id != 0u);
+    LNV_CHECK_OK(lnv_node_set_string(ui, inp, LNV_PROP_TEXT, "after_old_model_freed"));
+    step_ui_(ui, 400.0f, 300.0f, 32 * LNV_NS_PER_MS);
+
+    lnv_layout_instance_destroy(inst);
+    lnv_layout_doc_release(doc);
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+/* ==== Test 11: 11#8 callback re-entrancy into destroy / apply_patch / set_model ============== */
+
+typedef struct ReentryTrCtx_ {
+    LnvLayoutInstance **inst_ptr;
+    LnvLayoutDoc       *patch_doc;
+    LnvModel           *alt_model;
+    bool                do_destroy;
+    bool                ran;
+    LnvResult           patch_rc;
+    LnvResult           set_model_rc;
+} ReentryTrCtx_;
+
+static LnvResult reentry_tr_cb_(void *user, const char *key, const LnvValue *args, uint32_t arg_count,
+                                LnvStrBuf *out_utf8)
+{
+    ReentryTrCtx_ *rc = (ReentryTrCtx_ *)user;
+    LNV_UNUSED(key);
+    LNV_UNUSED(args);
+    LNV_UNUSED(arg_count);
+    if (rc != NULL && *rc->inst_ptr != NULL && !rc->ran) {
+        rc->ran = true;
+        rc->patch_rc = lnv_layout_apply_patch(*rc->inst_ptr, rc->patch_doc, NULL);
+        rc->set_model_rc = lnv_layout_instance_set_model(*rc->inst_ptr, rc->alt_model);
+        if (rc->do_destroy) {
+            lnv_layout_instance_destroy(*rc->inst_ptr);
+            *rc->inst_ptr = NULL;
+        }
+    }
+    return lnv_strbuf_append_cstr(out_utf8, "ok");
+}
+
+static void test_qa_callback_reentry_destroy_patch_set_model(void)
+{
+    static const char k_src1[] =
+        "--! lnvl 1\n"
+        "{ Column;\n"
+        "    { Text; id = \"t\"; text = tr(\"k\", bind \"x\"); };\n"
+        "}\n";
+    static const char k_src2[] =
+        "--! lnvl 1\n"
+        "{ Column;\n"
+        "    { Text; id = \"t\"; text = \"patched\"; };\n"
+        "}\n";
+    LnvContext *ctx = NULL;
+    LnvContextDesc cd = lnv_context_desc_default();
+    TestAllocCtx_ tac;
+    LnvAllocator tal;
+    LnvStore *store = NULL;
+    LnvUi *ui = NULL;
+    LnvLayoutDoc *doc1 = NULL, *doc2 = NULL;
+    LnvLayoutDiagList *diags = NULL;
+    LnvLayoutInstance *inst = NULL;
+    LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+    LnvLayoutResolveHooks hooks = lnv_layout_resolve_hooks_default();
+    ReentryTrCtx_ rctx;
+
+    ta_init_(&tac, &tal);
+    cd.allocator = &tal;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &store) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    {
+        LnvValue v = mk_i32_(1);
+        LNV_CHECK_OK(lnv_store_set(store, "x", &v));
+    }
+
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_src1, strlen(k_src1), NULL, &doc1, &diags) == LNV_OK);
+    lnv_layout_diag_list_destroy(diags);
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_src2, strlen(k_src2), NULL, &doc2, &diags) == LNV_OK);
+    lnv_layout_diag_list_destroy(diags);
+
+    memset(&rctx, 0, sizeof(rctx));
+    rctx.inst_ptr = &inst;
+    rctx.patch_doc = doc2;
+    rctx.alt_model = lnv_store_model(store);
+    rctx.do_destroy = true;
+
+    hooks.resolve_tr = reentry_tr_cb_;
+    hooks.user = &rctx;
+    idesc.model = lnv_store_model(store);
+    idesc.hooks = &hooks;
+    LNV_REQUIRE(lnv_layout_instantiate(ui, doc1, &idesc, &inst) == LNV_OK);
+    step_ui_(ui, 400.0f, 300.0f, 16 * LNV_NS_PER_MS);
+
+    /* Trigger re-evaluation during lnv_ui_update; callback tries patch, set_model, and destroy. */
+    rctx.ran = false;
+    {
+        LnvValue v = mk_i32_(2);
+        LNV_CHECK_OK(lnv_store_set(store, "x", &v));
+    }
+    step_ui_(ui, 400.0f, 300.0f, 32 * LNV_NS_PER_MS);
+
+    LNV_CHECK(rctx.ran);
+    LNV_CHECK_EQ_INT(rctx.patch_rc, LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_INT(rctx.set_model_rc, LNV_ERR_PRECONDITION);
+    LNV_CHECK(inst == NULL);
+
+    lnv_layout_doc_release(doc2);
+    lnv_layout_doc_release(doc1);
+    lnv_ui_destroy(ui);
+    lnv_store_destroy(store);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+    LNV_CHECK_EQ_U64(tac.alloc_calls, tac.free_calls);
+}
+
+/* ==== Test 12: 11#9 nested component template root preserves inner params & zero leaks ======= */
+
+static void test_qa_nested_component_root_params_scope_and_no_leak(void)
+{
+    static const char k_lib[] =
+        "--! lnvl 1\n"
+        "{ Library;\n"
+        "    { Component;\n"
+        "        name = \"Inner\";\n"
+        "        params = { innerLabel = { type = \"String\", default = \"DEFAULT_INNER\" } };\n"
+        "        { Text; id = \"inner_txt\"; text = bind \"param.innerLabel\"; };\n"
+        "    };\n"
+        "    { Component;\n"
+        "        name = \"Outer\";\n"
+        "        params = { outerA = \"String\", outerB = \"String\" };\n"
+        "        { Inner; innerLabel = \"FROM_OUTER_PARAM\"; };\n"
+        "    };\n"
+        "}\n";
+    static const char k_src[] =
+        "--! lnvl 1\n"
+        "{ Column;\n"
+        "    uses = { \"res://nested.lnvl\" };\n"
+        "    { Outer; outerA = \"CALLER_A\"; outerB = \"CALLER_B\"; };\n"
+        "}\n";
+    MemFsFile_ files[1];
+    MemFsCtx_ mctx;
+    LnvFileSystem mfs;
+    LnvLayoutLoadDesc ld = lnv_layout_load_desc_default();
+    LnvContext *ctx = NULL;
+    LnvContextDesc cd = lnv_context_desc_default();
+    TestAllocCtx_ tac;
+    LnvAllocator tal;
+    LnvStore *store = NULL;
+    LnvUi *ui = NULL;
+    LnvLayoutDoc *doc = NULL;
+    LnvLayoutDiagList *diags = NULL;
+    LnvLayoutInstance *inst = NULL;
+    LnvLayoutInstantiateDesc idesc = lnv_layout_instantiate_desc_default();
+    LnvNode txt;
+    const char *got;
+
+    files[0].path = "nested.lnvl";
+    files[0].data = k_lib;
+    files[0].len = strlen(k_lib);
+    mctx.files = files;
+    mctx.count = 1u;
+    mfs = lnv_file_system_init();
+    mfs.open_read = memfs_open_;
+    mfs.read = memfs_read_;
+    mfs.file_size = memfs_size_;
+    mfs.close = memfs_close_;
+    mfs.user = &mctx;
+    ld.fs = &mfs;
+
+    ta_init_(&tac, &tal);
+    cd.allocator = &tal;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &store) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+
+    LNV_REQUIRE(lnv_layout_load_text(ctx, k_src, strlen(k_src), &ld, &doc, &diags) == LNV_OK);
+    lnv_layout_diag_list_destroy(diags);
+
+    idesc.model = lnv_store_model(store);
+    LNV_REQUIRE(lnv_layout_instantiate(ui, doc, &idesc, &inst) == LNV_OK);
+    step_ui_(ui, 400.0f, 300.0f, 16 * LNV_NS_PER_MS);
+
+    /* Force re-evaluation via set_model to exercise inst_find_params_ after instantiation. */
+    LNV_CHECK_OK(lnv_layout_instance_set_model(inst, lnv_store_model(store)));
+    step_ui_(ui, 400.0f, 300.0f, 32 * LNV_NS_PER_MS);
+
+    txt = lnv_ui_find(ui, lnv_ui_root(ui), "inner_txt");
+    LNV_REQUIRE(txt.id != 0u);
+    got = lnv_node_get_string(ui, txt, LNV_PROP_TEXT, NULL);
+    LNV_REQUIRE(got != NULL);
+    LNV_CHECK(strcmp(got, "FROM_OUTER_PARAM") == 0);
+
+    lnv_layout_instance_destroy(inst);
+    lnv_layout_doc_release(doc);
+    lnv_ui_destroy(ui);
+    lnv_store_destroy(store);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+    LNV_CHECK_EQ_U64(tac.alloc_calls, tac.free_calls);
+}
+
 LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.load_text_binary_uri_and_theme",   test_load_text_binary_uri_and_theme },
     { "layout.runtime.bindings_vm_limits_and_zero_alloc",test_bindings_vm_limits_and_zero_alloc },
@@ -1593,5 +1955,9 @@ LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.perf_1000_nodes_lnvlb",            test_perf_1000_nodes_lnvlb },
     { "layout.runtime.review_blocking_fixes",            test_review_blocking_fixes },
     { "layout.runtime.qa_theme_pool_amplification_limit", test_qa_theme_pool_amplification_limit },
+    { "layout.runtime.qa_tr_multiple_string_bindings",    test_qa_tr_multiple_string_bindings },
+    { "layout.runtime.qa_set_model_partial_failure_unsubs_twoway", test_qa_set_model_partial_failure_unsubs_twoway },
+    { "layout.runtime.qa_callback_reentry_destroy_patch_set_model", test_qa_callback_reentry_destroy_patch_set_model },
+    { "layout.runtime.qa_nested_component_root_params_scope_and_no_leak", test_qa_nested_component_root_params_scope_and_no_leak },
 };
 LNV_TEST_SUITE_COUNT(layout_runtime);

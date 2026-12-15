@@ -378,6 +378,7 @@ typedef struct SemTokCtx_ {
     uint32_t             cursor_off;
     LnvlLspPos           cursor_pos;
     bool                 cursor_valid;
+    uint64_t             utf16_bytes_scanned;
     LnvResult            err;
 } SemTokCtx_;
 
@@ -399,10 +400,10 @@ static void semtok_emit_span_(SemTokCtx_ *ctx, uint32_t off, uint32_t len, uint3
         if (seg_end > cur) {
             sp = lnvl_line_index_advance_pos(&ctx->doc->line_index, ctx->doc->text, ctx->doc->text_len,
                                              ctx->srv->pos_encoding, &ctx->cursor_off, &ctx->cursor_pos,
-                                             &ctx->cursor_valid, cur);
+                                             &ctx->cursor_valid, cur, &ctx->utf16_bytes_scanned);
             ep = lnvl_line_index_advance_pos(&ctx->doc->line_index, ctx->doc->text, ctx->doc->text_len,
                                              ctx->srv->pos_encoding, &ctx->cursor_off, &ctx->cursor_pos,
-                                             &ctx->cursor_valid, seg_end);
+                                             &ctx->cursor_valid, seg_end, &ctx->utf16_bytes_scanned);
             enc_len = ep.character > sp.character ? (ep.character - sp.character) : 0u;
             if (enc_len > 0u && (ctx->emitted == 0u || sp.line > ctx->prev_line
                                  || (sp.line == ctx->prev_line && sp.character >= ctx->prev_col))) {
@@ -521,6 +522,7 @@ LnvResult lnvl_lsp_handle_semantic_tokens_(LnvlLspServer *srv, const LnvlJsonVal
         ctx.buf = &b;
         ctx.err = LNV_OK;
         semtok_walk_(&ctx, lnvl_cst_green_root(doc->cst), 0u, LNVL_CST_DOCUMENT, false, 0u);
+        lnvl_lsp_pos_add_scan_bytes_(ctx.utf16_bytes_scanned);
         r = ctx.err;
     }
     if (r == LNV_OK) r = lnv_strbuf_append_cstr(&b, "]}");
