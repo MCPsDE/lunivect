@@ -39,7 +39,7 @@
 | Vulkan 测试环境（仅测试） | Linux CI：Ubuntu 24.04 的 `libvulkan1`、`mesa-vulkan-drivers`（lavapipe）、`vulkan-validationlayers`。Windows：mesa-dist-win 26.3.1 的 lavapipe（`mesa3d-26.3.1-release-msvc.7z`，sha256 核对；本机与 CI 共用）；验证层在本机从源码编译（Vulkan-ValidationLayers `vulkan-sdk-1.4.363.1`，提交 `317cff06`） | 加载器、验证层 Apache-2.0；Mesa MIT | Vulkan 测试与 Golden（T1-GPU-03） | 仅测试 | Linux、Windows | 不分发 | — | — | — | Vulkan SDK（需要管理员安装） | 否 |
 | glslang（工具，候选） | 16.6.0（2026-09-11） | 多许可（BSD-3、MIT 等组合） | GLSL/HLSL → SPIR-V | 构建期 | 工具 | — | — | — | — | DXC | 否 |
 | FXC / `d3dcompiler_47` | Windows SDK 自带 | 微软 SDK 许可 | HLSL → DXBC（D3D11 必需） | 构建期 | Windows 工具 | 不随应用分发 | — | — | — | 无（D3D11 只接受 DXBC） | 否 |
-| **cgltf** | v1.15（2025-02-09） | MIT | glTF 解析 / Scene3D 导入 | 否（3D） | 全部 | 保留声明 | ✓ | 小 | 恶意模型文件 | tinygltf（C++） | 否 |
+| **cgltf** | v1.15（2025-02-09 发布，标签 `v1.15` 提交 `360db1a95480fe102ae9c69b27c5d101167ff5ba`，单头文件 `cgltf.h` 202,865 B；2026-12-15 核验，详见 `ADR-0022` Proposed，入库归 `T6-DEP-01`） | MIT（仓库 `LICENSE`） | glTF 2.0 解析 / 可选扩展 `Lunivect::Ext::GltfImport` | 否（仅 `LNV_ENABLE_GLTF_IMPORT=ON`） | 全部 | 保留 MIT 声明 | ✓（单私有 C TU，隐藏符号零导出，经回调接入 `LnvAllocator`/`LnvFileSystem`） | 估计 ~40–70 KiB（x64 Release，待 `T6-DEP-01` 实测） | 不可信 `.gltf`/`.glb`/URI 输入（外层硬上限 + 沙盒 FS + `cgltf_validate` + `fuzz_gltf`） | `tinygltf` / `fastgltf`（C++ 偏重） | 否 |
 | **Lua** | 5.5.1（2026-08-05） | MIT | 可选脚本绑定扩展（**非** Layout） | 否 | 全部 | 保留版权声明 | ✓ | ~0.3 MB | 不可信脚本（沙箱需自行设计） | 无 | 否 |
 | SQLite | 3.54.1（2026-10-16，sqlite.org 首页） | Public Domain | Opus 播放器曲库（应用级，非框架） | 否 | 全部 | 无 | ✓ | ~1 MB | 恶意数据库文件 | — | 否 |
 | sokol | 主干 | Zlib | **不采用**（仅借鉴设计） | — | — | — | — | — | — | — | — |
