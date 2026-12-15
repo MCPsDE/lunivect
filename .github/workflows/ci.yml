@@ -410,8 +410,8 @@ jobs:
           python3 tools/checks/check_render3d_zero_link.py --map build/macos-media-off/lunivect.map --binary build/macos-media-off/liblunivect.dylib
       - name: Out-of-tree installed SDK smoke (static + shared, ADR-0018 / KI-024)
         run: python3 tools/checks/check_install_smoke.py --build-dir build/macos-clang-debug --require-shared
-      - name: Upload Golden images on failure
-        if: failure()
+      - name: Upload Golden images (temporary for Metal ref refresh)
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: golden-macos-clang-debug
