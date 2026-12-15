@@ -335,6 +335,22 @@ LnvMediaVideoFrame *lnv_media_video_frame_alloc_cpu_(const LnvAllocator *alloc,
                                                      uint8_t *out_ptrs[3],
                                                      uint32_t out_pitch[3]);
 
+/* Cross-platform NV12 CPU buffer bounds validation & checked copy helpers (KI-109). */
+bool lnv_media_nv12_clamp_dims_(uint32_t track_w, uint32_t track_h,
+                                uint32_t coded_w, uint32_t coded_h,
+                                uint32_t *out_w, uint32_t *out_h);
+bool lnv_media_nv12_subspan_(const uint8_t *buf_start, size_t buf_len,
+                             const uint8_t *scan0, size_t *out_usable_len);
+bool lnv_media_nv12_validate_src_(const uint8_t *src, size_t src_len,
+                                  int32_t src_pitch, uint32_t src_plane_h,
+                                  uint32_t copy_w, uint32_t copy_h,
+                                  size_t *out_uv_offset);
+bool lnv_media_nv12_copy_checked_(const uint8_t *src, size_t src_len,
+                                  int32_t src_pitch, uint32_t src_plane_h,
+                                  uint32_t copy_w, uint32_t copy_h,
+                                  uint8_t *dst_y, uint32_t dst_y_pitch,
+                                  uint8_t *dst_uv, uint32_t dst_uv_pitch);
+
 /* Built-in dav1d 1.5.5 AV1 decoder */
 void      lnv_media_dav1d_probe_caps_(LnvMediaVideoCaps *out_caps);
 LnvResult lnv_media_dav1d_create_(LnvMediaVideoDecoder *dec, uint32_t max_threads);
