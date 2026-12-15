@@ -1,0 +1,25 @@
+{
+  "source": "r3d_post_part.hlsl",
+  "entries": [
+    { "stage": "vertex", "entry": "vs_pp_tri" },
+    { "stage": "fragment", "entry": "ps_bloom_extract" },
+    { "stage": "fragment", "entry": "ps_bloom_blur" },
+    { "stage": "fragment", "entry": "ps_aa" },
+    { "stage": "compute", "entry": "cs_particle_step" },
+    { "stage": "vertex", "entry": "vs_particle_cpu" },
+    { "stage": "vertex", "entry": "vs_particle_gpu" },
+    { "stage": "fragment", "entry": "ps_particle" }
+  ],
+  "bindings": {
+    "R3dPpUBO":        { "group": 0, "binding": 0 },
+    "tex_pp_src":      { "group": 1, "binding": 0 },
+    "smp_pp":          { "group": 1, "binding": 1 },
+    "R3dPartStepUBO":  { "group": 0, "binding": 0 },
+    "part_rw":         { "group": 1, "binding": 0 },
+    "R3dPartDrawUBO":  { "group": 0, "binding": 0 },
+    "tex_part":        { "group": 1, "binding": 0 },
+    "smp_part":        { "group": 1, "binding": 1 },
+    "R3dPartBatchUBO": { "group": 2, "binding": 0 },
+    "part_ro":         { "group": 2, "binding": 0 }
+  }
+}

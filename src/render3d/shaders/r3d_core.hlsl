@@ -108,6 +108,7 @@ cbuffer R3dPostUBO : register(b4)
 
 Texture2D tex_hdr    : register(t5);
 SamplerState smp_hdr : register(s5);
+Texture2D tex_bloom  : register(t13);
 
 // ---- Vertex Shaders ----------------------------------------------------------------------------
 struct VSIn
@@ -784,7 +785,8 @@ float3 r3d_tonemap_agx(float3 val)
 float4 ps_tonemap(PostVSOut i) : SV_Target
 {
     float4 hdr = tex_hdr.Sample(smp_hdr, i.uv);
-    float3 col = max(hdr.rgb, 0.0) * post0.y;
+    float3 bloom = (post1.y > 0.0) ? (tex_bloom.Sample(smp_hdr, i.uv).rgb * post1.y) : float3(0.0, 0.0, 0.0);
+    float3 col = (max(hdr.rgb, 0.0) + max(bloom, 0.0)) * post0.y;
 
     int tm = (int)(post0.x + 0.5);
     if (tm == 1)
