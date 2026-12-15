@@ -676,6 +676,8 @@ static bool sema_parse_brush_(SemaCtx_ *S, LnvlValueView v, LnvlSemaVal *out_val
                 LnvlValueView sv = lnvl_field_value(fv);
                 LnvlTableView stb;
                 uint32_t scnt, j;
+                /* Reject duplicate 'stops' fields to prevent overflowing tmp_stops[64] (KI-077). */
+                if (has_stops) return false;
                 if (lnvl_value_kind(sv) != LNVL_VAL_TABLE) return false;
                 stb = lnvl_value_as_table(sv);
                 scnt = lnvl_table_item_count(stb);
@@ -684,6 +686,7 @@ static bool sema_parse_brush_(SemaCtx_ *S, LnvlValueView v, LnvlSemaVal *out_val
                     LnvlValueView item;
                     LnvlTableView ptb;
                     double off = 0.0;
+                    if (stop_n >= LNVL_SEMA_MAX_GRAD_STOPS) return false;
                     if (lnvl_table_item_is_field(stb, j)) return false;
                     item = lnvl_table_item_as_value(stb, j);
                     if (lnvl_value_kind(item) != LNVL_VAL_TABLE) return false;

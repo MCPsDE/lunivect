@@ -1497,6 +1497,93 @@ static void test_review_blocking_fixes(void)
     }
 }
 
+/* KI-120 (11#5): theme builder must enforce hard pool ceilings & overflow-checked allocation
+ * so a compact .lnvlb with many setters aliasing one large VALP_TRACKS cannot amplify memory. */
+static void test_qa_theme_pool_amplification_limit(void)
+{
+    TestAllocCtx_ tac;
+    LnvAllocator tal;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    const LnvAllocator *al = lnv_default_allocator();
+    LnvlCst *cst = NULL;
+    LnvlSemaDoc *sdoc = NULL;
+    LnvlSemaDiagList *sdiags = NULL;
+    uint8_t *bin = NULL;
+    size_t bin_len = 0u;
+    LnvLayoutDoc *ldoc = NULL;
+    LnvLayoutDiagList *ldiags = NULL;
+    LnvTheme *theme = NULL;
+    uint32_t tracks_val_idx = UINT32_MAX;
+    uint32_t i;
+    static const char k_base_theme[] =
+        "--! lnvl 1\n"
+        "{ Theme;\n"
+        "    name = \"AmpTest\";\n"
+        "    rules = {\n"
+        "        [\"Grid\"] = { columns = { \"1*\", \"1*\" }; };\n"
+        "    };\n"
+        "}\n";
+
+    /* Parse valid base theme, expand the single VALP_TRACKS to 256 tracks and point 1200 setters at it
+     * (total_tracks = 307,200 > 262,144 ceiling) in a tiny .lnvlb. */
+    LNV_REQUIRE(lnvl_parse(al, k_base_theme, strlen(k_base_theme), LNVL_PARSE_DEFAULT, &cst) == LNV_OK);
+    LNV_REQUIRE(lnvl_sema_analyze(al, cst, NULL, &sdoc, &sdiags) == LNV_OK);
+    lnvl_sema_diag_list_destroy(sdiags);
+    lnvl_cst_destroy(cst);
+    LNV_REQUIRE(sdoc != NULL && sdoc->style_rule_count == 1u && sdoc->style_setter_count == 1u);
+
+    for (i = 0u; i < sdoc->val_count; ++i) {
+        if (sdoc->vals[i].kind == LNVL_VALP_TRACKS) { tracks_val_idx = i; break; }
+    }
+    LNV_REQUIRE(tracks_val_idx != UINT32_MAX);
+
+    {
+        const uint32_t k_tracks = 256u;
+        const uint32_t k_setters = 1200u; /* 1200 * 256 = 307,200 > 262,144 */
+        LnvlSemaTrack *nt = (LnvlSemaTrack *)lnv_alloc(al, (size_t)k_tracks * sizeof(*nt), LNV_ALIGNOF(LnvlSemaTrack));
+        LnvlSemaStyleSetter *ns = (LnvlSemaStyleSetter *)lnv_alloc(al, (size_t)k_setters * sizeof(*ns), LNV_ALIGNOF(LnvlSemaStyleSetter));
+        LNV_REQUIRE(nt != NULL && ns != NULL);
+        for (i = 0u; i < k_tracks; ++i) nt[i] = sdoc->tracks[0];
+        for (i = 0u; i < k_setters; ++i) {
+            ns[i] = sdoc->style_setters[0];
+            ns[i].val_idx = tracks_val_idx;
+        }
+        lnv_free(al, sdoc->tracks, (size_t)sdoc->track_cap * sizeof(*nt), LNV_ALIGNOF(LnvlSemaTrack));
+        sdoc->tracks = nt;
+        sdoc->track_count = k_tracks;
+        sdoc->track_cap = k_tracks;
+        sdoc->vals[tracks_val_idx].u.list.start = 0u;
+        sdoc->vals[tracks_val_idx].u.list.count = k_tracks;
+
+        lnv_free(al, sdoc->style_setters, (size_t)sdoc->style_setter_cap * sizeof(*ns), LNV_ALIGNOF(LnvlSemaStyleSetter));
+        sdoc->style_setters = ns;
+        sdoc->style_setter_count = k_setters;
+        sdoc->style_setter_cap = k_setters;
+        sdoc->style_rules[0].setter_start = 0u;
+        sdoc->style_rules[0].setter_count = k_setters;
+    }
+
+    LNV_REQUIRE(lnvl_binary_encode(sdoc, true, al, &bin, &bin_len) == LNV_OK);
+    lnvl_sema_doc_destroy(sdoc);
+
+    ta_init_(&tac, &tal);
+    cd.allocator = &tal;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_layout_load_binary(ctx, bin, bin_len, NULL, &ldoc, &ldiags) == LNV_OK);
+    lnv_layout_diag_list_destroy(ldiags);
+    lnv_free(al, bin, bin_len, 1u);
+
+    LNV_CHECK_EQ_INT(lnv_layout_doc_create_theme(ldoc, NULL, &theme), LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK(theme == NULL);
+    if (theme != NULL) lnv_theme_release(theme);
+
+    lnv_layout_doc_release(ldoc);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+    LNV_CHECK_EQ_U64(tac.alloc_calls, tac.free_calls);
+}
+
 LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.load_text_binary_uri_and_theme",   test_load_text_binary_uri_and_theme },
     { "layout.runtime.bindings_vm_limits_and_zero_alloc",test_bindings_vm_limits_and_zero_alloc },
@@ -1505,5 +1592,6 @@ LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.golden_text_equals_binary",        test_golden_text_equals_binary },
     { "layout.runtime.perf_1000_nodes_lnvlb",            test_perf_1000_nodes_lnvlb },
     { "layout.runtime.review_blocking_fixes",            test_review_blocking_fixes },
+    { "layout.runtime.qa_theme_pool_amplification_limit", test_qa_theme_pool_amplification_limit },
 };
 LNV_TEST_SUITE_COUNT(layout_runtime);

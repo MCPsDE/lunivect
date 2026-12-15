@@ -1761,6 +1761,7 @@ static LnvResult inst_build_comp_ref_node_(LnvLayoutInstance *inst, const LnvLay
 
     if (sn->sym_widget >= doc->sema->comp_count) return LNV_ERR_INVALID_DATA;
     comp = &doc->sema->comps[sn->sym_widget];
+    if (comp->template_root_node >= doc->sema->node_count) return LNV_ERR_INVALID_DATA;
     r = comp_eval_params_(inst, doc, sn, comp, parent_ui, scope, &pvals, &pstrs);
     if (r != LNV_OK) return r;
 

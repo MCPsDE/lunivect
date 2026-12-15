@@ -47,6 +47,15 @@ LnvlLspPos lnvl_line_index_offset_to_pos(const LnvlLineIndex *idx, const char *s
 uint32_t lnvl_line_index_pos_to_offset(const LnvlLineIndex *idx, const char *src, size_t len,
                                        LnvlPosEncoding enc, LnvlLspPos pos);
 
+/* Incremental monotonic cursor advance (avoids O(N^2) UTF-16 rescanning on long single lines, KI-125). */
+LnvlLspPos lnvl_line_index_advance_pos(const LnvlLineIndex *idx, const char *src, size_t len,
+                                       LnvlPosEncoding enc, uint32_t *io_off, LnvlLspPos *io_pos,
+                                       bool *io_valid, uint32_t target_off);
+
+/* Deterministic test counter for UTF-16 decoded bytes (KI-125, zero wall-clock assertions). */
+void     lnvl_lsp_pos_reset_scan_counter_(void);
+uint64_t lnvl_lsp_pos_utf16_bytes_scanned_(void);
+
 LNV_EXTERN_C_END
 
 #endif /* LNVL_LS_POS_H */

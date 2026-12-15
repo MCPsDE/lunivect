@@ -1411,6 +1411,132 @@ static void test_locale_numeric_independence(void)
     (void)setlocale(LC_ALL, saved);
 }
 
+/* KI-077 (11#1): duplicate 'stops' fields in a gradient brush must not overflow tmp_stops[64]. */
+static void test_qa_duplicate_brush_stops_no_overflow(void)
+{
+    size_t cap = 8192u;
+    char *src = (char *)malloc(cap);
+    size_t pos = 0u;
+    uint32_t i;
+    LnvlSemaDoc *doc = NULL;
+    LnvlSemaDiagList *diags = NULL;
+    LnvResult r;
+    LNV_REQUIRE(src != NULL);
+
+    pos += (size_t)snprintf(src + pos, cap - pos,
+        "--! lnvl 1\n{ Panel; background = { type = \"linear\", stops = {");
+    for (i = 0u; i < 40u; ++i) {
+        pos += (size_t)snprintf(src + pos, cap - pos, "%s{%.2f,\"#112233\"}", i ? "," : "", (double)i / 40.0);
+    }
+    pos += (size_t)snprintf(src + pos, cap - pos, "}, stops = {");
+    for (i = 0u; i < 40u; ++i) {
+        pos += (size_t)snprintf(src + pos, cap - pos, "%s{%.2f,\"#445566\"}", i ? "," : "", (double)i / 40.0);
+    }
+    pos += (size_t)snprintf(src + pos, cap - pos, "} }; }\n");
+
+    r = run_sema_(src, NULL, &doc, &diags);
+    LNV_CHECK(r != LNV_OK || (diags != NULL && diags->error_count > 0u));
+    if (doc != NULL) {
+        LNV_CHECK(doc->grad_stop_count <= LNVL_SEMA_MAX_GRAD_STOPS);
+        lnvl_sema_doc_destroy(doc);
+    }
+    if (diags != NULL) lnvl_sema_diag_list_destroy(diags);
+    free(src);
+}
+
+/* KI-079 (11#3): .lnvlb COMP with template_root_node == UINT32_MAX must be rejected by decoder. */
+static void test_qa_binary_comp_invalid_template_root(void)
+{
+    const LnvAllocator *al = lnv_default_allocator();
+    static const char k_src[] =
+        "--! lnvl 1\n"
+        "{ Library;\n"
+        "    { Component; name = \"CompA\"; { Row; { Text; text = \"A\"; }; }; };\n"
+        "}\n";
+    LnvlSemaDoc *doc = NULL, *dec = NULL;
+    LnvlSemaDiagList *diags = NULL;
+    uint8_t *bin = NULL;
+    size_t bin_len = 0u;
+    char err_buf[128];
+
+    LNV_REQUIRE(run_sema_(k_src, NULL, &doc, &diags) == LNV_OK);
+    lnvl_sema_diag_list_destroy(diags);
+    LNV_REQUIRE(doc != NULL && doc->comp_count == 1u);
+
+    doc->comps[0].template_root_node = UINT32_MAX;
+    LNV_REQUIRE(lnvl_binary_encode(doc, true, al, &bin, &bin_len) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnvl_binary_decode(bin, bin_len, al, &dec, err_buf, sizeof(err_buf)), LNV_ERR_INVALID_DATA);
+    LNV_CHECK(dec == NULL);
+    lnv_free(al, bin, bin_len, 1u);
+    lnvl_sema_doc_destroy(doc);
+}
+
+/* KI-121 (11#6): partial OOM in sema_analyze_component_def_ (comps grows, comp_visiting fails)
+ * must not leave comp_cap > comp_visit_cap and crash on subsequent Component. */
+static void test_qa_component_visiting_oom_sweep(void)
+{
+    static const char k_src[] =
+        "--! lnvl 1\n"
+        "{ Library;\n"
+        "    { Component; name = \"C1\"; { Text; text = \"1\"; }; };\n"
+        "    { Component; name = \"C2\"; { Text; text = \"2\"; }; };\n"
+        "    { Component; name = \"C3\"; { Text; text = \"3\"; }; };\n"
+        "}\n";
+    const LnvAllocator *def_al = lnv_default_allocator();
+    LnvlCst *cst = NULL;
+    uint32_t k;
+
+    LNV_REQUIRE(lnvl_parse(def_al, k_src, strlen(k_src), LNVL_PARSE_DEFAULT, &cst) == LNV_OK);
+    for (k = 1u; k <= 80u; ++k) {
+        LnvTrackingAllocator trk;
+        LnvlSemaDoc *doc = NULL;
+        LnvlSemaDiagList *diags = NULL;
+        LnvAllocStats st;
+        LnvResult r;
+        LNV_REQUIRE(lnv_tracking_allocator_init(&trk, def_al) == LNV_OK);
+        lnv_tracking_allocator_fail_after(&trk, k);
+        r = lnvl_sema_analyze(&trk.iface, cst, NULL, &doc, &diags);
+        LNV_CHECK(r == LNV_OK || r == LNV_ERR_OUT_OF_MEMORY);
+        if (doc != NULL) lnvl_sema_doc_destroy(doc);
+        if (diags != NULL) lnvl_sema_diag_list_destroy(diags);
+        lnv_tracking_allocator_stats(&trk, &st);
+        LNV_CHECK_EQ_U64(st.live_bytes, 0u);
+        lnv_tracking_allocator_destroy(&trk);
+        if (r == LNV_OK) break;
+    }
+    lnvl_cst_destroy(cst);
+}
+
+/* KI-123 (11#11): unary '-' followed by out-of-range i64 or malformed hex must not swallow the token. */
+static void test_qa_bind_unary_minus_overflow_int(void)
+{
+    const LnvAllocator *al = lnv_default_allocator();
+    LnvlBindCompileOpts opts;
+    LnvlBindProg prog;
+    LnvlBindError err;
+    memset(&opts, 0, sizeof(opts));
+
+    /* INT64_MIN (-9223372036854775808) remains valid. */
+    memset(&prog, 0, sizeof(prog));
+    LNV_CHECK_EQ_INT(lnvl_bind_compile(al, "-9223372036854775808", 20u, &opts, &prog, &err), LNV_OK);
+    lnvl_bind_prog_destroy(al, &prog);
+
+    /* Overflow integer followed by "- 1": must fall back to f64 (9223372036854775809.0),
+     * NOT swallow the literal and compile "-(-1)" = +1 with f64_count == 0. */
+    memset(&prog, 0, sizeof(prog));
+    LNV_CHECK_EQ_INT(lnvl_bind_compile(al, "-9223372036854775809 - 1", 24u, &opts, &prog, &err), LNV_OK);
+    LNV_CHECK_EQ_INT(prog.f64_count, 1u);
+    if (prog.f64_count >= 1u) {
+        LNV_CHECK(prog.f64_consts[0] > 9.0e18);
+    }
+    lnvl_bind_prog_destroy(al, &prog);
+
+    /* Malformed hex "-0x 5": must NOT swallow "0x" and compile "-5". */
+    memset(&prog, 0, sizeof(prog));
+    LNV_CHECK(lnvl_bind_compile(al, "-0x 5", 5u, &opts, &prog, &err) != LNV_OK);
+    lnvl_bind_prog_destroy(al, &prog);
+}
+
 LNV_TEST_SUITE(layout_sema) = {
     { "layout.sema.bind_compiler_and_verifier", test_bind_compiler_and_verifier },
     { "layout.sema.all_types_and_diagnostics",  test_sema_all_types_and_diagnostics },
@@ -1419,5 +1545,9 @@ LNV_TEST_SUITE(layout_sema) = {
     { "layout.sema.review_blocking_fixes",      test_review_blocking_fixes },
     { "layout.sema.incremental_cache_equivalence", test_incremental_sema_cache_equivalence },
     { "layout.sema.locale_numeric_independence", test_locale_numeric_independence },
+    { "layout.sema.qa_duplicate_brush_stops_no_overflow", test_qa_duplicate_brush_stops_no_overflow },
+    { "layout.sema.qa_binary_comp_invalid_template_root", test_qa_binary_comp_invalid_template_root },
+    { "layout.sema.qa_component_visiting_oom_sweep", test_qa_component_visiting_oom_sweep },
+    { "layout.sema.qa_bind_unary_minus_overflow_int", test_qa_bind_unary_minus_overflow_int },
 };
 LNV_TEST_SUITE_COUNT(layout_sema);
