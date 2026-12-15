@@ -1,0 +1,20 @@
+# 规范核实记录：RFC-0023（Phase 5 专业控件与 UIA 富文本，2026-12-15，`T5-RFC-01b`）
+
+> 规则：逐条对照仓内真实公共头与实现（`include/lunivect/ui.h`、`ui_widgets.h`、`text.h`、`platform.h`、`core/atomic.h`、`core/fs.h`、`metadata/widgets/TextField.json`、`src/ui/widgets/widget_text_field.c`、`src/app/a11y_win32.cpp`）及 Windows UIA / SDL3 Wayland 官方规范核验 `26-review-rfc0023.md` 的 14 项发现；原始报告不入库。
+
+| 编号 | 来源 | 结论 | 核实级别 | 仓内 / 官方规范依据 | RFC-0023 修订位置 |
+|---|---|---|---|---|---|
+| R23-01 | `26#1` | 确认（部分修正报告细节） | 高 | `Slider.json`/`ProgressBar.json` 已占 `value`（`Float`），`TextField.json` 用 `text`（`String`），全仓 32 个元数据均为 PascalCase，`LNV_UI_MAX_STRING_BYTES = 16 MiB`；另实查 `widget_text_field.c:473-474` 确认 `TextField` 同时派发 `LNV_UI_EVENT_VALUE_CHANGED` 与 `LNV_UI_EVENT_CHANGE` | §2.1：改为 `metadata/widgets/TextArea.json`、`text` 属性、双派发 `LNV_UI_EVENT_CHANGE` + `VALUE_CHANGED`；补齐 64 MiB 专用流式读写 API 并明确 >16 MiB 时 `LNV_PROP_TEXT` 返回 `LNV_ERR_LIMIT_EXCEEDED` |
+| R23-02 | `26#2` | 确认 | 高 | `include/lunivect/core/atomic.h:5-6,30-31` 禁用 `<stdatomic.h>`，统一用 `LnvAtomicU64`；§2.5 `sort_epoch` 为 64 位 | §2.5：`cancel_epoch` 改为 `const LnvAtomicU64 *` |
+| R23-03 | `26#3` | 确认 | 高 | `include/lunivect/ui.h` 中 `LnvNode` 句柄、数据绑定与主题均绑定在单个 `LnvUi` 内，主 `LnvUi` 子树无法直接移入独立 `sub_ui` | §2.7、§7.2 `Rev-OQ-1`（推荐方案 A：面板节点留在主 `LnvUi`，新增 `viewport_id` 次级视口入口替代 `sub_ui`） |
+| R23-04 | `26#4` | 确认 | 高 | SDL3 Wayland 与 XDG shell 禁止顶层窗口自定位；`include/lunivect/platform.h` `LnvPlatformWindowDesc` 无 `x`/`y` 字段 | §2.7：`placement_hint_dip` 的 `x`/`y` 降级为可选放置提示（Wayland 仅用宽高）；规定无浮动支持时退化返回 `LNV_ERR_UNSUPPORTED`；注明 `LnvPlatformWindowDesc` 可选位置提示扩展 |
+| R23-05 | `26#5` | 确认 | 高 | `include/lunivect/ui.h:475,492` `pos_in_set` 采用 1-based（`0 = unknown`），`lnv_semantic_info_init` 清零结构体，0-based 坐标无法区分普通节点与 `(0, 0)` 单元格 | §1.4：`row_index`、`col_index` 统一改为 1-based（`0 = N/A`），`a11y_win32.cpp` 映射 UIA 时减 1 |
+| R23-06 | `26#6` | 确认 | 高 | `include/lunivect/core/fs.h:48-51,75` `lnv_native_file_system()` 返回 `const LnvFileSystem *` 且 `seek` 为可选回调 | §3.1：参数改为 `const LnvFileSystem *fs`，写明借用至 `destroy`，校验 `LNV_DESC_HAS(fs, LnvFileSystem, seek) && fs->seek != NULL`（缺失返回 `LNV_ERR_UNSUPPORTED`） |
+| R23-07 | `26#7` | 确认 | 中 | Microsoft Learn Edit vs Document Control Type：多行可滚动编辑器应使用 `UIA_DocumentControlTypeId` + `TextPattern` + `ScrollPattern` + 可选 `ValuePattern` | §1.4：`LNV_ROLE_TEXT_AREA` 映射改为 `DocumentControlType` + `TextPattern` + `ScrollPattern` + 可选 `ValuePattern`（上限 16 MiB） |
+| R23-08 | `26#8` | 确认 | 中 | Microsoft Learn DataGrid Control Type 要求 `DataGrid -> Header -> HeaderItem` 树形结构与 `ITableItemProvider::GetColumnHeaderItems` 关联 | §1.4：明确 `a11y_win32.cpp` 为 `LNV_ROLE_TABLE_HEADER` 合成 `UIA_HeaderControlTypeId` 容器并按 `col_index` 实现 `GetColumnHeaderItems` |
+| R23-09 | `26#9` | 确认 | 中 | Microsoft Learn `ITextRangeProvider::GetBoundingRectangles`：退化范围与完全不可见范围必须返回空数组，仅返回可见视觉行矩形 | §4.2：明确 `start_byte == end_byte` 或完全不可见一律输出 `*out_total = 0`，仅收集与可见裁剪区相交的视觉行矩形 |
+| R23-10 | `26#10` | 确认 | 中 | `include/lunivect/ui.h:458` 已定义 `LNV_LIVE_OFF = 0u`，重载 `0` 为自动会破坏静默 Toast | §2.3：新增 `#define LNV_TOAST_LIVE_AUTO UINT32_MAX` 并作为 `lnv_toast_desc_default()` 默认值，保留 `LNV_LIVE_OFF` 原义 |
+| R23-11 | `26#11` | 确认 | 中 | `src/app/a11y_win32.cpp:490` 显式区分空文本与 EOF 锚点；原 RFC 未写非法顺序/越界/非码点边界错误码 | §2.1、§4.2：补齐 `LnvTextRange` 与 3 个 `lnv_ui_semantic_text_*` 的全部边界与 `LNV_ERR_INVALID_ARGUMENT` 契约 |
+| R23-12 | `26#12` | 确认 | 低 | Microsoft Learn `ITextProvider::RangeFromPoint`：控件外坐标可返回 `E_INVALIDARG` | §4.2：明确 `point_dip` 落在控件外接矩形外返回 `LNV_ERR_INVALID_ARGUMENT`（桥接转 `E_INVALIDARG`） |
+| R23-13 | `26#13` | 确认（按当前 `main` 精校行号） | 低 | 实查当前 `main` `src/app/a11y_win32.cpp`：`step_unit_forward` `:320`、`step_unit_backward` `:338`、`ExpandToEnclosingUnit` `:468`、`GetBoundingRectangles` `:621`、`Move` `:659`、`MoveEndpointByUnit` `:697`、`RangeFromPoint` `:893` | §4.1：修正全部函数名与行号 |
+| R23-14 | `26#14` | 确认 | 低 | `include/lunivect/text.h:224` 已有 `LnvTextAlign`；§2.6 缺 `LnvPropertySource` 外壳定义；§5 要求均带 `size`；`branch_target == 0` 无法表达 `0x0` 合法地址 | §2.3/§2.5/§2.6/§2.7/§3.3/§5：复用 `LnvTextAlign`、补 `LnvPropertySource` 与各 `*_default()`、`LnvPropertyEntry`/`LnvDisasmLine` 加 `size`、`LNV_DISASM_FLAG_HAS_BRANCH_TARGET` 取代 `0` 哨兵 |
