@@ -34,6 +34,17 @@ if(TARGET Lunivect::GPU AND LNV_GPU_D3D11)
     endif()
 endif()
 
+# embed-d3d12: an offscreen D3D12 host records Lunivect's work in its own command list; Core + GPU only.
+if(TARGET Lunivect::GPU AND LNV_GPU_D3D12)
+    add_executable(embed-d3d12 embed-d3d12/main.c)
+    target_link_libraries(embed-d3d12 PRIVATE Lunivect::GPU dxgi dxguid)
+    lnv_apply_defaults(embed-d3d12)
+    if(LNV_BUILD_TESTS)
+        add_test(NAME example.embed_d3d12 COMMAND embed-d3d12 --frames 3 --software)
+        set_tests_properties(example.embed_d3d12 PROPERTIES TIMEOUT 120 LABELS "unit")
+    endif()
+endif()
+
 # embed-vulkan: an offscreen Vulkan host records Lunivect's work in its own command buffer; Core + GPU only.
 if(TARGET Lunivect::GPU AND LNV_GPU_VULKAN)
     add_executable(embed-vulkan embed-vulkan/main.c)

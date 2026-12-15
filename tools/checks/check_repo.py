@@ -89,6 +89,9 @@ RFC0021_SIZE_TYPES = (
     "LnvGpuCaps",
     "LnvGpuRenderPassDesc",
     "LnvGpuComputePipelineDesc",
+    "LnvGpuD3D12Import",
+    "LnvGpuD3D12TextureImport",
+    "LnvGpuD3D12TexturePlaneImport",
 )
 _RFC0021_TYPE_ALT = "|".join(RFC0021_SIZE_TYPES)
 C_COMMENT_OR_STRING = re.compile(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|/\*.*?\*/|//[^\n]*', re.S)

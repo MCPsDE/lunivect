@@ -7,6 +7,9 @@
 #if defined(LNV_TEST_D3D11)
 LNV_DECLARE_SUITE(render2d_d3d11)
 #endif
+#if defined(LNV_TEST_D3D12)
+LNV_DECLARE_SUITE(render2d_d3d12)
+#endif
 #if defined(LNV_TEST_VULKAN)
 LNV_DECLARE_SUITE(render2d_vulkan)
 #endif
@@ -17,6 +20,9 @@ LNV_DECLARE_SUITE(render2d_metal)
 static const LnvTestSuiteRef g_suites[] = {
 #if defined(LNV_TEST_D3D11)
     LNV_SUITE_REF(render2d_d3d11),
+#endif
+#if defined(LNV_TEST_D3D12)
+    LNV_SUITE_REF(render2d_d3d12),
 #endif
 #if defined(LNV_TEST_VULKAN)
     LNV_SUITE_REF(render2d_vulkan),

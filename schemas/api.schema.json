@@ -6036,6 +6036,7 @@
         "lunivect/backend/gpu.h",
         "lunivect/gpu.h",
         "lunivect/gpu_d3d11.h",
+        "lunivect/gpu_d3d12.h",
         "lunivect/gpu_metal.h",
         "lunivect/gpu_vulkan.h"
       ],
@@ -6524,6 +6525,48 @@
           "name": "lnv_gpu_d3d11_context",
           "header": "lunivect/gpu_d3d11.h",
           "signature": "LNV_API struct ID3D11DeviceContext *lnv_gpu_d3d11_context(const LnvGpuDevice *device);",
+          "stability": "stable"
+        },
+        {
+          "name": "lnv_gpu_device_import_d3d12",
+          "header": "lunivect/gpu_d3d12.h",
+          "signature": "LNV_API LnvResult lnv_gpu_device_import_d3d12(LnvContext *ctx, const LnvGpuD3D12Import *import, const LnvGpuDeviceDesc *desc, LnvGpuDevice **out_device);",
+          "stability": "stable"
+        },
+        {
+          "name": "lnv_gpu_device_restore_d3d12",
+          "header": "lunivect/gpu_d3d12.h",
+          "signature": "LNV_API LnvResult lnv_gpu_device_restore_d3d12(LnvGpuDevice *device, const LnvGpuD3D12Import *import);",
+          "stability": "stable"
+        },
+        {
+          "name": "lnv_gpu_d3d12_set_command_list",
+          "header": "lunivect/gpu_d3d12.h",
+          "signature": "LNV_API LnvResult lnv_gpu_d3d12_set_command_list(LnvGpuDevice *device, struct ID3D12GraphicsCommandList *cmd_list);",
+          "stability": "stable"
+        },
+        {
+          "name": "lnv_gpu_texture_import_d3d12",
+          "header": "lunivect/gpu_d3d12.h",
+          "signature": "LNV_API LnvResult lnv_gpu_texture_import_d3d12(LnvGpuDevice *device, const LnvGpuD3D12TextureImport *import, LnvGpuTexture *out_texture);",
+          "stability": "stable"
+        },
+        {
+          "name": "lnv_gpu_texture_import_d3d12_plane",
+          "header": "lunivect/gpu_d3d12.h",
+          "signature": "LNV_API LnvResult lnv_gpu_texture_import_d3d12_plane(LnvGpuDevice *device, const LnvGpuD3D12TexturePlaneImport *import, LnvGpuTexture *out_texture);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_gpu_d3d12_device",
+          "header": "lunivect/gpu_d3d12.h",
+          "signature": "LNV_API struct ID3D12Device *lnv_gpu_d3d12_device(const LnvGpuDevice *device);",
+          "stability": "stable"
+        },
+        {
+          "name": "lnv_gpu_d3d12_command_queue",
+          "header": "lunivect/gpu_d3d12.h",
+          "signature": "LNV_API struct ID3D12CommandQueue *lnv_gpu_d3d12_command_queue(const LnvGpuDevice *device);",
           "stability": "stable"
         },
         {
@@ -7035,6 +7078,21 @@
         {
           "name": "LnvGpuD3D11TexturePlaneImport",
           "header": "lunivect/gpu_d3d11.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvGpuD3D12Import",
+          "header": "lunivect/gpu_d3d12.h",
+          "stability": "stable"
+        },
+        {
+          "name": "LnvGpuD3D12TextureImport",
+          "header": "lunivect/gpu_d3d12.h",
+          "stability": "stable"
+        },
+        {
+          "name": "LnvGpuD3D12TexturePlaneImport",
+          "header": "lunivect/gpu_d3d12.h",
           "stability": "experimental"
         },
         {
