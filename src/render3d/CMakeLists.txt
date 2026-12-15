@@ -5,6 +5,7 @@ set(LNV_RENDER3D_SOURCES
     r3d_math.c
     r3d_core.c
     r3d_mesh_mat.c
+    r3d_ibl_csm.c
     r3d_frame.c)
 list(TRANSFORM LNV_RENDER3D_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 set(LNV_RENDER3D_SOURCES ${LNV_RENDER3D_SOURCES} PARENT_SCOPE) # also compiled into liblunivect (LNV_BUILD_SHARED)

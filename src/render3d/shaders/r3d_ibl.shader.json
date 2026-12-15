@@ -1,0 +1,21 @@
+{
+  "source": "r3d_ibl.hlsl",
+  "entries": [
+    { "stage": "vertex", "entry": "vs_ibl_quad" },
+    { "stage": "fragment", "entry": "ps_brdf_lut" },
+    { "stage": "fragment", "entry": "ps_equirect_to_cube" },
+    { "stage": "fragment", "entry": "ps_cube_copy" },
+    { "stage": "fragment", "entry": "ps_procedural_sky" },
+    { "stage": "fragment", "entry": "ps_irradiance" },
+    { "stage": "fragment", "entry": "ps_prefilter" },
+    { "stage": "vertex", "entry": "vs_skybox" },
+    { "stage": "fragment", "entry": "ps_skybox" }
+  ],
+  "bindings": {
+    "R3dIblParamsUBO": { "group": 0, "binding": 0 },
+    "R3dSkyboxUBO":    { "group": 0, "binding": 0 },
+    "tex_src_2d":      { "group": 1, "binding": 0 },
+    "tex_src_cube":    { "group": 1, "binding": 0 },
+    "smp_src":         { "group": 1, "binding": 1 }
+  }
+}
