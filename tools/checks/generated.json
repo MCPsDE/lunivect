@@ -50,6 +50,12 @@
       "outputs": ["src/render3d/shaders/generated/r3d_post_part.h"]
     },
     {
+      "name": "Render3D custom test shaders (DXBC, DXIL, SPIR-V, MSL; needs fxc and tools/shaderc/fetch_toolchain.py)",
+      "platforms": ["win32"],
+      "command": ["python", "tools/shaderc/shaderc.py", "tests/render3d/shaders/custom_pbr_stripe.shader.json", "tests/render3d/shaders/custom_unlit_glow.shader.json", "--out", "{out}/tests/render3d/shaders/generated"],
+      "outputs": ["tests/render3d/shaders/generated/custom_pbr_stripe.h", "tests/render3d/shaders/generated/custom_unlit_glow.h"]
+    },
+    {
       "name": "API reference (tools/docs/api_reference.py)",
       "command": ["python", "tools/docs/api_reference.py", "--out", "{out}/docs/api/reference"],
       "outputs": ["docs/api/reference/README.md", "docs/api/reference/core.md", "docs/api/reference/gpu.md",

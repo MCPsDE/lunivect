@@ -243,6 +243,17 @@ typedef struct LnvR3dMesh_ {
     char debug_name[LNV_GPU_DEBUG_NAME_MAX];
 } LnvR3dMesh_;
 
+typedef struct LnvR3dShader_ {
+    LnvR3dShaderMode mode;
+    uint32_t uniform_size;
+    LnvGpuShader frag_shader;
+    char debug_name[LNV_GPU_DEBUG_NAME_MAX];
+} LnvR3dShader_;
+
+typedef struct LnvR3dCustomMatUbo_ {
+    float flags[4]; /* alpha_mode, alpha_cutoff, receive_shadows, double_sided */
+} LnvR3dCustomMatUbo_;
+
 /* Material payload in LnvHandleTable (tag 0x92). */
 typedef struct LnvR3dMaterial_ {
     LnvR3dMaterialKind kind;
@@ -253,6 +264,9 @@ typedef struct LnvR3dMaterial_ {
     LnvGpuTexture textures[5]; /* 0=base, 1=mr, 2=normal, 3=occ, 4=emissive (borrowed) */
     LnvGpuSampler samplers[5]; /* borrowed */
     LnvR3dMaterialUbo_ ubo;
+    uint64_t custom_shader_id;
+    uint32_t custom_uniform_size;
+    uint8_t custom_uniforms[LNV_R3D_MAX_CUSTOM_UNIFORM_SIZE];
     char debug_name[LNV_GPU_DEBUG_NAME_MAX];
 } LnvR3dMaterial_;
 
@@ -303,6 +317,7 @@ typedef struct LnvR3dPipeKey_ {
     LnvGpuFormat depth_format;
     uint32_t reverse_z;
     uint32_t skinned; /* 0 = static/instanced, 1 = skinned/morphed */
+    uint64_t custom_shader_id; /* 0 = built-in ps_pbr */
 } LnvR3dPipeKey_;
 
 typedef struct LnvR3dPipeEntry_ {
@@ -386,6 +401,7 @@ struct LnvRender3D {
     LnvHandleTable meshes;    /* LnvR3dMesh_, tag 0x91 */
     LnvHandleTable materials; /* LnvR3dMaterial_, tag 0x92 */
     LnvHandleTable envs;      /* LnvR3dEnv_, tag 0x93 */
+    LnvHandleTable shaders;   /* LnvR3dShader_, tag 0x94 */
     LnvHandleTable particles; /* LnvR3dParticleSystem_, tag 0x95 */
 
     /* Built-in shaders & defaults */

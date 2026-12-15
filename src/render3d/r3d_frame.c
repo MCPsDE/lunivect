@@ -202,6 +202,11 @@ void lnv_r3d_frame_add_light(LnvR3dFrame *frame, const LnvR3dLight *light)
 static bool r3d_validate_mat_textures_(LnvR3dFrame *f, const LnvR3dMaterial_ *mat)
 {
     uint32_t s;
+    if (mat->kind == LNV_R3D_MATERIAL_CUSTOM &&
+        lnv_handle_table_get(&f->r3d->shaders, mat->custom_shader_id) == NULL) {
+        r3d_frame_fail_(f, LNV_ERR_STALE_HANDLE, "lnv_r3d_frame_draw: material references a destroyed LnvR3dShader");
+        return false;
+    }
     for (s = 0u; s < 5u; ++s) {
         if (mat->textures[s].id != 0u) {
             LnvGpuTextureDesc td;
@@ -650,6 +655,7 @@ static LnvResult r3d_flush_batch_(LnvRender3D *r3d, LnvGpuCommandBuffer *cmd, co
     pk.depth_format = r3d->caps.depth_format;
     pk.reverse_z = r3d->caps.reverse_z_active ? 1u : 0u;
     pk.skinned = (skin_index >= 0) ? 1u : 0u;
+    pk.custom_shader_id = (mat->kind == LNV_R3D_MATERIAL_CUSTOM) ? mat->custom_shader_id : 0u;
 
     r = lnv_r3d_get_pbr_pipeline_(r3d, &pk, &pipe);
     if (r != LNV_OK) return r;
@@ -659,30 +665,62 @@ static LnvResult r3d_flush_batch_(LnvRender3D *r3d, LnvGpuCommandBuffer *cmd, co
     }
 
     if (*bound_mat_id != (uint64_t)(uintptr_t)mat) {
-        LnvGpuTransient mat_tr;
-        LnvGpuBindGroupEntry bg1[11];
-        uint32_t s;
-        r = lnv_gpu_frame_alloc(r3d->device, sizeof(LnvR3dMaterialUbo_), ubo_align, &mat_tr);
-        if (r != LNV_OK) return r;
-        memcpy(mat_tr.data, &mat->ubo, sizeof(LnvR3dMaterialUbo_));
-        stats->upload_bytes += sizeof(LnvR3dMaterialUbo_);
+        if (mat->kind == LNV_R3D_MATERIAL_CUSTOM) {
+            LnvGpuTransient cmat_tr, cub_tr;
+            LnvR3dCustomMatUbo_ cmat;
+            LnvGpuBindGroupEntry bg1[6];
+            r = lnv_gpu_frame_alloc(r3d->device, sizeof(cmat), ubo_align, &cmat_tr);
+            if (r != LNV_OK) return r;
+            cmat.flags[0] = (float)mat->alpha_mode;
+            cmat.flags[1] = mat->ubo.emissive_alpha[3];
+            cmat.flags[2] = mat->receive_shadows ? 1.0f : 0.0f;
+            cmat.flags[3] = mat->double_sided ? 1.0f : 0.0f;
+            memcpy(cmat_tr.data, &cmat, sizeof(cmat));
+            stats->upload_bytes += sizeof(cmat);
 
-        memset(bg1, 0, sizeof(bg1));
-        bg1[0].binding = 0u;
-        bg1[0].buffer = mat_tr.buffer;
-        bg1[0].offset = mat_tr.offset;
-        bg1[0].range = sizeof(LnvR3dMaterialUbo_);
-        for (s = 0u; s < 5u; ++s) {
-            LnvGpuTexture def_tex = (s == 2u) ? r3d->default_normal
-                                              : ((s == 4u) ? r3d->default_white : r3d->default_white);
-            bg1[1u + s].binding = 1u + s;
-            bg1[1u + s].texture = (mat->textures[s].id != 0u) ? mat->textures[s] : def_tex;
-            bg1[6u + s].binding = 6u + s;
-            bg1[6u + s].sampler = (mat->samplers[s].id != 0u) ? mat->samplers[s] : r3d->default_sampler;
+            r = lnv_gpu_frame_alloc(r3d->device, LNV_R3D_MAX_CUSTOM_UNIFORM_SIZE, ubo_align, &cub_tr);
+            if (r != LNV_OK) return r;
+            memset(cub_tr.data, 0, LNV_R3D_MAX_CUSTOM_UNIFORM_SIZE);
+            if (mat->custom_uniform_size > 0u) {
+                memcpy(cub_tr.data, mat->custom_uniforms, mat->custom_uniform_size);
+                stats->upload_bytes += mat->custom_uniform_size;
+            }
+
+            memset(bg1, 0, sizeof(bg1));
+            bg1[0].binding = 0u; bg1[0].buffer = cmat_tr.buffer; bg1[0].offset = cmat_tr.offset; bg1[0].range = sizeof(cmat);
+            bg1[1].binding = 1u; bg1[1].buffer = cub_tr.buffer;  bg1[1].offset = cub_tr.offset;  bg1[1].range = LNV_R3D_MAX_CUSTOM_UNIFORM_SIZE;
+            bg1[2].binding = 2u; bg1[2].texture = (mat->textures[0].id != 0u) ? mat->textures[0] : r3d->default_white;
+            bg1[3].binding = 3u; bg1[3].texture = (mat->textures[1].id != 0u) ? mat->textures[1] : r3d->default_white;
+            bg1[4].binding = 4u; bg1[4].sampler = (mat->samplers[0].id != 0u) ? mat->samplers[0] : r3d->default_sampler;
+            bg1[5].binding = 5u; bg1[5].sampler = (mat->samplers[1].id != 0u) ? mat->samplers[1] : r3d->default_sampler;
+            bgd.entries = bg1;
+            bgd.entry_count = 6u;
+            lnv_gpu_cmd_set_bind_group(cmd, 1u, &bgd);
+        } else {
+            LnvGpuTransient mat_tr;
+            LnvGpuBindGroupEntry bg1[11];
+            uint32_t s;
+            r = lnv_gpu_frame_alloc(r3d->device, sizeof(LnvR3dMaterialUbo_), ubo_align, &mat_tr);
+            if (r != LNV_OK) return r;
+            memcpy(mat_tr.data, &mat->ubo, sizeof(LnvR3dMaterialUbo_));
+            stats->upload_bytes += sizeof(LnvR3dMaterialUbo_);
+
+            memset(bg1, 0, sizeof(bg1));
+            bg1[0].binding = 0u;
+            bg1[0].buffer = mat_tr.buffer;
+            bg1[0].offset = mat_tr.offset;
+            bg1[0].range = sizeof(LnvR3dMaterialUbo_);
+            for (s = 0u; s < 5u; ++s) {
+                LnvGpuTexture def_tex = (s == 2u) ? r3d->default_normal : r3d->default_white;
+                bg1[1u + s].binding = 1u + s;
+                bg1[1u + s].texture = (mat->textures[s].id != 0u) ? mat->textures[s] : def_tex;
+                bg1[6u + s].binding = 6u + s;
+                bg1[6u + s].sampler = (mat->samplers[s].id != 0u) ? mat->samplers[s] : r3d->default_sampler;
+            }
+            bgd.entries = bg1;
+            bgd.entry_count = 11u;
+            lnv_gpu_cmd_set_bind_group(cmd, 1u, &bgd);
         }
-        bgd.entries = bg1;
-        bgd.entry_count = 11u;
-        lnv_gpu_cmd_set_bind_group(cmd, 1u, &bgd);
         *bound_mat_id = (uint64_t)(uintptr_t)mat;
     }
 
