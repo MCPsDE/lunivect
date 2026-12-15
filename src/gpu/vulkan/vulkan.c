@@ -357,8 +357,8 @@ static VkFormat lnv_vk_format_(LnvGpuFormat f)
 static VkImageAspectFlags lnv_vk_aspect_(LnvGpuFormat f)
 {
     if (lnv_gpu_format_is_depth_(f)) {
-        return VK_IMAGE_ASPECT_DEPTH_BIT |
-               (lnv_gpu_format_has_stencil_(f) ? VK_IMAGE_ASPECT_STENCIL_BIT : (VkImageAspectFlags)0);
+        return (VkImageAspectFlags)VK_IMAGE_ASPECT_DEPTH_BIT |
+               (lnv_gpu_format_has_stencil_(f) ? (VkImageAspectFlags)VK_IMAGE_ASPECT_STENCIL_BIT : (VkImageAspectFlags)0);
     }
     return VK_IMAGE_ASPECT_COLOR_BIT;
 }
