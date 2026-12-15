@@ -500,7 +500,7 @@ LNV_API void      lnv_r3d_shader_destroy(LnvRender3D *r3d, LnvR3dShader shader);
 
 HLSL 模板契约（`include/lunivect/shaders/render3d_custom.hlsli`）：
 - 提供 `LnvR3dFragInput`（`world_pos`, `world_normal`, `world_tangent`, `uv0`, `uv1`, `vertex_color`, `view_dir`, `time`）、`LnvR3dSurface`（`base_color`, `metallic`, `roughness`, `emissive`, `normal_world`, `occlusion`, `alpha`）；
-- 用户可选声明 `cbuffer LnvR3dCustomUniforms : register(b3)`（≤ 256 B，经 `shaderc.py` 校验跨后端布局一致性）并采样预声明的 `lnv_r3d_tex0` / `lnv_r3d_tex1` + `lnv_r3d_sampler`；
+- 用户可选声明 `cbuffer LnvR3dCustomUniforms : register(b3)`（≤ 256 B，经 `shaderc.py` 校验跨后端布局一致性）并采样预声明的 `lnv_r3d_tex0` + `lnv_r3d_sampler`（`s0`）以及 `lnv_r3d_tex1` + `lnv_r3d_sampler1`（`s1`）；
 - 模板自动完成 PBR 光照、IBL、CSM 阴影、距离雾与 HDR 输出，用户着色器天然兼容反向 Z、MSAA 与全部五后端。
 
 ### 2.8 内置 3D 着色器资源预算（对照 GLES 3.0 核心下限）
