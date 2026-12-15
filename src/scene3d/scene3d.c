@@ -1135,7 +1135,13 @@ LnvResult lnv_s3d_asset_clip_at(const LnvScene3D *scene, LnvS3dAsset asset, uint
     return LNV_OK;
 }
 
-static void s3d_asset_destroy_clips_(LnvScene3D *scene, LnvS3dAsset_ *as)
+#if defined(_MSC_VER) && !defined(__clang__)
+#define LNV_S3D_NOINLINE_ __declspec(noinline)
+#else
+#define LNV_S3D_NOINLINE_
+#endif
+
+static LNV_S3D_NOINLINE_ void s3d_asset_destroy_clips_(LnvScene3D *scene, LnvS3dAsset_ *as)
 {
     uint32_t i = as->clip_count;
     while (i > 0u) {
@@ -1144,7 +1150,7 @@ static void s3d_asset_destroy_clips_(LnvScene3D *scene, LnvS3dAsset_ *as)
     }
 }
 
-static void s3d_asset_destroy_skins_(LnvScene3D *scene, LnvS3dAsset_ *as)
+static LNV_S3D_NOINLINE_ void s3d_asset_destroy_skins_(LnvScene3D *scene, LnvS3dAsset_ *as)
 {
     uint32_t i = as->skin_count;
     while (i > 0u) {
@@ -1153,7 +1159,7 @@ static void s3d_asset_destroy_skins_(LnvScene3D *scene, LnvS3dAsset_ *as)
     }
 }
 
-static void s3d_asset_destroy_nodes_(LnvScene3D *scene, LnvS3dAsset_ *as)
+static LNV_S3D_NOINLINE_ void s3d_asset_destroy_nodes_(LnvScene3D *scene, LnvS3dAsset_ *as)
 {
     uint32_t i = as->node_count;
     while (i > 0u) {
@@ -1162,7 +1168,7 @@ static void s3d_asset_destroy_nodes_(LnvScene3D *scene, LnvS3dAsset_ *as)
     }
 }
 
-static void s3d_asset_destroy_materials_(LnvRender3D *r3d, LnvS3dAsset_ *as)
+static LNV_S3D_NOINLINE_ void s3d_asset_destroy_materials_(LnvRender3D *r3d, LnvS3dAsset_ *as)
 {
     uint32_t i = as->material_count;
     while (i > 0u) {
@@ -1171,7 +1177,7 @@ static void s3d_asset_destroy_materials_(LnvRender3D *r3d, LnvS3dAsset_ *as)
     }
 }
 
-static void s3d_asset_destroy_meshes_(LnvRender3D *r3d, LnvS3dAsset_ *as)
+static LNV_S3D_NOINLINE_ void s3d_asset_destroy_meshes_(LnvRender3D *r3d, LnvS3dAsset_ *as)
 {
     uint32_t i = as->mesh_count;
     while (i > 0u) {
@@ -1180,7 +1186,7 @@ static void s3d_asset_destroy_meshes_(LnvRender3D *r3d, LnvS3dAsset_ *as)
     }
 }
 
-static void s3d_asset_destroy_gpu_res_(LnvGpuDevice *dev, LnvS3dAsset_ *as)
+static LNV_S3D_NOINLINE_ void s3d_asset_destroy_gpu_res_(LnvGpuDevice *dev, LnvS3dAsset_ *as)
 {
     uint32_t i;
     if (dev == NULL) return;

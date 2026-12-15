@@ -300,10 +300,80 @@ static void test_mi_obj_mtl_and_locale(void)
     if (prev_loc[0] != '\0') (void)setlocale(LC_NUMERIC, prev_loc);
 }
 
+static void test_mi_gltf_padded_data_uri_images(void)
+{
+    static const char k_gltf_pad1[] =
+        "{"
+        "\"asset\":{\"version\":\"2.0\"},"
+        "\"scene\":0,"
+        "\"scenes\":[{\"nodes\":[0]}],"
+        "\"nodes\":[{\"mesh\":0}],"
+        "\"images\":[{\"uri\":\"data:image/png;base64,"
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAAF0RVh0YXXziykAAAAASUVORK5CYII=\"}],"
+        "\"textures\":[{\"source\":0}],"
+        "\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0}}}],"
+        "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"material\":0}]}],"
+        "\"buffers\":[{\"byteLength\":36,"
+        "\"uri\":\"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA\"}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}],"
+        "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}]"
+        "}";
+    static const char k_gltf_pad2[] =
+        "{"
+        "\"asset\":{\"version\":\"2.0\"},"
+        "\"scene\":0,"
+        "\"scenes\":[{\"nodes\":[0]}],"
+        "\"nodes\":[{\"mesh\":0}],"
+        "\"images\":[{\"uri\":\"data:image/png;base64,"
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==\"}],"
+        "\"textures\":[{\"source\":0}],"
+        "\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorTexture\":{\"index\":0}}}],"
+        "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"material\":0}]}],"
+        "\"buffers\":[{\"byteLength\":36,"
+        "\"uri\":\"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAA\"}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}],"
+        "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}]"
+        "}";
+    const char *cases[2] = {k_gltf_pad1, k_gltf_pad2};
+    size_t lens[2] = {sizeof(k_gltf_pad1) - 1u, sizeof(k_gltf_pad2) - 1u};
+    int ci;
+
+    for (ci = 0; ci < 2; ++ci) {
+        MiFx_ f;
+        LnvModelImportOptions opts = lnv_model_import_options_init();
+        LnvModelImportStats stats = lnv_model_import_stats_init();
+        LnvS3dAsset asset = {0};
+        LNV_REQUIRE(mi_fx_init_(&f));
+        LNV_REQUIRE(lnv_model_import_gltf_memory(
+            f.scene, cases[ci], lens[ci], NULL, NULL, &opts, &asset, &stats) == LNV_OK);
+        LNV_CHECK(asset.id != 0u);
+        LNV_CHECK(stats.textures_created == 1u);
+        lnv_s3d_asset_destroy(f.scene, asset);
+        mi_fx_destroy_(&f);
+    }
+}
+
 static void test_mi_security_and_rollback(void)
 {
     static const char k_draco[] =
         "{\"asset\":{\"version\":\"2.0\"},\"extensionsRequired\":[\"KHR_draco_mesh_compression\"]}";
+    static const char k_short_bin_gltf[] =
+        "{"
+        "\"asset\":{\"version\":\"2.0\"},"
+        "\"scene\":0,"
+        "\"scenes\":[{\"nodes\":[0]}],"
+        "\"nodes\":[{\"mesh\":0}],"
+        "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0}}]}],"
+        "\"buffers\":[{\"byteLength\":65536,\"uri\":\"short.bin\"}],"
+        "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36}],"
+        "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"}]"
+        "}";
+    static const uint8_t k_short_bin[16] = {0};
+    static const MiMemEntry_ short_entries[1] = {
+        {"short.bin", k_short_bin, sizeof(k_short_bin)},
+    };
+    MiMemFs_ short_mfs = {short_entries, 1u};
+    LnvFileSystem short_fs = mi_make_mem_fs_(&short_mfs);
     static const char k_traversal[] =
         "mtllib ../secret.mtl\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
     static const char k_win_dev[] =
@@ -320,6 +390,13 @@ static void test_mi_security_and_rollback(void)
 
     LNV_REQUIRE(mi_fx_init_(&f));
     base_live = f.alloc.live_bytes;
+
+    opts.allow_external_files = true;
+    LNV_CHECK(lnv_model_import_gltf_memory(
+        f.scene, k_short_bin_gltf, sizeof(k_short_bin_gltf) - 1u, &short_fs, NULL, &opts, &asset, NULL) != LNV_OK);
+    LNV_CHECK(asset.id == 0u);
+    LNV_CHECK(f.alloc.live_bytes == base_live);
+    opts.allow_external_files = false;
 
     LNV_CHECK(lnv_model_import_gltf_memory(
         f.scene, k_draco, sizeof(k_draco) - 1u, NULL, NULL, &opts, &asset, NULL) == LNV_ERR_UNSUPPORTED);
@@ -349,6 +426,7 @@ static void test_mi_security_and_rollback(void)
 
 LNV_TEST_SUITE(model_import) = {
     {"ext.model_import.gltf_asset_lifecycle", test_mi_gltf_asset_lifecycle},
+    {"ext.model_import.gltf_padded_data_uri_images", test_mi_gltf_padded_data_uri_images},
     {"ext.model_import.obj_mtl_and_locale", test_mi_obj_mtl_and_locale},
     {"ext.model_import.security_and_rollback", test_mi_security_and_rollback},
 };

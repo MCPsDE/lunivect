@@ -1,5 +1,7 @@
 /*
  * Lunivect Ext::ModelImport - glTF 2.0 (.gltf/.glb) importer built on cgltf v1.15.
+ * Two-stage design: Stage 1 (CPU decode to MiGltfDecoded_, exercised in full by fuzz_gltf)
+ * and Stage 2 (GPU/Scene3D creation with atomic rollback).
  * SPDX-License-Identifier: MIT
  */
 #include "mi_internal.h"
@@ -70,7 +72,6 @@ static cgltf_result mi_cgltf_file_read_(const struct cgltf_memory_options *memor
     void *buf = NULL;
     size_t sz = 0u;
     LnvResult r;
-    (void)memory_options;
     if (fc == NULL || !fc->allow_external || fc->fs == NULL || path == NULL || size == NULL || data == NULL) {
         return cgltf_result_file_not_found;
     }
@@ -84,17 +85,23 @@ static cgltf_result mi_cgltf_file_read_(const struct cgltf_memory_options *memor
         return (r == LNV_ERR_OUT_OF_MEMORY || r == LNV_ERR_LIMIT_EXCEEDED) ?
             cgltf_result_out_of_memory : cgltf_result_file_not_found;
     }
-    /* Re-wrap through mi_cgltf_alloc_ so cgltf_free / release pairs cleanly. */
+    /* cgltf passes declared buffer.byteLength in *size (0 if unknown) and discards the written-back
+     * length; short external files must fail here to prevent heap OOB reads on accessor access. */
+    if (*size != 0u && (cgltf_size)sz < *size) {
+        if (buf != NULL) lnv_free(fc->alloc, buf, sz, 16u);
+        return cgltf_result_data_too_short;
+    }
     {
-        void *wrapped = mi_cgltf_alloc_(memory_options->user_data, sz > 0u ? sz : 1u);
+        size_t alloc_sz = (*size != 0u) ? (size_t)(*size) : (sz > 0u ? sz : 1u);
+        void *wrapped = mi_cgltf_alloc_(memory_options->user_data, alloc_sz);
         if (wrapped == NULL) {
             if (buf != NULL) lnv_free(fc->alloc, buf, sz, 16u);
             return cgltf_result_out_of_memory;
         }
-        if (sz > 0u && buf != NULL) memcpy(wrapped, buf, sz);
+        if (alloc_sz > 0u && buf != NULL) memcpy(wrapped, buf, alloc_sz);
         if (buf != NULL) lnv_free(fc->alloc, buf, sz, 16u);
-        fc->ext_read_bytes += (uint64_t)sz;
-        *size = sz;
+        fc->ext_read_bytes += (uint64_t)alloc_sz;
+        *size = alloc_sz;
         *data = wrapped;
     }
     return cgltf_result_success;
@@ -150,14 +157,13 @@ static LnvResult mi_gltf_check_limits_(const cgltf_data *data, const LnvMiResolv
     if (data->skins_count > LNV_MI_MAX_SKINS_) return LNV_ERR_LIMIT_EXCEEDED;
     if (data->animations_count > LNV_MI_MAX_CLIPS_) return LNV_ERR_LIMIT_EXCEEDED;
 
-    /* Node depth + cycle check. */
     for (i = 0u; i < data->nodes_count; ++i) {
         const cgltf_node *cur = &data->nodes[i];
         uint32_t depth = 1u;
         while (cur->parent != NULL) {
             cur = cur->parent;
             depth++;
-            if (depth > opts->max_nodes + 1u) return LNV_ERR_INVALID_DATA; /* cycle */
+            if (depth > opts->max_nodes + 1u) return LNV_ERR_INVALID_DATA;
             if (depth > opts->max_depth) return LNV_ERR_LIMIT_EXCEEDED;
         }
     }
@@ -177,11 +183,7 @@ static LnvResult mi_gltf_check_limits_(const cgltf_data *data, const LnvMiResolv
                 }
             }
             total_verts += (uint64_t)vcnt;
-            if (p->indices != NULL) {
-                total_indices += (uint64_t)p->indices->count;
-            } else {
-                total_indices += (uint64_t)vcnt;
-            }
+            total_indices += (p->indices != NULL) ? (uint64_t)p->indices->count : (uint64_t)vcnt;
             if (total_verts > opts->max_vertices || total_indices > opts->max_indices) {
                 return LNV_ERR_LIMIT_EXCEEDED;
             }
@@ -197,59 +199,9 @@ static LnvResult mi_gltf_check_limits_(const cgltf_data *data, const LnvMiResolv
     return LNV_OK;
 }
 
-static LnvResult mi_gltf_load_image_(LnvMiTracker_ *tr, const cgltf_image *img, bool srgb,
-                                     const LnvFileSystem *ext_fs, const char *base_dir,
-                                     LnvGpuTexture *out_tex)
+static size_t mi_gltf_idx_(const void *base, const void *elem, size_t stride)
 {
-    if (out_tex != NULL) out_tex->id = 0u;
-    if (img == NULL) return LNV_OK;
-    if (img->buffer_view != NULL && img->buffer_view->buffer != NULL && img->buffer_view->buffer->data != NULL) {
-        const uint8_t *ptr = (const uint8_t *)img->buffer_view->buffer->data + img->buffer_view->offset;
-        return lnv_mi_upload_image_bytes_(tr, ptr, (size_t)img->buffer_view->size, srgb, out_tex);
-    }
-    if (img->uri != NULL) {
-        if (strncmp(img->uri, "data:", 5) == 0) {
-            const char *comma = strchr(img->uri, ',');
-            void *decoded = NULL;
-            size_t b64_len;
-            cgltf_options tmp_opts;
-            MiCgltfMemCtx_ mctx;
-            cgltf_result cr;
-            LnvResult r;
-            if (comma == NULL || strstr(img->uri, ";base64,") == NULL) return LNV_ERR_INVALID_DATA;
-            b64_len = strlen(comma + 1);
-            if (b64_len == 0u || b64_len > LNV_MI_MAX_EXT_BYTES_) return LNV_ERR_LIMIT_EXCEEDED;
-            memset(&tmp_opts, 0, sizeof(tmp_opts));
-            mctx.alloc = tr->alloc;
-            mctx.live_bytes = 0u;
-            mctx.budget_bytes = tr->opts.max_memory_budget_bytes;
-            tmp_opts.memory.alloc_func = mi_cgltf_alloc_;
-            tmp_opts.memory.free_func = mi_cgltf_free_;
-            tmp_opts.memory.user_data = &mctx;
-            {
-                size_t out_sz = (b64_len / 4u) * 3u;
-                cr = cgltf_load_buffer_base64(&tmp_opts, out_sz, comma + 1, &decoded);
-                if (cr != cgltf_result_success) return mi_cgltf_res_to_lnv_(cr);
-                r = lnv_mi_upload_image_bytes_(tr, decoded, out_sz, srgb, out_tex);
-                mi_cgltf_free_(&mctx, decoded);
-                return r;
-            }
-        }
-        if (tr->opts.allow_external_files && ext_fs != NULL) {
-            char norm[1024];
-            void *file_bytes = NULL;
-            size_t file_sz = 0u;
-            LnvResult r = lnv_mi_sanitize_uri_path_(base_dir, img->uri, norm, sizeof(norm));
-            if (r != LNV_OK) return r;
-            r = lnv_mi_read_sandbox_file_(ext_fs, norm, tr->opts.max_file_bytes, tr->alloc, &file_bytes, &file_sz);
-            if (r != LNV_OK) return r;
-            r = lnv_mi_upload_image_bytes_(tr, file_bytes, file_sz, srgb, out_tex);
-            if (file_bytes != NULL) lnv_free(tr->alloc, file_bytes, file_sz, 16u);
-            return r;
-        }
-        return LNV_ERR_NOT_FOUND;
-    }
-    return LNV_OK;
+    return (size_t)(((const uint8_t *)elem - (const uint8_t *)base) / stride);
 }
 
 static LnvR3dUvTransform mi_gltf_tex_xform_(const cgltf_texture_view *tv)
@@ -308,39 +260,243 @@ static void mi_gltf_decompose_mat4_(const float m[16], LnvS3dTransform *out_trs)
     }
 }
 
-static LnvResult mi_gltf_build_mesh_(LnvMiTracker_ *tr, const cgltf_mesh *cm,
-                                     const LnvR3dMaterial *mats, cgltf_size mat_count,
-                                     LnvR3dMesh *out_mesh, LnvR3dMaterial *out_sub_mats,
-                                     uint32_t *out_sub_count)
-{
-    uint32_t total_v = 0u, total_i = 0u;
-    uint32_t sub_cnt = (uint32_t)cm->primitives_count;
-    cgltf_size pi;
-    LnvVec3 *pos = NULL, *nrm = NULL;
-    LnvVec4 *tan = NULL;
-    LnvVec2 *uv0 = NULL, *uv1 = NULL;
-    uint16_t *joints = NULL;
-    float *weights = NULL;
-    uint32_t *indices = NULL;
-    LnvR3dSubmesh *subs = NULL;
-    LnvR3dMorphTargetData morphs[LNV_MI_MAX_MORPHS_];
-    LnvVec3 *morph_pos[LNV_MI_MAX_MORPHS_];
-    uint32_t max_morphs = 0u;
-    bool has_skin = false, has_tan = false, has_nrm = false;
-    uint32_t v_cursor = 0u, i_cursor = 0u, mi;
-    LnvR3dMeshDesc md = lnv_r3d_mesh_desc_init();
-    LnvResult r = LNV_OK;
+/* ---- Stage 1 intermediate CPU structures (shared by full import and fuzz_gltf) ---------------- */
 
-    memset(morphs, 0, sizeof(morphs));
-    memset(morph_pos, 0, sizeof(morph_pos));
-    *out_sub_count = 0u;
-    if (sub_cnt == 0u) return LNV_ERR_INVALID_DATA;
+typedef struct MiGltfDecImage_ {
+    uint8_t *bytes;
+    size_t size;
+} MiGltfDecImage_;
+
+typedef struct MiGltfDecMat_ {
+    LnvR3dMaterialKind kind;
+    LnvR3dAlphaMode alpha_mode;
+    float alpha_cutoff;
+    bool double_sided;
+    LnvColor base_color_factor;
+    float metallic_factor;
+    float roughness_factor;
+    LnvVec3 emissive_factor;
+    float normal_scale;
+    int32_t base_color_img;
+    LnvR3dUvTransform base_color_xform;
+    int32_t normal_img;
+    LnvR3dUvTransform normal_xform;
+} MiGltfDecMat_;
+
+typedef struct MiGltfDecMesh_ {
+    uint32_t total_v;
+    uint32_t total_i;
+    uint32_t sub_cnt;
+    uint32_t max_morphs;
+    LnvVec3 *pos;
+    LnvVec3 *nrm;
+    LnvVec4 *tan;
+    LnvVec2 *uv0;
+    LnvVec2 *uv1;
+    uint16_t *joints;
+    float *weights;
+    uint32_t *indices;
+    LnvR3dSubmesh *subs;
+    int32_t *sub_mat_idx;
+    LnvVec3 *morph_pos[LNV_MI_MAX_MORPHS_];
+} MiGltfDecMesh_;
+
+typedef struct MiGltfDecNode_ {
+    const char *name;
+    char *owned_name;
+    int32_t parent_idx;
+    LnvS3dTransform trs;
+    int32_t mesh_idx;
+    int32_t skin_idx;
+    bool has_cam;
+    LnvR3dCamera cam;
+    bool has_light;
+    LnvR3dLight light;
+} MiGltfDecNode_;
+
+typedef struct MiGltfDecSkin_ {
+    uint32_t joint_count;
+    int32_t joint_node_idx[LNV_MI_MAX_JOINTS_];
+    LnvMat4 ibms[LNV_MI_MAX_JOINTS_];
+    int32_t skeleton_node_idx;
+} MiGltfDecSkin_;
+
+typedef struct MiGltfDecChan_ {
+    int32_t target_node_idx;
+    LnvS3dAnimPath path;
+    LnvS3dAnimInterp interp;
+    float *times;
+    float *values;
+    uint32_t keyframe_count;
+    uint32_t morph_count;
+    uint32_t comp;
+    uint32_t mult;
+} MiGltfDecChan_;
+
+typedef struct MiGltfDecClip_ {
+    char *owned_name;
+    MiGltfDecChan_ *channels;
+    uint32_t channel_count;
+} MiGltfDecClip_;
+
+typedef struct MiGltfDecoded_ {
+    const LnvAllocator *alloc;
+    MiGltfDecImage_ *images;
+    uint32_t image_count;
+    MiGltfDecMat_ *materials;
+    uint32_t material_count;
+    MiGltfDecMesh_ *meshes;
+    uint32_t mesh_count;
+    MiGltfDecNode_ *nodes;
+    uint32_t node_count;
+    MiGltfDecSkin_ *skins;
+    uint32_t skin_count;
+    MiGltfDecClip_ *clips;
+    uint32_t clip_count;
+} MiGltfDecoded_;
+
+static void mi_gltf_decoded_destroy_(MiGltfDecoded_ *d)
+{
+    uint32_t i, j;
+    const LnvAllocator *a;
+    if (d == NULL || d->alloc == NULL) return;
+    a = d->alloc;
+    for (i = 0u; i < d->clip_count; ++i) {
+        MiGltfDecClip_ *cl = &d->clips[i];
+        for (j = 0u; j < cl->channel_count; ++j) {
+            MiGltfDecChan_ *ch = &cl->channels[j];
+            if (ch->times) lnv_free(a, ch->times, (size_t)ch->keyframe_count * sizeof(float), 4u);
+            if (ch->values) {
+                lnv_free(a, ch->values, (size_t)ch->keyframe_count * ch->comp * ch->mult * sizeof(float), 4u);
+            }
+        }
+        if (cl->channels) {
+            lnv_free(a, cl->channels, (size_t)cl->channel_count * sizeof(MiGltfDecChan_), LNV_ALIGNOF(MiGltfDecChan_));
+        }
+        if (cl->owned_name) lnv_free(a, cl->owned_name, strlen(cl->owned_name) + 1u, 1u);
+    }
+    if (d->clips) lnv_free(a, d->clips, (size_t)d->clip_count * sizeof(MiGltfDecClip_), LNV_ALIGNOF(MiGltfDecClip_));
+    if (d->skins) lnv_free(a, d->skins, (size_t)d->skin_count * sizeof(MiGltfDecSkin_), LNV_ALIGNOF(MiGltfDecSkin_));
+    for (i = 0u; i < d->node_count; ++i) {
+        if (d->nodes[i].owned_name) lnv_free(a, d->nodes[i].owned_name, strlen(d->nodes[i].owned_name) + 1u, 1u);
+    }
+    if (d->nodes) lnv_free(a, d->nodes, (size_t)d->node_count * sizeof(MiGltfDecNode_), LNV_ALIGNOF(MiGltfDecNode_));
+    for (i = 0u; i < d->mesh_count; ++i) {
+        MiGltfDecMesh_ *m = &d->meshes[i];
+        for (j = 0u; j < m->max_morphs; ++j) {
+            if (m->morph_pos[j]) lnv_free(a, m->morph_pos[j], (size_t)m->total_v * sizeof(LnvVec3), LNV_ALIGNOF(LnvVec3));
+        }
+        if (m->sub_mat_idx) lnv_free(a, m->sub_mat_idx, (size_t)m->sub_cnt * sizeof(int32_t), 4u);
+        if (m->subs) lnv_free(a, m->subs, (size_t)m->sub_cnt * sizeof(LnvR3dSubmesh), LNV_ALIGNOF(LnvR3dSubmesh));
+        if (m->indices) lnv_free(a, m->indices, (size_t)m->total_i * sizeof(uint32_t), 4u);
+        if (m->weights) lnv_free(a, m->weights, (size_t)m->total_v * 4u * sizeof(float), 4u);
+        if (m->joints) lnv_free(a, m->joints, (size_t)m->total_v * 4u * sizeof(uint16_t), 4u);
+        if (m->tan) lnv_free(a, m->tan, (size_t)m->total_v * sizeof(LnvVec4), LNV_ALIGNOF(LnvVec4));
+        if (m->uv1) lnv_free(a, m->uv1, (size_t)m->total_v * sizeof(LnvVec2), LNV_ALIGNOF(LnvVec2));
+        if (m->uv0) lnv_free(a, m->uv0, (size_t)m->total_v * sizeof(LnvVec2), LNV_ALIGNOF(LnvVec2));
+        if (m->nrm) lnv_free(a, m->nrm, (size_t)m->total_v * sizeof(LnvVec3), LNV_ALIGNOF(LnvVec3));
+        if (m->pos) lnv_free(a, m->pos, (size_t)m->total_v * sizeof(LnvVec3), LNV_ALIGNOF(LnvVec3));
+    }
+    if (d->meshes) lnv_free(a, d->meshes, (size_t)d->mesh_count * sizeof(MiGltfDecMesh_), LNV_ALIGNOF(MiGltfDecMesh_));
+    if (d->materials) lnv_free(a, d->materials, (size_t)d->material_count * sizeof(MiGltfDecMat_), LNV_ALIGNOF(MiGltfDecMat_));
+    for (i = 0u; i < d->image_count; ++i) {
+        if (d->images[i].bytes) lnv_free(a, d->images[i].bytes, d->images[i].size, 16u);
+    }
+    if (d->images) lnv_free(a, d->images, (size_t)d->image_count * sizeof(MiGltfDecImage_), LNV_ALIGNOF(MiGltfDecImage_));
+    memset(d, 0, sizeof(*d));
+}
+
+static LnvResult mi_gltf_decode_image_bytes_(const LnvAllocator *alloc, const LnvMiResolvedOpts_ *opts,
+                                             const cgltf_image *img, const LnvFileSystem *ext_fs,
+                                             const char *base_dir, MiGltfDecImage_ *out_img)
+{
+    memset(out_img, 0, sizeof(*out_img));
+    if (img == NULL) return LNV_OK;
+    if (img->buffer_view != NULL && img->buffer_view->buffer != NULL && img->buffer_view->buffer->data != NULL) {
+        size_t sz = (size_t)img->buffer_view->size;
+        if (sz == 0u) return LNV_ERR_INVALID_DATA;
+        if ((uint64_t)sz > opts->max_file_bytes) return LNV_ERR_LIMIT_EXCEEDED;
+        out_img->bytes = (uint8_t *)lnv_alloc(alloc, sz, 16u);
+        if (!out_img->bytes) return LNV_ERR_OUT_OF_MEMORY;
+        memcpy(out_img->bytes, (const uint8_t *)img->buffer_view->buffer->data + img->buffer_view->offset, sz);
+        out_img->size = sz;
+        return LNV_OK;
+    }
+    if (img->uri != NULL) {
+        if (strncmp(img->uri, "data:", 5) == 0) {
+            const char *comma = strchr(img->uri, ',');
+            const char *b64;
+            size_t b64_len, pad = 0u, out_sz;
+            void *decoded = NULL;
+            cgltf_options tmp_opts;
+            MiCgltfMemCtx_ mctx;
+            cgltf_result cr;
+            if (comma == NULL || strstr(img->uri, ";base64,") == NULL) return LNV_ERR_INVALID_DATA;
+            b64 = comma + 1;
+            b64_len = strlen(b64);
+            while (b64_len > 0u && (b64[b64_len - 1u] == '\n' || b64[b64_len - 1u] == '\r' ||
+                                    b64[b64_len - 1u] == ' '  || b64[b64_len - 1u] == '\t')) {
+                b64_len--;
+            }
+            if (b64_len < 4u || (b64_len % 4u) != 0u) return LNV_ERR_INVALID_DATA;
+            if (b64_len > LNV_MI_MAX_EXT_BYTES_) return LNV_ERR_LIMIT_EXCEEDED;
+            if (b64[b64_len - 1u] == '=') pad++;
+            if (b64[b64_len - 2u] == '=') pad++;
+            if (pad > 2u || (b64_len >= 3u && b64[b64_len - 3u] == '=')) return LNV_ERR_INVALID_DATA;
+            out_sz = (b64_len / 4u) * 3u - pad;
+            if (out_sz == 0u) return LNV_ERR_INVALID_DATA;
+
+            memset(&tmp_opts, 0, sizeof(tmp_opts));
+            mctx.alloc = alloc;
+            mctx.live_bytes = 0u;
+            mctx.budget_bytes = opts->max_memory_budget_bytes;
+            tmp_opts.memory.alloc_func = mi_cgltf_alloc_;
+            tmp_opts.memory.free_func = mi_cgltf_free_;
+            tmp_opts.memory.user_data = &mctx;
+            cr = cgltf_load_buffer_base64(&tmp_opts, out_sz, b64, &decoded);
+            if (cr != cgltf_result_success) return mi_cgltf_res_to_lnv_(cr);
+            out_img->bytes = (uint8_t *)lnv_alloc(alloc, out_sz, 16u);
+            if (!out_img->bytes) {
+                mi_cgltf_free_(&mctx, decoded);
+                return LNV_ERR_OUT_OF_MEMORY;
+            }
+            memcpy(out_img->bytes, decoded, out_sz);
+            out_img->size = out_sz;
+            mi_cgltf_free_(&mctx, decoded);
+            return LNV_OK;
+        }
+        if (opts->allow_external_files && ext_fs != NULL) {
+            char norm[1024];
+            void *file_bytes = NULL;
+            size_t file_sz = 0u;
+            LnvResult r = lnv_mi_sanitize_uri_path_(base_dir, img->uri, norm, sizeof(norm));
+            if (r != LNV_OK) return r;
+            r = lnv_mi_read_sandbox_file_(ext_fs, norm, opts->max_file_bytes, alloc, &file_bytes, &file_sz);
+            if (r != LNV_OK) return r;
+            out_img->bytes = (uint8_t *)file_bytes;
+            out_img->size = file_sz;
+            return LNV_OK;
+        }
+        return LNV_ERR_NOT_FOUND;
+    }
+    return LNV_OK;
+}
+
+static LnvResult mi_gltf_decode_mesh_(const LnvAllocator *alloc, const LnvMiResolvedOpts_ *opts,
+                                      const cgltf_data *cdata, const cgltf_mesh *cm, MiGltfDecMesh_ *out_m)
+{
+    cgltf_size pi;
+    uint32_t v_cursor = 0u, i_cursor = 0u, mi;
+    bool has_nrm = false, has_tan = false, has_skin = false;
+    memset(out_m, 0, sizeof(*out_m));
+    out_m->sub_cnt = (uint32_t)cm->primitives_count;
+    if (out_m->sub_cnt == 0u) return LNV_ERR_INVALID_DATA;
 
     for (pi = 0u; pi < cm->primitives_count; ++pi) {
         const cgltf_primitive *p = &cm->primitives[pi];
         cgltf_size a;
         uint32_t vcnt = 0u, icnt;
-        if (p->targets_count > max_morphs) max_morphs = (uint32_t)p->targets_count;
+        if (p->targets_count > out_m->max_morphs) out_m->max_morphs = (uint32_t)p->targets_count;
         for (a = 0u; a < p->attributes_count; ++a) {
             if (p->attributes[a].type == cgltf_attribute_type_position && p->attributes[a].data != NULL) {
                 vcnt = (uint32_t)p->attributes[a].data->count;
@@ -354,48 +510,44 @@ static LnvResult mi_gltf_build_mesh_(LnvMiTracker_ *tr, const cgltf_mesh *cm,
         }
         if (vcnt == 0u) return LNV_ERR_INVALID_DATA;
         icnt = p->indices != NULL ? (uint32_t)p->indices->count : vcnt;
-        total_v += vcnt;
-        total_i += icnt;
+        out_m->total_v += vcnt;
+        out_m->total_i += icnt;
     }
 
-    pos = (LnvVec3 *)lnv_alloc(tr->alloc, (size_t)total_v * sizeof(LnvVec3), LNV_ALIGNOF(LnvVec3));
-    nrm = (LnvVec3 *)lnv_alloc(tr->alloc, (size_t)total_v * sizeof(LnvVec3), LNV_ALIGNOF(LnvVec3));
-    uv0 = (LnvVec2 *)lnv_alloc(tr->alloc, (size_t)total_v * sizeof(LnvVec2), LNV_ALIGNOF(LnvVec2));
-    uv1 = (LnvVec2 *)lnv_alloc(tr->alloc, (size_t)total_v * sizeof(LnvVec2), LNV_ALIGNOF(LnvVec2));
-    indices = (uint32_t *)lnv_alloc(tr->alloc, (size_t)total_i * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
-    subs = (LnvR3dSubmesh *)lnv_alloc(tr->alloc, (size_t)sub_cnt * sizeof(LnvR3dSubmesh), LNV_ALIGNOF(LnvR3dSubmesh));
-    if (has_tan) tan = (LnvVec4 *)lnv_alloc(tr->alloc, (size_t)total_v * sizeof(LnvVec4), LNV_ALIGNOF(LnvVec4));
+    out_m->pos = (LnvVec3 *)lnv_alloc(alloc, (size_t)out_m->total_v * sizeof(LnvVec3), LNV_ALIGNOF(LnvVec3));
+    out_m->nrm = (LnvVec3 *)lnv_alloc(alloc, (size_t)out_m->total_v * sizeof(LnvVec3), LNV_ALIGNOF(LnvVec3));
+    out_m->uv0 = (LnvVec2 *)lnv_alloc(alloc, (size_t)out_m->total_v * sizeof(LnvVec2), LNV_ALIGNOF(LnvVec2));
+    out_m->uv1 = (LnvVec2 *)lnv_alloc(alloc, (size_t)out_m->total_v * sizeof(LnvVec2), LNV_ALIGNOF(LnvVec2));
+    out_m->indices = (uint32_t *)lnv_alloc(alloc, (size_t)out_m->total_i * sizeof(uint32_t), 4u);
+    out_m->subs = (LnvR3dSubmesh *)lnv_alloc(alloc, (size_t)out_m->sub_cnt * sizeof(LnvR3dSubmesh), LNV_ALIGNOF(LnvR3dSubmesh));
+    out_m->sub_mat_idx = (int32_t *)lnv_alloc(alloc, (size_t)out_m->sub_cnt * sizeof(int32_t), 4u);
+    if (has_tan) out_m->tan = (LnvVec4 *)lnv_alloc(alloc, (size_t)out_m->total_v * sizeof(LnvVec4), LNV_ALIGNOF(LnvVec4));
     if (has_skin) {
-        joints = (uint16_t *)lnv_alloc(tr->alloc, (size_t)total_v * 4u * sizeof(uint16_t), 4u);
-        weights = (float *)lnv_alloc(tr->alloc, (size_t)total_v * 4u * sizeof(float), 4u);
+        out_m->joints = (uint16_t *)lnv_alloc(alloc, (size_t)out_m->total_v * 4u * sizeof(uint16_t), 4u);
+        out_m->weights = (float *)lnv_alloc(alloc, (size_t)out_m->total_v * 4u * sizeof(float), 4u);
     }
-    if (!pos || !nrm || !uv0 || !uv1 || !indices || !subs ||
-        (has_tan && !tan) || (has_skin && (!joints || !weights))) {
-        r = LNV_ERR_OUT_OF_MEMORY;
-        goto cleanup;
+    if (!out_m->pos || !out_m->nrm || !out_m->uv0 || !out_m->uv1 || !out_m->indices ||
+        !out_m->subs || !out_m->sub_mat_idx || (has_tan && !out_m->tan) ||
+        (has_skin && (!out_m->joints || !out_m->weights))) {
+        return LNV_ERR_OUT_OF_MEMORY;
     }
-    memset(nrm, 0, (size_t)total_v * sizeof(LnvVec3));
-    memset(uv0, 0, (size_t)total_v * sizeof(LnvVec2));
-    memset(uv1, 0, (size_t)total_v * sizeof(LnvVec2));
-    if (tan) memset(tan, 0, (size_t)total_v * sizeof(LnvVec4));
-    if (joints) memset(joints, 0, (size_t)total_v * 4u * sizeof(uint16_t));
-    if (weights) memset(weights, 0, (size_t)total_v * 4u * sizeof(float));
+    memset(out_m->nrm, 0, (size_t)out_m->total_v * sizeof(LnvVec3));
+    memset(out_m->uv0, 0, (size_t)out_m->total_v * sizeof(LnvVec2));
+    memset(out_m->uv1, 0, (size_t)out_m->total_v * sizeof(LnvVec2));
+    if (out_m->tan) memset(out_m->tan, 0, (size_t)out_m->total_v * sizeof(LnvVec4));
+    if (out_m->joints) memset(out_m->joints, 0, (size_t)out_m->total_v * 4u * sizeof(uint16_t));
+    if (out_m->weights) memset(out_m->weights, 0, (size_t)out_m->total_v * 4u * sizeof(float));
 
-    for (mi = 0u; mi < max_morphs; ++mi) {
-        morph_pos[mi] = (LnvVec3 *)lnv_alloc(tr->alloc, (size_t)total_v * sizeof(LnvVec3), LNV_ALIGNOF(LnvVec3));
-        if (!morph_pos[mi]) {
-            r = LNV_ERR_OUT_OF_MEMORY;
-            goto cleanup;
-        }
-        memset(morph_pos[mi], 0, (size_t)total_v * sizeof(LnvVec3));
-        morphs[mi].position_deltas = morph_pos[mi];
+    for (mi = 0u; mi < out_m->max_morphs; ++mi) {
+        out_m->morph_pos[mi] = (LnvVec3 *)lnv_alloc(alloc, (size_t)out_m->total_v * sizeof(LnvVec3), LNV_ALIGNOF(LnvVec3));
+        if (!out_m->morph_pos[mi]) return LNV_ERR_OUT_OF_MEMORY;
+        memset(out_m->morph_pos[mi], 0, (size_t)out_m->total_v * sizeof(LnvVec3));
     }
 
     for (pi = 0u; pi < cm->primitives_count; ++pi) {
         const cgltf_primitive *p = &cm->primitives[pi];
         cgltf_size a, k;
         uint32_t vcnt = 0u, icnt = 0u;
-        bool prim_has_nrm = false;
         const cgltf_accessor *acc_pos = NULL, *acc_nrm = NULL, *acc_tan = NULL;
         const cgltf_accessor *acc_uv0 = NULL, *acc_uv1 = NULL, *acc_jnt = NULL, *acc_wt = NULL;
         LnvR3dSubmesh sub;
@@ -411,40 +563,39 @@ static LnvResult mi_gltf_build_mesh_(LnvMiTracker_ *tr, const cgltf_mesh *cm,
             else if (at->type == cgltf_attribute_type_joints && at->index == 0) acc_jnt = at->data;
             else if (at->type == cgltf_attribute_type_weights && at->index == 0) acc_wt = at->data;
         }
-        if (acc_pos == NULL) { r = LNV_ERR_INVALID_DATA; goto cleanup; }
+        if (acc_pos == NULL) return LNV_ERR_INVALID_DATA;
         vcnt = (uint32_t)acc_pos->count;
         for (k = 0u; k < vcnt; ++k) {
             float tmp4[4] = {0};
-            uint32_t tmpu[4] = {0};
+            cgltf_uint tmpu[4] = {0};
             cgltf_accessor_read_float(acc_pos, k, tmp4, 3u);
-            pos[v_cursor + k] = lnv_vec3(tmp4[0], tmp4[1], tmp4[2]);
+            out_m->pos[v_cursor + k] = lnv_vec3(tmp4[0], tmp4[1], tmp4[2]);
             if (acc_nrm != NULL) {
-                prim_has_nrm = true;
                 cgltf_accessor_read_float(acc_nrm, k, tmp4, 3u);
-                nrm[v_cursor + k] = lnv_vec3(tmp4[0], tmp4[1], tmp4[2]);
+                out_m->nrm[v_cursor + k] = lnv_vec3(tmp4[0], tmp4[1], tmp4[2]);
             }
-            if (tan != NULL && acc_tan != NULL) {
+            if (out_m->tan != NULL && acc_tan != NULL) {
                 cgltf_accessor_read_float(acc_tan, k, tmp4, 4u);
-                tan[v_cursor + k].x = tmp4[0]; tan[v_cursor + k].y = tmp4[1];
-                tan[v_cursor + k].z = tmp4[2]; tan[v_cursor + k].w = tmp4[3];
+                out_m->tan[v_cursor + k].x = tmp4[0]; out_m->tan[v_cursor + k].y = tmp4[1];
+                out_m->tan[v_cursor + k].z = tmp4[2]; out_m->tan[v_cursor + k].w = tmp4[3];
             }
             if (acc_uv0 != NULL) {
                 cgltf_accessor_read_float(acc_uv0, k, tmp4, 2u);
-                uv0[v_cursor + k] = lnv_vec2(tmp4[0], tmp4[1]);
+                out_m->uv0[v_cursor + k] = lnv_vec2(tmp4[0], tmp4[1]);
             }
             if (acc_uv1 != NULL) {
                 cgltf_accessor_read_float(acc_uv1, k, tmp4, 2u);
-                uv1[v_cursor + k] = lnv_vec2(tmp4[0], tmp4[1]);
+                out_m->uv1[v_cursor + k] = lnv_vec2(tmp4[0], tmp4[1]);
             }
-            if (joints != NULL && acc_jnt != NULL) {
+            if (out_m->joints != NULL && acc_jnt != NULL) {
                 cgltf_accessor_read_uint(acc_jnt, k, tmpu, 4u);
-                joints[(v_cursor + k) * 4u + 0u] = (uint16_t)tmpu[0];
-                joints[(v_cursor + k) * 4u + 1u] = (uint16_t)tmpu[1];
-                joints[(v_cursor + k) * 4u + 2u] = (uint16_t)tmpu[2];
-                joints[(v_cursor + k) * 4u + 3u] = (uint16_t)tmpu[3];
+                out_m->joints[(v_cursor + k) * 4u + 0u] = (uint16_t)tmpu[0];
+                out_m->joints[(v_cursor + k) * 4u + 1u] = (uint16_t)tmpu[1];
+                out_m->joints[(v_cursor + k) * 4u + 2u] = (uint16_t)tmpu[2];
+                out_m->joints[(v_cursor + k) * 4u + 3u] = (uint16_t)tmpu[3];
             }
-            if (weights != NULL && acc_wt != NULL) {
-                cgltf_accessor_read_float(acc_wt, k, &weights[(v_cursor + k) * 4u], 4u);
+            if (out_m->weights != NULL && acc_wt != NULL) {
+                cgltf_accessor_read_float(acc_wt, k, &out_m->weights[(v_cursor + k) * 4u], 4u);
             }
         }
         for (mi = 0u; mi < p->targets_count; ++mi) {
@@ -455,7 +606,7 @@ static LnvResult mi_gltf_build_mesh_(LnvMiTracker_ *tr, const cgltf_mesh *cm,
                     for (k = 0u; k < mc; ++k) {
                         float dp[3] = {0};
                         cgltf_accessor_read_float(mt->attributes[a].data, k, dp, 3u);
-                        morph_pos[mi][v_cursor + k] = lnv_vec3(dp[0], dp[1], dp[2]);
+                        out_m->morph_pos[mi][v_cursor + k] = lnv_vec3(dp[0], dp[1], dp[2]);
                     }
                 }
             }
@@ -465,14 +616,13 @@ static LnvResult mi_gltf_build_mesh_(LnvMiTracker_ *tr, const cgltf_mesh *cm,
             icnt = (uint32_t)p->indices->count;
             for (k = 0u; k < icnt; ++k) {
                 cgltf_uint idx = (cgltf_uint)cgltf_accessor_read_index(p->indices, k);
-                if (idx >= vcnt) { r = LNV_ERR_INVALID_DATA; goto cleanup; }
-                indices[i_cursor + k] = v_cursor + (uint32_t)idx;
+                if (idx >= vcnt) return LNV_ERR_INVALID_DATA;
+                out_m->indices[i_cursor + k] = v_cursor + (uint32_t)idx;
             }
         } else {
             icnt = vcnt;
-            for (k = 0u; k < icnt; ++k) indices[i_cursor + k] = v_cursor + (uint32_t)k;
+            for (k = 0u; k < icnt; ++k) out_m->indices[i_cursor + k] = v_cursor + (uint32_t)k;
         }
-        (void)prim_has_nrm;
 
         sub.index_offset = i_cursor;
         sub.index_count = icnt;
@@ -482,113 +632,45 @@ static LnvResult mi_gltf_build_mesh_(LnvMiTracker_ *tr, const cgltf_mesh *cm,
                                                                   LNV_GPU_TOPOLOGY_TRIANGLE_LIST;
         sub.bounds.min = lnv_vec3(1.0f, 1.0f, 1.0f);
         sub.bounds.max = lnv_vec3(-1.0f, -1.0f, -1.0f);
-        subs[pi] = sub;
-
-        if (p->material != NULL && mats != NULL && mat_count > 0u) {
-            /* Material index resolved by caller if needed; default 0. */
-            (void)mat_count;
-            out_sub_mats[pi] = mats[0];
-        } else if (mats != NULL && mat_count > 0u) {
-            out_sub_mats[pi] = mats[0];
-        }
+        out_m->subs[pi] = sub;
+        out_m->sub_mat_idx[pi] = (p->material && cdata->materials) ?
+            (int32_t)mi_gltf_idx_(cdata->materials, p->material, sizeof(cgltf_material)) : -1;
 
         v_cursor += vcnt;
         i_cursor += icnt;
     }
 
-    if (!has_nrm && tr->opts.generate_missing_normals) {
-        lnv_mi_compute_flat_normals_(pos, total_v, indices, total_i, nrm);
+    if (!has_nrm && opts->generate_missing_normals) {
+        lnv_mi_compute_flat_normals_(out_m->pos, out_m->total_v, out_m->indices, out_m->total_i, out_m->nrm);
     }
-
-    md.vertex_count = total_v;
-    md.positions = pos;
-    md.normals = nrm;
-    md.tangents = tan;
-    md.uv0 = uv0;
-    md.uv1 = uv1;
-    md.joints = joints;
-    md.weights = weights;
-    md.index_format = LNV_R3D_INDEX_UINT32;
-    md.indices = indices;
-    md.index_count = total_i;
-    md.submeshes = subs;
-    md.submesh_count = sub_cnt;
-    md.morph_targets = max_morphs > 0u ? morphs : NULL;
-    md.morph_target_count = max_morphs;
-    md.flags = tr->opts.retain_mesh_cpu_copy ? LNV_R3D_MESH_RETAIN_CPU_COPY : 0u;
-
-    r = lnv_r3d_mesh_create(tr->r3d, &md, out_mesh);
-    if (r == LNV_OK) {
-        r = lnv_mi_push_mesh_(tr, *out_mesh);
-        if (r != LNV_OK) lnv_r3d_mesh_destroy(tr->r3d, *out_mesh);
-        else {
-            tr->vertices_total += total_v;
-            tr->triangles_total += total_i / 3u;
-            *out_sub_count = sub_cnt;
-        }
-    }
-
-cleanup:
-    for (mi = 0u; mi < max_morphs; ++mi) {
-        if (morph_pos[mi]) lnv_free(tr->alloc, morph_pos[mi], (size_t)total_v * sizeof(LnvVec3), LNV_ALIGNOF(LnvVec3));
-    }
-    if (subs) lnv_free(tr->alloc, subs, (size_t)sub_cnt * sizeof(LnvR3dSubmesh), LNV_ALIGNOF(LnvR3dSubmesh));
-    if (indices) lnv_free(tr->alloc, indices, (size_t)total_i * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
-    if (weights) lnv_free(tr->alloc, weights, (size_t)total_v * 4u * sizeof(float), 4u);
-    if (joints) lnv_free(tr->alloc, joints, (size_t)total_v * 4u * sizeof(uint16_t), 4u);
-    if (tan) lnv_free(tr->alloc, tan, (size_t)total_v * sizeof(LnvVec4), LNV_ALIGNOF(LnvVec4));
-    if (uv1) lnv_free(tr->alloc, uv1, (size_t)total_v * sizeof(LnvVec2), LNV_ALIGNOF(LnvVec2));
-    if (uv0) lnv_free(tr->alloc, uv0, (size_t)total_v * sizeof(LnvVec2), LNV_ALIGNOF(LnvVec2));
-    if (nrm) lnv_free(tr->alloc, nrm, (size_t)total_v * sizeof(LnvVec3), LNV_ALIGNOF(LnvVec3));
-    if (pos) lnv_free(tr->alloc, pos, (size_t)total_v * sizeof(LnvVec3), LNV_ALIGNOF(LnvVec3));
-    return r;
+    return LNV_OK;
 }
 
-static size_t mi_gltf_idx_(const void *base, const void *elem, size_t stride)
+static LnvResult mi_gltf_decode_cpu_(const void *data, size_t byte_len,
+                                     const LnvFileSystem *external_fs, const char *base_dir,
+                                     const LnvMiResolvedOpts_ *opts, const LnvAllocator *alloc,
+                                     MiGltfDecoded_ *out_dec)
 {
-    return (size_t)(((const uint8_t *)elem - (const uint8_t *)base) / stride);
-}
-
-LnvResult lnv_model_import_gltf_memory(LnvScene3D *scene, const void *data, size_t byte_len,
-                                       const LnvFileSystem *external_fs, const char *base_dir,
-                                       const LnvModelImportOptions *opts,
-                                       LnvS3dAsset *out_asset, LnvModelImportStats *out_stats)
-{
-    LnvMiResolvedOpts_ ropts;
-    LnvMiTracker_ tr;
     MiCgltfMemCtx_ mctx;
     MiCgltfFileCtx_ fctx;
     cgltf_options copts;
     cgltf_data *cdata = NULL;
     cgltf_result cr;
     LnvResult r;
-    LnvGpuTexture *img_texs = NULL;
-    LnvR3dMaterial *mats = NULL;
-    LnvR3dMesh *meshes = NULL;
-    LnvS3dNode *nodes = NULL;
-    LnvS3dSkin *skins = NULL;
-    LnvR3dMaterial default_mat = {0};
-    bool has_default_mat = false;
     cgltf_size i;
 
-    if (out_asset != NULL) out_asset->id = 0u;
-    if (scene == NULL || data == NULL || byte_len == 0u || out_asset == NULL) return LNV_ERR_INVALID_ARGUMENT;
-    r = lnv_mi_resolve_opts_(opts, &ropts);
-    if (r != LNV_OK) return r;
-    if ((uint64_t)byte_len > ropts.max_file_bytes) return LNV_ERR_LIMIT_EXCEEDED;
-
-    r = lnv_mi_tracker_init_(&tr, scene, &ropts);
-    if (r != LNV_OK) return r;
+    memset(out_dec, 0, sizeof(*out_dec));
+    out_dec->alloc = alloc;
 
     memset(&mctx, 0, sizeof(mctx));
-    mctx.alloc = tr.alloc;
-    mctx.budget_bytes = ropts.max_memory_budget_bytes;
+    mctx.alloc = alloc;
+    mctx.budget_bytes = opts->max_memory_budget_bytes;
 
     memset(&fctx, 0, sizeof(fctx));
-    fctx.alloc = tr.alloc;
+    fctx.alloc = alloc;
     fctx.fs = external_fs;
     fctx.base_dir = base_dir;
-    fctx.allow_external = ropts.allow_external_files;
+    fctx.allow_external = opts->allow_external_files;
     fctx.ext_budget_bytes = LNV_MI_MAX_EXT_BYTES_;
 
     memset(&copts, 0, sizeof(copts));
@@ -600,13 +682,9 @@ LnvResult lnv_model_import_gltf_memory(LnvScene3D *scene, const void *data, size
     copts.file.user_data = &fctx;
 
     cr = cgltf_parse(&copts, data, byte_len, &cdata);
-    if (cr != cgltf_result_success) {
-        r = mi_cgltf_res_to_lnv_(cr);
-        lnv_mi_tracker_rollback_(&tr);
-        return r;
-    }
+    if (cr != cgltf_result_success) return mi_cgltf_res_to_lnv_(cr);
 
-    r = mi_gltf_check_limits_(cdata, &ropts);
+    r = mi_gltf_check_limits_(cdata, opts);
     if (r != LNV_OK) goto fail;
 
     cr = cgltf_validate(cdata);
@@ -616,331 +694,491 @@ LnvResult lnv_model_import_gltf_memory(LnvScene3D *scene, const void *data, size
     if (cr != cgltf_result_success) { r = mi_cgltf_res_to_lnv_(cr); goto fail; }
 
     if (cdata->images_count > 0u) {
-        img_texs = (LnvGpuTexture *)lnv_alloc(tr.alloc, cdata->images_count * sizeof(LnvGpuTexture),
-                                              LNV_ALIGNOF(LnvGpuTexture));
-        if (!img_texs) { r = LNV_ERR_OUT_OF_MEMORY; goto fail; }
-        memset(img_texs, 0, cdata->images_count * sizeof(LnvGpuTexture));
+        out_dec->images = (MiGltfDecImage_ *)lnv_alloc(alloc, cdata->images_count * sizeof(MiGltfDecImage_),
+                                                       LNV_ALIGNOF(MiGltfDecImage_));
+        if (!out_dec->images) { r = LNV_ERR_OUT_OF_MEMORY; goto fail; }
+        memset(out_dec->images, 0, cdata->images_count * sizeof(MiGltfDecImage_));
+        out_dec->image_count = (uint32_t)cdata->images_count;
         for (i = 0u; i < cdata->images_count; ++i) {
-            r = mi_gltf_load_image_(&tr, &cdata->images[i], true, external_fs, base_dir, &img_texs[i]);
+            r = mi_gltf_decode_image_bytes_(alloc, opts, &cdata->images[i], external_fs, base_dir, &out_dec->images[i]);
             if (r != LNV_OK) goto fail;
         }
     }
 
     if (cdata->materials_count > 0u) {
-        mats = (LnvR3dMaterial *)lnv_alloc(tr.alloc, cdata->materials_count * sizeof(LnvR3dMaterial),
-                                           LNV_ALIGNOF(LnvR3dMaterial));
-        if (!mats) { r = LNV_ERR_OUT_OF_MEMORY; goto fail; }
-        memset(mats, 0, cdata->materials_count * sizeof(LnvR3dMaterial));
+        out_dec->materials = (MiGltfDecMat_ *)lnv_alloc(alloc, cdata->materials_count * sizeof(MiGltfDecMat_),
+                                                        LNV_ALIGNOF(MiGltfDecMat_));
+        if (!out_dec->materials) { r = LNV_ERR_OUT_OF_MEMORY; goto fail; }
+        memset(out_dec->materials, 0, cdata->materials_count * sizeof(MiGltfDecMat_));
+        out_dec->material_count = (uint32_t)cdata->materials_count;
         for (i = 0u; i < cdata->materials_count; ++i) {
             const cgltf_material *cm = &cdata->materials[i];
-            LnvR3dMaterialDesc md = lnv_r3d_material_desc_init();
-            md.kind = cm->unlit ? LNV_R3D_MATERIAL_UNLIT : LNV_R3D_MATERIAL_PBR;
-            md.double_sided = cm->double_sided != 0;
-            md.alpha_mode = (cm->alpha_mode == cgltf_alpha_mode_mask) ? LNV_R3D_ALPHA_MASK :
-                            (cm->alpha_mode == cgltf_alpha_mode_blend) ? LNV_R3D_ALPHA_BLEND : LNV_R3D_ALPHA_OPAQUE;
-            md.alpha_cutoff = cm->alpha_cutoff;
-            md.emissive_factor = lnv_vec3(cm->emissive_factor[0], cm->emissive_factor[1], cm->emissive_factor[2]);
+            MiGltfDecMat_ *dm = &out_dec->materials[i];
+            dm->kind = cm->unlit ? LNV_R3D_MATERIAL_UNLIT : LNV_R3D_MATERIAL_PBR;
+            dm->double_sided = cm->double_sided != 0;
+            dm->alpha_mode = (cm->alpha_mode == cgltf_alpha_mode_mask) ? LNV_R3D_ALPHA_MASK :
+                             (cm->alpha_mode == cgltf_alpha_mode_blend) ? LNV_R3D_ALPHA_BLEND : LNV_R3D_ALPHA_OPAQUE;
+            dm->alpha_cutoff = cm->alpha_cutoff;
+            dm->emissive_factor = lnv_vec3(cm->emissive_factor[0], cm->emissive_factor[1], cm->emissive_factor[2]);
+            dm->base_color_factor.r = 1.0f; dm->base_color_factor.g = 1.0f;
+            dm->base_color_factor.b = 1.0f; dm->base_color_factor.a = 1.0f;
+            dm->metallic_factor = 1.0f;
+            dm->roughness_factor = 1.0f;
+            dm->base_color_img = -1;
+            dm->normal_img = -1;
             if (cm->has_pbr_metallic_roughness) {
                 const cgltf_pbr_metallic_roughness *p = &cm->pbr_metallic_roughness;
-                md.base_color_factor.r = p->base_color_factor[0];
-                md.base_color_factor.g = p->base_color_factor[1];
-                md.base_color_factor.b = p->base_color_factor[2];
-                md.base_color_factor.a = p->base_color_factor[3];
-                md.metallic_factor = p->metallic_factor;
-                md.roughness_factor = p->roughness_factor;
-                if (p->base_color_texture.texture && p->base_color_texture.texture->image && img_texs) {
-                    size_t ii = mi_gltf_idx_(cdata->images, p->base_color_texture.texture->image, sizeof(cgltf_image));
-                    md.base_color_tex.texture = img_texs[ii];
-                    md.base_color_tex.transform = mi_gltf_tex_xform_(&p->base_color_texture);
+                dm->base_color_factor.r = p->base_color_factor[0];
+                dm->base_color_factor.g = p->base_color_factor[1];
+                dm->base_color_factor.b = p->base_color_factor[2];
+                dm->base_color_factor.a = p->base_color_factor[3];
+                dm->metallic_factor = p->metallic_factor;
+                dm->roughness_factor = p->roughness_factor;
+                if (p->base_color_texture.texture && p->base_color_texture.texture->image && cdata->images) {
+                    dm->base_color_img = (int32_t)mi_gltf_idx_(cdata->images, p->base_color_texture.texture->image,
+                                                               sizeof(cgltf_image));
+                    dm->base_color_xform = mi_gltf_tex_xform_(&p->base_color_texture);
                 }
             }
-            if (cm->normal_texture.texture && cm->normal_texture.texture->image && img_texs) {
-                size_t ii = mi_gltf_idx_(cdata->images, cm->normal_texture.texture->image, sizeof(cgltf_image));
-                md.normal_tex.texture = img_texs[ii];
-                md.normal_scale = cm->normal_texture.scale;
-                md.normal_tex.transform = mi_gltf_tex_xform_(&cm->normal_texture);
+            if (cm->normal_texture.texture && cm->normal_texture.texture->image && cdata->images) {
+                dm->normal_img = (int32_t)mi_gltf_idx_(cdata->images, cm->normal_texture.texture->image,
+                                                       sizeof(cgltf_image));
+                dm->normal_scale = cm->normal_texture.scale;
+                dm->normal_xform = mi_gltf_tex_xform_(&cm->normal_texture);
             }
-            r = lnv_r3d_material_create(tr.r3d, &md, &mats[i]);
-            if (r != LNV_OK) goto fail;
-            r = lnv_mi_push_material_(&tr, mats[i]);
-            if (r != LNV_OK) { lnv_r3d_material_destroy(tr.r3d, mats[i]); goto fail; }
         }
-    } else {
-        LnvR3dMaterialDesc md = lnv_r3d_material_desc_init();
-        r = lnv_r3d_material_create(tr.r3d, &md, &default_mat);
-        if (r != LNV_OK) goto fail;
-        r = lnv_mi_push_material_(&tr, default_mat);
-        if (r != LNV_OK) { lnv_r3d_material_destroy(tr.r3d, default_mat); goto fail; }
-        has_default_mat = true;
     }
 
     if (cdata->meshes_count > 0u) {
-        meshes = (LnvR3dMesh *)lnv_alloc(tr.alloc, cdata->meshes_count * sizeof(LnvR3dMesh), LNV_ALIGNOF(LnvR3dMesh));
-        if (!meshes) { r = LNV_ERR_OUT_OF_MEMORY; goto fail; }
-        memset(meshes, 0, cdata->meshes_count * sizeof(LnvR3dMesh));
+        out_dec->meshes = (MiGltfDecMesh_ *)lnv_alloc(alloc, cdata->meshes_count * sizeof(MiGltfDecMesh_),
+                                                       LNV_ALIGNOF(MiGltfDecMesh_));
+        if (!out_dec->meshes) { r = LNV_ERR_OUT_OF_MEMORY; goto fail; }
+        memset(out_dec->meshes, 0, cdata->meshes_count * sizeof(MiGltfDecMesh_));
+        out_dec->mesh_count = (uint32_t)cdata->meshes_count;
         for (i = 0u; i < cdata->meshes_count; ++i) {
-            const cgltf_mesh *cm = &cdata->meshes[i];
-            LnvR3dMaterial sub_mats[LNV_MI_MAX_PRIMITIVES_];
-            uint32_t sub_cnt = 0u;
-            cgltf_size pi;
-            const LnvR3dMaterial *mat_pool = mats ? mats : (has_default_mat ? &default_mat : NULL);
-            cgltf_size mat_pool_cnt = mats ? cdata->materials_count : (has_default_mat ? 1u : 0u);
-            r = mi_gltf_build_mesh_(&tr, cm, mat_pool, mat_pool_cnt, &meshes[i], sub_mats, &sub_cnt);
+            r = mi_gltf_decode_mesh_(alloc, opts, cdata, &cdata->meshes[i], &out_dec->meshes[i]);
             if (r != LNV_OK) goto fail;
-            for (pi = 0u; pi < cm->primitives_count; ++pi) {
-                if (cm->primitives[pi].material && mats) {
-                    size_t mi = mi_gltf_idx_(cdata->materials, cm->primitives[pi].material, sizeof(cgltf_material));
-                    if (mi < cdata->materials_count) sub_mats[pi] = mats[mi];
-                }
-            }
         }
     }
-
-    r = lnv_s3d_node_create(scene, ropts.parent_node, "gltf_root", &tr.root_node);
-    if (r != LNV_OK) goto fail;
 
     if (cdata->nodes_count > 0u) {
-        nodes = (LnvS3dNode *)lnv_alloc(tr.alloc, cdata->nodes_count * sizeof(LnvS3dNode), LNV_ALIGNOF(LnvS3dNode));
-        if (!nodes) { r = LNV_ERR_OUT_OF_MEMORY; goto fail; }
-        memset(nodes, 0, cdata->nodes_count * sizeof(LnvS3dNode));
-        /* First pass: create all nodes under root so parent order never matters, then reparent. */
-        for (i = 0u; i < cdata->nodes_count; ++i) {
-            r = lnv_s3d_node_create(scene, tr.root_node, cdata->nodes[i].name, &nodes[i]);
-            if (r != LNV_OK) goto fail;
-            r = lnv_mi_push_node_(&tr, nodes[i]);
-            if (r != LNV_OK) { lnv_s3d_node_destroy(scene, nodes[i]); goto fail; }
-        }
+        out_dec->nodes = (MiGltfDecNode_ *)lnv_alloc(alloc, cdata->nodes_count * sizeof(MiGltfDecNode_),
+                                                       LNV_ALIGNOF(MiGltfDecNode_));
+        if (!out_dec->nodes) { r = LNV_ERR_OUT_OF_MEMORY; goto fail; }
+        memset(out_dec->nodes, 0, cdata->nodes_count * sizeof(MiGltfDecNode_));
+        out_dec->node_count = (uint32_t)cdata->nodes_count;
         for (i = 0u; i < cdata->nodes_count; ++i) {
             const cgltf_node *cn = &cdata->nodes[i];
-            if (cn->parent != NULL) {
-                size_t pi = mi_gltf_idx_(cdata->nodes, cn->parent, sizeof(cgltf_node));
-                r = lnv_s3d_node_set_parent(scene, nodes[i], nodes[pi]);
-                if (r != LNV_OK) goto fail;
+            MiGltfDecNode_ *dn = &out_dec->nodes[i];
+            if (cn->name != NULL) {
+                size_t nl = strlen(cn->name);
+                dn->owned_name = (char *)lnv_alloc(alloc, nl + 1u, 1u);
+                if (!dn->owned_name) { r = LNV_ERR_OUT_OF_MEMORY; goto fail; }
+                memcpy(dn->owned_name, cn->name, nl + 1u);
+                dn->name = dn->owned_name;
             }
+            dn->parent_idx = cn->parent ? (int32_t)mi_gltf_idx_(cdata->nodes, cn->parent, sizeof(cgltf_node)) : -1;
+            dn->mesh_idx = cn->mesh ? (int32_t)mi_gltf_idx_(cdata->meshes, cn->mesh, sizeof(cgltf_mesh)) : -1;
+            dn->skin_idx = cn->skin ? (int32_t)mi_gltf_idx_(cdata->skins, cn->skin, sizeof(cgltf_skin)) : -1;
             if (cn->has_matrix) {
-                LnvS3dTransform trs;
-                mi_gltf_decompose_mat4_(cn->matrix, &trs);
-                r = lnv_s3d_node_set_trs(scene, nodes[i], &trs);
+                mi_gltf_decompose_mat4_(cn->matrix, &dn->trs);
             } else {
-                LnvS3dTransform trs = lnv_s3d_transform_init();
-                if (cn->has_translation) trs.translation = lnv_vec3(cn->translation[0], cn->translation[1], cn->translation[2]);
+                dn->trs = lnv_s3d_transform_init();
+                if (cn->has_translation) dn->trs.translation = lnv_vec3(cn->translation[0], cn->translation[1], cn->translation[2]);
                 if (cn->has_rotation) {
-                    trs.rotation.x = cn->rotation[0]; trs.rotation.y = cn->rotation[1];
-                    trs.rotation.z = cn->rotation[2]; trs.rotation.w = cn->rotation[3];
+                    dn->trs.rotation.x = cn->rotation[0]; dn->trs.rotation.y = cn->rotation[1];
+                    dn->trs.rotation.z = cn->rotation[2]; dn->trs.rotation.w = cn->rotation[3];
                 }
-                if (cn->has_scale) trs.scale = lnv_vec3(cn->scale[0], cn->scale[1], cn->scale[2]);
-                r = lnv_s3d_node_set_trs(scene, nodes[i], &trs);
-            }
-            if (r != LNV_OK) goto fail;
-
-            if (cn->mesh != NULL && meshes != NULL) {
-                size_t mi = mi_gltf_idx_(cdata->meshes, cn->mesh, sizeof(cgltf_mesh));
-                LnvR3dMaterial sub_mats[LNV_MI_MAX_PRIMITIVES_];
-                uint32_t pm_cnt = (uint32_t)cn->mesh->primitives_count;
-                cgltf_size pi;
-                for (pi = 0u; pi < cn->mesh->primitives_count; ++pi) {
-                    if (cn->mesh->primitives[pi].material && mats) {
-                        size_t mati = mi_gltf_idx_(cdata->materials, cn->mesh->primitives[pi].material, sizeof(cgltf_material));
-                        sub_mats[pi] = mats[mati];
-                    } else {
-                        sub_mats[pi] = mats ? mats[0] : default_mat;
-                    }
-                }
-                r = lnv_s3d_node_set_mesh(scene, nodes[i], meshes[mi], sub_mats, pm_cnt);
-                if (r != LNV_OK) goto fail;
+                if (cn->has_scale) dn->trs.scale = lnv_vec3(cn->scale[0], cn->scale[1], cn->scale[2]);
             }
             if (cn->camera != NULL) {
-                LnvR3dCamera cam = lnv_r3d_camera_init();
+                dn->has_cam = true;
+                dn->cam = lnv_r3d_camera_init();
                 if (cn->camera->type == cgltf_camera_type_orthographic) {
-                    cam.projection = LNV_R3D_PROJ_ORTHOGRAPHIC;
-                    cam.ortho_width = cn->camera->data.orthographic.xmag * 2.0f;
-                    cam.ortho_height = cn->camera->data.orthographic.ymag * 2.0f;
-                    cam.z_near = cn->camera->data.orthographic.znear;
-                    cam.z_far = cn->camera->data.orthographic.zfar;
+                    dn->cam.projection = LNV_R3D_PROJ_ORTHOGRAPHIC;
+                    dn->cam.ortho_width = cn->camera->data.orthographic.xmag * 2.0f;
+                    dn->cam.ortho_height = cn->camera->data.orthographic.ymag * 2.0f;
+                    dn->cam.z_near = cn->camera->data.orthographic.znear;
+                    dn->cam.z_far = cn->camera->data.orthographic.zfar;
                 } else {
-                    cam.projection = LNV_R3D_PROJ_PERSPECTIVE;
-                    cam.fov_y_rad = cn->camera->data.perspective.yfov;
-                    cam.aspect = cn->camera->data.perspective.aspect_ratio;
-                    cam.z_near = cn->camera->data.perspective.znear;
-                    cam.z_far = cn->camera->data.perspective.has_zfar ? cn->camera->data.perspective.zfar : 0.0f;
+                    dn->cam.projection = LNV_R3D_PROJ_PERSPECTIVE;
+                    dn->cam.fov_y_rad = cn->camera->data.perspective.yfov;
+                    dn->cam.aspect = cn->camera->data.perspective.aspect_ratio;
+                    dn->cam.z_near = cn->camera->data.perspective.znear;
+                    dn->cam.z_far = cn->camera->data.perspective.has_zfar ? cn->camera->data.perspective.zfar : 0.0f;
                 }
-                r = lnv_s3d_node_set_camera(scene, nodes[i], &cam);
-                if (r != LNV_OK) goto fail;
             }
             if (cn->light != NULL) {
-                LnvR3dLight lt = lnv_r3d_light_init();
-                lt.color = lnv_vec3(cn->light->color[0], cn->light->color[1], cn->light->color[2]);
-                lt.intensity = cn->light->intensity;
-                lt.range = cn->light->range;
-                lt.kind = (cn->light->type == cgltf_light_type_point) ? LNV_R3D_LIGHT_POINT :
-                          (cn->light->type == cgltf_light_type_spot)  ? LNV_R3D_LIGHT_SPOT :
-                                                                        LNV_R3D_LIGHT_DIRECTIONAL;
-                lt.inner_cone_rad = cn->light->spot_inner_cone_angle;
-                lt.outer_cone_rad = cn->light->spot_outer_cone_angle;
-                r = lnv_s3d_node_set_light(scene, nodes[i], &lt);
-                if (r != LNV_OK) goto fail;
+                dn->has_light = true;
+                dn->light = lnv_r3d_light_init();
+                dn->light.color = lnv_vec3(cn->light->color[0], cn->light->color[1], cn->light->color[2]);
+                dn->light.intensity = cn->light->intensity;
+                dn->light.range = cn->light->range;
+                dn->light.kind = (cn->light->type == cgltf_light_type_point) ? LNV_R3D_LIGHT_POINT :
+                                 (cn->light->type == cgltf_light_type_spot)  ? LNV_R3D_LIGHT_SPOT :
+                                                                               LNV_R3D_LIGHT_DIRECTIONAL;
+                dn->light.inner_cone_rad = cn->light->spot_inner_cone_angle;
+                dn->light.outer_cone_rad = cn->light->spot_outer_cone_angle;
             }
         }
     }
 
-    if (cdata->skins_count > 0u && nodes != NULL) {
-        skins = (LnvS3dSkin *)lnv_alloc(tr.alloc, cdata->skins_count * sizeof(LnvS3dSkin), LNV_ALIGNOF(LnvS3dSkin));
-        if (!skins) { r = LNV_ERR_OUT_OF_MEMORY; goto fail; }
+    if (cdata->skins_count > 0u) {
+        out_dec->skins = (MiGltfDecSkin_ *)lnv_alloc(alloc, cdata->skins_count * sizeof(MiGltfDecSkin_),
+                                                       LNV_ALIGNOF(MiGltfDecSkin_));
+        if (!out_dec->skins) { r = LNV_ERR_OUT_OF_MEMORY; goto fail; }
+        memset(out_dec->skins, 0, cdata->skins_count * sizeof(MiGltfDecSkin_));
+        out_dec->skin_count = (uint32_t)cdata->skins_count;
         for (i = 0u; i < cdata->skins_count; ++i) {
             const cgltf_skin *cs = &cdata->skins[i];
-            LnvS3dNode jnodes[LNV_MI_MAX_JOINTS_];
-            LnvMat4 ibms[LNV_MI_MAX_JOINTS_];
-            LnvS3dSkinDesc sd = lnv_s3d_skin_desc_init();
+            MiGltfDecSkin_ *ds = &out_dec->skins[i];
             cgltf_size ji;
+            ds->joint_count = (uint32_t)cs->joints_count;
+            ds->skeleton_node_idx = cs->skeleton ? (int32_t)mi_gltf_idx_(cdata->nodes, cs->skeleton, sizeof(cgltf_node)) : -1;
             for (ji = 0u; ji < cs->joints_count; ++ji) {
-                size_t ni = mi_gltf_idx_(cdata->nodes, cs->joints[ji], sizeof(cgltf_node));
-                jnodes[ji] = nodes[ni];
+                ds->joint_node_idx[ji] = (int32_t)mi_gltf_idx_(cdata->nodes, cs->joints[ji], sizeof(cgltf_node));
                 if (cs->inverse_bind_matrices != NULL) {
-                    cgltf_accessor_read_float(cs->inverse_bind_matrices, ji, ibms[ji].m, 16u);
+                    cgltf_accessor_read_float(cs->inverse_bind_matrices, ji, ds->ibms[ji].m, 16u);
                 } else {
-                    ibms[ji] = lnv_mat4_identity();
+                    ds->ibms[ji] = lnv_mat4_identity();
                 }
             }
-            sd.joints = jnodes;
-            sd.inverse_bind_matrices = ibms;
-            sd.joint_count = (uint32_t)cs->joints_count;
-            if (cs->skeleton != NULL) {
-                size_t si = mi_gltf_idx_(cdata->nodes, cs->skeleton, sizeof(cgltf_node));
-                sd.skeleton_root = nodes[si];
-            }
-            r = lnv_s3d_skin_create(scene, &sd, &skins[i]);
-            if (r != LNV_OK) goto fail;
-            r = lnv_mi_push_skin_(&tr, skins[i]);
-            if (r != LNV_OK) { lnv_s3d_skin_destroy(scene, skins[i]); goto fail; }
         }
-        for (i = 0u; i < cdata->nodes_count; ++i) {
-            if (cdata->nodes[i].skin != NULL) {
-                size_t si = mi_gltf_idx_(cdata->skins, cdata->nodes[i].skin, sizeof(cgltf_skin));
-                r = lnv_s3d_node_set_skin(scene, nodes[i], skins[si]);
+    }
+
+    if (cdata->animations_count > 0u) {
+        out_dec->clips = (MiGltfDecClip_ *)lnv_alloc(alloc, cdata->animations_count * sizeof(MiGltfDecClip_),
+                                                       LNV_ALIGNOF(MiGltfDecClip_));
+        if (!out_dec->clips) { r = LNV_ERR_OUT_OF_MEMORY; goto fail; }
+        memset(out_dec->clips, 0, cdata->animations_count * sizeof(MiGltfDecClip_));
+        out_dec->clip_count = (uint32_t)cdata->animations_count;
+        for (i = 0u; i < cdata->animations_count; ++i) {
+            const cgltf_animation *ca = &cdata->animations[i];
+            MiGltfDecClip_ *dc = &out_dec->clips[i];
+            cgltf_size ci;
+            if (ca->name != NULL) {
+                size_t nl = strlen(ca->name);
+                dc->owned_name = (char *)lnv_alloc(alloc, nl + 1u, 1u);
+                if (!dc->owned_name) { r = LNV_ERR_OUT_OF_MEMORY; goto fail; }
+                memcpy(dc->owned_name, ca->name, nl + 1u);
+            }
+            if (ca->channels_count == 0u) continue;
+            dc->channels = (MiGltfDecChan_ *)lnv_alloc(alloc, ca->channels_count * sizeof(MiGltfDecChan_),
+                                                       LNV_ALIGNOF(MiGltfDecChan_));
+            if (!dc->channels) { r = LNV_ERR_OUT_OF_MEMORY; goto fail; }
+            memset(dc->channels, 0, ca->channels_count * sizeof(MiGltfDecChan_));
+            for (ci = 0u; ci < ca->channels_count; ++ci) {
+                const cgltf_animation_channel *cch = &ca->channels[ci];
+                const cgltf_animation_sampler *smp = cch->sampler;
+                uint32_t kcnt, comp, mult;
+                cgltf_size k;
+                MiGltfDecChan_ *dch;
+                if (!cch->target_node || !smp || !smp->input || !smp->output) continue;
+                if (cch->target_path == cgltf_animation_path_type_invalid) continue;
+                kcnt = (uint32_t)smp->input->count;
+                if (kcnt == 0u) continue;
+                mult = (smp->interpolation == cgltf_interpolation_type_cubic_spline) ? 3u : 1u;
+                comp = (cch->target_path == cgltf_animation_path_type_rotation) ? 4u :
+                       (cch->target_path == cgltf_animation_path_type_weights) ?
+                           (uint32_t)(smp->output->count / (smp->input->count * mult)) : 3u;
+                if (comp == 0u || (cch->target_path == cgltf_animation_path_type_weights && comp > LNV_MI_MAX_MORPHS_)) {
+                    continue;
+                }
+                dch = &dc->channels[dc->channel_count];
+                dch->times = (float *)lnv_alloc(alloc, (size_t)kcnt * sizeof(float), 4u);
+                dch->values = (float *)lnv_alloc(alloc, (size_t)kcnt * comp * mult * sizeof(float), 4u);
+                if (!dch->times || !dch->values) {
+                    if (dch->times) { lnv_free(alloc, dch->times, (size_t)kcnt * sizeof(float), 4u); dch->times = NULL; }
+                    if (dch->values) { lnv_free(alloc, dch->values, (size_t)kcnt * comp * mult * sizeof(float), 4u); dch->values = NULL; }
+                    r = LNV_ERR_OUT_OF_MEMORY;
+                    goto fail;
+                }
+                for (k = 0u; k < kcnt; ++k) {
+                    float ts_val[4] = {0};
+                    cgltf_accessor_read_float(smp->input, k, ts_val, 1u);
+                    dch->times[k] = ts_val[0];
+                }
+                if (cch->target_path == cgltf_animation_path_type_weights) {
+                    cgltf_accessor_unpack_floats(smp->output, dch->values, (cgltf_size)kcnt * comp * mult);
+                } else {
+                    for (k = 0u; k < (cgltf_size)kcnt * mult; ++k) {
+                        cgltf_accessor_read_float(smp->output, k, &dch->values[k * comp], comp);
+                    }
+                }
+                dch->target_node_idx = (int32_t)mi_gltf_idx_(cdata->nodes, cch->target_node, sizeof(cgltf_node));
+                dch->path = (cch->target_path == cgltf_animation_path_type_rotation) ? LNV_S3D_ANIM_ROTATION :
+                            (cch->target_path == cgltf_animation_path_type_scale) ? LNV_S3D_ANIM_SCALE :
+                            (cch->target_path == cgltf_animation_path_type_weights) ? LNV_S3D_ANIM_WEIGHTS :
+                                                                                      LNV_S3D_ANIM_TRANSLATION;
+                dch->interp = (smp->interpolation == cgltf_interpolation_type_step) ? LNV_S3D_INTERP_STEP :
+                              (smp->interpolation == cgltf_interpolation_type_cubic_spline) ? LNV_S3D_INTERP_CUBICSPLINE :
+                                                                                              LNV_S3D_INTERP_LINEAR;
+                dch->keyframe_count = kcnt;
+                dch->morph_count = (cch->target_path == cgltf_animation_path_type_weights) ? comp : 0u;
+                dch->comp = comp;
+                dch->mult = mult;
+                dc->channel_count++;
+            }
+        }
+    }
+
+    cgltf_free(cdata);
+    return LNV_OK;
+
+fail:
+    if (cdata) cgltf_free(cdata);
+    mi_gltf_decoded_destroy_(out_dec);
+    return r;
+}
+
+/* ---- Stage 2: create GPU & Scene3D objects from MiGltfDecoded_ -------------------------------- */
+
+static LnvResult mi_gltf_commit_scene_(LnvMiTracker_ *tr, const MiGltfDecoded_ *dec,
+                                       LnvS3dAsset *out_asset, LnvModelImportStats *out_stats)
+{
+    LnvScene3D *scene = tr->scene;
+    LnvGpuTexture *img_texs = NULL;
+    LnvR3dMaterial *mats = NULL;
+    LnvR3dMesh *meshes = NULL;
+    LnvS3dNode *nodes = NULL;
+    LnvS3dSkin *skins = NULL;
+    LnvR3dMaterial default_mat = {0};
+    bool has_default_mat = false;
+    uint32_t i, j;
+    LnvResult r = LNV_OK;
+
+    if (dec->image_count > 0u) {
+        img_texs = (LnvGpuTexture *)lnv_alloc(tr->alloc, (size_t)dec->image_count * sizeof(LnvGpuTexture),
+                                              LNV_ALIGNOF(LnvGpuTexture));
+        if (!img_texs) { r = LNV_ERR_OUT_OF_MEMORY; goto fail; }
+        memset(img_texs, 0, (size_t)dec->image_count * sizeof(LnvGpuTexture));
+        for (i = 0u; i < dec->image_count; ++i) {
+            if (dec->images[i].bytes != NULL && dec->images[i].size > 0u) {
+                r = lnv_mi_upload_image_bytes_(tr, dec->images[i].bytes, dec->images[i].size, true, &img_texs[i]);
                 if (r != LNV_OK) goto fail;
             }
         }
     }
 
-    for (i = 0u; i < cdata->animations_count; ++i) {
-        const cgltf_animation *ca = &cdata->animations[i];
-        LnvS3dAnimChannelDesc *chs = NULL;
-        uint32_t ch_cnt = 0u;
-        cgltf_size ci;
-        float **ch_bufs = NULL;
-        size_t *ch_sizes = NULL;
-        LnvS3dClip clip = {0};
-        LnvS3dClipDesc cd = lnv_s3d_clip_desc_init();
-        if (ca->channels_count == 0u) continue;
-        chs = (LnvS3dAnimChannelDesc *)lnv_alloc(tr.alloc, ca->channels_count * sizeof(LnvS3dAnimChannelDesc),
-                                                 LNV_ALIGNOF(LnvS3dAnimChannelDesc));
-        ch_bufs = (float **)lnv_alloc(tr.alloc, ca->channels_count * 2u * sizeof(float *), LNV_ALIGNOF(float *));
-        ch_sizes = (size_t *)lnv_alloc(tr.alloc, ca->channels_count * 2u * sizeof(size_t), LNV_ALIGNOF(size_t));
-        if (!chs || !ch_bufs || !ch_sizes) {
-            if (ch_sizes) lnv_free(tr.alloc, ch_sizes, ca->channels_count * 2u * sizeof(size_t), LNV_ALIGNOF(size_t));
-            if (ch_bufs) lnv_free(tr.alloc, ch_bufs, ca->channels_count * 2u * sizeof(float *), LNV_ALIGNOF(float *));
-            if (chs) lnv_free(tr.alloc, chs, ca->channels_count * sizeof(LnvS3dAnimChannelDesc), LNV_ALIGNOF(LnvS3dAnimChannelDesc));
-            r = LNV_ERR_OUT_OF_MEMORY;
-            goto fail;
+    if (dec->material_count > 0u) {
+        mats = (LnvR3dMaterial *)lnv_alloc(tr->alloc, (size_t)dec->material_count * sizeof(LnvR3dMaterial),
+                                           LNV_ALIGNOF(LnvR3dMaterial));
+        if (!mats) { r = LNV_ERR_OUT_OF_MEMORY; goto fail; }
+        memset(mats, 0, (size_t)dec->material_count * sizeof(LnvR3dMaterial));
+        for (i = 0u; i < dec->material_count; ++i) {
+            const MiGltfDecMat_ *dm = &dec->materials[i];
+            LnvR3dMaterialDesc md = lnv_r3d_material_desc_init();
+            md.kind = dm->kind;
+            md.double_sided = dm->double_sided;
+            md.alpha_mode = dm->alpha_mode;
+            md.alpha_cutoff = dm->alpha_cutoff;
+            md.emissive_factor = dm->emissive_factor;
+            md.base_color_factor = dm->base_color_factor;
+            md.metallic_factor = dm->metallic_factor;
+            md.roughness_factor = dm->roughness_factor;
+            if (dm->base_color_img >= 0 && img_texs && (uint32_t)dm->base_color_img < dec->image_count) {
+                md.base_color_tex.texture = img_texs[dm->base_color_img];
+                md.base_color_tex.transform = dm->base_color_xform;
+            }
+            if (dm->normal_img >= 0 && img_texs && (uint32_t)dm->normal_img < dec->image_count) {
+                md.normal_tex.texture = img_texs[dm->normal_img];
+                md.normal_scale = dm->normal_scale;
+                md.normal_tex.transform = dm->normal_xform;
+            }
+            r = lnv_r3d_material_create(tr->r3d, &md, &mats[i]);
+            if (r != LNV_OK) goto fail;
+            r = lnv_mi_push_material_(tr, mats[i]);
+            if (r != LNV_OK) { lnv_r3d_material_destroy(tr->r3d, mats[i]); goto fail; }
         }
-        memset(chs, 0, ca->channels_count * sizeof(LnvS3dAnimChannelDesc));
-        memset(ch_bufs, 0, ca->channels_count * 2u * sizeof(float *));
-        memset(ch_sizes, 0, ca->channels_count * 2u * sizeof(size_t));
-
-        for (ci = 0u; ci < ca->channels_count; ++ci) {
-            const cgltf_animation_channel *cch = &ca->channels[ci];
-            const cgltf_animation_sampler *smp = cch->sampler;
-            uint32_t kcnt, comp, mult;
-            cgltf_size k;
-            float *ts = NULL, *vs = NULL;
-            size_t ni;
-            if (!cch->target_node || !smp || !smp->input || !smp->output || !nodes) continue;
-            if (cch->target_path == cgltf_animation_path_type_invalid) continue;
-            ni = mi_gltf_idx_(cdata->nodes, cch->target_node, sizeof(cgltf_node));
-            kcnt = (uint32_t)smp->input->count;
-            if (kcnt == 0u) continue;
-            comp = (cch->target_path == cgltf_animation_path_type_rotation) ? 4u :
-                   (cch->target_path == cgltf_animation_path_type_weights) ?
-                       (uint32_t)(smp->output->count / (smp->input->count *
-                           (smp->interpolation == cgltf_interpolation_type_cubic_spline ? 3u : 1u))) : 3u;
-            if (comp == 0u || (cch->target_path == cgltf_animation_path_type_weights && comp > LNV_MI_MAX_MORPHS_)) {
-                continue;
-            }
-            mult = (smp->interpolation == cgltf_interpolation_type_cubic_spline) ? 3u : 1u;
-            ts = (float *)lnv_alloc(tr.alloc, (size_t)kcnt * sizeof(float), 4u);
-            vs = (float *)lnv_alloc(tr.alloc, (size_t)kcnt * comp * mult * sizeof(float), 4u);
-            if (!ts || !vs) {
-                if (ts) lnv_free(tr.alloc, ts, (size_t)kcnt * sizeof(float), 4u);
-                if (vs) lnv_free(tr.alloc, vs, (size_t)kcnt * comp * mult * sizeof(float), 4u);
-                r = LNV_ERR_OUT_OF_MEMORY;
-                break;
-            }
-            for (k = 0u; k < kcnt; ++k) {
-                float ts_val[4] = {0};
-                cgltf_accessor_read_float(smp->input, (cgltf_size)k, ts_val, 1u);
-                ts[k] = ts_val[0];
-            }
-            if (cch->target_path == cgltf_animation_path_type_weights) {
-                cgltf_accessor_unpack_floats(smp->output, vs, (cgltf_size)kcnt * comp * mult);
-            } else {
-                for (k = 0u; k < (cgltf_size)kcnt * mult; ++k) {
-                    cgltf_accessor_read_float(smp->output, k, &vs[k * comp], comp);
-                }
-            }
-            ch_bufs[ch_cnt * 2u + 0u] = ts;
-            ch_sizes[ch_cnt * 2u + 0u] = (size_t)kcnt * sizeof(float);
-            ch_bufs[ch_cnt * 2u + 1u] = vs;
-            ch_sizes[ch_cnt * 2u + 1u] = (size_t)kcnt * comp * mult * sizeof(float);
-
-            chs[ch_cnt].target_node = nodes[ni];
-            chs[ch_cnt].path = (cch->target_path == cgltf_animation_path_type_rotation) ? LNV_S3D_ANIM_ROTATION :
-                               (cch->target_path == cgltf_animation_path_type_scale) ? LNV_S3D_ANIM_SCALE :
-                               (cch->target_path == cgltf_animation_path_type_weights) ? LNV_S3D_ANIM_WEIGHTS :
-                                                                                         LNV_S3D_ANIM_TRANSLATION;
-            chs[ch_cnt].interpolation = (smp->interpolation == cgltf_interpolation_type_step) ? LNV_S3D_INTERP_STEP :
-                                        (smp->interpolation == cgltf_interpolation_type_cubic_spline) ? LNV_S3D_INTERP_CUBICSPLINE :
-                                                                                                        LNV_S3D_INTERP_LINEAR;
-            chs[ch_cnt].times_sec = ts;
-            chs[ch_cnt].values = vs;
-            chs[ch_cnt].keyframe_count = kcnt;
-            chs[ch_cnt].morph_count = (cch->target_path == cgltf_animation_path_type_weights) ? comp : 0u;
-            ch_cnt++;
-        }
-        if (r == LNV_OK && ch_cnt > 0u) {
-            cd.name = ca->name;
-            cd.channels = chs;
-            cd.channel_count = ch_cnt;
-            r = lnv_s3d_clip_create(scene, &cd, &clip);
-            if (r == LNV_OK) {
-                r = lnv_mi_push_clip_(&tr, clip);
-                if (r != LNV_OK) lnv_s3d_clip_destroy(scene, clip);
-            }
-        }
-        for (ci = 0u; ci < ca->channels_count * 2u; ++ci) {
-            if (ch_bufs[ci] != NULL) lnv_free(tr.alloc, ch_bufs[ci], ch_sizes[ci], 4u);
-        }
-        lnv_free(tr.alloc, ch_sizes, ca->channels_count * 2u * sizeof(size_t), LNV_ALIGNOF(size_t));
-        lnv_free(tr.alloc, ch_bufs, ca->channels_count * 2u * sizeof(float *), LNV_ALIGNOF(float *));
-        lnv_free(tr.alloc, chs, ca->channels_count * sizeof(LnvS3dAnimChannelDesc), LNV_ALIGNOF(LnvS3dAnimChannelDesc));
+    } else {
+        LnvR3dMaterialDesc md = lnv_r3d_material_desc_init();
+        r = lnv_r3d_material_create(tr->r3d, &md, &default_mat);
         if (r != LNV_OK) goto fail;
+        r = lnv_mi_push_material_(tr, default_mat);
+        if (r != LNV_OK) { lnv_r3d_material_destroy(tr->r3d, default_mat); goto fail; }
+        has_default_mat = true;
     }
 
-    if (skins) lnv_free(tr.alloc, skins, cdata->skins_count * sizeof(LnvS3dSkin), LNV_ALIGNOF(LnvS3dSkin));
-    if (nodes) lnv_free(tr.alloc, nodes, cdata->nodes_count * sizeof(LnvS3dNode), LNV_ALIGNOF(LnvS3dNode));
-    if (meshes) lnv_free(tr.alloc, meshes, cdata->meshes_count * sizeof(LnvR3dMesh), LNV_ALIGNOF(LnvR3dMesh));
-    if (mats) lnv_free(tr.alloc, mats, cdata->materials_count * sizeof(LnvR3dMaterial), LNV_ALIGNOF(LnvR3dMaterial));
-    if (img_texs) lnv_free(tr.alloc, img_texs, cdata->images_count * sizeof(LnvGpuTexture), LNV_ALIGNOF(LnvGpuTexture));
-    cgltf_free(cdata);
-    return lnv_mi_tracker_finalize_(&tr, out_asset, out_stats);
+    if (dec->mesh_count > 0u) {
+        meshes = (LnvR3dMesh *)lnv_alloc(tr->alloc, (size_t)dec->mesh_count * sizeof(LnvR3dMesh),
+                                         LNV_ALIGNOF(LnvR3dMesh));
+        if (!meshes) { r = LNV_ERR_OUT_OF_MEMORY; goto fail; }
+        memset(meshes, 0, (size_t)dec->mesh_count * sizeof(LnvR3dMesh));
+        for (i = 0u; i < dec->mesh_count; ++i) {
+            const MiGltfDecMesh_ *dm = &dec->meshes[i];
+            LnvR3dMorphTargetData morphs[LNV_MI_MAX_MORPHS_];
+            LnvR3dMeshDesc md = lnv_r3d_mesh_desc_init();
+            memset(morphs, 0, sizeof(morphs));
+            for (j = 0u; j < dm->max_morphs; ++j) morphs[j].position_deltas = dm->morph_pos[j];
+            md.vertex_count = dm->total_v;
+            md.positions = dm->pos;
+            md.normals = dm->nrm;
+            md.tangents = dm->tan;
+            md.uv0 = dm->uv0;
+            md.uv1 = dm->uv1;
+            md.joints = dm->joints;
+            md.weights = dm->weights;
+            md.index_format = LNV_R3D_INDEX_UINT32;
+            md.indices = dm->indices;
+            md.index_count = dm->total_i;
+            md.submeshes = dm->subs;
+            md.submesh_count = dm->sub_cnt;
+            md.morph_targets = dm->max_morphs > 0u ? morphs : NULL;
+            md.morph_target_count = dm->max_morphs;
+            md.flags = tr->opts.retain_mesh_cpu_copy ? LNV_R3D_MESH_RETAIN_CPU_COPY : 0u;
+            r = lnv_r3d_mesh_create(tr->r3d, &md, &meshes[i]);
+            if (r != LNV_OK) goto fail;
+            r = lnv_mi_push_mesh_(tr, meshes[i]);
+            if (r != LNV_OK) { lnv_r3d_mesh_destroy(tr->r3d, meshes[i]); goto fail; }
+            tr->vertices_total += dm->total_v;
+            tr->triangles_total += dm->total_i / 3u;
+        }
+    }
+
+    r = lnv_s3d_node_create(scene, tr->opts.parent_node, "gltf_root", &tr->root_node);
+    if (r != LNV_OK) goto fail;
+
+    if (dec->node_count > 0u) {
+        nodes = (LnvS3dNode *)lnv_alloc(tr->alloc, (size_t)dec->node_count * sizeof(LnvS3dNode),
+                                        LNV_ALIGNOF(LnvS3dNode));
+        if (!nodes) { r = LNV_ERR_OUT_OF_MEMORY; goto fail; }
+        memset(nodes, 0, (size_t)dec->node_count * sizeof(LnvS3dNode));
+        for (i = 0u; i < dec->node_count; ++i) {
+            r = lnv_s3d_node_create(scene, tr->root_node, dec->nodes[i].name, &nodes[i]);
+            if (r != LNV_OK) goto fail;
+            r = lnv_mi_push_node_(tr, nodes[i]);
+            if (r != LNV_OK) { lnv_s3d_node_destroy(scene, nodes[i]); goto fail; }
+        }
+        for (i = 0u; i < dec->node_count; ++i) {
+            const MiGltfDecNode_ *dn = &dec->nodes[i];
+            if (dn->parent_idx >= 0 && (uint32_t)dn->parent_idx < dec->node_count) {
+                r = lnv_s3d_node_set_parent(scene, nodes[i], nodes[dn->parent_idx]);
+                if (r != LNV_OK) goto fail;
+            }
+            r = lnv_s3d_node_set_trs(scene, nodes[i], &dn->trs);
+            if (r != LNV_OK) goto fail;
+            if (dn->mesh_idx >= 0 && meshes && (uint32_t)dn->mesh_idx < dec->mesh_count) {
+                const MiGltfDecMesh_ *dm = &dec->meshes[dn->mesh_idx];
+                LnvR3dMaterial sub_mats[LNV_MI_MAX_PRIMITIVES_];
+                LnvR3dMaterial null_mat = {0};
+                for (j = 0u; j < dm->sub_cnt; ++j) {
+                    int32_t mi = dm->sub_mat_idx[j];
+                    sub_mats[j] = (mi >= 0 && mats && (uint32_t)mi < dec->material_count) ?
+                        mats[mi] : (mats ? mats[0] : (has_default_mat ? default_mat : null_mat));
+                }
+                r = lnv_s3d_node_set_mesh(scene, nodes[i], meshes[dn->mesh_idx], sub_mats, dm->sub_cnt);
+                if (r != LNV_OK) goto fail;
+            }
+            if (dn->has_cam) {
+                r = lnv_s3d_node_set_camera(scene, nodes[i], &dn->cam);
+                if (r != LNV_OK) goto fail;
+            }
+            if (dn->has_light) {
+                r = lnv_s3d_node_set_light(scene, nodes[i], &dn->light);
+                if (r != LNV_OK) goto fail;
+            }
+        }
+    }
+
+    if (dec->skin_count > 0u && nodes != NULL) {
+        skins = (LnvS3dSkin *)lnv_alloc(tr->alloc, (size_t)dec->skin_count * sizeof(LnvS3dSkin),
+                                        LNV_ALIGNOF(LnvS3dSkin));
+        if (!skins) { r = LNV_ERR_OUT_OF_MEMORY; goto fail; }
+        for (i = 0u; i < dec->skin_count; ++i) {
+            const MiGltfDecSkin_ *ds = &dec->skins[i];
+            LnvS3dNode jnodes[LNV_MI_MAX_JOINTS_];
+            LnvS3dSkinDesc sd = lnv_s3d_skin_desc_init();
+            for (j = 0u; j < ds->joint_count; ++j) jnodes[j] = nodes[ds->joint_node_idx[j]];
+            sd.joints = jnodes;
+            sd.inverse_bind_matrices = ds->ibms;
+            sd.joint_count = ds->joint_count;
+            if (ds->skeleton_node_idx >= 0) sd.skeleton_root = nodes[ds->skeleton_node_idx];
+            r = lnv_s3d_skin_create(scene, &sd, &skins[i]);
+            if (r != LNV_OK) goto fail;
+            r = lnv_mi_push_skin_(tr, skins[i]);
+            if (r != LNV_OK) { lnv_s3d_skin_destroy(scene, skins[i]); goto fail; }
+        }
+        for (i = 0u; i < dec->node_count; ++i) {
+            if (dec->nodes[i].skin_idx >= 0 && (uint32_t)dec->nodes[i].skin_idx < dec->skin_count) {
+                r = lnv_s3d_node_set_skin(scene, nodes[i], skins[dec->nodes[i].skin_idx]);
+                if (r != LNV_OK) goto fail;
+            }
+        }
+    }
+
+    for (i = 0u; i < dec->clip_count; ++i) {
+        const MiGltfDecClip_ *dc = &dec->clips[i];
+        LnvS3dAnimChannelDesc *chs;
+        LnvS3dClip clip = {0};
+        LnvS3dClipDesc cd = lnv_s3d_clip_desc_init();
+        if (dc->channel_count == 0u || nodes == NULL) continue;
+        chs = (LnvS3dAnimChannelDesc *)lnv_alloc(tr->alloc, (size_t)dc->channel_count * sizeof(LnvS3dAnimChannelDesc),
+                                                 LNV_ALIGNOF(LnvS3dAnimChannelDesc));
+        if (!chs) { r = LNV_ERR_OUT_OF_MEMORY; goto fail; }
+        for (j = 0u; j < dc->channel_count; ++j) {
+            const MiGltfDecChan_ *dch = &dc->channels[j];
+            chs[j].target_node = nodes[dch->target_node_idx];
+            chs[j].path = dch->path;
+            chs[j].interpolation = dch->interp;
+            chs[j].times_sec = dch->times;
+            chs[j].values = dch->values;
+            chs[j].keyframe_count = dch->keyframe_count;
+            chs[j].morph_count = dch->morph_count;
+        }
+        cd.name = dc->owned_name;
+        cd.channels = chs;
+        cd.channel_count = dc->channel_count;
+        r = lnv_s3d_clip_create(scene, &cd, &clip);
+        lnv_free(tr->alloc, chs, (size_t)dc->channel_count * sizeof(LnvS3dAnimChannelDesc), LNV_ALIGNOF(LnvS3dAnimChannelDesc));
+        if (r != LNV_OK) goto fail;
+        r = lnv_mi_push_clip_(tr, clip);
+        if (r != LNV_OK) { lnv_s3d_clip_destroy(scene, clip); goto fail; }
+    }
+
+    if (skins) lnv_free(tr->alloc, skins, (size_t)dec->skin_count * sizeof(LnvS3dSkin), LNV_ALIGNOF(LnvS3dSkin));
+    if (nodes) lnv_free(tr->alloc, nodes, (size_t)dec->node_count * sizeof(LnvS3dNode), LNV_ALIGNOF(LnvS3dNode));
+    if (meshes) lnv_free(tr->alloc, meshes, (size_t)dec->mesh_count * sizeof(LnvR3dMesh), LNV_ALIGNOF(LnvR3dMesh));
+    if (mats) lnv_free(tr->alloc, mats, (size_t)dec->material_count * sizeof(LnvR3dMaterial), LNV_ALIGNOF(LnvR3dMaterial));
+    if (img_texs) lnv_free(tr->alloc, img_texs, (size_t)dec->image_count * sizeof(LnvGpuTexture), LNV_ALIGNOF(LnvGpuTexture));
+    return lnv_mi_tracker_finalize_(tr, out_asset, out_stats);
 
 fail:
-    if (skins) lnv_free(tr.alloc, skins, cdata->skins_count * sizeof(LnvS3dSkin), LNV_ALIGNOF(LnvS3dSkin));
-    if (nodes) lnv_free(tr.alloc, nodes, cdata->nodes_count * sizeof(LnvS3dNode), LNV_ALIGNOF(LnvS3dNode));
-    if (meshes) lnv_free(tr.alloc, meshes, cdata->meshes_count * sizeof(LnvR3dMesh), LNV_ALIGNOF(LnvR3dMesh));
-    if (mats) lnv_free(tr.alloc, mats, cdata->materials_count * sizeof(LnvR3dMaterial), LNV_ALIGNOF(LnvR3dMaterial));
-    if (img_texs) lnv_free(tr.alloc, img_texs, cdata->images_count * sizeof(LnvGpuTexture), LNV_ALIGNOF(LnvGpuTexture));
-    if (cdata) cgltf_free(cdata);
-    lnv_mi_tracker_rollback_(&tr);
+    if (skins) lnv_free(tr->alloc, skins, (size_t)dec->skin_count * sizeof(LnvS3dSkin), LNV_ALIGNOF(LnvS3dSkin));
+    if (nodes) lnv_free(tr->alloc, nodes, (size_t)dec->node_count * sizeof(LnvS3dNode), LNV_ALIGNOF(LnvS3dNode));
+    if (meshes) lnv_free(tr->alloc, meshes, (size_t)dec->mesh_count * sizeof(LnvR3dMesh), LNV_ALIGNOF(LnvR3dMesh));
+    if (mats) lnv_free(tr->alloc, mats, (size_t)dec->material_count * sizeof(LnvR3dMaterial), LNV_ALIGNOF(LnvR3dMaterial));
+    if (img_texs) lnv_free(tr->alloc, img_texs, (size_t)dec->image_count * sizeof(LnvGpuTexture), LNV_ALIGNOF(LnvGpuTexture));
+    lnv_mi_tracker_rollback_(tr);
+    return r;
+}
+
+LnvResult lnv_model_import_gltf_memory(LnvScene3D *scene, const void *data, size_t byte_len,
+                                       const LnvFileSystem *external_fs, const char *base_dir,
+                                       const LnvModelImportOptions *opts,
+                                       LnvS3dAsset *out_asset, LnvModelImportStats *out_stats)
+{
+    LnvMiResolvedOpts_ ropts;
+    LnvMiTracker_ tr;
+    MiGltfDecoded_ dec;
+    LnvResult r;
+
+    if (out_asset != NULL) out_asset->id = 0u;
+    if (scene == NULL || data == NULL || byte_len == 0u || out_asset == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_mi_resolve_opts_(opts, &ropts);
+    if (r != LNV_OK) return r;
+    if ((uint64_t)byte_len > ropts.max_file_bytes) return LNV_ERR_LIMIT_EXCEEDED;
+
+    r = lnv_mi_tracker_init_(&tr, scene, &ropts);
+    if (r != LNV_OK) return r;
+
+    r = mi_gltf_decode_cpu_(data, byte_len, external_fs, base_dir, &ropts, tr.alloc, &dec);
+    if (r != LNV_OK) {
+        lnv_mi_tracker_rollback_(&tr);
+        return r;
+    }
+
+    r = mi_gltf_commit_scene_(&tr, &dec, out_asset, out_stats);
+    mi_gltf_decoded_destroy_(&dec);
     return r;
 }
 
@@ -981,36 +1219,12 @@ LnvResult lnv_model_import_gltf_fs(LnvScene3D *scene, const LnvFileSystem *fs, c
 LnvResult lnv_mi_fuzz_validate_gltf_(const void *data, size_t byte_len)
 {
     LnvMiResolvedOpts_ ropts;
-    MiCgltfMemCtx_ mctx;
-    MiCgltfFileCtx_ fctx;
-    cgltf_options copts;
-    cgltf_data *cdata = NULL;
-    cgltf_result cr;
+    MiGltfDecoded_ dec;
     LnvResult r;
     if (data == NULL || byte_len == 0u) return LNV_ERR_INVALID_ARGUMENT;
     lnv_mi_resolve_opts_(NULL, &ropts);
     if ((uint64_t)byte_len > ropts.max_file_bytes) return LNV_ERR_LIMIT_EXCEEDED;
-
-    memset(&mctx, 0, sizeof(mctx));
-    mctx.alloc = lnv_default_allocator();
-    mctx.budget_bytes = ropts.max_memory_budget_bytes;
-
-    memset(&fctx, 0, sizeof(fctx));
-    fctx.alloc = mctx.alloc;
-    fctx.allow_external = false;
-
-    memset(&copts, 0, sizeof(copts));
-    copts.memory.alloc_func = mi_cgltf_alloc_;
-    copts.memory.free_func = mi_cgltf_free_;
-    copts.memory.user_data = &mctx;
-    copts.file.read = mi_cgltf_file_read_;
-    copts.file.release = mi_cgltf_file_release_;
-    copts.file.user_data = &fctx;
-
-    cr = cgltf_parse(&copts, data, byte_len, &cdata);
-    if (cr != cgltf_result_success) return mi_cgltf_res_to_lnv_(cr);
-    r = mi_gltf_check_limits_(cdata, &ropts);
-    if (r == LNV_OK && cgltf_validate(cdata) != cgltf_result_success) r = LNV_ERR_INVALID_DATA;
-    cgltf_free(cdata);
+    r = mi_gltf_decode_cpu_(data, byte_len, NULL, NULL, &ropts, lnv_default_allocator(), &dec);
+    mi_gltf_decoded_destroy_(&dec);
     return r;
 }
