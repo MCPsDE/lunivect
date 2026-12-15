@@ -117,6 +117,35 @@ def format_entry_markdown(entry: KnownIssue) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _split_md_table_cells(inner: str) -> List[str]:
+    """Split Markdown table row interior on unescaped `|` outside backtick code spans."""
+    cells: List[str] = []
+    buf: List[str] = []
+    in_code = False
+    i = 0
+    n = len(inner)
+    while i < n:
+        ch = inner[i]
+        if ch == "\\" and i + 1 < n and inner[i + 1] == "|":
+            buf.append(r"\|")
+            i += 2
+            continue
+        if ch == "`":
+            in_code = not in_code
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "|" and not in_code:
+            cells.append("".join(buf).strip())
+            buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    cells.append("".join(buf).strip())
+    return cells
+
+
 def parse_table_rows(table_text: str) -> Tuple[List[KnownIssue], List[str]]:
     """Parse KI rows from a KNOWN_ISSUES.md Markdown table."""
     entries: List[KnownIssue] = []
@@ -125,7 +154,7 @@ def parse_table_rows(table_text: str) -> Tuple[List[KnownIssue], List[str]]:
         line = raw_line.strip()
         if not (line.startswith("|") and line.endswith("|")):
             continue
-        cells = [c.strip() for c in UNESCAPED_PIPE_RE.split(line[1:-1])]
+        cells = _split_md_table_cells(line[1:-1])
         if len(cells) < 5:
             continue
         kid_clean = re.sub(r"^[`*\s]+|[`*\s]+$", "", cells[0])
