@@ -264,8 +264,46 @@ static uint64_t lnv_gpu_next_pow2_u64_(uint64_t v)
 
 static void lnv_gpu_upload_release_chunk_(LnvGpuDevice *dev, LnvGpuUploadChunk_ *c)
 {
-    (void)lnv_handle_table_release(&dev->buffers, c->handle.id);
+    if (c->handle.id != 0) {
+        (void)lnv_handle_table_release(&dev->buffers, c->handle.id);
+        c->handle.id = 0;
+    }
     dev->be->buffer_destroy(dev->be_self, c->native);
+}
+
+static void lnv_gpu_upload_invalidate_slot_handles_(LnvGpuDevice *dev, LnvGpuUploadSlot_ *slot)
+{
+    size_t i;
+    for (i = 0; i < slot->chunks.count; ++i) {
+        LnvGpuUploadChunk_ *c = LNV_VEC_AT(&slot->chunks, LnvGpuUploadChunk_, i);
+        if (c->handle.id != 0) {
+            (void)lnv_handle_table_release(&dev->buffers, c->handle.id);
+            c->handle.id = 0;
+        }
+    }
+}
+
+static LnvResult lnv_gpu_upload_bind_handle_(LnvGpuDevice *dev, LnvGpuUploadChunk_ *c)
+{
+    LnvGpuBufferRec_ *rec;
+    void *payload = NULL;
+    uint64_t id = 0;
+    LnvResult r;
+    if (c->handle.id != 0) return LNV_OK;
+    r = lnv_handle_table_create(&dev->buffers, &id, &payload);
+    if (r != LNV_OK) return lnv_gpu_fail_(dev, r, "upload memory: %s", lnv_result_description(r));
+    rec = (LnvGpuBufferRec_ *)payload;
+    memset(rec, 0, sizeof(*rec));
+    rec->native = c->native;
+    rec->desc.size = (uint32_t)sizeof(LnvGpuBufferDesc);
+    rec->desc.byte_size = c->capacity;
+    rec->desc.usage = LNV_GPU_BUFFER_VERTEX | LNV_GPU_BUFFER_INDEX | LNV_GPU_BUFFER_UNIFORM | LNV_GPU_BUFFER_COPY_SRC;
+    rec->desc.memory = LNV_GPU_MEMORY_UPLOAD;
+    rec->flags = LNV_GPU_REC_INTERNAL;
+    lnv_gpu_copy_name_(rec->name, "lnv-upload");
+    rec->desc.debug_name = rec->name;
+    c->handle.id = id;
+    return LNV_OK;
 }
 
 void lnv_gpu_upload_release_all_(LnvGpuDevice *dev)
@@ -308,9 +346,8 @@ LnvResult lnv_gpu_upload_alloc_(LnvGpuDevice *dev, uint64_t size, uint64_t align
 {
     LnvGpuUploadSlot_ *slot = &dev->slots[dev->frame % dev->frames_in_flight];
     LnvGpuUploadChunk_ nc, *c;
-    LnvGpuBufferRec_ *rec;
-    void *payload = NULL, *mapped = NULL;
-    uint64_t id = 0, cap;
+    void *mapped = NULL;
+    uint64_t cap;
     LnvResult r;
     LNV_ASSERT(dev->in_frame && size != 0 && size <= LNV_GPU_UPLOAD_MAX_ALLOC);
     if (slot->chunks.count != 0) {
@@ -318,6 +355,8 @@ LnvResult lnv_gpu_upload_alloc_(LnvGpuDevice *dev, uint64_t size, uint64_t align
         c = LNV_VEC_AT(&slot->chunks, LnvGpuUploadChunk_, slot->chunks.count - 1u);
         off = (c->used + align - 1u) & ~(align - 1u);
         if (off >= c->used && off <= c->capacity && size <= c->capacity - off) {
+            r = lnv_gpu_upload_bind_handle_(dev, c);
+            if (r != LNV_OK) return r;
             c->used = off + size;
             *out_chunk = c;
             *out_offset = off;
@@ -334,26 +373,15 @@ LnvResult lnv_gpu_upload_alloc_(LnvGpuDevice *dev, uint64_t size, uint64_t align
         if (nc.native != 0) dev->be->buffer_destroy(dev->be_self, nc.native);
         return lnv_gpu_fail_(dev, LNV_ERR_INVALID_DATA, "upload memory: backend returned no buffer or mapping");
     }
-    r = lnv_handle_table_create(&dev->buffers, &id, &payload);
-    if (r != LNV_OK) {
-        dev->be->buffer_destroy(dev->be_self, nc.native);
-        return lnv_gpu_fail_(dev, r, "upload memory: %s", lnv_result_description(r));
-    }
-    rec = (LnvGpuBufferRec_ *)payload;
-    memset(rec, 0, sizeof(*rec));
-    rec->native = nc.native;
-    rec->desc.size = (uint32_t)sizeof(LnvGpuBufferDesc);
-    rec->desc.byte_size = cap;
-    rec->desc.usage = LNV_GPU_BUFFER_VERTEX | LNV_GPU_BUFFER_INDEX | LNV_GPU_BUFFER_UNIFORM | LNV_GPU_BUFFER_COPY_SRC;
-    rec->desc.memory = LNV_GPU_MEMORY_UPLOAD;
-    rec->flags = LNV_GPU_REC_INTERNAL;
-    lnv_gpu_copy_name_(rec->name, "lnv-upload");
-    rec->desc.debug_name = rec->name;
-    if (dev->be->set_debug_name != NULL) dev->be->set_debug_name(dev->be_self, LNV_GPU_OBJECT_BUFFER, nc.native, rec->name);
-    nc.handle.id = id;
     nc.cpu = (unsigned char *)mapped;
     nc.capacity = cap;
     nc.used = size;
+    r = lnv_gpu_upload_bind_handle_(dev, &nc);
+    if (r != LNV_OK) {
+        dev->be->buffer_destroy(dev->be_self, nc.native);
+        return r;
+    }
+    if (dev->be->set_debug_name != NULL) dev->be->set_debug_name(dev->be_self, LNV_GPU_OBJECT_BUFFER, nc.native, "lnv-upload");
     if (lnv_vec_push(&slot->chunks, &nc) != LNV_OK) {
         lnv_gpu_upload_release_chunk_(dev, &nc);
         return lnv_gpu_fail_(dev, LNV_ERR_OUT_OF_MEMORY, "upload memory: out of memory");
@@ -623,7 +651,10 @@ static void lnv_gpu_device_free_(LnvGpuDevice *dev)
     lnv_handle_table_destroy(&dev->pipelines);
     lnv_handle_table_destroy(&dev->compute_pipelines);
     for (i = 0; i < LNV_GPU_MAX_FRAMES_IN_FLIGHT; ++i) lnv_vec_destroy(&dev->slots[i].chunks);
-    for (i = 0; i < LNV_GPU_MAX_COMMAND_BUFFERS; ++i) lnv_vec_destroy(&dev->cmd_pool[i].cmds);
+    for (i = 0; i < LNV_GPU_MAX_COMMAND_BUFFERS; ++i) {
+        lnv_vec_destroy(&dev->cmd_pool[i].cmds);
+        lnv_vec_destroy(&dev->cmd_pool[i].readback_writes);
+    }
     lnv_vec_destroy(&dev->retired);
     lnv_vec_destroy(&dev->pending);
     lnv_vec_destroy(&dev->scratch);
@@ -825,6 +856,7 @@ LnvResult lnv_gpu_device_create_custom(LnvContext *ctx, const LnvGpuDeviceDesc *
     for (i = 0; i < LNV_GPU_MAX_COMMAND_BUFFERS; ++i) {
         dev->cmd_pool[i].device = dev;
         lnv_vec_init(&dev->cmd_pool[i].cmds, a, sizeof(LnvGpuCmd), LNV_ALIGNOF(LnvGpuCmd));
+        lnv_vec_init(&dev->cmd_pool[i].readback_writes, a, sizeof(LnvGpuBuffer), LNV_ALIGNOF(LnvGpuBuffer));
         lnv_gpu_cmd_reset_(&dev->cmd_pool[i]);
     }
     lnv_vec_init(&dev->retired, a, sizeof(LnvGpuRetired_), LNV_ALIGNOF(LnvGpuRetired_));
@@ -1130,6 +1162,7 @@ LnvResult lnv_gpu_end_frame(LnvGpuDevice *device)
             if (r == LNV_OK) r = e;
         }
     }
+    lnv_gpu_upload_invalidate_slot_handles_(device, &device->slots[device->frame % device->frames_in_flight]);
     device->last_ended = device->frame;
     device->in_frame = false;
     device->frame_timing_active = false;
@@ -1144,6 +1177,7 @@ LnvResult lnv_gpu_end_frame(LnvGpuDevice *device)
 void lnv_gpu_frame_completed(LnvGpuDevice *device, uint64_t frame)
 {
     LNV_VERIFY_ARG_VOID(device != NULL);
+    if (lnv_context_check_thread(device->ctx) != LNV_OK) return;
     if (frame > device->last_ended || frame <= device->host_completed) return;
     device->host_completed = frame;
     lnv_gpu_collect_(device);
@@ -1236,6 +1270,12 @@ LnvResult lnv_gpu_submit(LnvGpuDevice *device, LnvGpuCommandBuffer *cmd)
                 lnv_vec_clear(&device->pending);
             }
             if (r == LNV_OK) {
+                size_t ri;
+                for (ri = 0; ri < cmd->readback_writes.count; ++ri) {
+                    LnvGpuBuffer rb_h = *LNV_VEC_AT(&cmd->readback_writes, LnvGpuBuffer, ri);
+                    LnvGpuBufferRec_ *rb_rec = lnv_gpu_buffer_rec_(device, rb_h);
+                    if (rb_rec != NULL) rb_rec->last_write_frame = device->frame;
+                }
                 if (device->diag_submits != 0) lnv_diag_counter_add(device->ctx, device->diag_submits, 1);
                 if (device->diag_draws != 0 && cmd->draws != 0) lnv_diag_counter_add(device->ctx, device->diag_draws, cmd->draws);
             }

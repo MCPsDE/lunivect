@@ -3585,6 +3585,151 @@ static void test_rfc0022_part3_validation(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+typedef struct QaLowThreadArgs_ {
+    LnvGpuDevice *dev;
+    LnvGpuBuffer buf;
+    LnvGpuTexture tex;
+    uint64_t frame_to_complete;
+    LnvResult buf_desc_res;
+    LnvResult tex_desc_res;
+} QaLowThreadArgs_;
+
+static void qa_low_wrong_thread_fn_(void *arg)
+{
+    QaLowThreadArgs_ *a = (QaLowThreadArgs_ *)arg;
+    LnvGpuBufferDesc bd;
+    LnvGpuTextureDesc td;
+    lnv_gpu_frame_completed(a->dev, a->frame_to_complete);
+    a->buf_desc_res = lnv_gpu_buffer_desc(a->dev, a->buf, &bd);
+    a->tex_desc_res = lnv_gpu_texture_desc(a->dev, a->tex, &td);
+}
+
+static void test_qa_low_audit_regressions(void)
+{
+    Fx f;
+    LnvGpuBuffer gpu_buf, rb;
+    LnvGpuTexture tex;
+    LnvGpuCommandBuffer *cmd;
+    LnvGpuBufferDesc bd;
+    LnvGpuTextureDesc td;
+    LnvGpuTransient t1, t2, t3;
+    uint32_t out_word = 0u;
+    uint32_t init_words[4] = {1u, 2u, 3u, 4u};
+
+    /* Host-completed device with 2 frames in flight so we control completion precisely. */
+    LNV_REQUIRE(fx_init_ex(&f, 2, true, 0, NULL));
+    gpu_buf = mk_buffer(&f, sizeof(init_words), LNV_GPU_BUFFER_COPY_SRC | LNV_GPU_BUFFER_COPY_DST, LNV_GPU_MEMORY_GPU, "src");
+    rb = mk_buffer(&f, sizeof(init_words), LNV_GPU_BUFFER_COPY_DST, LNV_GPU_MEMORY_READBACK, "rb");
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.width = 4u;
+    td.height = 4u;
+    td.usage = LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_DST;
+    td.debug_name = "qa_low_tex";
+    LNV_REQUIRE(lnv_gpu_texture_create(f.dev, &td, NULL, &tex) == LNV_OK);
+
+    /* G-15 (KI-166): READBACK last_write_frame must NOT advance during recording if discarded/failed. */
+    /* 1a. Unsubmitted command buffer discarded at end_frame. */
+    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+    cmd = frame_cmd(&f);
+    lnv_gpu_cmd_copy_buffer(cmd, gpu_buf, 0, rb, 0, 16);
+    LNV_CHECK_EQ_INT(lnv_gpu_end_frame(f.dev), LNV_ERR_PRECONDITION);
+    LNV_CHECK_OK(lnv_gpu_buffer_read(f.dev, rb, 0, &out_word, sizeof(out_word)));
+    tb_complete(&f.tb, 1);
+    lnv_gpu_frame_completed(f.dev, 1);
+
+    /* 1b. Command buffer that later fails recording validation before submit. */
+    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+    cmd = frame_cmd(&f);
+    lnv_gpu_cmd_copy_buffer(cmd, gpu_buf, 0, rb, 0, 16);
+    lnv_gpu_cmd_copy_buffer(cmd, gpu_buf, 0, rb, 0, 64); /* out of bounds -> cmd error */
+    LNV_CHECK_EQ_INT(lnv_gpu_submit(f.dev, cmd), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    LNV_CHECK_OK(lnv_gpu_buffer_read(f.dev, rb, 0, &out_word, sizeof(out_word)));
+    tb_complete(&f.tb, 2);
+    lnv_gpu_frame_completed(f.dev, 2);
+
+    /* 1c. Backend execute failure on submit must not advance last_write_frame. */
+    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+    cmd = frame_cmd(&f);
+    lnv_gpu_cmd_copy_buffer(cmd, gpu_buf, 0, rb, 0, 16);
+    f.tb.next_execute_result = LNV_ERR_OUT_OF_MEMORY;
+    LNV_CHECK_EQ_INT(lnv_gpu_submit(f.dev, cmd), LNV_ERR_OUT_OF_MEMORY);
+    f.tb.next_execute_result = LNV_OK;
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    LNV_CHECK_OK(lnv_gpu_buffer_read(f.dev, rb, 0, &out_word, sizeof(out_word)));
+    tb_complete(&f.tb, 3);
+    lnv_gpu_frame_completed(f.dev, 3);
+
+    /* 1d. Successful submit DOES advance last_write_frame (BUSY until frame 4 completes). */
+    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+    LNV_CHECK_OK(lnv_gpu_buffer_update(f.dev, gpu_buf, 0, init_words, sizeof(init_words)));
+    cmd = frame_cmd(&f);
+    lnv_gpu_cmd_copy_buffer(cmd, gpu_buf, 0, rb, 0, 16);
+    LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    LNV_CHECK_EQ_INT(lnv_gpu_buffer_read(f.dev, rb, 0, &out_word, sizeof(out_word)), LNV_ERR_BUSY);
+
+    /* G-16 (KI-167): off-owner-thread calls to frame_completed / buffer_desc / texture_desc. */
+    {
+        QaLowThreadArgs_ args;
+        LnvThread *th = NULL;
+        memset(&args, 0, sizeof(args));
+        args.dev = f.dev;
+        args.buf = gpu_buf;
+        args.tex = tex;
+        args.frame_to_complete = 4;
+        LNV_REQUIRE(lnv_thread_create(NULL, qa_low_wrong_thread_fn_, &args, "gpu-qa-low-th", &th) == LNV_OK);
+        lnv_thread_join(th);
+        LNV_CHECK_EQ_INT(args.buf_desc_res, LNV_ERR_WRONG_THREAD);
+        LNV_CHECK_EQ_INT(args.tex_desc_res, LNV_ERR_WRONG_THREAD);
+        /* Off-thread lnv_gpu_frame_completed must have been ignored. */
+        LNV_CHECK_EQ_U64(lnv_gpu_completed_frame(f.dev), 3u);
+        LNV_CHECK_EQ_INT(lnv_gpu_buffer_read(f.dev, rb, 0, &out_word, sizeof(out_word)), LNV_ERR_BUSY);
+        tb_complete(&f.tb, 4);
+        lnv_gpu_frame_completed(f.dev, 4);
+        LNV_CHECK_EQ_U64(lnv_gpu_completed_frame(f.dev), 4u);
+        LNV_CHECK_OK(lnv_gpu_buffer_read(f.dev, rb, 0, &out_word, sizeof(out_word)));
+        LNV_CHECK_EQ_U64(out_word, 1u);
+    }
+
+    /* G-19 (KI-170): single-chunk steady-state lnv_gpu_frame_alloc handle must become stale after end_frame,
+       including when the same upload slot is recycled on frame N + frames_in_flight. */
+    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK); /* frame 5, slot 1 */
+    LNV_REQUIRE(lnv_gpu_frame_alloc(f.dev, 64, 16, &t1) == LNV_OK);
+    LNV_CHECK_OK(lnv_gpu_buffer_desc(f.dev, t1.buffer, &bd));
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    LNV_CHECK_EQ_INT(lnv_gpu_buffer_desc(f.dev, t1.buffer, &bd), LNV_ERR_STALE_HANDLE);
+    tb_complete(&f.tb, 5);
+    lnv_gpu_frame_completed(f.dev, 5);
+
+    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK); /* frame 6, slot 0 */
+    LNV_REQUIRE(lnv_gpu_frame_alloc(f.dev, 64, 16, &t2) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_gpu_buffer_desc(f.dev, t1.buffer, &bd), LNV_ERR_STALE_HANDLE);
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    tb_complete(&f.tb, 6);
+    lnv_gpu_frame_completed(f.dev, 6);
+
+    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK); /* frame 7, slot 1 recycled (1 chunk) */
+    LNV_REQUIRE(lnv_gpu_frame_alloc(f.dev, 64, 16, &t3) == LNV_OK);
+    LNV_CHECK(t3.buffer.id != t1.buffer.id);
+    LNV_CHECK_EQ_INT(lnv_gpu_buffer_desc(f.dev, t1.buffer, &bd), LNV_ERR_STALE_HANDLE);
+    LNV_CHECK_OK(lnv_gpu_buffer_desc(f.dev, t3.buffer, &bd));
+    cmd = frame_cmd(&f);
+    lnv_gpu_cmd_copy_buffer(cmd, t1.buffer, 0, rb, 0, 16);
+    LNV_CHECK_EQ_INT(lnv_gpu_submit(f.dev, cmd), LNV_ERR_STALE_HANDLE);
+    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+    tb_complete(&f.tb, 7);
+    lnv_gpu_frame_completed(f.dev, 7);
+
+    lnv_gpu_texture_destroy(f.dev, tex);
+    lnv_gpu_buffer_destroy(f.dev, rb);
+    lnv_gpu_buffer_destroy(f.dev, gpu_buf);
+    fx_destroy(&f);
+    LNV_CHECK_EQ_U64(f.tb.premature_destroys + f.tb.use_after_free + f.tb.double_destroys, 0);
+}
+
 LNV_TEST_SUITE(gpu_frames) = {
     {"gpu.frames.deferred_destruction", test_deferred_destruction},
     {"gpu.frames.host_completion", test_host_completion},
@@ -3607,5 +3752,6 @@ LNV_TEST_SUITE(gpu_frames) = {
     {"gpu.common.rfc0022_part2_validation", test_rfc0022_part2_validation},
     {"gpu.common.rfc0022_part3_validation", test_rfc0022_part3_validation},
     {"gpu.frames.qa_audit_regressions", test_qa_audit_regressions},
+    {"gpu.frames.qa_low_audit_regressions", test_qa_low_audit_regressions},
 };
 LNV_TEST_SUITE_COUNT(gpu_frames);

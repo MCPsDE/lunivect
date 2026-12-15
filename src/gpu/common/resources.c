@@ -238,6 +238,10 @@ LnvResult lnv_gpu_buffer_desc(const LnvGpuDevice *device, LnvGpuBuffer buffer, L
     const LnvGpuBufferRec_ *rec;
     LNV_VERIFY_ARG(device != NULL && out_desc != NULL);
     memset(out_desc, 0, sizeof(*out_desc));
+    if (lnv_context_check_thread(device->ctx) != LNV_OK) {
+        return lnv_gpu_fail_(device, LNV_ERR_WRONG_THREAD,
+                             "lnv_gpu_buffer_desc: called from a thread that does not own the device");
+    }
     rec = lnv_gpu_buffer_rec_(device, buffer);
     if (rec == NULL) return LNV_ERR_STALE_HANDLE;
     *out_desc = rec->desc;
@@ -288,7 +292,7 @@ static bool lnv_gpu_texture_bytes_overflow_(uint32_t width, uint32_t height, uin
     return false;
 }
 
-static uint32_t lnv_gpu_max_mips_(uint32_t w, uint32_t h)
+uint32_t lnv_gpu_max_mips_(uint32_t w, uint32_t h)
 {
     uint32_t m = w > h ? w : h, levels = 1;
     while (m > 1u) {
@@ -296,6 +300,14 @@ static uint32_t lnv_gpu_max_mips_(uint32_t w, uint32_t h)
         levels++;
     }
     return levels;
+}
+
+static bool lnv_gpu_src_span_overflow_(uint32_t height, uint64_t row_bytes, uint32_t row_pitch)
+{
+    uint64_t tail;
+    if (height == 0u) return false;
+    tail = (uint64_t)(height - 1u) * (uint64_t)row_pitch;
+    return tail > (uint64_t)PTRDIFF_MAX || row_bytes > (uint64_t)PTRDIFF_MAX - tail;
 }
 
 static bool lnv_gpu_sample_count_ok_(uint32_t s)
@@ -494,6 +506,10 @@ LnvResult lnv_gpu_texture_create(LnvGpuDevice *device, const LnvGpuTextureDesc *
                                      "%s: initial[%u] needs a pointer and row_pitch >= %llu", fn, (unsigned)layer,
                                      (unsigned long long)min_pitch);
             }
+            if (lnv_gpu_src_span_overflow_(d.height, min_pitch, initial[layer].row_pitch)) {
+                return lnv_gpu_fail_(device, LNV_ERR_OVERFLOW,
+                                     "%s: initial[%u] source byte span overflows pointer arithmetic", fn, (unsigned)layer);
+            }
         }
     }
 
@@ -594,14 +610,17 @@ LnvResult lnv_gpu_texture_update(LnvGpuDevice *device, LnvGpuTexture texture, co
         return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: data must be non-NULL and row_pitch >= %llu", fn,
                              (unsigned long long)row_bytes);
     }
+    if (lnv_gpu_src_span_overflow_(reg.height, row_bytes, row_pitch)) {
+        return lnv_gpu_fail_(device, LNV_ERR_OVERFLOW, "%s: source byte span overflows pointer arithmetic", fn);
+    }
     pitch = (row_bytes + LNV_GPU_COPY_PITCH_ALIGNMENT - 1u) & ~(uint64_t)(LNV_GPU_COPY_PITCH_ALIGNMENT - 1u);
     total = pitch * reg.height;
     if (total > LNV_GPU_UPLOAD_MAX_ALLOC) return lnv_gpu_fail_(device, LNV_ERR_LIMIT_EXCEEDED, "%s: more than 256 MiB at once", fn);
     r = lnv_gpu_upload_alloc_(device, total, LNV_GPU_COPY_OFFSET_ALIGNMENT, &chunk, &src_off);
     if (r != LNV_OK) return r;
     for (y = 0; y < reg.height; ++y) {
-        memcpy(chunk->cpu + src_off + (uint64_t)y * pitch, (const unsigned char *)data + (size_t)y * row_pitch,
-               (size_t)row_bytes);
+        memcpy(chunk->cpu + src_off + (size_t)((uint64_t)y * pitch),
+               (const unsigned char *)data + (size_t)((uint64_t)y * (uint64_t)row_pitch), (size_t)row_bytes);
     }
     memset(&c, 0, sizeof(c));
     c.type = LNV_GPU_CMD_COPY_BUFFER_TO_TEXTURE;
@@ -621,6 +640,10 @@ LnvResult lnv_gpu_texture_desc(const LnvGpuDevice *device, LnvGpuTexture texture
     const LnvGpuTextureRec_ *rec;
     LNV_VERIFY_ARG(device != NULL && out_desc != NULL);
     memset(out_desc, 0, sizeof(*out_desc));
+    if (lnv_context_check_thread(device->ctx) != LNV_OK) {
+        return lnv_gpu_fail_(device, LNV_ERR_WRONG_THREAD,
+                             "lnv_gpu_texture_desc: called from a thread that does not own the device");
+    }
     rec = lnv_gpu_texture_rec_(device, texture);
     if (rec == NULL) return LNV_ERR_STALE_HANDLE;
     *out_desc = rec->desc;

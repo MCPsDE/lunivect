@@ -27,17 +27,17 @@
 
 ---
 
-## 2. 低危条目登记（留待后续低危批次处理）
+## 2. 低危条目登记与修复（G-14 至 G-20，低危收尾批次）
 
-| 编号 | 来源 | 严重 | 摘要 | 状态（AGENTS §6） |
-| :--- | :--- | :--- | :--- | :--- |
-| G-14 | `07#13` | 低 | Vulkan 设备扩展枚举固定 256 项栈缓冲并忽略 `VK_INCOMPLETE` | not started |
-| G-15 | `07#14` | 低 | `READBACK` 缓冲 `last_write_frame` 在录制阶段提前改写 | not started |
-| G-16 | `07#15` | 低 | `lnv_gpu_frame_completed`/`buffer_desc`/`texture_desc` 缺 owner 线程校验及注释补齐 | not started |
-| G-17 | `07#16` | 低 | 三后端纹理导入 mip 上限、Metal `Memoryless` 拦截、D3D11 平面导入调试层重命名警告 | not started |
-| G-18 | `07#17` | 低 | 32 位平台纹理上传 `(size_t)y * row_pitch` 偏移乘法溢出 | not started |
-| G-19 | `07#18` | 低 | `lnv_gpu_frame_alloc` 单块稳态下跨帧句柄不失效 | not started |
-| G-20 | `28#36` (GPU) | 低 | GPU 后端 OOM/边界非关键路径零碎收尾（与 `07#13..18` 一并排查） | not started |
+| 编号 | 来源 | 严重 | 摘要 | KI | 状态（AGENTS §6） |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| G-14 | `07#13` | 低 | Vulkan 实例/物理设备/队列族/设备扩展枚举改两段式动态分配并重试 `VK_INCOMPLETE` | KI-165 | implemented (tested on Windows ASan Vulkan; Linux/Android untested locally) |
+| G-15 | `07#14` | 低 | `READBACK` 缓冲 `last_write_frame` 改为提交成功后按 `cmd->readback_writes` 写入 | KI-166 | implemented (tested on Windows ASan mock) |
+| G-16 | `07#15` | 低 | `lnv_gpu_frame_completed`/`buffer_desc`/`texture_desc` 补属主线程校验及 `gpu.h` 注释 | KI-167 | implemented (tested on Windows ASan mock) |
+| G-17 | `07#16` | 低 | 三后端纹理导入 mip 上限、Metal `Memoryless` 拦截、D3D11/Vulkan 宿主调试名保护与平面去重命名 | KI-168 | implemented (D3D11/Vulkan tested on Windows ASan; Metal untested on macOS locally) |
+| G-18 | `07#17` | 低 | 32 位平台纹理上传 `lnv_gpu_src_span_overflow_` 拦截 `(size_t)y * row_pitch` 指针偏移溢出 | KI-169 | implemented (tested on Windows x64 ASan; 32-bit target untested locally) |
+| G-19 | `07#18` | 低 | `lnv_gpu_frame_alloc` 在 `end_frame` 立即释放上传块句柄并在复用槽位时分配新代际句柄（稳态 0 堆分配） | KI-170 | implemented (tested on Windows ASan mock) |
+| G-20 | `28#36` (GPU) | 低 | Vulkan 其余固定枚举栈缓冲（实例扩展/层、物理设备、队列族）与 D3D11 CPU 镜像缓冲 `SIZE_MAX` 校验一并收尾 | KI-165 | implemented (tested on Windows ASan D3D11/Vulkan) |
 
 ---
 

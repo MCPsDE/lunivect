@@ -354,8 +354,10 @@ LNV_API LnvResult lnv_gpu_end_frame(LnvGpuDevice *device);
 
 /**
  * Embedded mode with a host-owned queue (05-context-and-embedding.md §4.1): the host reports
- * that every frame <= `frame` has completed on the GPU. Values that go backwards or exceed the
- * last ended frame are ignored. @thread owner thread
+ * that every frame <= `frame` has completed on the GPU. Values that go backwards, exceed the
+ * last ended frame, or are reported off the owner thread are ignored.
+ * @thread owner thread
+ * @stability stable
  */
 LNV_API void lnv_gpu_frame_completed(LnvGpuDevice *device, uint64_t frame);
 
@@ -451,7 +453,12 @@ LNV_API LnvResult lnv_gpu_buffer_update(LnvGpuDevice *device, LnvGpuBuffer buffe
 LNV_API LnvResult lnv_gpu_buffer_read(LnvGpuDevice *device, LnvGpuBuffer buffer, uint64_t offset, void *dst,
                                       uint64_t size);
 
-/** Copy of the creation descriptor (debug_name points to the stored copy). */
+/**
+ * Copy of the creation descriptor (debug_name points to the stored copy).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
+ * @thread owner thread
+ * @stability stable
+ */
 LNV_API LnvResult lnv_gpu_buffer_desc(const LnvGpuDevice *device, LnvGpuBuffer buffer, LnvGpuBufferDesc *out_desc);
 
 /* ==== Textures ================================================================================ */
@@ -511,6 +518,12 @@ LNV_API void lnv_gpu_texture_destroy(LnvGpuDevice *device, LnvGpuTexture texture
  */
 LNV_API LnvResult lnv_gpu_texture_update(LnvGpuDevice *device, LnvGpuTexture texture, const LnvGpuTextureRegion *region,
                                          const void *data, uint32_t row_pitch);
+/**
+ * Copy of the creation descriptor (debug_name points to the stored copy).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
+ * @thread owner thread
+ * @stability stable
+ */
 LNV_API LnvResult lnv_gpu_texture_desc(const LnvGpuDevice *device, LnvGpuTexture texture, LnvGpuTextureDesc *out_desc);
 
 /* ==== YUV video frames (RFC-0019, @stability experimental) ==================================== */

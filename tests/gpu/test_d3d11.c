@@ -1440,6 +1440,81 @@ static void test_d3d11_qa_audit_regressions(void)
         DestroyWindow(hwnd);
     }
 
+    /* 4. G-17 (KI-168): planar NV12 import with debug names must not overwrite host texture's
+       debug name or emit D3D11 debug-layer rename warnings on ID3D11InfoQueue. */
+    {
+        ID3D11Device *d3d = lnv_gpu_d3d11_device(dev);
+        D3D11_TEXTURE2D_DESC td;
+        ID3D11Texture2D *nv12 = NULL;
+        LnvGpuD3D11TexturePlaneImport pi;
+        LnvGpuTexture ty = {0}, tuv = {0};
+        ID3D11InfoQueue *iq = NULL;
+        static const char host_name[] = "host.nv12.original";
+        char read_name[64];
+        UINT read_len = (UINT)sizeof(read_name);
+
+        LNV_REQUIRE(d3d != NULL);
+        memset(&td, 0, sizeof(td));
+        td.Width = 64u;
+        td.Height = 64u;
+        td.MipLevels = 1u;
+        td.ArraySize = 1u;
+        td.Format = DXGI_FORMAT_NV12;
+        td.SampleDesc.Count = 1u;
+        td.Usage = D3D11_USAGE_DEFAULT;
+        td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        if (SUCCEEDED(ID3D11Device_CreateTexture2D(d3d, &td, NULL, &nv12)) && nv12 != NULL) {
+            (void)ID3D11Texture2D_SetPrivateData(nv12, &WKPDID_D3DDebugObjectName,
+                                                 (UINT)strlen(host_name), host_name);
+            if (SUCCEEDED(ID3D11Device_QueryInterface(d3d, &IID_ID3D11InfoQueue, (void **)&iq)) && iq != NULL) {
+                ID3D11InfoQueue_ClearStoredMessages(iq);
+            }
+            memset(&pi, 0, sizeof(pi));
+            pi.size = (uint32_t)sizeof(pi);
+            pi.texture = nv12;
+            pi.plane_index = 0u;
+            pi.view_format = LNV_GPU_FORMAT_R8_UNORM;
+            pi.debug_name = "nv12.plane.y";
+            LNV_CHECK_OK(lnv_gpu_texture_import_d3d11_plane(dev, &pi, &ty));
+
+            pi.plane_index = 1u;
+            pi.view_format = LNV_GPU_FORMAT_RG8_UNORM;
+            pi.debug_name = "nv12.plane.uv";
+            LNV_CHECK_OK(lnv_gpu_texture_import_d3d11_plane(dev, &pi, &tuv));
+
+            memset(read_name, 0, sizeof(read_name));
+            read_len = (UINT)(sizeof(read_name) - 1u);
+            LNV_CHECK(SUCCEEDED(ID3D11Texture2D_GetPrivateData(nv12, &WKPDID_D3DDebugObjectName,
+                                                               &read_len, read_name)));
+            LNV_CHECK(read_len == (UINT)strlen(host_name) && memcmp(read_name, host_name, read_len) == 0);
+
+            if (iq != NULL) {
+                UINT64 nmsg = ID3D11InfoQueue_GetNumStoredMessages(iq);
+                UINT64 mi;
+                UINT64 warn_or_err = 0u;
+                for (mi = 0u; mi < nmsg; ++mi) {
+                    SIZE_T mlen = 0u;
+                    (void)ID3D11InfoQueue_GetMessage(iq, mi, NULL, &mlen);
+                    if (mlen > 0u) {
+                        D3D11_MESSAGE *msg = (D3D11_MESSAGE *)malloc(mlen);
+                        if (msg != NULL) {
+                            if (SUCCEEDED(ID3D11InfoQueue_GetMessage(iq, mi, msg, &mlen)) &&
+                                msg->Severity <= D3D11_MESSAGE_SEVERITY_WARNING) {
+                                warn_or_err++;
+                            }
+                            free(msg);
+                        }
+                    }
+                }
+                LNV_CHECK_EQ_U64(warn_or_err, 0u);
+                ID3D11InfoQueue_Release(iq);
+            }
+            lnv_gpu_texture_destroy(dev, tuv);
+            lnv_gpu_texture_destroy(dev, ty);
+            ID3D11Texture2D_Release(nv12);
+        }
+    }
+
     lnv_gpu_buffer_destroy(dev, gpu_buf);
     lnv_gpu_buffer_destroy(dev, rb);
     lnv_gpu_device_destroy(dev);

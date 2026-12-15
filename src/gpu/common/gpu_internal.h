@@ -179,6 +179,7 @@ struct LnvGpuCommandBuffer {
     bool in_use;
     LnvResult error;
     LnvVec cmds;                  /* LnvGpuCmd; capacity kept between frames */
+    LnvVec readback_writes;       /* LnvGpuBuffer handles written by COPY_* to READBACK (stamped on submit) */
     uint64_t draws;
     /* render pass state */
     bool in_pass;
@@ -310,6 +311,7 @@ LnvGpuTextureRec_ *lnv_gpu_texture_rec_(const LnvGpuDevice *dev, LnvGpuTexture h
 LnvGpuSamplerRec_ *lnv_gpu_sampler_rec_(const LnvGpuDevice *dev, LnvGpuSampler h);
 LnvGpuPipelineRec_ *lnv_gpu_pipeline_rec_(const LnvGpuDevice *dev, LnvGpuPipeline h);
 LnvGpuComputePipelineRec_ *lnv_gpu_compute_pipeline_rec_(const LnvGpuDevice *dev, LnvGpuComputePipeline h);
+uint32_t lnv_gpu_max_mips_(uint32_t w, uint32_t h);
 /* Release every remaining user resource (device destroy), logging leaks. */
 void lnv_gpu_resources_release_all_(LnvGpuDevice *dev);
 /* Register a texture whose native object a backend already created (imported host images). The
