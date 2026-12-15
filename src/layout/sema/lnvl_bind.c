@@ -1017,12 +1017,14 @@ static uint32_t bc_parse_unary_(BCompiler_ *C, uint32_t depth)
             return UINT32_MAX;
         }
         bc_next_(C);
-        /* Constant fold negative integer literal so -9223372036854775808 works cleanly too. */
+        /* Constant fold negative integer literal so -9223372036854775808 works cleanly too.
+         * Peek first and consume only on success so overflow/malformed tokens are not swallowed (KI-123). */
         if (t.kind == BT_MINUS && bc_peek_(C).kind == BT_INT) {
-            BTok_ nt = bc_next_(C);
+            BTok_ nt = bc_peek_(C);
             LnvlStr s = { C->src + nt.off, nt.len };
             int64_t iv = 0;
             if (lnvl_parse_number_i64(s, true, &iv)) {
+                (void)bc_next_(C);
                 id = bc_new_node_(C, BA_I64, t.off, (nt.off + nt.len) - t.off);
                 if (id != UINT32_MAX) C->ast[id].i64val = iv;
                 return id;

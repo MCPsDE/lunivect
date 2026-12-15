@@ -897,7 +897,7 @@ static bool sema_import_uses_file_(SemaCtx_ *S, const char *uri, size_t ulen, Ln
                     (void)sema_load_uses_table_(S, lnvl_field_value(fv));
                 }
             }
-            for (ci = 0u; ci < lnvl_node_child_count(root); ci++) {
+            for (ci = 0u; ci < lnvl_node_child_count(root) && !S->oom; ci++) {
                 LnvlNodeView ch = lnvl_node_child(root, ci);
                 LnvlStr ct = lnvl_node_type_name(ch);
                 uint32_t sidx = 0u;
@@ -1133,19 +1133,23 @@ static bool sema_analyze_component_def_(SemaCtx_ *S, LnvlNodeView node)
                    "Component is missing required 'name' field", NULL);
     }
 
-    /* Register component slot BEFORE analyzing template so self-recursion is caught as LNVL3009! */
+    /* Register component slot BEFORE analyzing template so self-recursion is caught as LNVL3009!
+     * Keep comps and comp_visiting capacity checks independent so partial OOM never leaves
+     * comp_cap > comp_visit_cap (KI-121). */
     if (S->doc->comp_count == S->doc->comp_cap) {
         uint32_t nc = S->doc->comp_cap == 0u ? 8u : S->doc->comp_cap * 2u;
         LnvlSemaComp *nb = (LnvlSemaComp *)lnv_realloc(S->alloc, S->doc->comps,
                                                        (size_t)S->doc->comp_cap * sizeof(LnvlSemaComp),
                                                        (size_t)nc * sizeof(LnvlSemaComp), LNV_ALIGNOF(LnvlSemaComp));
-        bool *nv;
         if (nb == NULL) { S->oom = true; return false; }
         S->doc->comps = nb;
         S->doc->comp_cap = nc;
-        nv = (bool *)lnv_realloc(S->alloc, S->comp_visiting,
-                                 (size_t)S->comp_visit_cap * sizeof(bool),
-                                 (size_t)nc * sizeof(bool), LNV_ALIGNOF(bool));
+    }
+    if (S->doc->comp_count >= S->comp_visit_cap) {
+        uint32_t nc = S->doc->comp_cap;
+        bool *nv = (bool *)lnv_realloc(S->alloc, S->comp_visiting,
+                                       (size_t)S->comp_visit_cap * sizeof(bool),
+                                       (size_t)nc * sizeof(bool), LNV_ALIGNOF(bool));
         if (nv == NULL) { S->oom = true; return false; }
         memset(nv + S->comp_visit_cap, 0, (size_t)(nc - S->comp_visit_cap) * sizeof(bool));
         S->comp_visiting = nv;
@@ -2538,7 +2542,7 @@ LnvResult lnvl_sema_analyze(const LnvAllocator *alloc, const LnvlCst *cst,
 
     if (rtype.len == 7u && memcmp(rtype.data, "Library", 7) == 0) {
         S.doc->doc_kind = LNVL_DOC_LIBRARY;
-        for (i = 0u; i < lnvl_node_child_count(root); i++) {
+        for (i = 0u; i < lnvl_node_child_count(root) && !S.oom; i++) {
             LnvlNodeView ch = lnvl_node_child(root, i);
             LnvlStr ct = lnvl_node_type_name(ch);
             uint32_t sidx = 0u;

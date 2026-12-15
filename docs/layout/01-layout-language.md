@@ -254,6 +254,7 @@ LnvResult lnv_layout_build_main(LnvUi *ui, LnvNode parent, LnvNode *out_root);
 
 - 解析与实例化不执行代码、不访问网络、不读取 `res://` 之外的文件。
 - `uses` 只能引用 `res://` 内的文件，循环引用检测，引用深度 ≤ 16。
+- 主题块池硬上限（防止特制 `.lnvlb` 内存放大）：单个主题块最多 65 536 个令牌、65 536 条样式规则、262 144 个属性 setter、262 144 个渐变色标、262 144 条网格轨道；超限时 `lnv_layout_doc_create_theme`（及实例化内嵌主题）返回 `LNV_ERR_LIMIT_EXCEEDED`。
 - 所有资源上限见内存文档 §6。
 - 解析器、二进制加载器、表达式编译器各有 fuzz 目标。
 

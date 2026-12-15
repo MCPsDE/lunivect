@@ -275,7 +275,7 @@ static const LnvlGreenNode *lnvl_p_finish_(LnvlParser_ *P, uint32_t mark, LnvlCs
     const LnvlGreenNode **arr = NULL;
     uint32_t total_len = 0u;
     uint32_t total_green = 1u;
-    uint32_t sub_reuse = (kind == LNVL_CST_NODE || kind == LNVL_CST_VALUE_TABLE) ? 1u : 0u;
+    uint32_t sub_reuse = (kind == LNVL_CST_NODE || kind == LNVL_CST_VALUE_TABLE || kind == LNVL_CST_INTRINSIC) ? 1u : 0u;
     uint32_t max_brace_h = 0u;
     uint16_t gflags = (kind == LNVL_CST_ERROR) ? (uint16_t)LNVL_GREEN_FLAG_HAS_ERROR : 0u;
     uint32_t my_sid = P->store->store_id;
@@ -329,7 +329,7 @@ static const LnvlGreenNode *lnvl_p_finish_(LnvlParser_ *P, uint32_t mark, LnvlCs
         h = lnvl_fnv1a_u64_(h, c->hash);
     }
 
-    if (kind == LNVL_CST_NODE || kind == LNVL_CST_VALUE_TABLE) {
+    if (kind == LNVL_CST_NODE || kind == LNVL_CST_VALUE_TABLE || kind == LNVL_CST_INTRINSIC) {
         max_brace_h++;
     }
     g->kind = kind;
@@ -627,14 +627,54 @@ static void lnvl_p_literal_(LnvlParser_ *P)
     (void)lnvl_p_finish_(P, mark, LNVL_CST_LITERAL, LNVL_INTRINSIC_NONE);
 }
 
+/* Consume an intrinsic call as an ERROR node when depth/node limit is exceeded (KI-078). */
+static void lnvl_p_skip_intrinsic_error_(LnvlParser_ *P)
+{
+    uint32_t mark = lnvl_p_begin_(P);
+    LnvlTokenKind next;
+    lnvl_p_bump_(P); /* intrinsic name */
+    lnvl_p_eat_trivia_(P);
+    next = lnvl_p_peek_(P, 0u);
+    if (next == LNVL_TOK_LPAREN) {
+        uint32_t parens = 1u;
+        lnvl_p_bump_(P); /* '(' */
+        while (P->pos < P->token_count && parens > 0u && !P->oom) {
+            LnvlTokenKind k = P->tokens[P->pos].kind;
+            if (k == LNVL_TOK_LPAREN) parens++;
+            else if (k == LNVL_TOK_RPAREN) parens--;
+            lnvl_p_bump_(P);
+        }
+    } else if (next == LNVL_TOK_LBRACE) {
+        uint32_t braces = 1u;
+        lnvl_p_bump_(P); /* '{' */
+        while (P->pos < P->token_count && braces > 0u && !P->oom) {
+            LnvlTokenKind k = P->tokens[P->pos].kind;
+            if (k == LNVL_TOK_LBRACE) braces++;
+            else if (k == LNVL_TOK_RBRACE) braces--;
+            lnvl_p_bump_(P);
+        }
+    } else if (next == LNVL_TOK_STRING) {
+        lnvl_p_bump_(P);
+    }
+    (void)lnvl_p_finish_(P, mark, LNVL_CST_ERROR, LNVL_INTRINSIC_NONE);
+}
+
 /* Parse `intrinsic = intrinsic_name , ( string | value_table | "(" , [ value , { "," , value } ] , ")" )`. */
 static void lnvl_p_intrinsic_(LnvlParser_ *P)
 {
-    uint32_t mark = lnvl_p_begin_(P);
+    uint32_t mark;
     uint32_t name_idx = P->pos;
     LnvlIntrinsicKind ik = (name_idx < P->token_count) ? P->tokens[name_idx].intrinsic_kind : LNVL_INTRINSIC_NONE;
     LnvlTokenKind next;
 
+    if (!lnvl_p_check_limits_(P, lnvl_p_cur_offset_(P), lnvl_p_cur_len_(P))) {
+        lnvl_p_skip_intrinsic_error_(P);
+        return;
+    }
+
+    P->node_count++;
+    P->depth++;
+    mark = lnvl_p_begin_(P);
     lnvl_p_bump_(P); /* intrinsic name */
     lnvl_p_eat_trivia_(P);
     next = lnvl_p_peek_(P, 0u);
@@ -679,6 +719,7 @@ static void lnvl_p_intrinsic_(LnvlParser_ *P)
                      "e.g. bind \"path\", style { ... }, or tr(\"key\", arg)");
     }
 
+    P->depth--;
     (void)lnvl_p_finish_(P, mark, LNVL_CST_INTRINSIC, ik);
 }
 
@@ -1605,7 +1646,9 @@ LnvResult lnvl_parse_incremental(const LnvlCst *old_cst, const LnvlTextEdit *edi
     }
 
     memset(&reuse, 0, sizeof(reuse));
-    can_share_stores = (old_cst->flags == flags);
+    /* LNVL_PARSE_FAST omits trivia leaves, so g->text_len < source span and reusing old green
+     * stores breaks offset tracking and triggers cross-allocation pointer comparison UB (KI-122). */
+    can_share_stores = (old_cst->flags == flags) && ((flags & LNVL_PARSE_FAST) == 0u);
     if (can_share_stores) {
         uint32_t evict_store_id = 0u;
         if (old_cst->store_count >= LNVL_MAX_STORES_PER_CST) {

@@ -1352,6 +1352,130 @@ static void test_incremental_nesting_depth_limit(void)
     LNV_CHECK_EQ_U64(ast.live_bytes, 0u);
 }
 
+/* KI-078 (11#2): mutual recursion in lnvl_p_intrinsic_ must obey LNVL_MAX_NESTING_DEPTH (256)
+ * and preserve incremental/full parse parity. */
+static void test_qa_intrinsic_recursion_depth_limit(void)
+{
+    LnvTrackingAllocator tr;
+    LnvAllocStats st;
+    const LnvAllocator *al;
+    const uint32_t depth = 400u;
+    size_t cap = (size_t)depth * 8u + 128u;
+    char *doc = (char *)malloc(cap);
+    size_t pos = 0u;
+    uint32_t i;
+    LnvlCst *cst = NULL, *inc = NULL, *full = NULL;
+    LnvlTextEdit ed;
+    LnvlStr s;
+    LNV_REQUIRE(doc != NULL);
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tr, lnv_default_allocator()) == LNV_OK);
+    al = &tr.iface;
+
+    pos += (size_t)snprintf(doc + pos, cap - pos, "--! lnvl 1\n{ Column; x = ");
+    for (i = 0u; i < depth; ++i) {
+        memcpy(doc + pos, "bind(", 5u);
+        pos += 5u;
+    }
+    memcpy(doc + pos, "\"k\"", 3u);
+    pos += 3u;
+    for (i = 0u; i < depth; ++i) {
+        doc[pos++] = ')';
+    }
+    pos += (size_t)snprintf(doc + pos, cap - pos, "; }\n");
+
+    LNV_CHECK_EQ_INT(lnvl_parse(al, doc, pos, LNVL_PARSE_DEFAULT, &cst), LNV_OK);
+    LNV_CHECK(lnvl_cst_has_errors(cst));
+    LNV_CHECK(tlay_has_diag_code_(cst, "LNVL2003"));
+
+    /* Incremental edit outside the deep intrinsic must stay identical to full parse. */
+    ed.offset = 13u; /* 'C' in Column */
+    ed.old_len = 6u;
+    ed.new_text = "Row";
+    ed.new_len = 3u;
+    LNV_CHECK_EQ_INT(lnvl_parse_incremental(cst, &ed, LNVL_PARSE_DEFAULT, &inc, NULL), LNV_OK);
+    s = lnvl_cst_source(inc);
+    LNV_CHECK_EQ_INT(lnvl_parse(al, s.data, (size_t)s.len, LNVL_PARSE_DEFAULT, &full), LNV_OK);
+    assert_diags_equal_(inc, full);
+    LNV_CHECK(tlay_has_diag_code_(inc, "LNVL2003"));
+
+    lnvl_cst_destroy(full);
+    lnvl_cst_destroy(inc);
+    lnvl_cst_destroy(cst);
+    free(doc);
+    lnv_tracking_allocator_stats(&tr, &st);
+    LNV_CHECK_EQ_U64(st.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
+/* KI-122 (11#10): LNVL_PARSE_FAST incremental parse must not reuse trivia-stripped green subtrees
+ * (which previously caused spurious LNVL2001, cross-allocation pointer comparison UB, and 0 offsets). */
+static void test_qa_incremental_fast_mode_parity(void)
+{
+    LnvTrackingAllocator tr;
+    LnvAllocStats st;
+    const LnvAllocator *al;
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tr, lnv_default_allocator()) == LNV_OK);
+    al = &tr.iface;
+
+    /* Case A: edit inside a node with multi-space trivia. */
+    {
+        static const char k_src[] = "--! lnvl 1\n{ Window;\n    { Text;   a = 1;   b = 2; };\n}\n";
+        LnvlCst *cst1 = NULL, *cst2 = NULL, *full2 = NULL;
+        LnvlTextEdit ed;
+        LnvlStr s;
+        const char *p2 = strchr(k_src, '2');
+        LNV_REQUIRE(p2 != NULL);
+
+        LNV_CHECK_EQ_INT(lnvl_parse(al, k_src, strlen(k_src), LNVL_PARSE_FAST, &cst1), LNV_OK);
+        LNV_CHECK(!lnvl_cst_has_errors(cst1));
+
+        ed.offset = (uint32_t)(p2 - k_src);
+        ed.old_len = 1u;
+        ed.new_text = "9";
+        ed.new_len = 1u;
+        LNV_CHECK_EQ_INT(lnvl_parse_incremental(cst1, &ed, LNVL_PARSE_FAST, &cst2, NULL), LNV_OK);
+        s = lnvl_cst_source(cst2);
+        LNV_CHECK_EQ_INT(lnvl_parse(al, s.data, (size_t)s.len, LNVL_PARSE_FAST, &full2), LNV_OK);
+        LNV_CHECK(!lnvl_cst_has_errors(cst2));
+        assert_diags_equal_(cst2, full2);
+
+        lnvl_cst_destroy(full2);
+        lnvl_cst_destroy(cst2);
+        lnvl_cst_destroy(cst1);
+    }
+
+    /* Case B: edit before a trivia-free child node {Text;} must preserve its non-zero red offset. */
+    {
+        static const char k_src[] = "--! lnvl 1\n{ Window; a = 1; {Text;}; }\n";
+        LnvlCst *cst1 = NULL, *cst2 = NULL;
+        LnvlTextEdit ed;
+        LnvlNodeView root, ch;
+        LnvlRange rng;
+        const char *p1 = strchr(k_src, '1');
+        p1 = strchr(p1 + 1, '1'); /* '1' in a = 1 */
+        LNV_REQUIRE(p1 != NULL);
+
+        LNV_CHECK_EQ_INT(lnvl_parse(al, k_src, strlen(k_src), LNVL_PARSE_FAST, &cst1), LNV_OK);
+        ed.offset = (uint32_t)(p1 - k_src);
+        ed.old_len = 1u;
+        ed.new_text = "42";
+        ed.new_len = 2u;
+        LNV_CHECK_EQ_INT(lnvl_parse_incremental(cst1, &ed, LNVL_PARSE_FAST, &cst2, NULL), LNV_OK);
+        LNV_CHECK(!lnvl_cst_has_errors(cst2));
+        root = lnvl_cst_root_node(cst2);
+        LNV_REQUIRE(lnvl_node_child_count(root) == 1u);
+        ch = lnvl_node_child(root, 0u);
+        rng = lnvl_node_range(ch);
+        LNV_CHECK(rng.offset > 20u);
+
+        lnvl_cst_destroy(cst2);
+        lnvl_cst_destroy(cst1);
+    }
+    lnv_tracking_allocator_stats(&tr, &st);
+    LNV_CHECK_EQ_U64(st.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 LNV_TEST_SUITE(layout_syntax) = {
     { "layout.syntax.positive_corpus_300_plus", test_positive_corpus_300_plus },
     { "layout.syntax.negative_corpus_300_plus", test_negative_corpus_300_plus },
@@ -1364,5 +1488,7 @@ LNV_TEST_SUITE(layout_syntax) = {
     { "layout.syntax.incremental_diag_preservation", test_incremental_diag_preservation },
     { "layout.syntax.incremental_sustained_reuse_50_edits", test_incremental_sustained_reuse_50_edits },
     { "layout.syntax.incremental_nesting_depth_limit", test_incremental_nesting_depth_limit },
+    { "layout.syntax.qa_intrinsic_recursion_depth_limit", test_qa_intrinsic_recursion_depth_limit },
+    { "layout.syntax.qa_incremental_fast_mode_parity", test_qa_incremental_fast_mode_parity },
 };
 LNV_TEST_SUITE_COUNT(layout_syntax);
