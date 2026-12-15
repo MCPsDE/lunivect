@@ -26,6 +26,10 @@
 #  include "../../src/render3d/r3d_post_particles.c"
 #  include "../../src/render3d/r3d_frame.c"
 #endif
+#if defined(LNV_UNITY_SCENE3D)
+#  include "../../src/scene3d/scene3d.c"
+#  include "../../src/scene3d/s3d_anim.c"
+#endif
 #include "../../src/platform/platform.c"
 #include "../../src/platform/backend_host.c"
 #if defined(LNV_UNITY_SDL3)

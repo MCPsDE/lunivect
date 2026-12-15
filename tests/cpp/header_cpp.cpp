@@ -130,6 +130,15 @@ int main()
                 && md.size == sizeof(LnvR3dMaterialDesc) && md.cast_shadows && look.m[14] < -2.9f;
     }
 #endif
+#if defined(LNV_HAS_SCENE3D)
+    {
+        LnvS3dDesc sd = lnv_s3d_desc_init();
+        LnvS3dTransform trs = lnv_s3d_transform_init();
+        LnvS3dClipPlayDesc pd = lnv_s3d_clip_play_desc_init();
+        ok = ok && sd.size == sizeof(LnvS3dDesc) && trs.scale.x == 1.0f && trs.rotation.w == 1.0f
+                && pd.size == sizeof(LnvS3dClipPlayDesc) && pd.speed == 1.0f;
+    }
+#endif
     lnv_context_destroy(ctx);
     std::printf("%s\n", lnv_build_info());
     return ok ? 0 : 3;

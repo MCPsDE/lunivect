@@ -51,5 +51,8 @@
 #if defined(LNV_HAS_RENDER3D)
 #  include "lunivect/render3d.h"
 #endif
+#if defined(LNV_HAS_SCENE3D)
+#  include "lunivect/scene3d.h"
+#endif
 
 #endif /* LUNIVECT_H */
