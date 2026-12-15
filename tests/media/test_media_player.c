@@ -841,6 +841,126 @@ static void test_media_player_qa_threaded_seek_resets_audio(void)
 #endif
 }
 
+/* [12#9, 12#10 / KI-133, KI-134] Short LnvMediaPlayerDesc must not OOB-read, and read_metadata
+   on a source attached to an active LnvMediaPlayer must return LNV_ERR_BUSY. */
+static void test_media_player_qa_short_desc_and_busy_metadata(void)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    size_t short_sz = offsetof(LnvMediaPlayerDesc, flags) + sizeof(LnvMediaPlayerFlags);
+    uint8_t *short_buf = (uint8_t *)malloc(short_sz);
+    LnvMediaPlayerDesc *short_pd = (LnvMediaPlayerDesc *)short_buf;
+    LnvMediaPlayer *player = NULL;
+    uint8_t *wav = NULL;
+    size_t wsz = 0u;
+    LnvMediaSource *src = NULL;
+    LnvMediaMetadata *meta = NULL;
+
+    LNV_REQUIRE(short_buf != NULL);
+    memset(short_buf, 0, short_sz);
+    short_pd->size = (uint32_t)short_sz;
+    short_pd->flags = LNV_MEDIA_PLAYER_MANUAL;
+
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_media_player_create(ctx, short_pd, &player) == LNV_OK);
+    free(short_buf);
+
+    wav = mp_make_test_wav_(48000u, 4800u, &wsz);
+    LNV_REQUIRE(wav != NULL);
+    LNV_REQUIRE(lnv_media_source_open_memory(ctx, wav, wsz, NULL, &src) == LNV_OK);
+    LNV_REQUIRE(lnv_media_player_open(player, src) == LNV_OK);
+
+    /* Source is attached to player: read_metadata must refuse with LNV_ERR_BUSY. */
+    LNV_CHECK_EQ_INT(lnv_media_source_read_metadata(src, NULL, &meta), LNV_ERR_BUSY);
+    LNV_CHECK(meta == NULL);
+    if (meta != NULL) lnv_media_metadata_destroy(meta);
+
+    lnv_media_player_close(player);
+    /* After close, source is detached and read_metadata succeeds again. */
+    LNV_CHECK_EQ_INT(lnv_media_source_read_metadata(src, NULL, &meta), LNV_OK);
+    if (meta != NULL) lnv_media_metadata_destroy(meta);
+
+    lnv_media_player_destroy(player);
+    lnv_media_source_destroy(src);
+    lnv_context_destroy(ctx);
+    free(wav);
+}
+
+/* [12#6, 12#16 / KI-131, KI-137] Threaded playback state/rate mutation must be race-free, and
+   failed select_audio_track must not leave the player stuck in PLAYING with a dead worker thread. */
+static void test_media_player_qa_threaded_state_and_select_track_failure(void)
+{
+#if !defined(LNV_HAS_AUDIO)
+    printf("  SKIP media.player.qa_threaded_state_and_select_track_failure: LNV_HAS_AUDIO=OFF\n");
+    return;
+#else
+    LnvTrackingAllocator tracker;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvAudioEngineDesc ed = lnv_audio_engine_desc_default();
+    LnvAudioEngine *eng = NULL;
+    LnvAudioOutputDesc od;
+    LnvAudioOutput *out = NULL;
+    LnvMediaSource *src = NULL;
+    LnvMediaPlayerDesc pd;
+    LnvMediaPlayer *player = NULL;
+    LnvMediaPosition pos;
+    LnvMediaPresentedFrame pf;
+    uint8_t *wav = NULL;
+    size_t wsz = 0u;
+    float rbuf[256];
+    int i;
+
+    lnv_tracking_allocator_init(&tracker, lnv_default_allocator());
+    cd.allocator = &tracker.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    ed.flags |= LNV_AUDIO_ENGINE_OFFLINE;
+    LNV_REQUIRE(lnv_audio_engine_create(ctx, &ed, &eng) == LNV_OK);
+    od = lnv_audio_output_desc_default();
+    od.mode = LNV_AUDIO_MODE_STANDARD;
+    od.spec.format = LNV_AUDIO_FMT_F32;
+    od.spec.channels = 2u;
+    od.spec.sample_rate = 48000u;
+    LNV_REQUIRE(lnv_audio_output_open(eng, &od, &out) == LNV_OK);
+
+    wav = mp_make_test_wav_(48000u, 48000u, &wsz);
+    LNV_REQUIRE(wav != NULL);
+    LNV_REQUIRE(lnv_media_source_open_memory(ctx, wav, wsz, NULL, &src) == LNV_OK);
+
+    memset(&pd, 0, sizeof(pd));
+    pd.size = (uint32_t)sizeof(pd);
+    pd.audio_output = out; /* threaded */
+    LNV_REQUIRE(lnv_media_player_create(ctx, &pd, &player) == LNV_OK);
+    LNV_REQUIRE(lnv_media_player_open(player, src) == LNV_OK);
+    LNV_REQUIRE(lnv_media_player_play(player) == LNV_OK);
+
+    /* 12#6: Stress concurrent owner APIs + rate mute toggling while worker thread pumps audio. */
+    for (i = 0; i < 8; ++i) {
+        LNV_CHECK_EQ_INT(lnv_media_player_set_rate(player, (i % 2 == 0) ? 2.5f : 1.0f), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_player_acquire_frame(player, 0, &pf), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_player_position(player, &pos), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(out, rbuf, 128u), LNV_OK);
+        lnv_sleep_ns(1000000ULL);
+    }
+
+    /* 12#16: Force OOM inside select_audio_track -> must transition cleanly to ERROR (not stay PLAYING with dead worker). */
+    lnv_tracking_allocator_fail_after(&tracker, 0);
+    LNV_CHECK_EQ_INT(lnv_media_player_select_audio_track(player, 0u), LNV_ERR_OUT_OF_MEMORY);
+    lnv_tracking_allocator_fail_after(&tracker, -1);
+
+    LNV_CHECK_EQ_INT(lnv_media_player_position(player, &pos), LNV_OK);
+    LNV_CHECK_EQ_INT(pos.state, LNV_MEDIA_PLAYER_ERROR);
+
+    lnv_media_player_destroy(player);
+    lnv_media_source_destroy(src);
+    lnv_audio_output_close(out);
+    lnv_audio_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_destroy(&tracker);
+    free(wav);
+#endif
+}
+
 LNV_TEST_SUITE(media_player) = {
     {"media.player.manual_playback_and_loop", test_media_player_manual_playback_and_loop},
     {"media.player.seek_and_scrub", test_media_player_seek_and_scrub},
@@ -849,5 +969,7 @@ LNV_TEST_SUITE(media_player) = {
     {"media.player.threaded_playback_and_trim", test_media_player_threaded_playback_and_trim},
     {"media.player.seek_while_playing_no_future_drain", test_media_player_seek_while_playing_no_future_drain},
     {"media.player.qa_threaded_seek_resets_audio", test_media_player_qa_threaded_seek_resets_audio},
+    {"media.player.qa_short_desc_and_busy_metadata", test_media_player_qa_short_desc_and_busy_metadata},
+    {"media.player.qa_threaded_state_and_select_track_failure", test_media_player_qa_threaded_state_and_select_track_failure},
 };
 LNV_TEST_SUITE_COUNT(media_player);

@@ -640,18 +640,41 @@ static LnvResult lnv_media_source_finish_open_(LnvMediaSource *src, LnvMediaSour
     return LNV_OK;
 }
 
+static bool src_parse_desc_(const LnvMediaSourceDesc *desc, LnvMediaLimits *out_lim, bool *out_copy_mem)
+{
+    const LnvMediaLimits *lim_ptr = NULL;
+    if (out_copy_mem != NULL) *out_copy_mem = false;
+    if (desc != NULL) {
+        if (desc->size != 0u && desc->size < (uint32_t)sizeof(uint32_t)) {
+            return false;
+        }
+        if (desc->size == 0u ||
+            desc->size >= (uint32_t)(offsetof(LnvMediaSourceDesc, limits) + sizeof(LnvMediaLimits))) {
+            lim_ptr = &desc->limits;
+        }
+        if (out_copy_mem != NULL &&
+            (desc->size == 0u ||
+             desc->size >= (uint32_t)(offsetof(LnvMediaSourceDesc, copy_memory) + sizeof(bool)))) {
+            *out_copy_mem = desc->copy_memory;
+        }
+    }
+    *out_lim = lnv_media_resolve_limits_(lim_ptr);
+    return true;
+}
+
 LnvResult lnv_media_source_open_fs(LnvContext *ctx, LnvFileSystem *fs, const char *path,
                                    const LnvMediaSourceDesc *desc, LnvMediaSource **out_source)
 {
     const LnvAllocator *alloc;
     LnvMediaSource *src;
     const LnvFileSystem *native_fs;
+    LnvMediaLimits lim;
 
     if (out_source != NULL) *out_source = NULL;
     if (ctx == NULL || path == NULL || path[0] == '\0' || out_source == NULL) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
-    if (desc != NULL && desc->size != 0u && desc->size < sizeof(uint32_t)) {
+    if (!src_parse_desc_(desc, &lim, NULL)) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
 
@@ -661,7 +684,7 @@ LnvResult lnv_media_source_open_fs(LnvContext *ctx, LnvFileSystem *fs, const cha
     memset(src, 0, sizeof(*src));
     src->ctx = ctx;
     src->alloc = alloc;
-    src->limits = lnv_media_resolve_limits_(desc != NULL ? &desc->limits : NULL);
+    src->limits = lim;
     src->reader.alloc = alloc;
     src->reader.total_size = -1;
     src->reader.posix_fd = -1;
@@ -753,10 +776,14 @@ LnvResult lnv_media_source_open_memory(LnvContext *ctx, const void *data, size_t
 {
     const LnvAllocator *alloc;
     LnvMediaSource *src;
+    LnvMediaLimits lim;
     bool copy_mem = false;
 
     if (out_source != NULL) *out_source = NULL;
     if (ctx == NULL || data == NULL || out_source == NULL) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    if (!src_parse_desc_(desc, &lim, &copy_mem)) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
     if ((uint64_t)size > LNV_MEDIA_MAX_MEMORY_SOURCE_BYTES) {
@@ -766,9 +793,6 @@ LnvResult lnv_media_source_open_memory(LnvContext *ctx, const void *data, size_t
     if (size < 4u) {
         return lnv_context_fail(ctx, LNV_ERR_INVALID_DATA, "media: memory source too small");
     }
-    if (desc != NULL && desc->size >= offsetof(LnvMediaSourceDesc, copy_memory) + sizeof(bool)) {
-        copy_mem = desc->copy_memory;
-    }
 
     alloc = lnv_context_allocator(ctx);
     src = (LnvMediaSource *)lnv_alloc(alloc, sizeof(*src), LNV_ALIGNOF(LnvMediaSource));
@@ -776,7 +800,7 @@ LnvResult lnv_media_source_open_memory(LnvContext *ctx, const void *data, size_t
     memset(src, 0, sizeof(*src));
     src->ctx = ctx;
     src->alloc = alloc;
-    src->limits = lnv_media_resolve_limits_(desc != NULL ? &desc->limits : NULL);
+    src->limits = lim;
     src->reader.alloc = alloc;
     src->reader.kind = LNV_MR_MEMORY;
     src->reader.is_seekable = true;
@@ -806,9 +830,13 @@ LnvResult lnv_media_source_open_reader(LnvContext *ctx, const LnvMediaReader *re
 {
     const LnvAllocator *alloc;
     LnvMediaSource *src;
+    LnvMediaLimits lim;
 
     if (out_source != NULL) *out_source = NULL;
     if (ctx == NULL || reader == NULL || reader->read == NULL || out_source == NULL) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    if (!src_parse_desc_(desc, &lim, NULL)) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
 
@@ -818,7 +846,7 @@ LnvResult lnv_media_source_open_reader(LnvContext *ctx, const LnvMediaReader *re
     memset(src, 0, sizeof(*src));
     src->ctx = ctx;
     src->alloc = alloc;
-    src->limits = lnv_media_resolve_limits_(desc != NULL ? &desc->limits : NULL);
+    src->limits = lim;
     src->reader.alloc = alloc;
     src->reader.kind = LNV_MR_CUSTOM;
     src->reader.custom = *reader;
