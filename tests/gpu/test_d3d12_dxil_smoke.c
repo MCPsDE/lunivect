@@ -31,7 +31,8 @@
 typedef HRESULT(WINAPI *PfnD3D12SerializeRootSignature)(const D3D12_ROOT_SIGNATURE_DESC *, D3D_ROOT_SIGNATURE_VERSION,
                                                          ID3DBlob **, ID3DBlob **);
 
-static int verify_device_dxil_(ID3D12Device *dev, PfnD3D12SerializeRootSignature pfn_ser, const char *label)
+static int verify_device_dxil_(ID3D12Device *dev, PfnD3D12SerializeRootSignature pfn_ser, const char *label,
+                               int required)
 {
     D3D12_FEATURE_DATA_SHADER_MODEL sm;
     LnvGpuShaderDesc vs_desc, ps_desc, cs_desc;
@@ -41,6 +42,11 @@ static int verify_device_dxil_(ID3D12Device *dev, PfnD3D12SerializeRootSignature
     sm.HighestShaderModel = D3D_SHADER_MODEL_6_0;
     hr = ID3D12Device_CheckFeatureSupport(dev, D3D12_FEATURE_SHADER_MODEL, &sm, (UINT)sizeof(sm));
     if (FAILED(hr) || sm.HighestShaderModel < D3D_SHADER_MODEL_6_0) {
+        if (required) {
+            printf("gpu.d3d12.dxil_smoke: FAILED: %s lacks Shader Model 6.0 (hr=0x%08lX, sm=0x%x)\n", label,
+                   (unsigned long)hr, (unsigned)sm.HighestShaderModel);
+            return 1;
+        }
         printf("gpu.d3d12.dxil_smoke: %s lacks Shader Model 6.0 (hr=0x%08lX, sm=0x%x); skipping\n", label,
                (unsigned long)hr, (unsigned)sm.HighestShaderModel);
         return 0;
@@ -260,7 +266,7 @@ int main(void)
         FreeLibrary(d3d12_mod);
         return 1;
     }
-    if (verify_device_dxil_(dev, pfn_ser, "WARP") != 0) {
+    if (verify_device_dxil_(dev, pfn_ser, "WARP", 1) != 0) {
         ID3D12Device_Release(dev);
         IDXGIFactory4_Release(factory);
         FreeLibrary(d3d12_mod);
@@ -283,7 +289,7 @@ int main(void)
         hr = pfn_create((IUnknown *)ad, D3D_FEATURE_LEVEL_11_0, &IID_ID3D12Device, (void **)&dev);
         IDXGIAdapter1_Release(ad);
         if (SUCCEEDED(hr) && dev != NULL) {
-            int rc = verify_device_dxil_(dev, pfn_ser, "Hardware");
+            int rc = verify_device_dxil_(dev, pfn_ser, "Hardware", 0);
             ID3D12Device_Release(dev);
             dev = NULL;
             if (rc != 0) {

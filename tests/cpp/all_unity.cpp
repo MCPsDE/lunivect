@@ -67,6 +67,9 @@
 #if defined(_WIN32)
 #  include "../../src/gpu/d3d11/d3d11.c"
 #endif
+#if defined(LNV_UNITY_D3D12)
+#  include "../../src/gpu/d3d12/d3d12.c"
+#endif
 #if defined(LNV_UNITY_VULKAN)
 #  include "../../src/gpu/vulkan/vulkan.c"
 #endif
