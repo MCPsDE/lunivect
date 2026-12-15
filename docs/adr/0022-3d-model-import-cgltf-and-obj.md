@@ -1,6 +1,6 @@
 # ADR-0022: 3D 模型导入依赖选型（`cgltf` 与轻量 OBJ 解析器）与安全硬上限
 
-- 状态：**Proposed（待 Claude 审查与 OQ 定案）**
+- 状态：**Proposed（OQ-1–OQ-3 已定案，待 Claude 复核转 Accepted）**
 - 日期：2026-12-15
 - 提出：Neon
 - 审查者：Claude（首席架构师）
@@ -13,7 +13,7 @@
 按负责人 2026-12-14 决定（`DECISIONS.md`、`ROADMAP.md`），Lunivect 1.0 纳入 Phase 6（`Render3D`、`Scene3D`、`Viewport3D` 与 `apps/model-viewer`）。`docs/rendering/03-renderer3d-scene3d.md` §3、§6 要求：
 
 1. 支持 **glTF 2.0**（`.gltf` + `.glb`，含 PBR 金属度-粗糙度材质、节点层级、相机、光源、骨骼蒙皮、变形目标与关键帧动画）以及轻量 **Wavefront OBJ（+ MTL）** 模型导入；
-2. 3D 模型导入器不得强耦合进 `Lunivect::Render3D` 核心，归属可选扩展 **`Lunivect::Ext::GltfImport`**，关闭时不链接任何解析代码；
+2. 3D 模型导入器不得强耦合进 `Lunivect::Render3D` 核心，归属可选扩展 **`Lunivect::Ext::ModelImport`**，关闭时不链接任何解析代码；
 3. 模型文件属于**不可信外部输入**（`AGENTS.md` §4），必须具备完备尺寸/数量硬上限、路径穿越拒载、`LnvAllocator` 统一托管与 libFuzzer 持续模糊测试目标（`fuzz_gltf`、`fuzz_obj`）。
 
 按 `AGENTS.md` §2 第 7 条与 `docs/architecture/14-dependencies.md` §2 第 1 条，在 `T6-DEP-01` 入库 `cgltf` 与 `T6-RFC-02` 定义 `RFC-0024` 之前，本 ADR 完成依赖选型、模块边界、OBJ 范围、安全硬上限与 fuzz 方案定案。
@@ -36,7 +36,7 @@
 
 | 依赖 | 核验版本（日期） | 许可证（SPDX） | 用途 / 模块 | 必须？ | 平台 | 再分发义务 | 静态链接 | 体积量级 | 主要安全风险 | 替代方案 | 未来自研？ |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| **cgltf**（`jkuhlmann/cgltf`） | **v1.15**（2025-02-09 发布，附注标签 `v1.15` `bbeb5b0b070ddacddac6852fb72143eb68454937` → 提交 `360db1a95480fe102ae9c69b27c5d101167ff5ba`，单文件 `cgltf.h` 202,865 B） | **MIT**（仓库 `LICENSE`） | glTF 2.0（`.gltf`/`.glb`）结构与二进制解析 / 可选扩展 `Lunivect::Ext::GltfImport` | 否（仅 `LNV_ENABLE_GLTF_IMPORT=ON`） | 全部（Win / Linux / macOS / Android / iOS） | 保留 MIT 版权与许可声明（接入 `MANIFEST.json` 与 `THIRD_PARTY_NOTICES.txt`） | ✓（单私密 C 翻译单元 `CGLTF_IMPLEMENTATION`，隐藏符号零导出，仅 `LNV_ENABLE_GLTF_IMPORT=ON` 时编入） | 估计 ~40–70 KiB（x64 Release，待 `T6-DEP-01` 实测替换） | 不可信 `.gltf`/`.glb` 与外部 URI 解析（外层硬上限 + 沙盒 FS + `cgltf_validate` + `fuzz_gltf`） | `tinygltf` / `fastgltf`（C++ 偏重） | 否 |
+| **cgltf**（`jkuhlmann/cgltf`） | **v1.15**（2025-02-09 发布，附注标签 `v1.15` `bbeb5b0b070ddacddac6852fb72143eb68454937` → 提交 `360db1a95480fe102ae9c69b27c5d101167ff5ba`，单文件 `cgltf.h` 202,865 B） | **MIT**（仓库 `LICENSE`） | glTF 2.0（`.gltf`/`.glb`）结构与二进制解析 / 可选扩展 `Lunivect::Ext::ModelImport` | 否（仅 `LNV_ENABLE_MODEL_IMPORT=ON`） | 全部（Win / Linux / macOS / Android / iOS） | 保留 MIT 版权与许可声明（接入 `MANIFEST.json` 与 `THIRD_PARTY_NOTICES.txt`） | ✓（单私密 C 翻译单元 `CGLTF_IMPLEMENTATION`，隐藏符号零导出，仅 `LNV_ENABLE_MODEL_IMPORT=ON` 时编入） | 估计 ~40–70 KiB（x64 Release，待 `T6-DEP-01` 实测替换） | 不可信 `.gltf`/`.glb` 与外部 URI 解析（外层硬上限 + 沙盒 FS + `cgltf_validate` + `fuzz_gltf`） | `tinygltf` / `fastgltf`（C++ 偏重） | 否 |
 
 官方出处（2026-12-15 经 GitHub API 实测核验）：
 - 仓库与发行：<https://github.com/jkuhlmann/cgltf>、<https://github.com/jkuhlmann/cgltf/releases/tag/v1.15>；
@@ -61,23 +61,23 @@
 
 ---
 
-## 3. 决策 2：模块归属与零链接裁剪（`Lunivect::Ext::GltfImport`）
+## 3. 决策 2：模块归属与零链接裁剪（`Lunivect::Ext::ModelImport`）
 
 1. **与 `Render3D` 核心解耦**：
    - `Lunivect::Render3D`（`src/render3d/`）仅依赖 `Lunivect::GPU`，负责网格、材质、灯光、阴影、相机、渲染管线与后处理，**绝不**包含 `cgltf` 或 OBJ 文件解析代码；
    - `Lunivect::Scene3D`（`src/scene3d/`）仅依赖 `Lunivect::Render3D` 与 `Lunivect::Animation`，负责场景节点树、变换层级、骨架动画驱动与运行时对象池；
-   - 模型导入器独立为可选扩展目标 **`Lunivect::Ext::GltfImport`**（受 CMake 选项 `LNV_ENABLE_GLTF_IMPORT` 控制，当 `LNV_ENABLE_SCENE3D=OFF` 时强制为 `OFF`），同时提供 glTF 2.0 与 Wavefront OBJ 导入入口。
+   - 模型导入器独立为可选扩展目标 **`Lunivect::Ext::ModelImport`**（受 CMake 选项 `LNV_ENABLE_MODEL_IMPORT` 控制，当 `LNV_ENABLE_SCENE3D=OFF` 时强制为 `OFF`），同时提供 glTF 2.0 与 Wavefront OBJ 导入入口，避免以单一格式命名造成误导且便于后续扩展其他格式。
 2. **模块依赖边登记**：
-   - 依据 `docs/architecture/04-modules.md` 与 `tools/checks/modules.json`，`Lunivect::Ext::GltfImport` 依赖 `Scene3D`（传递使用 `Render3D`/`GPU`/`Animation`/`Core`）与**可选 `Image`**（用于解码内嵌/外部 PNG 与 JPEG 纹理；无 `Image` 时跳过纹理像素解码或仅返回纹理引用元数据，由 `RFC-0024` 细化）。
-   - 具体源码目录放在 `src/ext/gltf_import/` 还是 `src/scene3d/import/` 见 §7 **OQ-1**（推荐 `src/ext/gltf_import/`，与 `Lunivect::Ext::Viewport3D` 等扩展目录对称，且便于 `modules.json` 明确声明独立边）。
+   - 依据 `docs/architecture/04-modules.md` 与 `tools/checks/modules.json`，`Lunivect::Ext::ModelImport`（模块键 `ext_model_import`）依赖 `Scene3D`（传递使用 `Render3D`/`GPU`/`Animation`/`Core`）与**可选 `Image`**（用于解码内嵌/外部 PNG 与 JPEG 纹理；无 `Image` 时跳过纹理像素解码或仅返回纹理引用元数据，由 `RFC-0024` 细化）。
+   - 源码置于独立扩展目录 **`src/ext/model_import/`**，拟用头文件 `include/lunivect/ext/model_import.h`（最终位置仍由 `RFC-0024` 确定），与 `Lunivect::Ext::Viewport3D` 等扩展目录对称，且在 `modules.json` 独立声明依赖边（见 §7 **OQ-1** 定案）。
 3. **零链接守卫**：
-   - 关闭 `LNV_ENABLE_GLTF_IMPORT=OFF` 时，三桌面与 Android 构建均不得链接 `cgltf` 或 OBJ 导入符号（在 `T6-S3D-01` 纳入与 `Game2D`/`Media` 同款的零链接正反证检查）。
+   - 关闭 `LNV_ENABLE_MODEL_IMPORT=OFF` 时，三桌面与 Android 构建均不得链接 `cgltf` 或 OBJ 导入符号（在 `T6-S3D-01` 纳入与 `Game2D`/`Media` 同款的零链接正反证检查）。
 
 ---
 
 ## 4. 决策 3：轻量 Wavefront OBJ（+ MTL）解析器范围
 
-不引入第三方 OBJ 库（如 `tinyobjloader` C++），在 `Lunivect::Ext::GltfImport` 内以纯 C17 编写约 600–900 行的受限 OBJ/MTL 解析器，零新增外部依赖，共享 `cgltf` 路径的网格/材质产出与安全上限：
+不引入第三方 OBJ 库（如 `tinyobjloader` C++），在 `Lunivect::Ext::ModelImport` 内以纯 C17 编写约 600–900 行的受限 OBJ/MTL 解析器，零新增外部依赖，共享 `cgltf` 路径的网格/材质产出与安全上限：
 
 1. **支持子集**：
    - 几何数据：`v x y z`（3 浮点位置，可选第 4 齐次分量 `w` 非 0 时归一化或忽略多余顶点色）、`vt u v`（2 浮点纹理坐标，允许第 3 分量被忽略）、`vn nx ny nz`（3 浮点法线）；
@@ -145,17 +145,17 @@
 
 ---
 
-## 7. 待架构师定案问题（Open Questions）
+## 7. 架构决策定案（已定案，Claude，2026-12-15）
 
-1. **OQ-1（扩展模块目录布局）**：
-   - **方案 A（推荐）**：将 `Lunivect::Ext::GltfImport` 源码置于独立目录 `src/ext/gltf_import/`（头为 `include/lunivect/ext/gltf_import.h` 或 `include/lunivect/gltf_import.h`，细节由 `RFC-0024` 定），同时包含 glTF 2.0（`cgltf`）与轻量 OBJ 解析器，在 `tools/checks/modules.json` 新增 `ext_gltf_import`（依赖 `scene3d`，可选 `image`），受 `LNV_ENABLE_GLTF_IMPORT` 控制；与后续 `Lunivect::Ext::Viewport3D` 等扩展目录对称。
-   - **方案 B**：置于 `src/scene3d/import/` 子目录，通过 `modules.json` 的 `extra_targets` 暴露 `Lunivect::Ext::GltfImport`。
-2. **OQ-2（运行时直接导入 vs 仅离线工具）**：
-   - **方案 A（推荐）**：`Lunivect::Ext::GltfImport` 作为可选运行时库提供直接加载能力（满足 `apps/model-viewer` 拖放打开 `.gltf`/`.glb`/`.obj` 与用户工具应用需求），所有入口强制执行 §5 硬上限与 §6 fuzz 门禁；离线工具若后续需要预处理可复用同一库。
-   - **方案 B**：仅允许命令行工具离线转换为自研二进制网格格式，运行时完全不提供 glTF/OBJ 解析。
-3. **OQ-3（未知 `extensionsRequired` 与外部资源默认策略）**：
-   - **方案 A（推荐）**：严格遵循 glTF 2.0 规范——`extensionsRequired` 中出现 1.0 不支持的扩展（如 Draco/meshopt/KTX2）直接返回 `LNV_ERR_UNSUPPORTED`；`extensionsUsed` 中未支持的可选扩展忽略并记警告；`allow_external_files` 默认 `false`，仅在显式开启且通过沙盒 `LnvFileSystem` 时读取外部 `.bin`/纹理/`.mtl`。
-   - **方案 B**：允许调用方通过标志位强制忽略未知 `extensionsRequired` 继续尽力加载（存在几何乱码或静默缺数据风险）。
+1. **OQ-1（已定案，Claude，2026-12-15：采用方案 A 并更名为 `Lunivect::Ext::ModelImport`）**：
+   - 统一命名为 **`Lunivect::Ext::ModelImport`**（同时导入 glTF 2.0 与 OBJ，便于后续扩展其他格式）；源码置于独立扩展目录 `src/ext/model_import/`，受 CMake 选项 `LNV_ENABLE_MODEL_IMPORT` 控制，在 `tools/checks/modules.json` 新增 `ext_model_import`（依赖 `scene3d`，可选 `image`），拟用头文件 `include/lunivect/ext/model_import.h`（最终头文件位置仍由 `RFC-0024` 确定）。fuzz 目标按格式区分，保持 `fuzz_gltf` 与 `fuzz_obj` 不变。
+   - *(已否决方案 B：`src/scene3d/import/` 子目录。)*
+2. **OQ-2（已定案，Claude，2026-12-15：采用方案 A）**：
+   - `Lunivect::Ext::ModelImport` 作为可选运行时库提供直接加载能力（满足 `apps/model-viewer` 拖放打开 `.gltf`/`.glb`/`.obj` 与用户工具应用需求），所有入口强制执行 §5 硬上限与 §6 fuzz 门禁；离线工具若后续需要预处理可复用同一库。
+   - *(已否决方案 B：仅限离线转换工具、运行时不提供导入。)*
+3. **OQ-3（已定案，Claude，2026-12-15：采用方案 A）**：
+   - 严格遵循 glTF 2.0 规范——`extensionsRequired` 中出现 1.0 不支持的扩展（如 Draco/meshopt/KTX2）直接返回 `LNV_ERR_UNSUPPORTED`；`extensionsUsed` 中未支持的可选扩展忽略并记警告；`allow_external_files` 默认 `false`，仅在显式开启且通过沙盒 `LnvFileSystem` 时读取外部 `.bin`/纹理/`.mtl`。
+   - *(已否决方案 B：允许忽略未知 `extensionsRequired` 尽力加载，因在缺数据时返回"成功"不可接受。)*
 
 ---
 
