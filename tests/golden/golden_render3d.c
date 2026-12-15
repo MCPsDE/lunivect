@@ -17,6 +17,8 @@
 #include "lunivect/core.h"
 #include "lunivect/gpu.h"
 #include "lunivect/render3d.h"
+#include "../render3d/shaders/generated/custom_pbr_stripe.h"
+#include "../render3d/shaders/generated/custom_unlit_glow.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -759,21 +761,265 @@ static void r3d_g_scene_msaa_skybox(LnvGpuBackend backend)
     r3d_g_check_and_end_ctx(&g, backend, "r3d_msaa_skybox");
 }
 
+static void r3d_g_scene_adv_skin_morph_custom(LnvGpuBackend backend)
+{
+    R3dGoldenCtx_ g;
+    LnvR3dMesh ground, sphere, skin_bar = {0};
+    LnvR3dMaterial mat_ground = {0}, mat_pbr_c = {0}, mat_unlit_c = {0};
+    LnvR3dShader sh_pbr = {0}, sh_unlit = {0};
+    LnvGpuShaderDesc frags[4];
+    LnvR3dShaderDesc sd;
+    LnvGpuTexture tex0 = {0};
+    LnvR3dMaterialDesc md;
+    LnvR3dLight sun = lnv_r3d_light_init();
+    LnvR3dCamera cam = lnv_r3d_camera_init();
+    LnvR3dTarget target = lnv_r3d_target_init();
+    LnvR3dFrame *frame = NULL;
+    LnvMat4 m_ground, m_bar, m_sphere;
+    LnvMat4 joints[2];
+    float morph_w[1] = {0.45f};
+    float u_pbr[8] = {0.15f, 0.92f, 0.45f, 4.0f, 0.25f, 0.35f, 0.15f, 0.0f};
+    float u_unlit[8] = {0.15f, 0.25f, 0.85f, 2.2f, 0.95f, 0.75f, 0.20f, 1.0f};
+
+    r3d_g_begin_ctx(&g, backend, 512u);
+    ground = r3d_g_make_cube(g.r3d);
+    sphere = r3d_g_make_sphere(g.r3d);
+
+    /* Skinned + morphable segmented prism (8 verts, 2 joints, 1 morph target). */
+    {
+        LnvVec3 pos[8] = {
+            {-0.35f, 0.0f, -0.35f}, {0.35f, 0.0f, -0.35f}, {0.35f, 0.0f, 0.35f}, {-0.35f, 0.0f, 0.35f},
+            {-0.35f, 1.4f, -0.35f}, {0.35f, 1.4f, -0.35f}, {0.35f, 1.4f, 0.35f}, {-0.35f, 1.4f, 0.35f},
+        };
+        LnvVec3 norm[8] = {
+            {-0.577f, 0.0f, -0.577f}, {0.577f, 0.0f, -0.577f}, {0.577f, 0.0f, 0.577f}, {-0.577f, 0.0f, 0.577f},
+            {-0.577f, 0.4f, -0.577f}, {0.577f, 0.4f, -0.577f}, {0.577f, 0.4f, 0.577f}, {-0.577f, 0.4f, 0.577f},
+        };
+        LnvVec2 uv[8] = {
+            {0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 1.0f},
+            {0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 1.0f},
+        };
+        uint16_t jidx[8u * 4u] = {
+            0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0,
+            1,0,0,0, 1,0,0,0, 1,0,0,0, 1,0,0,0,
+        };
+        float jw[8u * 4u] = {
+            1,0,0,0, 1,0,0,0, 1,0,0,0, 1,0,0,0,
+            1,0,0,0, 1,0,0,0, 1,0,0,0, 1,0,0,0,
+        };
+        LnvVec3 m_dp[8] = {
+            {0,0,0}, {0,0,0}, {0,0,0}, {0,0,0},
+            {-0.35f, 0.25f, -0.35f}, {0.35f, 0.25f, -0.35f}, {0.35f, 0.25f, 0.35f}, {-0.35f, 0.25f, 0.35f},
+        };
+        LnvR3dMorphTargetData mt;
+        uint16_t idx[36] = {
+            0,1,5, 0,5,4,  1,2,6, 1,6,5,  2,3,7, 2,7,6,  3,0,4, 3,4,7,
+            4,5,6, 4,6,7,  0,3,2, 0,2,1,
+        };
+        LnvR3dMeshDesc mdesc = lnv_r3d_mesh_desc_init();
+        memset(&mt, 0, sizeof(mt));
+        mt.position_deltas = m_dp;
+        mdesc.vertex_count = 8u;
+        mdesc.positions = pos;
+        mdesc.normals = norm;
+        mdesc.uv0 = uv;
+        mdesc.joints = jidx;
+        mdesc.weights = jw;
+        mdesc.morph_targets = &mt;
+        mdesc.morph_target_count = 1u;
+        mdesc.index_format = LNV_R3D_INDEX_UINT16;
+        mdesc.indices = idx;
+        mdesc.index_count = 36u;
+        LNV_REQUIRE(lnv_r3d_mesh_create(g.r3d, &mdesc, &skin_bar) == LNV_OK);
+    }
+
+    {
+        static const uint8_t k_chk[16] = {
+            255u, 255u, 255u, 255u, 170u, 190u, 210u, 255u,
+            170u, 190u, 210u, 255u, 255u, 255u, 255u, 255u,
+        };
+        LnvGpuTextureDesc td;
+        LnvGpuTextureData tdata;
+        memset(&td, 0, sizeof(td));
+        td.size = (uint32_t)sizeof(td);
+        td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+        td.width = 2u; td.height = 2u; td.mip_levels = 1u; td.sample_count = 1u;
+        td.usage = LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_DST;
+        tdata.data = k_chk; tdata.row_pitch = 8u;
+        LNV_REQUIRE(lnv_gpu_texture_create(g.dev, &td, &tdata, &tex0) == LNV_OK);
+    }
+
+    lnv_r3d_custom_shader_custom_pbr_stripe(frags, &sd);
+    LNV_REQUIRE(lnv_r3d_shader_create(g.r3d, &sd, &sh_pbr) == LNV_OK);
+    lnv_r3d_custom_shader_custom_unlit_glow(frags, &sd);
+    LNV_REQUIRE(lnv_r3d_shader_create(g.r3d, &sd, &sh_unlit) == LNV_OK);
+
+    md = lnv_r3d_material_desc_init();
+    md.base_color_factor = r3d_g_color(0.72f, 0.74f, 0.78f, 1.0f);
+    md.metallic_factor = 0.0f;
+    md.roughness_factor = 0.85f;
+    md.cast_shadows = false;
+    LNV_REQUIRE(lnv_r3d_material_create(g.r3d, &md, &mat_ground) == LNV_OK);
+
+    md = lnv_r3d_material_desc_init();
+    md.kind = LNV_R3D_MATERIAL_CUSTOM;
+    md.double_sided = true;
+    md.custom_shader = sh_pbr;
+    md.custom_uniforms = u_pbr;
+    md.custom_uniform_size = sizeof(u_pbr);
+    md.custom_textures[0].texture = tex0;
+    LNV_REQUIRE(lnv_r3d_material_create(g.r3d, &md, &mat_pbr_c) == LNV_OK);
+
+    md = lnv_r3d_material_desc_init();
+    md.kind = LNV_R3D_MATERIAL_CUSTOM;
+    md.custom_shader = sh_unlit;
+    md.custom_uniforms = u_unlit;
+    md.custom_uniform_size = sizeof(u_unlit);
+    LNV_REQUIRE(lnv_r3d_material_create(g.r3d, &md, &mat_unlit_c) == LNV_OK);
+
+    cam.view = lnv_r3d_mat4_look_at(lnv_vec3(0.0f, 1.65f, 4.4f), lnv_vec3(0.0f, 0.45f, 0.0f),
+                                    lnv_vec3(0.0f, 1.0f, 0.0f));
+    sun.kind = LNV_R3D_LIGHT_DIRECTIONAL;
+    sun.direction = lnv_vec3_normalize(lnv_vec3(0.45f, -0.85f, -0.25f));
+    sun.color = lnv_vec3(1.0f, 0.96f, 0.90f);
+    sun.intensity = 3.2f;
+    sun.cast_shadows = true;
+
+    target.color_texture = g.rt;
+    target.clear_color = r3d_g_color(0.06f, 0.07f, 0.10f, 1.0f);
+    target.shadows.cascade_count = 3u;
+    target.shadows.max_distance = 20.0f;
+
+    m_ground = r3d_g_trs(lnv_vec3(0.0f, -0.65f, 0.0f), 0.0f, 0.0f, lnv_vec3(8.0f, 0.2f, 6.0f));
+    m_bar = lnv_mat4_translate(lnv_vec3(-0.95f, -0.45f, 0.0f));
+    m_sphere = r3d_g_trs(lnv_vec3(1.05f, 0.35f, 0.0f), 0.0f, 0.0f, lnv_vec3(1.35f, 1.35f, 1.35f));
+
+    joints[0] = lnv_mat4_identity();
+    joints[1] = lnv_mat4_from_quat(lnv_quat_from_axis_angle(lnv_vec3(0.0f, 0.0f, 1.0f), -0.35f));
+
+    LNV_REQUIRE(lnv_gpu_begin_frame(g.dev, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_r3d_begin(g.r3d, &target, &cam, &frame) == LNV_OK);
+    lnv_r3d_frame_add_light(frame, &sun);
+    lnv_r3d_frame_draw_mesh(frame, ground, 0u, mat_ground, &m_ground);
+    lnv_r3d_frame_draw_mesh_skinned(frame, skin_bar, 0u, mat_pbr_c, &m_bar, joints, 2u, morph_w, 1u);
+    lnv_r3d_frame_draw_mesh(frame, sphere, 0u, mat_unlit_c, &m_sphere);
+    LNV_REQUIRE(lnv_r3d_end(g.r3d, frame, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_end_frame(g.dev) == LNV_OK);
+
+    lnv_r3d_material_destroy(g.r3d, mat_unlit_c);
+    lnv_r3d_material_destroy(g.r3d, mat_pbr_c);
+    lnv_r3d_material_destroy(g.r3d, mat_ground);
+    lnv_r3d_shader_destroy(g.r3d, sh_unlit);
+    lnv_r3d_shader_destroy(g.r3d, sh_pbr);
+    lnv_gpu_texture_destroy(g.dev, tex0);
+    lnv_r3d_mesh_destroy(g.r3d, skin_bar);
+    lnv_r3d_mesh_destroy(g.r3d, sphere);
+    lnv_r3d_mesh_destroy(g.r3d, ground);
+    r3d_g_check_and_end_ctx(&g, backend, "r3d_adv_skin_morph_custom");
+}
+
+static void r3d_g_scene_adv_bloom_fxaa_particles(LnvGpuBackend backend)
+{
+    R3dGoldenCtx_ g;
+    LnvR3dMesh sphere, cube;
+    LnvR3dMaterial mat_glow = {0}, mat_edge = {0};
+    LnvR3dMaterialDesc md;
+    LnvR3dParticleDesc pd;
+    LnvR3dParticleSystem ps = {0};
+    LnvR3dLight sun = lnv_r3d_light_init();
+    LnvR3dCamera cam = lnv_r3d_camera_init();
+    LnvR3dTarget target = lnv_r3d_target_init();
+    LnvR3dFrame *frame = NULL;
+    LnvMat4 m_sphere, m_cube, m_part;
+
+    r3d_g_begin_ctx(&g, backend, 512u);
+    sphere = r3d_g_make_sphere(g.r3d);
+    cube = r3d_g_make_cube(g.r3d);
+
+    md = lnv_r3d_material_desc_init();
+    md.kind = LNV_R3D_MATERIAL_UNLIT;
+    md.base_color_factor = r3d_g_color(1.0f, 0.9f, 0.7f, 1.0f);
+    md.emissive_factor = lnv_vec3(6.0f, 3.0f, 0.8f);
+    LNV_REQUIRE(lnv_r3d_material_create(g.r3d, &md, &mat_glow) == LNV_OK);
+
+    md = lnv_r3d_material_desc_init();
+    md.kind = LNV_R3D_MATERIAL_PBR;
+    md.base_color_factor = r3d_g_color(0.85f, 0.88f, 0.92f, 1.0f);
+    md.metallic_factor = 0.0f;
+    md.roughness_factor = 0.6f;
+    LNV_REQUIRE(lnv_r3d_material_create(g.r3d, &md, &mat_edge) == LNV_OK);
+
+    pd = lnv_r3d_particle_desc_init();
+    pd.max_particles = 48u;
+    pd.blend = LNV_R3D_PARTICLE_BLEND_ADDITIVE;
+    pd.lifetime_min = 1.8f;
+    pd.lifetime_max = 1.8f;
+    pd.size_start = 0.55f;
+    pd.size_end = 0.25f;
+    pd.color_start = r3d_g_color(1.0f, 0.45f, 0.15f, 1.0f);
+    pd.color_end = r3d_g_color(0.15f, 0.75f, 1.0f, 0.0f);
+    pd.gravity = lnv_vec3(0.0f, 0.4f, 0.0f);
+    pd.initial_velocity_min = lnv_vec3(-0.8f, 0.4f, -0.2f);
+    pd.initial_velocity_max = lnv_vec3(0.8f, 1.6f, 0.2f);
+    LNV_REQUIRE(lnv_r3d_particles_create(g.r3d, &pd, &ps) == LNV_OK);
+    LNV_REQUIRE(lnv_r3d_particles_burst(g.r3d, ps, 24u) == LNV_OK);
+    LNV_REQUIRE(lnv_r3d_particles_step(g.r3d, ps, 0.35f) == LNV_OK);
+
+    cam.view = lnv_r3d_mat4_look_at(lnv_vec3(0.0f, 0.4f, 4.2f), lnv_vec3(0.0f, 0.1f, 0.0f),
+                                    lnv_vec3(0.0f, 1.0f, 0.0f));
+    sun.kind = LNV_R3D_LIGHT_DIRECTIONAL;
+    sun.direction = lnv_vec3_normalize(lnv_vec3(-0.4f, -0.6f, -0.7f));
+    sun.intensity = 2.6f;
+
+    target.color_texture = g.rt;
+    target.clear_color = r3d_g_color(0.02f, 0.03f, 0.06f, 1.0f);
+    target.post.tone_map = LNV_R3D_TONEMAP_ACES;
+    target.post.bloom_enabled = true;
+    target.post.bloom_threshold = 1.0f;
+    target.post.bloom_intensity = 0.85f;
+    target.post.bloom_radius = 1.4f;
+    target.post.anti_alias = LNV_R3D_AA_FXAA;
+
+    m_sphere = r3d_g_trs(lnv_vec3(-0.95f, -0.15f, 0.0f), 0.0f, 0.0f, lnv_vec3(0.95f, 0.95f, 0.95f));
+    m_cube = r3d_g_trs(lnv_vec3(1.05f, -0.10f, 0.0f), 0.45f, 0.25f, lnv_vec3(1.1f, 1.1f, 1.1f));
+    m_part = lnv_mat4_translate(lnv_vec3(0.0f, -0.6f, 0.0f));
+
+    LNV_REQUIRE(lnv_gpu_begin_frame(g.dev, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_r3d_begin(g.r3d, &target, &cam, &frame) == LNV_OK);
+    lnv_r3d_frame_add_light(frame, &sun);
+    lnv_r3d_frame_draw_mesh(frame, sphere, 0u, mat_glow, &m_sphere);
+    lnv_r3d_frame_draw_mesh(frame, cube, 0u, mat_edge, &m_cube);
+    lnv_r3d_frame_draw_particles(frame, ps, &m_part);
+    LNV_REQUIRE(lnv_r3d_end(g.r3d, frame, NULL) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_end_frame(g.dev) == LNV_OK);
+
+    lnv_r3d_particles_destroy(g.r3d, ps);
+    lnv_r3d_material_destroy(g.r3d, mat_edge);
+    lnv_r3d_material_destroy(g.r3d, mat_glow);
+    lnv_r3d_mesh_destroy(g.r3d, cube);
+    lnv_r3d_mesh_destroy(g.r3d, sphere);
+    r3d_g_check_and_end_ctx(&g, backend, "r3d_adv_bloom_fxaa_particles");
+}
+
 #define R3D_G_DEFINE_BACKEND_SUITE(tag, enum_val)                                                        \
-    static void test_golden_r3d_unlit_depth_##tag(void)  { r3d_g_scene_unlit_depth(enum_val); }          \
-    static void test_golden_r3d_pbr_matrix_##tag(void)   { r3d_g_scene_pbr_matrix(enum_val); }           \
-    static void test_golden_r3d_multi_light_##tag(void)  { r3d_g_scene_multi_light(enum_val); }          \
-    static void test_golden_r3d_csm_shadows_##tag(void)  { r3d_g_scene_csm_shadows(enum_val); }          \
-    static void test_golden_r3d_alpha_sort_##tag(void)   { r3d_g_scene_alpha_sort(enum_val); }           \
-    static void test_golden_r3d_msaa_skybox_##tag(void)  { r3d_g_scene_msaa_skybox(enum_val); }          \
-    LNV_TEST_SUITE(golden_render3d_##tag) = {                                                            \
-        {"golden." #tag ".r3d_unlit_depth",  test_golden_r3d_unlit_depth_##tag},                         \
-        {"golden." #tag ".r3d_pbr_matrix",   test_golden_r3d_pbr_matrix_##tag},                          \
-        {"golden." #tag ".r3d_multi_light",  test_golden_r3d_multi_light_##tag},                         \
-        {"golden." #tag ".r3d_csm_shadows",  test_golden_r3d_csm_shadows_##tag},                         \
-        {"golden." #tag ".r3d_alpha_sort",   test_golden_r3d_alpha_sort_##tag},                          \
-        {"golden." #tag ".r3d_msaa_skybox",  test_golden_r3d_msaa_skybox_##tag},                         \
-    };                                                                                                   \
+    static void test_golden_r3d_unlit_depth_##tag(void)              { r3d_g_scene_unlit_depth(enum_val); }              \
+    static void test_golden_r3d_pbr_matrix_##tag(void)               { r3d_g_scene_pbr_matrix(enum_val); }               \
+    static void test_golden_r3d_multi_light_##tag(void)              { r3d_g_scene_multi_light(enum_val); }              \
+    static void test_golden_r3d_csm_shadows_##tag(void)              { r3d_g_scene_csm_shadows(enum_val); }              \
+    static void test_golden_r3d_alpha_sort_##tag(void)               { r3d_g_scene_alpha_sort(enum_val); }               \
+    static void test_golden_r3d_msaa_skybox_##tag(void)              { r3d_g_scene_msaa_skybox(enum_val); }              \
+    static void test_golden_r3d_adv_skin_morph_custom_##tag(void)    { r3d_g_scene_adv_skin_morph_custom(enum_val); }    \
+    static void test_golden_r3d_adv_bloom_fxaa_particles_##tag(void) { r3d_g_scene_adv_bloom_fxaa_particles(enum_val); } \
+    LNV_TEST_SUITE(golden_render3d_##tag) = {                                                                            \
+        {"golden." #tag ".r3d_unlit_depth",              test_golden_r3d_unlit_depth_##tag},                             \
+        {"golden." #tag ".r3d_pbr_matrix",               test_golden_r3d_pbr_matrix_##tag},                              \
+        {"golden." #tag ".r3d_multi_light",              test_golden_r3d_multi_light_##tag},                             \
+        {"golden." #tag ".r3d_csm_shadows",              test_golden_r3d_csm_shadows_##tag},                             \
+        {"golden." #tag ".r3d_alpha_sort",               test_golden_r3d_alpha_sort_##tag},                              \
+        {"golden." #tag ".r3d_msaa_skybox",              test_golden_r3d_msaa_skybox_##tag},                             \
+        {"golden." #tag ".r3d_adv_skin_morph_custom",    test_golden_r3d_adv_skin_morph_custom_##tag},                   \
+        {"golden." #tag ".r3d_adv_bloom_fxaa_particles", test_golden_r3d_adv_bloom_fxaa_particles_##tag},                \
+    };                                                                                                                   \
     LNV_TEST_SUITE_COUNT(golden_render3d_##tag)
 
 #if defined(LNV_GOLDEN_D3D11)

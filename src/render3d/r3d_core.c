@@ -401,7 +401,15 @@ LnvResult lnv_r3d_get_pbr_pipeline_(LnvRender3D *r3d, const LnvR3dPipeKey_ *key,
     memset(&pd, 0, sizeof(pd));
     pd.size = (uint32_t)sizeof(pd);
     pd.vertex_shader = key->skinned != 0u ? r3d->vs_skinned : r3d->vs_main;
-    pd.fragment_shader = r3d->ps_pbr;
+    if (key->custom_shader_id != 0u) {
+        const LnvR3dShader_ *sh = (const LnvR3dShader_ *)lnv_handle_table_get(&r3d->shaders, key->custom_shader_id);
+        if (sh == NULL) {
+            return lnv_context_fail(r3d->ctx, LNV_ERR_STALE_HANDLE, "r3d: stale custom LnvR3dShader handle");
+        }
+        pd.fragment_shader = sh->frag_shader;
+    } else {
+        pd.fragment_shader = r3d->ps_pbr;
+    }
     pd.vertex_buffers = vbls;
     pd.vertex_buffer_count = key->skinned != 0u ? 2u : 1u;
     pd.attributes = attrs;
@@ -588,6 +596,9 @@ LnvResult lnv_r3d_create(LnvGpuDevice *device, const LnvR3dDesc *desc, LnvRender
     r = lnv_handle_table_init(&r3d->materials, a, sizeof(LnvR3dMaterial_), LNV_ALIGNOF(LnvR3dMaterial_),
                               LNV_HANDLE_TAG_R3D_MATERIAL, 0u);
     if (r != LNV_OK) goto fail;
+    r = lnv_handle_table_init(&r3d->shaders, a, sizeof(LnvR3dShader_), LNV_ALIGNOF(LnvR3dShader_),
+                              LNV_HANDLE_TAG_R3D_SHADER, 0u);
+    if (r != LNV_OK) goto fail;
 
     r = lnv_vec_reserve(&r3d->pbr_pipes, 16u);
     if (r != LNV_OK) goto fail;
@@ -647,8 +658,16 @@ void lnv_r3d_destroy(LnvRender3D *r3d)
     while (lnv_handle_table_next(&r3d->meshes, &cursor, &h, &payload)) {
         lnv_r3d_mesh_free_payload_(r3d, (LnvR3dMesh_ *)payload);
     }
+    cursor = 0u;
+    h = 0u;
+    payload = NULL;
+    while (lnv_handle_table_next(&r3d->shaders, &cursor, &h, &payload)) {
+        LnvR3dShader_ *sh = (LnvR3dShader_ *)payload;
+        lnv_gpu_shader_destroy(r3d->device, sh->frag_shader);
+    }
     lnv_handle_table_destroy(&r3d->meshes);
     lnv_handle_table_destroy(&r3d->materials);
+    lnv_handle_table_destroy(&r3d->shaders);
 
     for (i = 0u; i < r3d->pbr_pipes.count; ++i) {
         LnvR3dPipeEntry_ *e = LNV_VEC_AT(&r3d->pbr_pipes, LnvR3dPipeEntry_, i);
@@ -715,21 +734,102 @@ LnvResult lnv_r3d_stats(const LnvRender3D *r3d, LnvR3dStats *out_stats)
     return LNV_OK;
 }
 
-/* ---- Planned T6-R3D-02 (Custom Shaders, Phase 6f) honest stubs ------------------------------- */
+/* ---- Custom 3D Shaders (Phase 6f / T6-R3D-02, RFC-0024 §2.7) ------------------------------- */
 
 LnvResult lnv_r3d_shader_create(LnvRender3D *r3d, const LnvR3dShaderDesc *desc, LnvR3dShader *out_shader)
 {
-    (void)desc;
+    const LnvGpuShaderDesc *chosen = NULL;
+    LnvGpuShader frag = {0};
+    uint64_t handle = 0u;
+    void *payload = NULL;
+    LnvR3dShader_ *sh;
+    uint32_t i;
+    LnvResult r;
+
     if (out_shader != NULL) out_shader->id = 0u;
-    if (r3d == NULL || out_shader == NULL) return LNV_ERR_INVALID_ARGUMENT;
-    return lnv_context_fail(r3d->ctx, LNV_ERR_NOT_IMPLEMENTED,
-                            "lnv_r3d_shader_create: implemented in T6-R3D-02 (Phase 6f)");
+    if (r3d == NULL || desc == NULL || out_shader == NULL || desc->size < (uint32_t)sizeof(LnvR3dShaderDesc)) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    r = lnv_context_check_thread(r3d->ctx);
+    if (r != LNV_OK) return r;
+
+    if (desc->mode != LNV_R3D_SHADER_SURFACE_PBR && desc->mode != LNV_R3D_SHADER_UNLIT) {
+        return lnv_context_fail(r3d->ctx, LNV_ERR_INVALID_ARGUMENT, "lnv_r3d_shader_create: unknown shader mode %u",
+                                (unsigned)desc->mode);
+    }
+    if (desc->uniform_size > LNV_R3D_MAX_CUSTOM_UNIFORM_SIZE) {
+        return lnv_context_fail(r3d->ctx, LNV_ERR_LIMIT_EXCEEDED,
+                                "lnv_r3d_shader_create: uniform_size %u exceeds max %u",
+                                desc->uniform_size, LNV_R3D_MAX_CUSTOM_UNIFORM_SIZE);
+    }
+    if (desc->fragment == NULL || desc->fragment_count == 0u) {
+        return lnv_context_fail(r3d->ctx, LNV_ERR_INVALID_ARGUMENT,
+                                "lnv_r3d_shader_create: fragment descriptor array required");
+    }
+
+    for (i = 0u; i < desc->fragment_count; ++i) {
+        if (desc->fragment[i].format == r3d->gpu_caps.shader_format) {
+            chosen = &desc->fragment[i];
+            break;
+        }
+    }
+    if (chosen == NULL) {
+        return lnv_context_fail(r3d->ctx, LNV_ERR_UNSUPPORTED,
+                                "lnv_r3d_shader_create: no fragment bytecode matches device shader format");
+    }
+    if (chosen->stage != LNV_GPU_STAGE_FRAGMENT) {
+        return lnv_context_fail(r3d->ctx, LNV_ERR_INVALID_ARGUMENT,
+                                "lnv_r3d_shader_create: shader stage must be LNV_GPU_STAGE_FRAGMENT");
+    }
+
+    r = lnv_gpu_shader_create(r3d->device, chosen, &frag);
+    if (r != LNV_OK) return r;
+
+    r = lnv_handle_table_create(&r3d->shaders, &handle, &payload);
+    if (r != LNV_OK) {
+        lnv_gpu_shader_destroy(r3d->device, frag);
+        return r;
+    }
+    sh = (LnvR3dShader_ *)payload;
+    memset(sh, 0, sizeof(*sh));
+    sh->mode = desc->mode;
+    sh->uniform_size = desc->uniform_size;
+    sh->frag_shader = frag;
+    {
+        const char *dn = (desc->debug_name != NULL && desc->debug_name[0] != '\0') ? desc->debug_name : "r3d-custom";
+        size_t n = strlen(dn);
+        if (n >= LNV_GPU_DEBUG_NAME_MAX) n = LNV_GPU_DEBUG_NAME_MAX - 1u;
+        memcpy(sh->debug_name, dn, n);
+        sh->debug_name[n] = '\0';
+    }
+    out_shader->id = handle;
+    return LNV_OK;
 }
 
 void lnv_r3d_shader_destroy(LnvRender3D *r3d, LnvR3dShader shader)
 {
-    (void)r3d;
-    (void)shader;
+    LnvR3dShader_ *sh;
+    size_t i;
+    if (r3d == NULL || shader.id == 0u) return;
+    if (lnv_context_check_thread(r3d->ctx) != LNV_OK) return;
+    sh = (LnvR3dShader_ *)lnv_handle_table_get(&r3d->shaders, shader.id);
+    if (sh == NULL) return;
+
+    /* Evict any cached PBR pipelines that reference this custom shader. */
+    i = 0u;
+    while (i < r3d->pbr_pipes.count) {
+        LnvR3dPipeEntry_ *e = LNV_VEC_AT(&r3d->pbr_pipes, LnvR3dPipeEntry_, i);
+        if (e->key.custom_shader_id == shader.id) {
+            lnv_gpu_pipeline_destroy(r3d->device, e->pipe);
+            *e = *LNV_VEC_AT(&r3d->pbr_pipes, LnvR3dPipeEntry_, r3d->pbr_pipes.count - 1u);
+            r3d->pbr_pipes.count--;
+        } else {
+            i++;
+        }
+    }
+
+    lnv_gpu_shader_destroy(r3d->device, sh->frag_shader);
+    (void)lnv_handle_table_release(&r3d->shaders, shader.id);
 }
 
 /* Internal cross-module accessors for Lunivect::Scene3D (not exported as LNV_API). */

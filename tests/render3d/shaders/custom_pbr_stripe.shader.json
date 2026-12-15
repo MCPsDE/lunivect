@@ -1,0 +1,6 @@
+{
+  "mode": "render3d_custom",
+  "shader_mode": "surface_pbr",
+  "source": "custom_pbr_stripe.hlsl",
+  "name": "custom_pbr_stripe"
+}

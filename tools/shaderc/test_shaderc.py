@@ -588,5 +588,72 @@ class DxilValidationTest(unittest.TestCase):
         self.assertIn("case LNV_GPU_SHADER_DXIL:", code)
 
 
+class Render3dCustomShaderTest(unittest.TestCase):
+    """End-to-end shaderc --render3d-custom tests (skipped unless toolchain is installed)."""
+
+    def setUp(self):
+        self.tools = shaderc.find_toolchain()
+        try:
+            shaderc.check_toolchain(self.tools)
+        except shaderc.ShaderError as e:
+            if os.environ.get("LNV_SHADERC_REQUIRE_TOOLCHAIN") == "1":
+                raise
+            self.skipTest(str(e))
+        self.tmp = tempfile.TemporaryDirectory()
+        self.d = pathlib.Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_compile_surface_pbr_and_unlit(self):
+        pbr_hlsl = self.d / "pbr_user.hlsl"
+        pbr_hlsl.write_text(
+            "cbuffer LnvR3dCustomUniforms : register(b3) { float4 u_tint; };\n"
+            "LnvR3dSurface lnv_r3d_surface(LnvR3dFragInput i) {\n"
+            "  LnvR3dSurface s = lnv_r3d_surface_default(i);\n"
+            "  s.base_color = lnv_r3d_tex0.Sample(lnv_r3d_sampler, i.uv0).rgb * u_tint.rgb;\n"
+            "  return s;\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        rc = shaderc.main(["--render3d-custom", str(pbr_hlsl), "--name", "pbr_user", "--out", str(self.d / "out")])
+        self.assertEqual(rc, 0)
+        hdr = (self.d / "out" / "pbr_user.h").read_text(encoding="utf-8")
+        self.assertIn("lnv_r3d_custom_shader_pbr_user", hdr)
+        self.assertIn("out_desc->mode = LNV_R3D_SHADER_SURFACE_PBR;", hdr)
+        self.assertIn("out_desc->uniform_size = 16u;", hdr)
+
+        unlit_hlsl = self.d / "unlit_user.hlsl"
+        unlit_hlsl.write_text(
+            "float4 lnv_r3d_unlit(LnvR3dFragInput i) {\n"
+            "  return float4(i.uv0, 0.5, 1.0);\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        rc = shaderc.main([
+            "--render3d-custom", str(unlit_hlsl), "--shader-mode", "unlit",
+            "--name", "unlit_user", "--out", str(self.d / "out"),
+        ])
+        self.assertEqual(rc, 0)
+        uhdr = (self.d / "out" / "unlit_user.h").read_text(encoding="utf-8")
+        self.assertIn("out_desc->mode = LNV_R3D_SHADER_UNLIT;", uhdr)
+        self.assertIn("out_desc->uniform_size = 0u;", uhdr)
+
+    def test_reject_oversized_custom_uniforms(self):
+        bad_hlsl = self.d / "too_big.hlsl"
+        bad_hlsl.write_text(
+            "cbuffer LnvR3dCustomUniforms : register(b3) { float4 u_big[17]; };\n"
+            "float4 lnv_r3d_unlit(LnvR3dFragInput i) {\n"
+            "  return u_big[0] + u_big[16];\n"
+            "}\n",
+            encoding="utf-8",
+        )
+        rc = shaderc.main([
+            "--render3d-custom", str(bad_hlsl), "--shader-mode", "unlit",
+            "--name", "too_big", "--out", str(self.d / "out"),
+        ])
+        self.assertEqual(rc, 1)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

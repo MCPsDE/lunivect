@@ -734,17 +734,65 @@ static LnvResult r3d_material_fill_(LnvRender3D *r3d, const LnvR3dMaterialDesc *
     if (desc == NULL || desc->size < (uint32_t)sizeof(LnvR3dMaterialDesc)) {
         return lnv_context_fail(r3d->ctx, LNV_ERR_INVALID_ARGUMENT, "lnv_r3d_material: invalid LnvR3dMaterialDesc");
     }
-    if (desc->kind == LNV_R3D_MATERIAL_CUSTOM) {
-        return lnv_context_fail(r3d->ctx, LNV_ERR_NOT_IMPLEMENTED,
-                                "lnv_r3d_material: LNV_R3D_MATERIAL_CUSTOM is implemented in T6-R3D-02 (Phase 6f)");
-    }
-    if (desc->kind != LNV_R3D_MATERIAL_PBR && desc->kind != LNV_R3D_MATERIAL_UNLIT) {
-        return lnv_context_fail(r3d->ctx, LNV_ERR_INVALID_ARGUMENT, "lnv_r3d_material: invalid kind %u",
-                                (unsigned)desc->kind);
-    }
     if (desc->alpha_mode > LNV_R3D_ALPHA_BLEND) {
         return lnv_context_fail(r3d->ctx, LNV_ERR_INVALID_ARGUMENT, "lnv_r3d_material: invalid alpha_mode %u",
                                 (unsigned)desc->alpha_mode);
+    }
+
+    if (desc->kind == LNV_R3D_MATERIAL_CUSTOM) {
+        if (desc->custom_shader.id == 0u ||
+            lnv_handle_table_get(&r3d->shaders, desc->custom_shader.id) == NULL) {
+            return lnv_context_fail(r3d->ctx, LNV_ERR_STALE_HANDLE,
+                                    "lnv_r3d_material: invalid/stale custom_shader handle");
+        }
+        if (desc->custom_uniform_size > LNV_R3D_MAX_CUSTOM_UNIFORM_SIZE) {
+            return lnv_context_fail(r3d->ctx, LNV_ERR_LIMIT_EXCEEDED,
+                                    "lnv_r3d_material: custom_uniform_size %u exceeds max %u",
+                                    desc->custom_uniform_size, LNV_R3D_MAX_CUSTOM_UNIFORM_SIZE);
+        }
+        if (desc->custom_uniform_size > 0u && desc->custom_uniforms == NULL) {
+            return lnv_context_fail(r3d->ctx, LNV_ERR_INVALID_ARGUMENT,
+                                    "lnv_r3d_material: custom_uniforms is NULL with non-zero custom_uniform_size");
+        }
+        for (s = 0u; s < LNV_R3D_MAX_CUSTOM_TEXTURES; ++s) {
+            if (desc->custom_textures[s].texture.id != 0u) {
+                LnvGpuTextureDesc td;
+                memset(&td, 0, sizeof(td));
+                td.size = (uint32_t)sizeof(td);
+                r = lnv_gpu_texture_desc(r3d->device, desc->custom_textures[s].texture, &td);
+                if (r != LNV_OK) return r;
+                if ((td.usage & LNV_GPU_TEXTURE_SAMPLED) == 0u || td.dimension != LNV_GPU_TEXTURE_DIMENSION_2D) {
+                    return lnv_context_fail(r3d->ctx, LNV_ERR_INVALID_ARGUMENT,
+                                            "lnv_r3d_material: custom_textures[%u] must be a 2D SAMPLED texture", s);
+                }
+            }
+        }
+
+        memset(m, 0, sizeof(*m));
+        m->kind = desc->kind;
+        m->alpha_mode = desc->alpha_mode;
+        m->double_sided = desc->double_sided;
+        m->cast_shadows = desc->cast_shadows;
+        m->receive_shadows = desc->receive_shadows;
+        m->custom_shader_id = desc->custom_shader.id;
+        m->custom_uniform_size = desc->custom_uniform_size;
+        m->ubo.emissive_alpha[3] = (desc->alpha_cutoff > 0.0f || desc->alpha_mode != LNV_R3D_ALPHA_MASK)
+                                       ? desc->alpha_cutoff
+                                       : 0.5f;
+        if (desc->custom_uniform_size > 0u) {
+            memcpy(m->custom_uniforms, desc->custom_uniforms, desc->custom_uniform_size);
+        }
+        for (s = 0u; s < LNV_R3D_MAX_CUSTOM_TEXTURES; ++s) {
+            m->textures[s] = desc->custom_textures[s].texture;
+            m->samplers[s] = desc->custom_textures[s].sampler;
+        }
+        r3d_copy_debug_name_(m->debug_name, desc->debug_name, "r3d-custom-material");
+        return LNV_OK;
+    }
+
+    if (desc->kind != LNV_R3D_MATERIAL_PBR && desc->kind != LNV_R3D_MATERIAL_UNLIT) {
+        return lnv_context_fail(r3d->ctx, LNV_ERR_INVALID_ARGUMENT, "lnv_r3d_material: invalid kind %u",
+                                (unsigned)desc->kind);
     }
 
     slots[0] = &desc->base_color_tex;
