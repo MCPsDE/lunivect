@@ -17,6 +17,7 @@
     "tex_ibl_pref":     { "group": 0, "binding": 6 },
     "tex_brdf_lut":     { "group": 0, "binding": 7 },
     "smp_ibl":          { "group": 0, "binding": 8 },
+    "tex_csm_atlas":    { "group": 0, "binding": 9 },
     "R3dMaterialUBO":   { "group": 1, "binding": 0 },
     "tex_base":         { "group": 1, "binding": 1 },
     "tex_mr":           { "group": 1, "binding": 2 },

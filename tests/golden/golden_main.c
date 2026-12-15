@@ -19,6 +19,9 @@ LNV_DECLARE_SUITE(golden_ui_d3d11)
 #  if defined(LNV_GOLDEN_GAME2D)
 LNV_DECLARE_SUITE(golden_game2d_d3d11)
 #  endif
+#  if defined(LNV_GOLDEN_RENDER3D)
+LNV_DECLARE_SUITE(golden_render3d_d3d11)
+#  endif
 #endif
 #if defined(LNV_GOLDEN_D3D12)
 LNV_DECLARE_SUITE(golden_d3d12)
@@ -30,6 +33,9 @@ LNV_DECLARE_SUITE(golden_ui_d3d12)
 #  endif
 #  if defined(LNV_GOLDEN_GAME2D)
 LNV_DECLARE_SUITE(golden_game2d_d3d12)
+#  endif
+#  if defined(LNV_GOLDEN_RENDER3D)
+LNV_DECLARE_SUITE(golden_render3d_d3d12)
 #  endif
 #endif
 #if defined(LNV_GOLDEN_VULKAN)
@@ -43,6 +49,9 @@ LNV_DECLARE_SUITE(golden_ui_vulkan)
 #  if defined(LNV_GOLDEN_GAME2D)
 LNV_DECLARE_SUITE(golden_game2d_vulkan)
 #  endif
+#  if defined(LNV_GOLDEN_RENDER3D)
+LNV_DECLARE_SUITE(golden_render3d_vulkan)
+#  endif
 #endif
 #if defined(LNV_GOLDEN_METAL)
 LNV_DECLARE_SUITE(golden_metal)
@@ -54,6 +63,9 @@ LNV_DECLARE_SUITE(golden_ui_metal)
 #  endif
 #  if defined(LNV_GOLDEN_GAME2D)
 LNV_DECLARE_SUITE(golden_game2d_metal)
+#  endif
+#  if defined(LNV_GOLDEN_RENDER3D)
+LNV_DECLARE_SUITE(golden_render3d_metal)
 #  endif
 #endif
 
@@ -70,6 +82,9 @@ static const LnvTestSuiteRef g_suites[] = {
 #  if defined(LNV_GOLDEN_GAME2D)
     LNV_SUITE_REF(golden_game2d_d3d11),
 #  endif
+#  if defined(LNV_GOLDEN_RENDER3D)
+    LNV_SUITE_REF(golden_render3d_d3d11),
+#  endif
 #endif
 #if defined(LNV_GOLDEN_D3D12)
     LNV_SUITE_REF(golden_d3d12),
@@ -81,6 +96,9 @@ static const LnvTestSuiteRef g_suites[] = {
 #  endif
 #  if defined(LNV_GOLDEN_GAME2D)
     LNV_SUITE_REF(golden_game2d_d3d12),
+#  endif
+#  if defined(LNV_GOLDEN_RENDER3D)
+    LNV_SUITE_REF(golden_render3d_d3d12),
 #  endif
 #endif
 #if defined(LNV_GOLDEN_VULKAN)
@@ -94,6 +112,9 @@ static const LnvTestSuiteRef g_suites[] = {
 #  if defined(LNV_GOLDEN_GAME2D)
     LNV_SUITE_REF(golden_game2d_vulkan),
 #  endif
+#  if defined(LNV_GOLDEN_RENDER3D)
+    LNV_SUITE_REF(golden_render3d_vulkan),
+#  endif
 #endif
 #if defined(LNV_GOLDEN_METAL)
     LNV_SUITE_REF(golden_metal),
@@ -105,6 +126,9 @@ static const LnvTestSuiteRef g_suites[] = {
 #  endif
 #  if defined(LNV_GOLDEN_GAME2D)
     LNV_SUITE_REF(golden_game2d_metal),
+#  endif
+#  if defined(LNV_GOLDEN_RENDER3D)
+    LNV_SUITE_REF(golden_render3d_metal),
 #  endif
 #endif
 };

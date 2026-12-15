@@ -5,6 +5,9 @@
  * culling, MSAA & tone mapping (None/Neutral/ACES/AgX), device-loss recovery, steady-state zero alloc.
  * SPDX-License-Identifier: MIT
  */
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#  define _POSIX_C_SOURCE 200809L
+#endif
 #include "lnv_test.h"
 #include "lunivect/core.h"
 #include "lunivect/core/thread.h"
@@ -1174,127 +1177,152 @@ static void test_r3d_ibl_equirect_and_cubemap(void)
 
 /* ==== 12. Directional Cascaded Shadow Maps (CSM) + Hardware PCF =============================== */
 
+static void r3d_set_env_(const char *name, const char *val)
+{
+#if defined(_WIN32)
+    (void)_putenv_s(name, val != NULL ? val : "");
+#else
+    if (val != NULL && val[0] != '\0') {
+        (void)setenv(name, val, 1);
+    } else {
+        (void)unsetenv(name);
+    }
+#endif
+}
+
 static void test_r3d_csm_shadows_and_pcf(void)
 {
     LnvGpuBackend backends[4];
     uint32_t nb = r3d_list_backends_(backends);
     uint32_t bi;
+    int mode;
     uint32_t ran = 0u;
 
-    for (bi = 0u; bi < nb; ++bi) {
-        R3dFx_ f;
-        LnvR3dDesc rd = lnv_r3d_desc_init();
-        LnvR3dMesh ground_mesh = {0}, caster_mesh = {0};
-        LnvR3dMaterial mat_recv = {0}, mat_cast = {0};
-        LnvR3dMaterialDesc md;
-        LnvGpuTexture rt;
-        LnvR3dTarget target = lnv_r3d_target_init();
-        LnvR3dCamera cam = lnv_r3d_camera_init();
-        LnvR3dLight sun = lnv_r3d_light_init();
-        LnvR3dStats stats = lnv_r3d_stats_init();
-        LnvR3dFrame *frame = NULL;
-        LnvMat4 m_ground = lnv_mat4_identity();
-        LnvMat4 m_caster = lnv_mat4_translate(lnv_vec3(-1.2f, 1.2f, 0.0f));
-        uint8_t px[64u * 64u * 4u];
-        uint8_t shadow_px, lit_px, no_recv_px;
+    /* mode 0: native 2D_ARRAY CSM; mode 1: forced 2x2 2D shadow atlas fallback (GLES 3.0 path). */
+    for (mode = 0; mode < 2; ++mode) {
+        r3d_set_env_("LNV_R3D_FORCE_CSM_ATLAS", mode == 1 ? "1" : NULL);
+        for (bi = 0u; bi < nb; ++bi) {
+            R3dFx_ f;
+            LnvR3dDesc rd = lnv_r3d_desc_init();
+            LnvR3dCaps rc = lnv_r3d_caps_init();
+            LnvR3dMesh ground_mesh = {0}, caster_mesh = {0};
+            LnvR3dMaterial mat_recv = {0}, mat_cast = {0};
+            LnvR3dMaterialDesc md;
+            LnvGpuTexture rt;
+            LnvR3dTarget target = lnv_r3d_target_init();
+            LnvR3dCamera cam = lnv_r3d_camera_init();
+            LnvR3dLight sun = lnv_r3d_light_init();
+            LnvR3dStats stats = lnv_r3d_stats_init();
+            LnvR3dFrame *frame = NULL;
+            LnvMat4 m_ground = lnv_mat4_identity();
+            LnvMat4 m_caster = lnv_mat4_translate(lnv_vec3(-1.2f, 1.2f, 0.0f));
+            uint8_t px[64u * 64u * 4u];
+            uint8_t shadow_px, lit_px, no_recv_px;
 
-        rd.shadow_map_size = 512u;
-        if (!r3d_fx_init_(&f, backends[bi], &rd)) continue;
-        ran++;
+            rd.shadow_map_size = 512u;
+            if (!r3d_fx_init_(&f, backends[bi], &rd)) continue;
+            ran++;
 
-        /* Horizontal ground plane at y = 0 (normal +Y, CCW from above). */
-        {
-            LnvVec3 pos[4] = {{-4.0f, 0.0f,  4.0f}, { 4.0f, 0.0f,  4.0f}, { 4.0f, 0.0f, -4.0f}, {-4.0f, 0.0f, -4.0f}};
-            LnvVec3 norm[4] = {{0, 1, 0}, {0, 1, 0}, {0, 1, 0}, {0, 1, 0}};
-            uint16_t idx[6] = {0u, 1u, 2u, 0u, 2u, 3u};
-            LnvR3dMeshDesc mdesc = lnv_r3d_mesh_desc_init();
-            mdesc.vertex_count = 4u; mdesc.positions = pos; mdesc.normals = norm;
-            mdesc.index_format = LNV_R3D_INDEX_UINT16; mdesc.indices = idx; mdesc.index_count = 6u;
-            LNV_REQUIRE(lnv_r3d_mesh_create(f.r3d, &mdesc, &ground_mesh) == LNV_OK);
+            LNV_CHECK_OK(lnv_r3d_caps(f.r3d, &rc));
+            if (mode == 1) {
+                LNV_CHECK(!rc.csm_uses_texture_array);
+            }
+
+            /* Horizontal ground plane at y = 0 (normal +Y, CCW from above). */
+            {
+                LnvVec3 pos[4] = {{-4.0f, 0.0f,  4.0f}, { 4.0f, 0.0f,  4.0f}, { 4.0f, 0.0f, -4.0f}, {-4.0f, 0.0f, -4.0f}};
+                LnvVec3 norm[4] = {{0, 1, 0}, {0, 1, 0}, {0, 1, 0}, {0, 1, 0}};
+                uint16_t idx[6] = {0u, 1u, 2u, 0u, 2u, 3u};
+                LnvR3dMeshDesc mdesc = lnv_r3d_mesh_desc_init();
+                mdesc.vertex_count = 4u; mdesc.positions = pos; mdesc.normals = norm;
+                mdesc.index_format = LNV_R3D_INDEX_UINT16; mdesc.indices = idx; mdesc.index_count = 6u;
+                LNV_REQUIRE(lnv_r3d_mesh_create(f.r3d, &mdesc, &ground_mesh) == LNV_OK);
+            }
+            /* Smaller horizontal caster quad centered at x = -1.2, y = 1.2 (blocks sun over left side of ground). */
+            {
+                LnvVec3 pos[4] = {{-0.8f, 0.0f,  0.8f}, { 0.8f, 0.0f,  0.8f}, { 0.8f, 0.0f, -0.8f}, {-0.8f, 0.0f, -0.8f}};
+                LnvVec3 norm[4] = {{0, 1, 0}, {0, 1, 0}, {0, 1, 0}, {0, 1, 0}};
+                uint16_t idx[6] = {0u, 1u, 2u, 0u, 2u, 3u};
+                LnvR3dMeshDesc mdesc = lnv_r3d_mesh_desc_init();
+                mdesc.vertex_count = 4u; mdesc.positions = pos; mdesc.normals = norm;
+                mdesc.index_format = LNV_R3D_INDEX_UINT16; mdesc.indices = idx; mdesc.index_count = 6u;
+                LNV_REQUIRE(lnv_r3d_mesh_create(f.r3d, &mdesc, &caster_mesh) == LNV_OK);
+            }
+
+            md = lnv_r3d_material_desc_init();
+            md.base_color_factor.r = 0.85f; md.base_color_factor.g = 0.85f; md.base_color_factor.b = 0.85f;
+            md.metallic_factor = 0.0f;
+            md.roughness_factor = 0.85f;
+            md.cast_shadows = false;
+            md.receive_shadows = true;
+            LNV_REQUIRE(lnv_r3d_material_create(f.r3d, &md, &mat_recv) == LNV_OK);
+
+            md.cast_shadows = true;
+            md.receive_shadows = false;
+            md.double_sided = true;
+            LNV_REQUIRE(lnv_r3d_material_create(f.r3d, &md, &mat_cast) == LNV_OK);
+
+            /* Camera at (0, 1.6, 4.8) looking down at (0, 0, 0): ground at (-1.2, 0, 0) is visible below caster. */
+            cam.view = lnv_r3d_mat4_look_at(lnv_vec3(0.0f, 1.6f, 4.8f), lnv_vec3(0.0f, 0.0f, 0.0f), lnv_vec3(0.0f, 1.0f, 0.0f));
+            cam.z_near = 0.1f;
+            cam.z_far = 50.0f;
+
+            sun.kind = LNV_R3D_LIGHT_DIRECTIONAL;
+            sun.direction = lnv_vec3(0.0f, -1.0f, 0.0f); /* straight down */
+            sun.intensity = 3.0f;
+            sun.cast_shadows = true;
+
+            rt = r3d_make_rt_(f.dev, 64u, 64u, LNV_GPU_FORMAT_RGBA8_UNORM);
+            target.color_texture = rt;
+            target.shadows.cascade_count = 3u;
+            target.shadows.max_distance = 25.0f;
+
+            LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+            LNV_REQUIRE(lnv_r3d_begin(f.r3d, &target, &cam, &frame) == LNV_OK);
+            lnv_r3d_frame_add_light(frame, &sun);
+            lnv_r3d_frame_draw_mesh(frame, ground_mesh, 0u, mat_recv, &m_ground);
+            lnv_r3d_frame_draw_mesh(frame, caster_mesh, 0u, mat_cast, &m_caster);
+            LNV_CHECK_OK(lnv_r3d_end(f.r3d, frame, NULL));
+            LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+
+            LNV_CHECK_OK(lnv_r3d_stats(f.r3d, &stats));
+            LNV_CHECK_EQ_U64(stats.shadow_draw_calls, 3u);
+
+            r3d_readback_rgba8_(f.dev, rt, 64u, 64u, px);
+            /* Ground (-1.2, 0, 0) projects to ~(18, 32) directly under caster -> in shadow;
+             * ground (+1.2, 0, 0) projects to ~(46, 32) -> sunlit! */
+            shadow_px = px[(32u * 64u + 18u) * 4u + 0u];
+            lit_px = px[(32u * 64u + 46u) * 4u + 0u];
+            LNV_CHECK(lit_px > 150u);
+            LNV_CHECK(lit_px > shadow_px + 60u);
+
+            /* Turning off receive_shadows on ground material removes the shadow at (18, 32). */
+            md.cast_shadows = false;
+            md.receive_shadows = false;
+            md.double_sided = false;
+            LNV_CHECK_OK(lnv_r3d_material_update(f.r3d, mat_recv, &md));
+
+            LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+            LNV_REQUIRE(lnv_r3d_begin(f.r3d, &target, &cam, &frame) == LNV_OK);
+            lnv_r3d_frame_add_light(frame, &sun);
+            lnv_r3d_frame_draw_mesh(frame, ground_mesh, 0u, mat_recv, &m_ground);
+            lnv_r3d_frame_draw_mesh(frame, caster_mesh, 0u, mat_cast, &m_caster);
+            LNV_CHECK_OK(lnv_r3d_end(f.r3d, frame, NULL));
+            LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+
+            r3d_readback_rgba8_(f.dev, rt, 64u, 64u, px);
+            no_recv_px = px[(32u * 64u + 18u) * 4u + 0u];
+            LNV_CHECK(no_recv_px > shadow_px + 60u);
+
+            lnv_r3d_material_destroy(f.r3d, mat_cast);
+            lnv_r3d_material_destroy(f.r3d, mat_recv);
+            lnv_r3d_mesh_destroy(f.r3d, caster_mesh);
+            lnv_r3d_mesh_destroy(f.r3d, ground_mesh);
+            lnv_gpu_texture_destroy(f.dev, rt);
+            r3d_fx_destroy_(&f);
         }
-        /* Smaller horizontal caster quad centered at x = -1.2, y = 1.2 (blocks sun over left side of ground). */
-        {
-            LnvVec3 pos[4] = {{-0.8f, 0.0f,  0.8f}, { 0.8f, 0.0f,  0.8f}, { 0.8f, 0.0f, -0.8f}, {-0.8f, 0.0f, -0.8f}};
-            LnvVec3 norm[4] = {{0, 1, 0}, {0, 1, 0}, {0, 1, 0}, {0, 1, 0}};
-            uint16_t idx[6] = {0u, 1u, 2u, 0u, 2u, 3u};
-            LnvR3dMeshDesc mdesc = lnv_r3d_mesh_desc_init();
-            mdesc.vertex_count = 4u; mdesc.positions = pos; mdesc.normals = norm;
-            mdesc.index_format = LNV_R3D_INDEX_UINT16; mdesc.indices = idx; mdesc.index_count = 6u;
-            LNV_REQUIRE(lnv_r3d_mesh_create(f.r3d, &mdesc, &caster_mesh) == LNV_OK);
-        }
-
-        md = lnv_r3d_material_desc_init();
-        md.base_color_factor.r = 0.85f; md.base_color_factor.g = 0.85f; md.base_color_factor.b = 0.85f;
-        md.metallic_factor = 0.0f;
-        md.roughness_factor = 0.85f;
-        md.cast_shadows = false;
-        md.receive_shadows = true;
-        LNV_REQUIRE(lnv_r3d_material_create(f.r3d, &md, &mat_recv) == LNV_OK);
-
-        md.cast_shadows = true;
-        md.receive_shadows = false;
-        md.double_sided = true;
-        LNV_REQUIRE(lnv_r3d_material_create(f.r3d, &md, &mat_cast) == LNV_OK);
-
-        /* Camera at (0, 1.5, 4.5) looking down at (0, 0, 0): ground at (-1.2, 0, 0) is visible below caster. */
-        cam.view = lnv_r3d_mat4_look_at(lnv_vec3(0.0f, 1.6f, 4.8f), lnv_vec3(0.0f, 0.0f, 0.0f), lnv_vec3(0.0f, 1.0f, 0.0f));
-        cam.z_near = 0.1f;
-        cam.z_far = 50.0f;
-
-        sun.kind = LNV_R3D_LIGHT_DIRECTIONAL;
-        sun.direction = lnv_vec3(0.0f, -1.0f, 0.0f); /* straight down */
-        sun.intensity = 3.0f;
-        sun.cast_shadows = true;
-
-        rt = r3d_make_rt_(f.dev, 64u, 64u, LNV_GPU_FORMAT_RGBA8_UNORM);
-        target.color_texture = rt;
-        target.shadows.cascade_count = 3u;
-        target.shadows.max_distance = 25.0f;
-
-        LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
-        LNV_REQUIRE(lnv_r3d_begin(f.r3d, &target, &cam, &frame) == LNV_OK);
-        lnv_r3d_frame_add_light(frame, &sun);
-        lnv_r3d_frame_draw_mesh(frame, ground_mesh, 0u, mat_recv, &m_ground);
-        lnv_r3d_frame_draw_mesh(frame, caster_mesh, 0u, mat_cast, &m_caster);
-        LNV_CHECK_OK(lnv_r3d_end(f.r3d, frame, NULL));
-        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
-
-        LNV_CHECK_OK(lnv_r3d_stats(f.r3d, &stats));
-        LNV_CHECK_EQ_U64(stats.shadow_draw_calls, 3u);
-
-        r3d_readback_rgba8_(f.dev, rt, 64u, 64u, px);
-        /* Ground (-1.2, 0, 0) projects to ~(18, 32) directly under caster -> in shadow;
-         * ground (+1.2, 0, 0) projects to ~(46, 32) -> sunlit! */
-        shadow_px = px[(32u * 64u + 18u) * 4u + 0u];
-        lit_px = px[(32u * 64u + 46u) * 4u + 0u];
-        LNV_CHECK(lit_px > 150u);
-        LNV_CHECK(lit_px > shadow_px + 60u);
-
-        /* Turning off receive_shadows on ground material removes the shadow at (18, 32). */
-        md.cast_shadows = false;
-        md.receive_shadows = false;
-        md.double_sided = false;
-        LNV_CHECK_OK(lnv_r3d_material_update(f.r3d, mat_recv, &md));
-
-        LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
-        LNV_REQUIRE(lnv_r3d_begin(f.r3d, &target, &cam, &frame) == LNV_OK);
-        lnv_r3d_frame_add_light(frame, &sun);
-        lnv_r3d_frame_draw_mesh(frame, ground_mesh, 0u, mat_recv, &m_ground);
-        lnv_r3d_frame_draw_mesh(frame, caster_mesh, 0u, mat_cast, &m_caster);
-        LNV_CHECK_OK(lnv_r3d_end(f.r3d, frame, NULL));
-        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
-
-        r3d_readback_rgba8_(f.dev, rt, 64u, 64u, px);
-        no_recv_px = px[(32u * 64u + 18u) * 4u + 0u];
-        LNV_CHECK(no_recv_px > shadow_px + 60u);
-
-        lnv_r3d_material_destroy(f.r3d, mat_cast);
-        lnv_r3d_material_destroy(f.r3d, mat_recv);
-        lnv_r3d_mesh_destroy(f.r3d, caster_mesh);
-        lnv_r3d_mesh_destroy(f.r3d, ground_mesh);
-        lnv_gpu_texture_destroy(f.dev, rt);
-        r3d_fx_destroy_(&f);
     }
+    r3d_set_env_("LNV_R3D_FORCE_CSM_ATLAS", NULL);
     LNV_CHECK(ran > 0u);
 }
 

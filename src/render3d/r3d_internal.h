@@ -14,6 +14,7 @@
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define LNV_R3D_MAX_VERTICES_HARD     8000000u
@@ -291,9 +292,11 @@ struct LnvRender3D {
     /* Shadow map resources */
     LnvGpuFormat shadow_depth_format;
     uint32_t shadow_map_size;
-    LnvGpuTexture csm_dummy; /* 4x4x1 depth array bound when no shadow caster active */
+    uint32_t csm_tile_size;        /* per-cascade resolution (== shadow_map_size or clamped 2D atlas tile) */
+    LnvGpuTexture csm_dummy;       /* 4x4x1 depth array bound when 2D_ARRAY CSM is inactive */
+    LnvGpuTexture csm_atlas_dummy; /* 4x4 2D depth texture bound when 2D atlas CSM is inactive */
     bool csm_dummy_dirty;
-    LnvGpuTexture csm_depth; /* shadow_map_size x shadow_map_size x csm_cascades */
+    LnvGpuTexture csm_depth;       /* 2D_ARRAY (size x size x cascades) or 2D 2x2 atlas ((tile*2) x (tile*2)) */
     uint32_t csm_cascades;
 
     /* Cached IBL baking pipelines */

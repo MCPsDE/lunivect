@@ -42,6 +42,7 @@ TextureCube tex_ibl_irr        : register(t7);
 TextureCube tex_ibl_pref       : register(t8);
 Texture2D tex_brdf_lut         : register(t9);
 SamplerState smp_ibl           : register(s7);
+Texture2D tex_csm_atlas        : register(t10);
 
 // ---- Group 1: Per-material uniforms, 5 PBR textures & 5 samplers -------------------------------
 cbuffer R3dMaterialUBO : register(b2)
@@ -265,6 +266,10 @@ float r3d_eval_csm_shadow(float3 world_pos, float3 N)
     }
 
     float step_uv = csm_params0.w;
+    bool use_atlas = (csm_params1.w > 0.5);
+    float tile_ox = (ci == 1 || ci == 3) ? 0.5 : 0.0;
+    float tile_oy = (ci >= 2) ? 0.5 : 0.0;
+    float pad = max(step_uv * 0.5, 0.0005);
     float sum = 0.0;
     [unroll]
     for (int oy = -1; oy <= 1; ++oy)
@@ -273,7 +278,16 @@ float r3d_eval_csm_shadow(float3 world_pos, float3 N)
         for (int ox = -1; ox <= 1; ++ox)
         {
             float2 uv_tap = suv + float2((float)ox, (float)oy) * step_uv;
-            sum += tex_csm.SampleCmpLevelZero(smp_csm, float3(uv_tap, (float)ci), cmp_z);
+            if (use_atlas)
+            {
+                float2 clamped = clamp(uv_tap, float2(pad, pad), float2(1.0 - pad, 1.0 - pad));
+                float2 atlas_uv = float2(tile_ox, tile_oy) + clamped * 0.5;
+                sum += tex_csm_atlas.SampleCmpLevelZero(smp_csm, atlas_uv, cmp_z);
+            }
+            else
+            {
+                sum += tex_csm.SampleCmpLevelZero(smp_csm, float3(uv_tap, (float)ci), cmp_z);
+            }
         }
     }
     return sum * (1.0 / 9.0);
