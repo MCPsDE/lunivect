@@ -73,8 +73,11 @@ LnvResult lnv_vec_push_n(LnvVec *v, const void *elems, size_t n)
 
 LnvResult lnv_vec_emplace(LnvVec *v, void **out_elem)
 {
-    LnvResult r = lnv_vec_resize(v, v->count + 1u);
-    *out_elem = r == LNV_OK ? lnv_vec_at(v, v->count - 1u) : NULL;
+    LnvResult r;
+    if (out_elem != NULL) *out_elem = NULL;
+    LNV_VERIFY_ARG(v != NULL && out_elem != NULL);
+    r = lnv_vec_resize(v, v->count + 1u);
+    if (r == LNV_OK) *out_elem = lnv_vec_at(v, v->count - 1u);
     return r;
 }
 

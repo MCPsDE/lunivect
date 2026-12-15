@@ -95,6 +95,11 @@ LNV_INLINE LnvStr lnv_str_make(const char *ptr, size_t len)
 
 /* ---- Assertions and panic ----------------------------------------------- */
 
+/**
+ * Panic callback signature. Invoked synchronously on whichever thread calls `lnv_panic` or trips
+ * a failed `LNV_ASSERT` (any-thread; implementations must be thread-safe and avoid re-entering
+ * Lunivect APIs).
+ */
 typedef void (*LnvPanicHandler)(const char *file, int line, const char *message, void *user);
 
 /**
