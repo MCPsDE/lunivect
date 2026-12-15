@@ -1220,6 +1220,14 @@ static LnvGpuFormatFeatures lnv_d12_format_features(void *self, LnvGpuFormat for
     return bits;
 }
 
+static bool lnv_d12_adapter_is_software_(const DXGI_ADAPTER_DESC1 *desc)
+{
+    /* On headless Windows Server / VM hosts, Microsoft Basic Render Driver (0x1414:0x8C)
+     * can be enumerated without DXGI_ADAPTER_FLAG_SOFTWARE set. */
+    return (desc->Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0u ||
+           (desc->VendorId == 0x1414u && desc->DeviceId == 0x8Cu);
+}
+
 static LnvResult lnv_d12_query_caps_(LnvD12_ *d)
 {
     LnvGpuCaps *c = &d->caps;
@@ -1308,7 +1316,7 @@ static LnvResult lnv_d12_query_caps_(LnvD12_ *d)
     c->device_name[sizeof(c->device_name) - 1u] = '\0';
     c->dedicated_video_memory = (uint64_t)desc.DedicatedVideoMemory;
     c->shared_system_memory = (uint64_t)desc.SharedSystemMemory;
-    c->software = (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0u || (desc.VendorId == 0x1414u && desc.DeviceId == 0x8Cu);
+    c->software = lnv_d12_adapter_is_software_(&desc);
     {
         LARGE_INTEGER umd;
         memset(&umd, 0, sizeof(umd));
@@ -4155,7 +4163,7 @@ static LnvResult lnv_d12_pick_device_(LnvD12_ *d)
                 if (hr == DXGI_ERROR_NOT_FOUND || ad == NULL) break;
                 memset(&ad_desc, 0, sizeof(ad_desc));
                 (void)LNV_D12_COM(ad, GetDesc1, &ad_desc);
-                if ((ad_desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0u) {
+                if (lnv_d12_adapter_is_software_(&ad_desc)) {
                     LNV_D12_RELEASE(ad);
                     continue;
                 }
@@ -4176,7 +4184,7 @@ static LnvResult lnv_d12_pick_device_(LnvD12_ *d)
                 if (hr == DXGI_ERROR_NOT_FOUND || ad == NULL) break;
                 memset(&ad_desc, 0, sizeof(ad_desc));
                 (void)LNV_D12_COM(ad, GetDesc1, &ad_desc);
-                if ((ad_desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) != 0u) {
+                if (lnv_d12_adapter_is_software_(&ad_desc)) {
                     LNV_D12_RELEASE(ad);
                     continue;
                 }
@@ -4451,7 +4459,11 @@ static LnvResult lnv_d12_open_device_(LnvD12_ *d, const LnvGpuD3D12Import *imp)
         d->sampler_used = d->sampler_count = d->sampler_free_count = 0u;
     }
 
-    return lnv_d12_query_caps_(d);
+    r = lnv_d12_query_caps_(d);
+    if (r == LNV_OK && (d->create_flags & LNV_GPU_DEVICE_REQUIRE_HARDWARE) != 0u && d->caps.software) {
+        return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "D3D12: only a software adapter is available");
+    }
+    return r;
 }
 
 /* ==== Device loss recovery (RFC-0001, ADR-0019 §4.4 & §6.2) ================================= */
