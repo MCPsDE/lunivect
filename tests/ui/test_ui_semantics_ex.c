@@ -1279,6 +1279,168 @@ static void test_qa_announce_dedup_and_overflow_bounded(void)
     lnv_tracking_allocator_destroy(&ta);
 }
 
+/* ---- 8. Re-entrancy: destroy/mutate inside semantic_info & semantic_action (#257 follow-up) ---- */
+
+typedef struct SemInfoActionReentry_ {
+    bool destroy_in_info_real;
+    bool replace_name_in_info_real;
+    bool destroy_in_info_virtual;
+    bool destroy_in_action_real_fallthrough;
+    bool destroy_in_action_virtual;
+} SemInfoActionReentry_;
+
+static SemInfoActionReentry_ g_sem_ia_reentry;
+
+static uint32_t sem_ia_virtual_children(const LnvWidgetSelf *self, uint32_t *out_sub_ids, uint32_t max)
+{
+    (void)self;
+    if (out_sub_ids != NULL && max >= 1u) out_sub_ids[0] = 1u;
+    return 1u;
+}
+
+static LnvResult sem_ia_info(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *out_info)
+{
+    if (sub_id == 0u) {
+        out_info->base.role = LNV_ROLE_BUTTON;
+        out_info->base.actions |= LNV_SEM_ACTION_CLICK | LNV_SEM_ACTION_SET_VALUE;
+        if (g_sem_ia_reentry.destroy_in_info_real) {
+            g_sem_ia_reentry.destroy_in_info_real = false;
+            lnv_node_destroy(self->ui, self->node);
+        } else if (g_sem_ia_reentry.replace_name_in_info_real) {
+            uint32_t i;
+            g_sem_ia_reentry.replace_name_in_info_real = false;
+            /* Grow node pool to relocate LnvUiNode_* storage, and replace accessibleName. */
+            for (i = 0u; i < 300u; ++i) {
+                LnvNode tmp;
+                if (lnv_node_create(self->ui, LNV_WIDGET_PANEL, &tmp) == LNV_OK) {
+                    (void)lnv_node_append(self->ui, lnv_ui_root(self->ui), tmp);
+                }
+            }
+            (void)lnv_node_set_string(self->ui, self->node, LNV_PROP_ACCESSIBLE_NAME, "ReplacedNameAfterCallback");
+        }
+        return LNV_OK;
+    }
+    if (sub_id == 1u) {
+        out_info->base.role = LNV_ROLE_BUTTON;
+        out_info->base.name = "VirtualChild";
+        out_info->base.actions |= LNV_SEM_ACTION_CLICK;
+        if (g_sem_ia_reentry.destroy_in_info_virtual) {
+            g_sem_ia_reentry.destroy_in_info_virtual = false;
+            lnv_node_destroy(self->ui, self->node);
+        }
+        return LNV_OK;
+    }
+    return LNV_ERR_NOT_FOUND;
+}
+
+static LnvResult sem_ia_action(const LnvWidgetSelf *self, uint32_t sub_id, uint32_t action, const LnvValue *arg)
+{
+    (void)action;
+    (void)arg;
+    if (sub_id == 0u && g_sem_ia_reentry.destroy_in_action_real_fallthrough) {
+        g_sem_ia_reentry.destroy_in_action_real_fallthrough = false;
+        lnv_node_destroy(self->ui, self->node);
+        /* Returning UNSUPPORTED exercises the fallthrough path after semantic_action. */
+        return LNV_ERR_UNSUPPORTED;
+    }
+    if (sub_id == 1u && g_sem_ia_reentry.destroy_in_action_virtual) {
+        g_sem_ia_reentry.destroy_in_action_virtual = false;
+        lnv_node_destroy(self->ui, self->node);
+        return LNV_OK;
+    }
+    return LNV_ERR_UNSUPPORTED;
+}
+
+static void test_reentry_semantic_info_and_action_destroy(void)
+{
+    static LnvWidgetCallbacks cbs;
+    LnvTrackingAllocator ta;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvWidgetClassDesc wc;
+    LnvWidgetClassId cid = 0u;
+    LnvNode root, w;
+    LnvSemanticInfo info;
+    LnvValue val;
+
+    memset(&g_sem_ia_reentry, 0, sizeof(g_sem_ia_reentry));
+    lnv_tracking_allocator_init(&ta, NULL);
+    cd.allocator = &ta.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+
+    memset(&cbs, 0, sizeof(cbs));
+    cbs.size = (uint32_t)sizeof(cbs);
+    cbs.semantic_virtual_children = sem_ia_virtual_children;
+    cbs.semantic_info = sem_ia_info;
+    cbs.semantic_action = sem_ia_action;
+    memset(&wc, 0, sizeof(wc));
+    wc.size = (uint32_t)sizeof(wc);
+    wc.name = "SemInfoActionReentryWidget";
+    wc.base = "Control";
+    wc.callbacks = &cbs;
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &wc, &cid) == LNV_OK);
+    root = lnv_ui_root(ui);
+
+    /* 1. Self-destroy inside semantic_info(sub_id == 0) with accessibleName set. */
+    LNV_REQUIRE(lnv_node_create(ui, cid, &w) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, w, LNV_PROP_ACCESSIBLE_NAME, "InitialExplicitName"));
+    LNV_CHECK_OK(lnv_node_append(ui, root, w));
+    g_sem_ia_reentry.destroy_in_info_real = true;
+    info = lnv_semantic_info_init();
+    LNV_CHECK_EQ_INT(lnv_ui_semantic_info(ui, lnv_semantic_id_node(w), &info), LNV_ERR_STALE_HANDLE);
+    LNV_CHECK(!lnv_node_is_valid(ui, w));
+
+    /* 2. Replacing accessibleName + reallocating node pool inside semantic_info(sub_id == 0). */
+    LNV_REQUIRE(lnv_node_create(ui, cid, &w) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, w, LNV_PROP_ACCESSIBLE_NAME, "OldExplicitName"));
+    LNV_CHECK_OK(lnv_node_append(ui, root, w));
+    g_sem_ia_reentry.replace_name_in_info_real = true;
+    info = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(ui, lnv_semantic_id_node(w), &info));
+    LNV_REQUIRE(info.base.name != NULL);
+    LNV_CHECK(strcmp(info.base.name, "ReplacedNameAfterCallback") == 0);
+    lnv_node_destroy(ui, w);
+
+    /* 3. Self-destroy inside semantic_info(sub_id == 1, virtual child). */
+    LNV_REQUIRE(lnv_node_create(ui, cid, &w) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, root, w));
+    g_sem_ia_reentry.destroy_in_info_virtual = true;
+    info = lnv_semantic_info_init();
+    LNV_CHECK_EQ_INT(lnv_ui_semantic_info(ui, lnv_semantic_id_virtual(w, 1u), &info), LNV_ERR_STALE_HANDLE);
+    LNV_CHECK(!lnv_node_is_valid(ui, w));
+
+    /* 4. Self-destroy inside semantic_action(sub_id == 0) returning UNSUPPORTED (default fallthrough). */
+    LNV_REQUIRE(lnv_node_create(ui, cid, &w) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, root, w));
+    g_sem_ia_reentry.destroy_in_action_real_fallthrough = true;
+    memset(&val, 0, sizeof(val));
+    val.type = LNV_VALUE_FLOAT;
+    val.u.f = 1.0f;
+    LNV_CHECK_EQ_INT(lnv_ui_semantic_action_ex(ui, lnv_semantic_id_node(w), LNV_SEM_ACTION_SET_VALUE, &val),
+                     LNV_ERR_STALE_HANDLE);
+    LNV_CHECK(!lnv_node_is_valid(ui, w));
+
+    /* 5. Self-destroy inside semantic_action(sub_id == 1, virtual child). */
+    LNV_REQUIRE(lnv_node_create(ui, cid, &w) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, root, w));
+    g_sem_ia_reentry.destroy_in_action_virtual = true;
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(ui, lnv_semantic_id_virtual(w, 1u), LNV_SEM_ACTION_CLICK, NULL));
+    LNV_CHECK(!lnv_node_is_valid(ui, w));
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+    {
+        LnvAllocStats end_st;
+        lnv_tracking_allocator_stats(&ta, &end_st);
+        LNV_CHECK_EQ_U64(end_st.live_bytes, 0u);
+    }
+    lnv_tracking_allocator_destroy(&ta);
+}
+
 LNV_TEST_SUITE(ui_semantics_ex) = {
     {"ui.semantics.ex.split_view_virtual_splitters", test_split_view_virtual_splitters},
     {"ui.semantics.ex.tab_view_virtual_tabs", test_tab_view_virtual_tabs},
@@ -1289,5 +1451,6 @@ LNV_TEST_SUITE(ui_semantics_ex) = {
     {"ui.semantics.ex.reentry_semantics_callback_destroy_and_grow", test_reentry_semantics_callback_destroy_and_grow},
     {"ui.semantics.ex.qa_destroy_many_virtual_children", test_qa_destroy_many_virtual_children},
     {"ui.semantics.ex.qa_announce_dedup_and_overflow_bounded", test_qa_announce_dedup_and_overflow_bounded},
+    {"ui.semantics.ex.reentry_semantic_info_and_action_destroy", test_reentry_semantic_info_and_action_destroy},
 };
 LNV_TEST_SUITE_COUNT(ui_semantics_ex);
