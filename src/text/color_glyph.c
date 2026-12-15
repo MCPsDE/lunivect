@@ -144,14 +144,34 @@ static bool cg_affine_invert(CgAffine_ m, CgAffine_ *out)
 {
     double det = (double)m.xx * (double)m.yy - (double)m.xy * (double)m.yx;
     double inv_det;
-    if (fabs(det) < 1e-12) return false;
+    if (!isfinite(det) || fabs(det) < 1e-12) return false;
     inv_det = 1.0 / det;
+    if (!isfinite(inv_det)) return false;
     out->xx = (float)((double)m.yy * inv_det);
     out->xy = (float)(-(double)m.xy * inv_det);
     out->yx = (float)(-(double)m.yx * inv_det);
     out->yy = (float)((double)m.xx * inv_det);
     out->dx = (float)(-((double)out->xx * (double)m.dx + (double)out->xy * (double)m.dy));
     out->dy = (float)(-((double)out->yx * (double)m.dx + (double)out->yy * (double)m.dy));
+    if (!isfinite(out->xx) || !isfinite(out->xy) || !isfinite(out->yx) || !isfinite(out->yy) ||
+        !isfinite(out->dx) || !isfinite(out->dy)) {
+        return false;
+    }
+    return true;
+}
+
+bool lnv_text_color_affine_invert_for_test_(float xx, float xy, float yx, float yy,
+                                            float dx, float dy, float out6[6])
+{
+    CgAffine_ m, inv;
+    m.xx = xx; m.xy = xy; m.yx = yx; m.yy = yy; m.dx = dx; m.dy = dy;
+    memset(&inv, 0, sizeof(inv));
+    if (!cg_affine_invert(m, &inv)) return false;
+    if (out6 != NULL) {
+        out6[0] = inv.xx; out6[1] = inv.xy;
+        out6[2] = inv.yx; out6[3] = inv.yy;
+        out6[4] = inv.dx; out6[5] = inv.dy;
+    }
     return true;
 }
 

@@ -37,8 +37,10 @@ host.size = (uint32_t)sizeof(host);
 host.user = my_window_ctx;                  /* passed back to every callback */
 host.get_clipboard_text = my_host_get_clipboard;
 host.set_clipboard_text = my_host_set_clipboard;
-/* Also available: set_cursor(user, cursor), set_text_input(user, enabled, caret),
- * open_url(user, url) and request_frame(user). A NULL callback is simply not offered. */
+host.set_cursor = my_host_set_cursor;
+host.set_text_input = my_host_set_text_input;
+host.open_url = my_host_open_url;
+host.request_frame = my_host_request_frame; /* any NULL callback is simply not offered */
 
 r = lnv_render2d_create(gpu_device, NULL, &r2d);
 if (r != LNV_OK) goto fail;

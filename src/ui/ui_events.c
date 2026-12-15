@@ -677,7 +677,7 @@ static void lnv_uiev_update_tooltip_for_hover_(LnvUi *ui, LnvNode new_hit, int64
     if (tt_target.id != 0u && txt != NULL && lnv_uireg_class_by_id_(ui, LNV_WIDGET_TOOLTIP) != NULL) {
         int64_t base = ui->has_frame ? ui->frame.time_ns : ts_ns;
         ui->tooltip_target = tt_target;
-        ui->tooltip_deadline_ns = base + LNV_UI_TOOLTIP_DELAY_NS;
+        ui->tooltip_deadline_ns = lnv_ui_deadline_add_(base, LNV_UI_TOOLTIP_DELAY_NS);
     }
 }
 
@@ -1110,7 +1110,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvEvent *ev)
                 tr->down_time_ns = ev->timestamp_ns;
                 if (ev->u.pointer.pointer_type != LNV_POINTER_MOUSE) {
                     int64_t base_t = ev->timestamp_ns > 0 ? ev->timestamp_ns : (ui->has_frame ? ui->frame.time_ns : 0);
-                    tr->long_press_deadline_ns = base_t + LNV_UI_LONG_PRESS_NS;
+                    tr->long_press_deadline_ns = lnv_ui_deadline_add_(base_t, LNV_UI_LONG_PRESS_NS);
                 } else {
                     tr->long_press_deadline_ns = INT64_MAX;
                 }

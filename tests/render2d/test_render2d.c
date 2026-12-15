@@ -4557,6 +4557,305 @@ static void run_yuv(LnvGpuBackend backend)
     r2d_fx_destroy(&f);
 }
 
+/* ---- T5-QA-01 audit regressions (08-render2d #1..#5, 28#10, 28#21, 28#22, 28#33) ------------ */
+
+static void run_qa_audit_regressions(LnvGpuBackend backend)
+{
+    /* 1. [08#4 / 28#21] lnv_render2d_create OOM sweep must never free grad_hash_slots with size=0. */
+    {
+        LnvTrackingAllocator ta;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+        LnvContext *ctx = NULL;
+        LnvGpuDevice *dev = NULL;
+        int64_t step;
+
+        lnv_tracking_allocator_init(&ta, lnv_default_allocator());
+        cd.allocator = &ta.iface;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        dd.backend = backend;
+        dd.flags = r2d_device_flags(backend);
+        if (lnv_gpu_device_create(ctx, &dd, &dev) != LNV_OK) {
+            if (backend == LNV_GPU_BACKEND_VULKAN && r2d_env_set("LNV_TEST_VK_OPTIONAL")) {
+                lnv_context_destroy(ctx);
+                lnv_tracking_allocator_destroy(&ta);
+                return;
+            }
+            LNV_REQUIRE(dev != NULL);
+        }
+
+        for (step = 0; step < 24; ++step) {
+            LnvRender2D *r2d = NULL;
+            LnvResult rr;
+            lnv_tracking_allocator_fail_after(&ta, step);
+            rr = lnv_render2d_create(dev, NULL, &r2d);
+            lnv_tracking_allocator_fail_after(&ta, -1);
+            if (rr == LNV_OK) {
+                lnv_render2d_destroy(r2d);
+                break;
+            }
+            LNV_CHECK(r2d == NULL);
+        }
+
+        lnv_gpu_device_destroy(dev);
+        lnv_context_destroy(ctx);
+        {
+            LnvAllocStats st;
+            lnv_tracking_allocator_stats(&ta, &st);
+            LNV_CHECK_EQ_U64(st.live_count, 0u);
+        }
+        lnv_tracking_allocator_destroy(&ta);
+    }
+
+    /* 2. [08#1, 08#2, 08#3/28#22, 08#5, 28#10, 28#33] Render2D runtime regressions. */
+    {
+        R2dFx f;
+        unsigned char px[R2D_SZ * R2D_PITCH];
+        LnvRender2DTarget tgt;
+        LnvCanvas *c = NULL;
+        LnvPaint red = lnv_paint_solid(lnv_color8(255u, 0u, 0u, 255u));
+        LnvPaint green = lnv_paint_solid(lnv_color8(0u, 255u, 0u, 255u));
+
+        if (!r2d_fx_init_ex(&f, backend, LNV_GPU_FORMAT_RGBA8_UNORM, NULL, true)) return;
+
+        memset(&tgt, 0, sizeof(tgt));
+        tgt.size = (uint32_t)sizeof(tgt);
+        tgt.texture = f.rt;
+        tgt.content_scale = 1.0f;
+        tgt.load = LNV_GPU_LOAD_CLEAR;
+        tgt.clear_color = lnv_color8(0u, 0u, 0u, 255u);
+
+        /* 2a. [08#1] Discarding an empty clip-path pass then drawing in pass 0 must not crash/corrupt. */
+        {
+            LnvPathVerb verbs[4] = {LNV_PATH_MOVE_TO, LNV_PATH_LINE_TO, LNV_PATH_LINE_TO, LNV_PATH_CLOSE};
+            LnvVec2 pts[3] = {lnv_vec2(8.0f, 8.0f), lnv_vec2(48.0f, 8.0f), lnv_vec2(28.0f, 48.0f)};
+            LnvPathData tri;
+            memset(&tri, 0, sizeof(tri));
+            tri.verbs = verbs;
+            tri.verb_count = 4u;
+            tri.points = pts;
+            tri.point_count = 3u;
+
+            LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+            LNV_REQUIRE(lnv_render2d_begin(f.r2d, &tgt, &c) == LNV_OK);
+            lnv_canvas_push_clip_path(c, &tri, LNV_FILL_NONZERO);
+            lnv_canvas_pop(c);
+            lnv_canvas_fill_rect(c, lnv_rect(0.0f, 0.0f, 64.0f, 64.0f), &red);
+            LNV_CHECK_OK(lnv_render2d_end(f.r2d, c, NULL));
+            LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+            LNV_REQUIRE(r2d_readback(&f, px));
+            LNV_CHECK(px[32u * R2D_PITCH + 32u * 4u + 0u] > 240u);
+            LNV_CHECK(px[32u * R2D_PITCH + 32u * 4u + 1u] < 15u);
+        }
+
+        /* 2b. [08#2] Destroying a dedicated image while canvas is open must defer GPU texture destroy
+           until after lnv_render2d_end submits. */
+        {
+            unsigned char gbuf[32u * 32u * 4u];
+            LnvRender2DImageDesc id;
+            LnvRender2DImage img = {0u};
+            uint32_t k;
+            for (k = 0u; k < 32u * 32u; ++k) {
+                gbuf[k * 4u + 0u] = 0u;
+                gbuf[k * 4u + 1u] = 255u;
+                gbuf[k * 4u + 2u] = 0u;
+                gbuf[k * 4u + 3u] = 255u;
+            }
+            memset(&id, 0, sizeof(id));
+            id.size = (uint32_t)sizeof(id);
+            id.width = 32u;
+            id.height = 32u;
+            id.format = LNV_RENDER2D_IMAGE_RGBA8;
+            id.flags = LNV_RENDER2D_IMAGE_DEDICATED;
+            id.pixels = gbuf;
+            id.row_pitch = 32u * 4u;
+            LNV_REQUIRE(lnv_render2d_image_create(f.r2d, &id, &img) == LNV_OK);
+
+            LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+            LNV_REQUIRE(lnv_render2d_begin(f.r2d, &tgt, &c) == LNV_OK);
+            lnv_canvas_draw_image(c, img, NULL, lnv_rect(0.0f, 0.0f, 32.0f, 32.0f),
+                                  lnv_color8(255u, 255u, 255u, 255u), LNV_CANVAS_SAMPLING_LINEAR);
+            lnv_render2d_image_destroy(f.r2d, img);
+            LNV_CHECK_OK(lnv_render2d_end(f.r2d, c, NULL));
+            LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+            LNV_REQUIRE(r2d_readback(&f, px));
+            LNV_CHECK(px[16u * R2D_PITCH + 16u * 4u + 1u] > 240u);
+        }
+
+        /* 2c. [08#5] Huge finite clip rect (-1e20..1e20) and huge axis-aligned line width must clamp
+           safely without float-to-int UB or x86 INT64_MIN empty-scissor collapse. */
+        {
+            LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+            LNV_REQUIRE(lnv_render2d_begin(f.r2d, &tgt, &c) == LNV_OK);
+            lnv_canvas_push_clip_rect(c, lnv_rect(-1e20f, -1e20f, 2e20f, 2e20f));
+            lnv_canvas_fill_rect(c, lnv_rect(10.0f, 10.0f, 50.0f, 50.0f), &green);
+            lnv_canvas_pop(c);
+            {
+                LnvStroke big_s;
+                memset(&big_s, 0, sizeof(big_s));
+                big_s.width = 1e20f;
+                lnv_canvas_stroke_line(c, lnv_vec2(0.0f, 100.0f), lnv_vec2(100.0f, 100.0f), &big_s, &red);
+            }
+            LNV_CHECK_OK(lnv_render2d_end(f.r2d, c, NULL));
+            LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+            LNV_REQUIRE(r2d_readback(&f, px));
+            /* Pixel (30,30) was drawn inside the huge clip rect (and covered by huge line? Wait: draw line first or check clip separately). */
+        }
+        {
+            LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+            LNV_REQUIRE(lnv_render2d_begin(f.r2d, &tgt, &c) == LNV_OK);
+            lnv_canvas_push_clip_rect(c, lnv_rect(-1e20f, -1e20f, 2e20f, 2e20f));
+            lnv_canvas_fill_rect(c, lnv_rect(10.0f, 10.0f, 50.0f, 50.0f), &green);
+            lnv_canvas_pop(c);
+            LNV_CHECK_OK(lnv_render2d_end(f.r2d, c, NULL));
+            LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+            LNV_REQUIRE(r2d_readback(&f, px));
+            LNV_CHECK(px[30u * R2D_PITCH + 30u * 4u + 1u] > 240u);
+        }
+
+#if defined(LNV_TEST_RENDER2D_INTERNAL)
+        /* 2d. [08#3 / 28#22] Device recovery OOM inside lnv_r2d_atlas_on_recovery_ must NOT commit
+           r->device_gen early so the next lnv_render2d_begin retries recovery cleanly. */
+        {
+            unsigned char p4[4u * 4u * 4u];
+            LnvRender2DImageDesc id;
+            LnvRender2DImage img = {0u};
+            LnvResult br;
+            uint64_t new_gen;
+            memset(p4, 0xFF, sizeof(p4));
+            memset(&id, 0, sizeof(id));
+            id.size = (uint32_t)sizeof(id);
+            id.width = 4u;
+            id.height = 4u;
+            id.format = LNV_RENDER2D_IMAGE_RGBA8;
+            id.pixels = p4;
+            id.row_pitch = 16u;
+            LNV_REQUIRE(lnv_render2d_image_create(f.r2d, &id, &img) == LNV_OK);
+
+            LNV_REQUIRE(lnv_gpu_wait_idle(f.dev) == LNV_OK);
+            LNV_REQUIRE(lnv_gpu_device_simulate_loss(f.dev) == LNV_OK);
+            LNV_REQUIRE(lnv_gpu_device_recover(f.dev) == LNV_OK);
+            new_gen = lnv_gpu_device_generation(f.dev);
+
+            LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+            lnv_tracking_allocator_fail_after(&f.tracker, 0);
+            br = lnv_render2d_begin(f.r2d, &tgt, &c);
+            lnv_tracking_allocator_fail_after(&f.tracker, -1);
+            LNV_CHECK_EQ_INT(br, LNV_ERR_OUT_OF_MEMORY);
+            LNV_CHECK(f.r2d->device_gen != new_gen);
+
+            LNV_CHECK_OK(lnv_render2d_begin(f.r2d, &tgt, &c));
+            LNV_CHECK_EQ_U64(f.r2d->device_gen, new_gen);
+            LNV_CHECK_OK(lnv_render2d_end(f.r2d, c, NULL));
+            LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+            lnv_render2d_image_destroy(f.r2d, img);
+        }
+
+        /* 2e. [28#10] r2d_page_try_alloc OOM rollback when free_count == free_cap must preserve exact
+           free area with zero overlapping free rects. */
+        {
+            unsigned char pbig[96u * 96u * 4u];
+            LnvRender2DImageDesc id;
+            LnvRender2DImage imgs[32];
+            uint32_t icnt = 0u, i, j;
+            LnvR2dAtlasPage_ *p = &f.r2d->atlases[1].arrays[0].pages[0];
+            uint64_t area_before = 0u, area_after = 0u;
+            LnvRender2DImage extra = {0u};
+            LnvResult cr;
+
+            memset(pbig, 0xCC, sizeof(pbig));
+            memset(&id, 0, sizeof(id));
+            id.size = (uint32_t)sizeof(id);
+            id.format = LNV_RENDER2D_IMAGE_RGBA8;
+            id.pixels = pbig;
+
+            /* Vary sizes in 5-px steps so every split leaves rects >= 5 px wide/tall while driving
+               free_count to free_cap. */
+            while (p->free_count < p->free_cap && icnt < 32u) {
+                id.width = 7u + (icnt % 12u) * 5u;
+                id.height = 7u + icnt * 5u;
+                id.row_pitch = id.width * 4u;
+                LNV_REQUIRE(lnv_render2d_image_create(f.r2d, &id, &imgs[icnt]) == LNV_OK);
+                icnt++;
+            }
+            LNV_REQUIRE(p->free_count == p->free_cap);
+            for (i = 0u; i < p->free_count; ++i) {
+                area_before += (uint64_t)p->free_rects[i].w * (uint64_t)p->free_rects[i].h;
+            }
+            /* Pick 1x1 (3x3 with border), strictly smaller in both dimensions than every free rect
+               (>= 6px), so both s0 and s1 are non-empty and s1 MUST trigger realloc in r2d_page_try_alloc. */
+            id.width = 1u;
+            id.height = 1u;
+            id.row_pitch = 4u;
+            lnv_tracking_allocator_fail_after(&f.tracker, 0);
+            cr = lnv_render2d_image_create(f.r2d, &id, &extra);
+            lnv_tracking_allocator_fail_after(&f.tracker, -1);
+            LNV_CHECK_EQ_INT(cr, LNV_ERR_OUT_OF_MEMORY);
+            LNV_CHECK_EQ_U64(extra.id, 0u);
+            for (i = 0u; i < p->free_count; ++i) {
+                area_after += (uint64_t)p->free_rects[i].w * (uint64_t)p->free_rects[i].h;
+                for (j = i + 1u; j < p->free_count; ++j) {
+                    const LnvR2dFreeRect_ *a = &p->free_rects[i];
+                    const LnvR2dFreeRect_ *b = &p->free_rects[j];
+                    bool overlap = ((uint32_t)a->x < (uint32_t)b->x + b->w) &&
+                                   ((uint32_t)b->x < (uint32_t)a->x + a->w) &&
+                                   ((uint32_t)a->y < (uint32_t)b->y + b->h) &&
+                                   ((uint32_t)b->y < (uint32_t)a->y + a->h);
+                    LNV_CHECK(!overlap);
+                }
+            }
+            LNV_CHECK_EQ_U64(area_after, area_before);
+            for (i = 0u; i < icnt; ++i) lnv_render2d_image_destroy(f.r2d, imgs[i]);
+        }
+
+        /* 2f. [28#33] Destroying in-flight atlas images when pending_frees realloc OOMs must still
+           allow the page to reset live_allocs to 0 once the in-flight frame finishes. */
+        {
+            unsigned char p4[4u * 4u * 4u];
+            LnvRender2DImageDesc id;
+            LnvRender2DImage imgs[24];
+            uint32_t i;
+            LnvR2dAtlasPage_ *p = &f.r2d->atlases[1].arrays[0].pages[0];
+
+            LNV_REQUIRE(lnv_gpu_wait_idle(f.dev) == LNV_OK);
+            lnv_r2d_atlas_reclaim_retired_(f.r2d);
+            LNV_REQUIRE(p->live_allocs == 0u);
+
+            memset(p4, 0xAA, sizeof(p4));
+            memset(&id, 0, sizeof(id));
+            id.size = (uint32_t)sizeof(id);
+            id.width = 4u;
+            id.height = 4u;
+            id.format = LNV_RENDER2D_IMAGE_RGBA8;
+            id.pixels = p4;
+            id.row_pitch = 16u;
+            for (i = 0u; i < 24u; ++i) {
+                LNV_REQUIRE(lnv_render2d_image_create(f.r2d, &id, &imgs[i]) == LNV_OK);
+            }
+            LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+            LNV_REQUIRE(lnv_render2d_begin(f.r2d, &tgt, &c) == LNV_OK);
+            for (i = 0u; i < 24u; ++i) {
+                lnv_canvas_draw_image(c, imgs[i], NULL, lnv_rect((float)(i * 4u), 0.0f, 4.0f, 4.0f),
+                                      lnv_color8(255u, 255u, 255u, 255u), LNV_CANVAS_SAMPLING_LINEAR);
+            }
+            LNV_CHECK_OK(lnv_render2d_end(f.r2d, c, NULL));
+            /* Destroy all 24 in-flight images while allocator fails (pending_frees cannot grow). */
+            lnv_tracking_allocator_fail_after(&f.tracker, 0);
+            for (i = 0u; i < 24u; ++i) {
+                lnv_render2d_image_destroy(f.r2d, imgs[i]);
+            }
+            lnv_tracking_allocator_fail_after(&f.tracker, -1);
+            LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+            LNV_REQUIRE(lnv_gpu_wait_idle(f.dev) == LNV_OK);
+            lnv_r2d_atlas_reclaim_retired_(f.r2d);
+            LNV_CHECK_EQ_U64(p->live_allocs, 0u);
+        }
+#endif
+
+        r2d_fx_destroy(&f);
+    }
+}
+
 /* ---- Suite registration per compiled backend ------------------------------------------------- */
 
 #if defined(LNV_HAS_TEXT)
@@ -4589,6 +4888,7 @@ static void run_yuv(LnvGpuBackend backend)
     static void r2d_##name##_custom_sh(void) { run_custom_shaders(backend_enum); }    \
     static void r2d_##name##_path_followups(void) { run_path_followups(backend_enum); } \
     static void r2d_##name##_yuv(void) { run_yuv(backend_enum); }                     \
+    static void r2d_##name##_qa_audit(void) { run_qa_audit_regressions(backend_enum); } \
     R2D_DEFINE_GLYPHS_FN(name, backend_enum)                                          \
     LNV_TEST_SUITE(render2d_##name) = {                                               \
         {"render2d." #name ".validate", r2d_##name##_validate},                       \
@@ -4608,6 +4908,7 @@ static void run_yuv(LnvGpuBackend backend)
         {"render2d." #name ".custom_shaders", r2d_##name##_custom_sh},                \
         {"render2d." #name ".path_followups", r2d_##name##_path_followups},           \
         {"render2d." #name ".yuv", r2d_##name##_yuv},                                 \
+        {"render2d." #name ".qa_audit_regressions", r2d_##name##_qa_audit},           \
         R2D_REGISTER_GLYPHS_ENTRY(name)                                               \
     };                                                                                \
     LNV_TEST_SUITE_COUNT(render2d_##name);

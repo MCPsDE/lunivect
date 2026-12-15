@@ -904,6 +904,169 @@ static void test_locale_numeric_json(void)
     (void)setlocale(LC_ALL, saved);
 }
 
+/* KI-124 (11#12): build_relative_uri_ must scan only [0, rel_len) so later "..." in the file
+ * does not break uses definition, and embedded NUL before ".." cannot bypass traversal checks. */
+static void test_qa_definition_relative_uri_bounds(void)
+{
+    LnvTrackingAllocator tr;
+    const LnvAllocator *al;
+    LnvlLspServer *srv = NULL;
+    LnvStrBuf msg, out_buf;
+    LnvlRpcWriter wr;
+    LnvlJsonDoc resp;
+    LnvAllocStats st;
+
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tr, lnv_default_allocator()) == LNV_OK);
+    al = &tr.iface;
+    lnv_strbuf_init(&msg, al);
+    lnv_strbuf_init(&out_buf, al);
+    wr = lnvl_rpc_strbuf_writer(&out_buf);
+    LNV_REQUIRE(lnvl_lsp_server_create(al, &srv) == LNV_OK);
+
+    /* Initialize */
+    {
+        static const char k_init[] = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}";
+        LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, k_init, strlen(k_init), &wr));
+        lnv_strbuf_clear(&out_buf);
+    }
+
+    /* Case A: valid uses = { "button.lnvl" } followed by "Loading..." later in the document. */
+    {
+        static const char k_doc[] =
+            "--! lnvl 1\n"
+            "{ Column;\n"
+            "    uses = { \"button.lnvl\"; };\n"
+            "    { Text; text = \"Loading...\"; };\n"
+            "}\n";
+        const char *uri = NULL;
+        lnv_strbuf_clear(&msg);
+        LNV_CHECK_OK(lnv_strbuf_append_cstr(&msg,
+            "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{"
+            "\"uri\":\"file:///proj/ui/main.lnvl\",\"languageId\":\"lnvl\",\"version\":1,\"text\":"));
+        LNV_CHECK_OK(lnvl_json_write_str(&msg, k_doc, strlen(k_doc)));
+        LNV_CHECK_OK(lnv_strbuf_append_cstr(&msg, "}}}"));
+        LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, lnv_strbuf_cstr(&msg), msg.len, &wr));
+        lnv_strbuf_clear(&out_buf);
+
+        {
+            static const char k_def[] =
+                "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/definition\",\"params\":{"
+                "\"textDocument\":{\"uri\":\"file:///proj/ui/main.lnvl\"},"
+                "\"position\":{\"line\":2,\"character\":16}}}";
+            LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, k_def, strlen(k_def), &wr));
+            LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
+            {
+                const LnvlJsonVal *res = lnvl_json_obj_get(resp.root, "result");
+                LNV_CHECK(res != NULL && res->kind == LNVL_JSON_OBJECT);
+                LNV_CHECK(lnvl_json_get_str(lnvl_json_obj_get(res, "uri"), &uri, NULL));
+                if (uri != NULL) LNV_CHECK(strcmp(uri, "file:///proj/ui/button.lnvl") == 0);
+            }
+            lnvl_json_doc_destroy(&resp);
+        }
+    }
+
+    /* Case B: embedded NUL before "../.." must be rejected (result == null). */
+    {
+        static const char k_open[] =
+            "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{"
+            "\"uri\":\"file:///proj/ui/evil.lnvl\",\"languageId\":\"lnvl\",\"version\":1,"
+            "\"text\":\"--! lnvl 1\\n{ Column; uses = { \\\"a\\u0000/../../etc/passwd\\\"; }; }\\n\"}}}";
+        static const char k_def[] =
+            "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"textDocument/definition\",\"params\":{"
+            "\"textDocument\":{\"uri\":\"file:///proj/ui/evil.lnvl\"},"
+            "\"position\":{\"line\":1,\"character\":22}}}";
+        lnv_strbuf_clear(&out_buf);
+        LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, k_open, strlen(k_open), &wr));
+        lnv_strbuf_clear(&out_buf);
+        LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, k_def, strlen(k_def), &wr));
+        LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
+        {
+            const LnvlJsonVal *res = lnvl_json_obj_get(resp.root, "result");
+            LNV_CHECK(res != NULL && res->kind == LNVL_JSON_NULL);
+        }
+        lnvl_json_doc_destroy(&resp);
+    }
+
+    lnvl_lsp_server_destroy(srv);
+    lnv_strbuf_destroy(&out_buf);
+    lnv_strbuf_destroy(&msg);
+    lnv_tracking_allocator_stats(&tr, &st);
+    LNV_CHECK_EQ_U64(st.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
+/* KI-125 (11#13): default UTF-16 semanticTokens/full on a long single-line file must scan bytes
+ * linearly O(L), not O(N^2) from line start per token. Asserted via deterministic byte counter. */
+static void test_qa_semtok_utf16_linear_single_line(void)
+{
+    LnvTrackingAllocator tr;
+    const LnvAllocator *al;
+    LnvlLspServer *srv = NULL;
+    LnvStrBuf src, msg, out_buf;
+    LnvlRpcWriter wr;
+    LnvlJsonDoc resp;
+    LnvAllocStats st;
+    uint32_t i;
+    uint64_t scanned = 0u;
+
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tr, lnv_default_allocator()) == LNV_OK);
+    al = &tr.iface;
+    lnv_strbuf_init(&src, al);
+    lnv_strbuf_init(&msg, al);
+    lnv_strbuf_init(&out_buf, al);
+    wr = lnvl_rpc_strbuf_writer(&out_buf);
+    LNV_REQUIRE(lnvl_lsp_server_create(al, &srv) == LNV_OK);
+
+    /* Default initialize -> LNVL_POS_UTF16. */
+    {
+        static const char k_init[] = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}";
+        LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, k_init, strlen(k_init), &wr));
+        lnv_strbuf_clear(&out_buf);
+    }
+
+    /* Single-line document with 800 fields (~16 KB, including a 4-byte UTF-8 emoji). */
+    LNV_CHECK_OK(lnv_strbuf_append_cstr(&src, "--! lnvl 1\n{ Column; text = \"\xF0\x9F\x98\x80\"; "));
+    for (i = 0u; i < 800u; ++i) {
+        LNV_CHECK_OK(lnv_strbuf_appendf(&src, "p%u = %u; ", (unsigned)i, (unsigned)i));
+    }
+    LNV_CHECK_OK(lnv_strbuf_append_cstr(&src, "}\n"));
+
+    LNV_CHECK_OK(lnv_strbuf_append_cstr(&msg,
+        "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{"
+        "\"uri\":\"file:///single.lnvl\",\"languageId\":\"lnvl\",\"version\":1,\"text\":"));
+    LNV_CHECK_OK(lnvl_json_write_str(&msg, lnv_strbuf_cstr(&src), src.len));
+    LNV_CHECK_OK(lnv_strbuf_append_cstr(&msg, "}}}"));
+    LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, lnv_strbuf_cstr(&msg), msg.len, &wr));
+    lnv_strbuf_clear(&out_buf);
+
+    lnvl_lsp_pos_reset_scan_counter_();
+    {
+        static const char k_req[] =
+            "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/semanticTokens/full\",\"params\":{"
+            "\"textDocument\":{\"uri\":\"file:///single.lnvl\"}}}";
+        LNV_CHECK_OK(lnvl_lsp_server_handle_message(srv, k_req, strlen(k_req), &wr));
+        scanned = lnvl_lsp_pos_utf16_bytes_scanned_();
+        LNV_REQUIRE(extract_last_frame_(al, &out_buf, &resp, NULL));
+        {
+            const LnvlJsonVal *data = lnvl_json_obj_get(lnvl_json_obj_get(resp.root, "result"), "data");
+            LNV_REQUIRE(data != NULL && data->kind == LNVL_JSON_ARRAY);
+            LNV_CHECK(data->u.arr.count >= 800u * 5u);
+        }
+        lnvl_json_doc_destroy(&resp);
+    }
+
+    /* Linear rolling cursor scans <= 2 * src.len; O(N^2) rescanning scans > 20,000,000 bytes! */
+    LNV_CHECK(scanned <= (uint64_t)src.len * 2u);
+
+    lnvl_lsp_server_destroy(srv);
+    lnv_strbuf_destroy(&out_buf);
+    lnv_strbuf_destroy(&msg);
+    lnv_strbuf_destroy(&src);
+    lnv_tracking_allocator_stats(&tr, &st);
+    LNV_CHECK_EQ_U64(st.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 LNV_TEST_SUITE(layout_lsp) = {
     { "layout.lsp.json_rfc8259",      test_json_rfc8259 },
     { "layout.lsp.position_encoding", test_position_encoding_emoji },
@@ -913,5 +1076,7 @@ LNV_TEST_SUITE(layout_lsp) = {
     { "layout.lsp.ide_features",      test_ide_features },
     { "layout.lsp.exit_codes",        test_server_exit_codes },
     { "layout.lsp.locale_numeric_json", test_locale_numeric_json },
+    { "layout.lsp.qa_definition_relative_uri_bounds", test_qa_definition_relative_uri_bounds },
+    { "layout.lsp.qa_semtok_utf16_linear_single_line", test_qa_semtok_utf16_linear_single_line },
 };
 LNV_TEST_SUITE_COUNT(layout_lsp);

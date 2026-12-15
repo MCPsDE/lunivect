@@ -1319,6 +1319,129 @@ static void test_d3d11_present_modes(void)
     DestroyWindow(hwnd);
 }
 
+/* T5-QA-01: D3D11 audit regressions (KI-157 readback ordering & drain, KI-158 timeout_ns overflow). */
+static void test_d3d11_qa_audit_regressions(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+    LnvGpuDevice *dev = NULL;
+    LnvGpuBufferDesc bd;
+    LnvGpuBuffer gpu_buf = {0}, rb = {0};
+    unsigned char gpu_init[16];
+    unsigned char got[16];
+    LnvAllocStats stats;
+    uint32_t i;
+
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tr, NULL) == LNV_OK);
+    cd.allocator = &tr.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    dd.backend = LNV_GPU_BACKEND_D3D11;
+    dd.flags = render_device_flags(LNV_GPU_BACKEND_D3D11);
+    LNV_REQUIRE(lnv_gpu_device_create(ctx, &dd, &dev) == LNV_OK);
+
+    memset(gpu_init, 0xAA, sizeof(gpu_init));
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = sizeof(gpu_init);
+    bd.usage = LNV_GPU_BUFFER_COPY_SRC | LNV_GPU_BUFFER_COPY_DST;
+    bd.memory = LNV_GPU_MEMORY_GPU;
+    bd.debug_name = "qa-gpu-src";
+    LNV_CHECK_OK(lnv_gpu_buffer_create(dev, &bd, gpu_init, &gpu_buf));
+
+    bd.usage = LNV_GPU_BUFFER_COPY_DST;
+    bd.memory = LNV_GPU_MEMORY_READBACK;
+    bd.debug_name = "qa-rb";
+    LNV_CHECK_OK(lnv_gpu_buffer_create(dev, &bd, NULL, &rb));
+
+    /* 1. KI-157a: GPU->READBACK followed by UPLOAD->READBACK in the same command buffer must preserve
+     * submission order so the later UPLOAD bytes win when lnv_gpu_buffer_read is called. */
+    {
+        LnvGpuTransient up;
+        LnvGpuCommandBuffer *cmd = NULL;
+        LNV_CHECK_OK(lnv_gpu_begin_frame(dev, NULL));
+        LNV_CHECK_OK(lnv_gpu_frame_alloc(dev, sizeof(gpu_init), 16, &up));
+        memset(up.data, 0xBB, sizeof(gpu_init));
+        LNV_CHECK_OK(lnv_gpu_acquire_command_buffer(dev, &cmd));
+        lnv_gpu_cmd_copy_buffer(cmd, gpu_buf, 0, rb, 0, sizeof(gpu_init));
+        lnv_gpu_cmd_copy_buffer(cmd, up.buffer, up.offset, rb, 0, sizeof(gpu_init));
+        LNV_CHECK_OK(lnv_gpu_submit(dev, cmd));
+        LNV_CHECK_OK(lnv_gpu_end_frame(dev));
+        LNV_CHECK_OK(lnv_gpu_wait_idle(dev));
+        memset(got, 0, sizeof(got));
+        LNV_CHECK_OK(lnv_gpu_buffer_read(dev, rb, 0, got, sizeof(got)));
+        for (i = 0; i < sizeof(got); ++i) {
+            LNV_CHECK_EQ_U64(got[i], 0xBBu);
+        }
+    }
+
+    /* 2. KI-157b: Repeated GPU->READBACK copies without calling lnv_gpu_buffer_read must drain
+     * completed staging objects so memory stays bounded, and final readback sees the last frame. */
+    {
+        LnvAllocStats stats_mid = {0}, stats_end = {0};
+        unsigned char fill[16];
+        for (i = 1u; i <= 64u; ++i) {
+            LnvGpuCommandBuffer *cmd = NULL;
+            memset(fill, (unsigned char)i, sizeof(fill));
+            LNV_CHECK_OK(lnv_gpu_begin_frame(dev, NULL));
+            LNV_CHECK_OK(lnv_gpu_buffer_update(dev, gpu_buf, 0, fill, sizeof(fill)));
+            LNV_CHECK_OK(lnv_gpu_acquire_command_buffer(dev, &cmd));
+            lnv_gpu_cmd_copy_buffer(cmd, gpu_buf, 0, rb, 0, sizeof(fill));
+            LNV_CHECK_OK(lnv_gpu_submit(dev, cmd));
+            LNV_CHECK_OK(lnv_gpu_end_frame(dev));
+            LNV_CHECK_OK(lnv_gpu_wait_idle(dev));
+            if (i == 8u) {
+                lnv_tracking_allocator_stats(&tr, &stats_mid);
+            }
+        }
+        lnv_tracking_allocator_stats(&tr, &stats_end);
+        /* Completed pending staging entries must have been drained rather than growing linearly. */
+        LNV_CHECK(stats_end.live_bytes == stats_mid.live_bytes);
+        memset(got, 0, sizeof(got));
+        LNV_CHECK_OK(lnv_gpu_buffer_read(dev, rb, 0, got, sizeof(got)));
+        for (i = 0; i < sizeof(got); ++i) {
+            LNV_CHECK_EQ_U64(got[i], 64u);
+        }
+    }
+
+    /* 3. KI-158: swapchain_wait with INT64_MAX must not trigger signed integer overflow. */
+    {
+        WNDCLASSW wc;
+        HWND hwnd;
+        LnvGpuSwapchainDesc sd;
+        LnvGpuSwapchain *sc = NULL;
+        memset(&wc, 0, sizeof(wc));
+        wc.lpfnWndProc = test_wndproc;
+        wc.hInstance = GetModuleHandleW(NULL);
+        wc.lpszClassName = L"LunivectTestQaWaitOverflowWindow";
+        (void)RegisterClassW(&wc);
+        hwnd = CreateWindowExW(0, L"LunivectTestQaWaitOverflowWindow", L"qa wait",
+                               WS_OVERLAPPEDWINDOW, 0, 0, 96, 96, NULL, NULL, wc.hInstance, NULL);
+        LNV_REQUIRE(hwnd != NULL);
+        memset(&sd, 0, sizeof(sd));
+        sd.size = (uint32_t)sizeof(sd);
+        sd.surface.kind = LNV_NATIVE_SURFACE_WIN32;
+        sd.surface.window = hwnd;
+        sd.width = 64u;
+        sd.height = 64u;
+        sd.format = LNV_GPU_FORMAT_BGRA8_UNORM;
+        sd.present_mode = LNV_GPU_PRESENT_FIFO;
+        LNV_CHECK_OK(lnv_gpu_swapchain_create(dev, &sd, &sc));
+        LNV_CHECK_OK(lnv_gpu_swapchain_wait(sc, INT64_MAX));
+        lnv_gpu_swapchain_destroy(sc);
+        DestroyWindow(hwnd);
+    }
+
+    lnv_gpu_buffer_destroy(dev, gpu_buf);
+    lnv_gpu_buffer_destroy(dev, rb);
+    lnv_gpu_device_destroy(dev);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tr, &stats);
+    LNV_CHECK_EQ_U64(stats.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 LNV_TEST_SUITE(gpu_d3d11) = {
     {"gpu.d3d11.device", test_d3d11_device},
     {"gpu.d3d11.swapchain", test_d3d11_swapchain},
@@ -1331,5 +1454,6 @@ LNV_TEST_SUITE(gpu_d3d11) = {
     {"gpu.d3d11.frame_wait_latency", test_d3d11_frame_wait_latency},
     {"gpu.d3d11.low_power_adapter", test_d3d11_low_power_adapter},
     {"gpu.d3d11.present_modes", test_d3d11_present_modes},
+    {"gpu.d3d11.qa_audit_regressions", test_d3d11_qa_audit_regressions},
 };
 LNV_TEST_SUITE_COUNT(gpu_d3d11);

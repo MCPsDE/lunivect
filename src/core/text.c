@@ -444,11 +444,15 @@ static uint32_t lnv_intern_lookup_(const LnvStrIntern *in, LnvStr s, uint64_t h,
 
 LnvResult lnv_str_intern(LnvStrIntern *in, LnvStr s, uint32_t *out_id)
 {
-    uint64_t h = lnv_hash_bytes(s.ptr, s.len, in->seed_);
+    uint64_t h;
     uint64_t head;
-    uint32_t id = lnv_intern_lookup_(in, s, h, &head);
+    uint32_t id;
     LnvStrInternEntry_ e;
     LnvResult r;
+    if (out_id != NULL) *out_id = 0u;
+    LNV_VERIFY_ARG(in != NULL && out_id != NULL && (s.ptr != NULL || s.len == 0u));
+    h = lnv_hash_bytes(s.ptr, s.len, in->seed_);
+    id = lnv_intern_lookup_(in, s, h, &head);
     if (id != 0) { *out_id = id; return LNV_OK; }
     if (in->entries_.count >= 0xFFFFFFFEu) return LNV_ERR_LIMIT_EXCEEDED;
     e.ptr = lnv_arena_strndup(&in->arena_, s.ptr, s.len);

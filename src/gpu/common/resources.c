@@ -1057,7 +1057,9 @@ static void lnv_gpu_report_leak_(LnvGpuDevice *dev, LnvGpuLeakCount_ *lc, const 
     }
 }
 
-/* The device is idle (completed == last_ended), so natives are released directly. */
+/* The device is idle (completed == last_ended), so natives are released directly.
+ * Release each handle slot before reporting leaks or releasing natives (KI-163) so a re-entrant
+ * lnv_gpu_*_destroy inside a custom log sink cannot double-release the same native handle. */
 void lnv_gpu_resources_release_all_(LnvGpuDevice *dev)
 {
     LnvGpuLeakCount_ lc;
@@ -1068,42 +1070,62 @@ void lnv_gpu_resources_release_all_(LnvGpuDevice *dev)
     cursor = 0;
     while (lnv_handle_table_next(&dev->pipelines, &cursor, &h, &p)) {
         LnvGpuPipelineRec_ *rec = (LnvGpuPipelineRec_ *)p;
-        lnv_gpu_report_leak_(dev, &lc, "pipeline", rec->name);
-        lnv_gpu_release_native_(dev, LNV_GPU_OBJECT_PIPELINE, rec->native);
-        lnv_gpu_shader_code_release_(dev, rec->vs_code);
-        lnv_gpu_shader_code_release_(dev, rec->fs_code);
+        LnvGpuNative native = rec->native;
+        LnvGpuShaderCode_ *vs_code = rec->vs_code;
+        LnvGpuShaderCode_ *fs_code = rec->fs_code;
+        char name[LNV_GPU_DEBUG_NAME_MAX];
+        lnv_gpu_copy_name_(name, rec->name);
         (void)lnv_handle_table_release(&dev->pipelines, h);
+        lnv_gpu_report_leak_(dev, &lc, "pipeline", name);
+        lnv_gpu_release_native_(dev, LNV_GPU_OBJECT_PIPELINE, native);
+        lnv_gpu_shader_code_release_(dev, vs_code);
+        lnv_gpu_shader_code_release_(dev, fs_code);
     }
     cursor = 0;
     while (lnv_handle_table_next(&dev->shaders, &cursor, &h, &p)) {
         LnvGpuShaderRec_ *rec = (LnvGpuShaderRec_ *)p;
-        lnv_gpu_report_leak_(dev, &lc, "shader", rec->name);
-        lnv_gpu_release_native_(dev, LNV_GPU_OBJECT_SHADER, rec->native);
-        lnv_gpu_shader_code_release_(dev, rec->code);
+        LnvGpuNative native = rec->native;
+        LnvGpuShaderCode_ *code = rec->code;
+        char name[LNV_GPU_DEBUG_NAME_MAX];
+        lnv_gpu_copy_name_(name, rec->name);
         (void)lnv_handle_table_release(&dev->shaders, h);
+        lnv_gpu_report_leak_(dev, &lc, "shader", name);
+        lnv_gpu_release_native_(dev, LNV_GPU_OBJECT_SHADER, native);
+        lnv_gpu_shader_code_release_(dev, code);
     }
     cursor = 0;
     while (lnv_handle_table_next(&dev->samplers, &cursor, &h, &p)) {
         LnvGpuSamplerRec_ *rec = (LnvGpuSamplerRec_ *)p;
-        lnv_gpu_report_leak_(dev, &lc, "sampler", rec->name);
-        lnv_gpu_release_native_(dev, LNV_GPU_OBJECT_SAMPLER, rec->native);
+        LnvGpuNative native = rec->native;
+        char name[LNV_GPU_DEBUG_NAME_MAX];
+        lnv_gpu_copy_name_(name, rec->name);
         (void)lnv_handle_table_release(&dev->samplers, h);
+        lnv_gpu_report_leak_(dev, &lc, "sampler", name);
+        lnv_gpu_release_native_(dev, LNV_GPU_OBJECT_SAMPLER, native);
     }
     cursor = 0;
     while (lnv_handle_table_next(&dev->textures, &cursor, &h, &p)) {
         LnvGpuTextureRec_ *rec = (LnvGpuTextureRec_ *)p;
+        LnvGpuNative native;
+        char name[LNV_GPU_DEBUG_NAME_MAX];
         if (rec->flags & LNV_GPU_REC_INTERNAL) continue;   /* swapchain images: released with their swapchain */
-        lnv_gpu_report_leak_(dev, &lc, "texture", rec->name);
-        lnv_gpu_release_native_(dev, LNV_GPU_OBJECT_TEXTURE, rec->native);
+        native = rec->native;
+        lnv_gpu_copy_name_(name, rec->name);
         (void)lnv_handle_table_release(&dev->textures, h);
+        lnv_gpu_report_leak_(dev, &lc, "texture", name);
+        lnv_gpu_release_native_(dev, LNV_GPU_OBJECT_TEXTURE, native);
     }
     cursor = 0;
     while (lnv_handle_table_next(&dev->buffers, &cursor, &h, &p)) {
         LnvGpuBufferRec_ *rec = (LnvGpuBufferRec_ *)p;
+        LnvGpuNative native;
+        char name[LNV_GPU_DEBUG_NAME_MAX];
         if (rec->flags & LNV_GPU_REC_INTERNAL) continue;   /* upload memory: released by the device */
-        lnv_gpu_report_leak_(dev, &lc, "buffer", rec->name);
-        lnv_gpu_release_native_(dev, LNV_GPU_OBJECT_BUFFER, rec->native);
+        native = rec->native;
+        lnv_gpu_copy_name_(name, rec->name);
         (void)lnv_handle_table_release(&dev->buffers, h);
+        lnv_gpu_report_leak_(dev, &lc, "buffer", name);
+        lnv_gpu_release_native_(dev, LNV_GPU_OBJECT_BUFFER, native);
     }
     if (lc.count != 0) {
         LNV_LOG_ERRORF(dev->ctx, "gpu", "%u GPU resource(s) leaked; released with the device", (unsigned)lc.count);

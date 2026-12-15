@@ -257,6 +257,8 @@ LnvResult lnv_gpu_backend_result_(LnvGpuDevice *dev, LnvResult r, const char *wh
 LnvResult lnv_gpu_enter_(const LnvGpuDevice *dev, const char *fn);
 /* Refresh `completed` from the backend or the host report. */
 void lnv_gpu_update_completed_(LnvGpuDevice *dev);
+/* Block until `frame` has completed. LNV_ERR_BUSY: host-reported completion is not there yet. */
+LnvResult lnv_gpu_wait_frame_(LnvGpuDevice *dev, uint64_t frame);
 /* Frame after which a destroyed object may be released. */
 uint64_t lnv_gpu_retire_frame_(const LnvGpuDevice *dev);
 void lnv_gpu_retire_(LnvGpuDevice *dev, LnvGpuObjectType type, LnvGpuNative native);

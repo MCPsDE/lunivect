@@ -387,6 +387,40 @@ static void test_job_pool_bad_desc(void)
     lnv_job_pool_destroy(NULL);
 }
 
+/* [T5-QA-01 #11] count near SIZE_MAX with auto grain (grain == 0) must not wrap to grain = 1. */
+typedef struct MaxRangeStats_ {
+    size_t chunks;
+    size_t min_begin;
+    size_t max_end;
+    bool   contiguous;
+} MaxRangeStats_;
+
+static void max_range_fn_(void *user, size_t begin, size_t end)
+{
+    MaxRangeStats_ *st = (MaxRangeStats_ *)user;
+    if (st->chunks == 0u) {
+        st->min_begin = begin;
+    } else if (begin != st->max_end) {
+        st->contiguous = false;
+    }
+    st->max_end = end;
+    st->chunks++;
+}
+
+static void test_job_qa_parallel_for_size_max_no_wrap(void)
+{
+    MaxRangeStats_ st;
+    st.chunks = 0u;
+    st.min_begin = SIZE_MAX;
+    st.max_end = 0u;
+    st.contiguous = true;
+    LNV_CHECK_OK(lnv_job_parallel_for(lnv_job_inline_executor(), SIZE_MAX, 0u, max_range_fn_, &st));
+    LNV_CHECK(st.chunks >= 1u && st.chunks <= 32u);
+    LNV_CHECK(st.contiguous);
+    LNV_CHECK_EQ_U64(st.min_begin, 0u);
+    LNV_CHECK_EQ_U64(st.max_end, (uint64_t)SIZE_MAX);
+}
+
 LNV_TEST_SUITE(job) = {
     {"job.inline", test_job_inline},
     {"job.pool_million", test_job_pool_million},
@@ -396,6 +430,7 @@ LNV_TEST_SUITE(job) = {
     {"job.pool_destroy_drains", test_job_pool_destroy_drains},
     {"job.priority_order", test_job_priority_order},
     {"job.pool_bad_desc", test_job_pool_bad_desc},
+    {"job.qa_parallel_for_size_max_no_wrap", test_job_qa_parallel_for_size_max_no_wrap},
 };
 LNV_TEST_SUITE_COUNT(job);
 

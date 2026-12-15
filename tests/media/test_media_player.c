@@ -846,11 +846,15 @@ static void test_media_player_qa_threaded_seek_resets_audio(void)
    on a source attached to an active LnvMediaPlayer must return LNV_ERR_BUSY. */
 static void test_media_player_qa_short_desc_and_busy_metadata(void)
 {
+#if !defined(LNV_HAS_AUDIO)
+    printf("  SKIP media.player.qa_short_desc_and_busy_metadata: LNV_HAS_AUDIO=OFF\n");
+#else
     LnvContextDesc cd = lnv_context_desc_default();
     LnvContext *ctx = NULL;
     size_t short_sz = offsetof(LnvMediaPlayerDesc, flags) + sizeof(LnvMediaPlayerFlags);
     uint8_t *short_buf = (uint8_t *)malloc(short_sz);
-    LnvMediaPlayerDesc *short_pd = (LnvMediaPlayerDesc *)short_buf;
+    uint32_t short_size_field = (uint32_t)short_sz;
+    LnvMediaPlayerFlags short_flags = LNV_MEDIA_PLAYER_MANUAL;
     LnvMediaPlayer *player = NULL;
     uint8_t *wav = NULL;
     size_t wsz = 0u;
@@ -859,11 +863,13 @@ static void test_media_player_qa_short_desc_and_busy_metadata(void)
 
     LNV_REQUIRE(short_buf != NULL);
     memset(short_buf, 0, short_sz);
-    short_pd->size = (uint32_t)short_sz;
-    short_pd->flags = LNV_MEDIA_PLAYER_MANUAL;
+    /* The buffer is deliberately shorter than LnvMediaPlayerDesc (an older caller's struct), so write the
+       fields by offset: member access through a full-size struct pointer is out of bounds for GCC -O2. */
+    memcpy(short_buf + offsetof(LnvMediaPlayerDesc, size), &short_size_field, sizeof(short_size_field));
+    memcpy(short_buf + offsetof(LnvMediaPlayerDesc, flags), &short_flags, sizeof(short_flags));
 
     LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
-    LNV_REQUIRE(lnv_media_player_create(ctx, short_pd, &player) == LNV_OK);
+    LNV_REQUIRE(lnv_media_player_create(ctx, (const LnvMediaPlayerDesc *)(const void *)short_buf, &player) == LNV_OK);
     free(short_buf);
 
     wav = mp_make_test_wav_(48000u, 4800u, &wsz);
@@ -885,6 +891,7 @@ static void test_media_player_qa_short_desc_and_busy_metadata(void)
     lnv_media_source_destroy(src);
     lnv_context_destroy(ctx);
     free(wav);
+#endif
 }
 
 /* [12#6, 12#16 / KI-131, KI-137] Threaded playback state/rate mutation must be race-free, and

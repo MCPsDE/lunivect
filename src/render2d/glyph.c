@@ -495,6 +495,14 @@ static bool r2d_glyph_mesh_cache_is_bad(LnvR2dGlyphCache_ *gc, const LnvR2dGlyph
     return false;
 }
 
+static uint32_t r2d_glyph_size_q4_(float size_px)
+{
+    float q = floorf(size_px * 4.0f + 0.5f);
+    if (!(q > 0.0f)) return 1u;
+    if (q >= 4294967040.0f) return UINT32_MAX; /* largest IEEE-754 float strictly < 2^32 (08#5) */
+    return (uint32_t)q;
+}
+
 static LnvResult r2d_glyph_draw_outline_cached(LnvCanvas *c, LnvR2dGlyphCache_ *gc, LnvTextEngine *engine,
                                                const LnvGlyphRun *run, uint32_t glyph_id,
                                                uint32_t face_id, float eff_scale,
@@ -513,7 +521,7 @@ static LnvResult r2d_glyph_draw_outline_cached(LnvCanvas *c, LnvR2dGlyphCache_ *
     *out_skipped = false;
     mk.face_id = face_id;
     mk.glyph_id = glyph_id;
-    mk.size_px_q4 = (uint32_t)floorf(run->size * eff_scale * 4.0f + 0.5f);
+    mk.size_px_q4 = r2d_glyph_size_q4_(run->size * eff_scale);
     mk.synthesis = run->synthesis;
     h = r2d_glyph_mesh_hash(&mk);
 
@@ -732,7 +740,7 @@ static void r2d_draw_run_internal(LnvCanvas *c, LnvTextEngine *engine, const Lnv
                 uint64_t mh;
                 mk.face_id = face_id;
                 mk.glyph_id = gid;
-                mk.size_px_q4 = (uint32_t)floorf(run->size * eff_scale * 4.0f + 0.5f);
+                mk.size_px_q4 = r2d_glyph_size_q4_(run->size * eff_scale);
                 mk.synthesis = run->synthesis;
                 mh = r2d_glyph_mesh_hash(&mk);
                 if (r2d_glyph_mesh_cache_is_bad(gc, &mk, mh)) {
@@ -782,9 +790,15 @@ static void r2d_draw_run_internal(LnvCanvas *c, LnvTextEngine *engine, const Lnv
                     sub_x = 0u;
                     int_x = floorf(phys_x + 0.5f);
                 } else {
-                    int64_t q4x = (int64_t)floor((double)phys_x * 4.0 + 0.5);
-                    sub_x = (uint8_t)(q4x & 3);
-                    int_x = (float)((q4x - (int64_t)sub_x) / 4);
+                    double q4d = floor((double)phys_x * 4.0 + 0.5);
+                    if (isfinite(q4d) && q4d >= -4.5e15 && q4d <= 4.5e15) {
+                        int64_t q4x = (int64_t)q4d;
+                        sub_x = (uint8_t)(q4x & 3);
+                        int_x = (float)((q4x - (int64_t)sub_x) / 4);
+                    } else {
+                        sub_x = 0u;
+                        int_x = floorf(phys_x + 0.5f);
+                    }
                 }
                 int_y = floorf(phys_y + 0.5f);
             } else {
