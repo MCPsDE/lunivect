@@ -1946,6 +1946,71 @@ static void test_qa_nested_component_root_params_scope_and_no_leak(void)
     LNV_CHECK_EQ_U64(tac.alloc_calls, tac.free_calls);
 }
 
+/* [T5-QA-01 text-docs §3 #2 & 28#36] lnv_layout_load_uri must populate lnv_context_last_error
+   on desc->fs == NULL, unsafe URI, and missing file; lnv_layout_diag_get must zero *out_diag on failure. */
+static void test_qa_load_uri_sets_last_error_and_diag_get_zeros(void)
+{
+    MemFsFile_ empty_files[1];
+    MemFsCtx_ mctx;
+    LnvFileSystem mfs;
+    LnvContext *ctx = NULL;
+    LnvLayoutLoadDesc ld = lnv_layout_load_desc_default();
+    LnvLayoutDoc *doc = NULL;
+    LnvLayoutDiagList *diags = NULL;
+    LnvLayoutDiag d;
+    const char *err;
+
+    memset(empty_files, 0, sizeof(empty_files));
+    mctx.files = empty_files;
+    mctx.count = 0u;
+    mfs = lnv_file_system_init();
+    mfs.open_read = memfs_open_;
+    mfs.read = memfs_read_;
+    mfs.file_size = memfs_size_;
+    mfs.close = memfs_close_;
+    mfs.user = &mctx;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+
+    /* 1. desc->fs == NULL */
+    ld.fs = NULL;
+    LNV_CHECK_EQ_INT(lnv_layout_load_uri(ctx, "res://hello.lnvl", &ld, &doc, &diags), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(doc == NULL);
+    err = lnv_context_last_error(ctx);
+    LNV_CHECK(err != NULL && err[0] != '\0');
+    lnv_layout_diag_list_destroy(diags);
+    diags = NULL;
+
+    /* 2. Missing file in valid fs -> LNV_ERR_NOT_FOUND + non-empty last_error */
+    lnv_context_clear_error(ctx);
+    ld.fs = &mfs;
+    LNV_CHECK_EQ_INT(lnv_layout_load_uri(ctx, "res://missing.lnvl", &ld, &doc, &diags), LNV_ERR_NOT_FOUND);
+    LNV_CHECK(doc == NULL);
+    err = lnv_context_last_error(ctx);
+    LNV_CHECK(err != NULL && err[0] != '\0');
+    lnv_layout_diag_list_destroy(diags);
+    diags = NULL;
+
+    /* 3. Unsafe URI traversal -> error + non-empty last_error */
+    lnv_context_clear_error(ctx);
+    LNV_CHECK(lnv_layout_load_uri(ctx, "res://../escape.lnvl", &ld, &doc, &diags) != LNV_OK);
+    LNV_CHECK(doc == NULL);
+    err = lnv_context_last_error(ctx);
+    LNV_CHECK(err != NULL && err[0] != '\0');
+    lnv_layout_diag_list_destroy(diags);
+    diags = NULL;
+
+    /* 4. lnv_layout_diag_get zeroes *out_diag on failure (28#36). */
+    memset(&d, 0x5A, sizeof(d));
+    LNV_CHECK_EQ_INT(lnv_layout_diag_get(NULL, 0u, &d), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(d.code == NULL);
+    LNV_CHECK(d.message == NULL);
+    LNV_CHECK_EQ_U64(d.line, 0u);
+
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.load_text_binary_uri_and_theme",   test_load_text_binary_uri_and_theme },
     { "layout.runtime.bindings_vm_limits_and_zero_alloc",test_bindings_vm_limits_and_zero_alloc },
@@ -1959,5 +2024,6 @@ LNV_TEST_SUITE(layout_runtime) = {
     { "layout.runtime.qa_set_model_partial_failure_unsubs_twoway", test_qa_set_model_partial_failure_unsubs_twoway },
     { "layout.runtime.qa_callback_reentry_destroy_patch_set_model", test_qa_callback_reentry_destroy_patch_set_model },
     { "layout.runtime.qa_nested_component_root_params_scope_and_no_leak", test_qa_nested_component_root_params_scope_and_no_leak },
+    { "layout.runtime.qa_load_uri_sets_last_error_and_diag_get_zeros", test_qa_load_uri_sets_last_error_and_diag_get_zeros },
 };
 LNV_TEST_SUITE_COUNT(layout_runtime);

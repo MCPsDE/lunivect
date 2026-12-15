@@ -21,6 +21,7 @@ uint32_t lnv_layout_diag_count(const LnvLayoutDiagList *list)
 LnvResult lnv_layout_diag_get(const LnvLayoutDiagList *list, uint32_t index, LnvLayoutDiag *out_diag)
 {
     const LnvlSemaDiag *sd;
+    if (out_diag != NULL) memset(out_diag, 0, sizeof(*out_diag));
     if (list == NULL || out_diag == NULL || list->sema == NULL || index >= list->sema->count) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
@@ -330,9 +331,13 @@ LnvResult lnv_layout_load_uri(LnvContext *ctx, const char *res_uri,
 
     if (out_doc != NULL) *out_doc = NULL;
     if (out_diags != NULL) *out_diags = NULL;
-    if (ctx == NULL || res_uri == NULL || desc == NULL || desc->size < sizeof(LnvLayoutLoadDesc) ||
-        desc->fs == NULL || out_doc == NULL) {
+    if (ctx == NULL) {
         return LNV_ERR_INVALID_ARGUMENT;
+    }
+    if (res_uri == NULL || desc == NULL || desc->size < sizeof(LnvLayoutLoadDesc) ||
+        desc->fs == NULL || out_doc == NULL) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT,
+                                "lnv_layout_load_uri: invalid arguments (res_uri, desc, desc->fs, and out_doc must be valid)");
     }
 
     r = lnv_res_uri_to_path(res_uri, strlen(res_uri), rel, sizeof(rel), &rel_len);
@@ -340,7 +345,7 @@ LnvResult lnv_layout_load_uri(LnvContext *ctx, const char *res_uri,
         if (out_diags != NULL) {
             *out_diags = make_single_diag_(ctx, "LNVL5001", res_uri, "invalid or unsafe res:// URI");
         }
-        return r;
+        return lnv_context_fail(ctx, r, "lnv_layout_load_uri: invalid or unsafe res:// URI '%s'", res_uri);
     }
 
     alloc = lnv_context_allocator(ctx);
@@ -351,7 +356,7 @@ LnvResult lnv_layout_load_uri(LnvContext *ctx, const char *res_uri,
                                            r == LNV_ERR_LIMIT_EXCEEDED ? "LNVL2004" : "LNVL5003",
                                            res_uri, "failed to read layout URI");
         }
-        return r;
+        return lnv_context_fail(ctx, r, "lnv_layout_load_uri: failed to read '%s' (%s)", res_uri, lnv_result_name(r));
     }
 
     sub_desc = *desc;

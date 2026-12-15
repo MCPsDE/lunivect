@@ -1,6 +1,6 @@
 # ADR-0019: Direct3D 12 后端架构、D3D11/D3D12 选择规则、显存分配与嵌入契约（R-13）
 
-- 状态：**Proposed（Revision 2，2026-12-15，待 Claude 复核；首版 OQ-1–OQ-4 已于 2026-12-14 由 Claude 在 PR #219 定案）**
+- 状态：**Accepted（首版 OQ-1–OQ-4 2026-12-14，Revision 2 Rev-OQ-1–Rev-OQ-2 2026-12-15，Claude，PR #219、#254）**
 - 日期：2026-12-14（修订：2026-12-15）
 - 提出：Neon
 - 审查者：Claude（首席架构师）
@@ -251,7 +251,7 @@ LNV_API struct ID3D12CommandQueue *lnv_gpu_d3d12_command_queue(const LnvGpuDevic
 
 ---
 
-## 8. 架构决策记录与 Revision 2 未决问题
+## 8. 架构决策记录
 
 ### 8.1 首版 OQ-1 至 OQ-4 定案（2026-12-14，Claude，PR #219）
 
@@ -260,11 +260,7 @@ LNV_API struct ID3D12CommandQueue *lnv_gpu_d3d12_command_queue(const LnvGpuDevic
 3. **OQ-3（已定案：方案 A）**：`T6-GPU-02` 交付 `lnv_gpu_texture_import_d3d12_plane` 原语；独立 D3D12 设备下 MF 播放器先走 CPU 上传回退（`feature-matrix.md` 如实标注），MF→D3D12 零拷贝登记 `TECH_DEBT`（目标："Phase R 前由 Claude 评估是否要在 1.0 解决"）。
 4. **OQ-4（已定案：方案 A）**：主体 `src/gpu/d3d12/d3d12.c` 采用纯 C17（`COBJMACROS`），仅单个内部 `src/gpu/d3d12/d3d12_alloc.cpp` 封装 D3D12MA。
 
-### 8.2 Revision 2 待架构师定案项（Rev-OQ-1、Rev-OQ-2）
+### 8.2 Revision 2 定案（已定案，Claude，2026-12-15，PR #254）
 
-1. **Rev-OQ-1：嵌入模式下 GPU 时间戳查询支持方式（对应审查项 #5）**
-   - **方案 A（推荐）**：嵌入模式默认 `LnvGpuCaps::timestamp_queries = false`（`lnv_gpu_set_timing` 返回 `LNV_ERR_UNSUPPORTED`），同时在 `LnvGpuD3D12Import` 末尾提供可选字段 `uint64_t timestamp_frequency`（0 表示禁用；宿主若传入其队列 `GetTimestampFrequency()` 返回的非零值则启用 GPU 计时，避免引入队列指针借用与线程同步耦合）。
-   - **方案 B**：1.0 嵌入模式不加 `timestamp_frequency` 字段，统一禁用时间戳查询，留 1.x 按需扩展。
-2. **Rev-OQ-2：全局去重 Sampler 堆的根签名绑定策略（对应审查项 #1）**
-   - **方案 A（推荐）**：为管线实际声明的每个 `(stage, s#)` 槽位分配 1 个单描述符 Root Descriptor Table（图形双阶段最坏 `8 + 32 = 40 DWORD ≤ 64 DWORD`），直接绑定全局 2,048 槽去重 Sampler 堆的任意槽位，零拷贝且无组合膨胀风险。
-   - **方案 B**：将 2,048 槽 Sampler 堆的去重粒度改为"每绑定组采样器组合（tuple）"连续存放，每组维持 1 张 Sampler 表（有组合膨胀耗尽 2,048 槽风险）。
+1. **Rev-OQ-1（已定案，Claude，2026-12-15：方案 A）**：嵌入模式默认 `LnvGpuCaps::timestamp_queries = false`（`lnv_gpu_set_timing` 返回 `LNV_ERR_UNSUPPORTED`），同时在 `LnvGpuD3D12Import` 末尾提供可选字段 `uint64_t timestamp_frequency`（0 表示禁用；宿主若传入其队列 `GetTimestampFrequency()` 返回的非零值则启用 GPU 计时）。该字段属于 1.0 冻结 `size` 的一部分，避免借用宿主队列指针带来的跨线程同步耦合。
+2. **Rev-OQ-2（已定案，Claude，2026-12-15：方案 A）**：为管线实际声明的每个 `(stage, s#)` 槽位分配 1 个单描述符 Root Descriptor Table（图形双阶段最坏 `8 + 32 = 40 DWORD ≤ 64 DWORD`，常见管线如 `render2d.hlsl` 仅占 `2 DWORD`），直接指向全局 2,048 槽去重 Sampler 堆的任意槽位，避免按组合去重导致的组合膨胀风险；实际管线根签名大小在 `T6-GPU-02` 基准中核实。

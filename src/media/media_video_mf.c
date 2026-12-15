@@ -59,9 +59,10 @@ static const GUID K_IID_IUNKNOWN_          = { 0x00000000, 0x0000, 0x0000, { 0xc
 static const GUID K_IID_IMFBYTESTREAM_     = { 0xad4c1b00, 0x4bf7, 0x422f, { 0x91, 0x75, 0x75, 0x66, 0x93, 0xd9, 0x13, 0x0d } };
 static const GUID K_IID_IMFATTRIBUTES_     = { 0x2cd2d921, 0xc447, 0x44a7, { 0xa1, 0x3c, 0x4a, 0xda, 0xbf, 0xc2, 0x47, 0xe3 } };
 static const GUID K_IID_IMFDXGIBUFFER_     = { 0xe7174cfa, 0x1c9e, 0x48b1, { 0x88, 0x66, 0x62, 0x62, 0x26, 0xbf, 0xc2, 0x58 } };
-#ifdef IMF2DBuffer2_Lock2DSize
-static const GUID K_IID_IMF2DBUFFER2_      = { 0x33ae5ea6, 0x4316, 0x436f, { 0x8d, 0xdd, 0xd7, 0x3d, 0x22, 0xf8, 0x29, 0xec } };
+#ifndef IMF2DBuffer2_Lock2DSize
+#  error "media_video_mf.c requires IMF2DBuffer2_Lock2DSize (COBJMACROS and WINVER >= 0x0602)"
 #endif
+static const GUID K_IID_IMF2DBUFFER2_      = { 0x33ae5ea6, 0x4316, 0x436f, { 0x8d, 0xdd, 0xd7, 0x3d, 0x22, 0xf8, 0x29, 0xec } };
 static const GUID K_IID_ID3D11TEX2D_       = { 0x6f15aaf2, 0xd208, 0x4e89, { 0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c } };
 static const GUID K_GUID_NULL_             = { 0, 0, 0, { 0, 0, 0, 0, 0, 0, 0, 0 } };
 
@@ -136,8 +137,8 @@ typedef struct WinMfVidRt_ {
 static bool win_mfv_open_(WinMfVidRt_ *rt)
 {
     memset(rt, 0, sizeof(*rt));
-    rt->h_mfplat = LoadLibraryW(L"mfplat.dll");
-    rt->h_mfreadwrite = LoadLibraryW(L"mfreadwrite.dll");
+    rt->h_mfplat = LoadLibraryExW(L"mfplat.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    rt->h_mfreadwrite = LoadLibraryExW(L"mfreadwrite.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (rt->h_mfplat == NULL || rt->h_mfreadwrite == NULL) goto fail;
     rt->p_MFStartup = (PFN_V_MFStartup_)(void *)GetProcAddress(rt->h_mfplat, "MFStartup");
     rt->p_MFShutdown = (PFN_V_MFShutdown_)(void *)GetProcAddress(rt->h_mfplat, "MFShutdown");
@@ -939,10 +940,8 @@ static LnvResult win_mf_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFram
             uint32_t dst_pitch[3] = { 0u, 0u, 0u };
             LnvMediaVideoFrameInfo fi;
             LnvMediaVideoFrame *f;
-#ifdef IMF2DBuffer2_Lock2DSize
             IMF2DBuffer2 *buf2d2 = NULL;
             bool locked_2d2 = false;
-#endif
             bool locked_flat = false;
             bool have_span = false;
             BYTE *scan0 = NULL;
@@ -973,7 +972,6 @@ static LnvResult win_mf_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFram
             fi.is_gpu_backed = false;
             fi.gpu_generation = 0u;
 
-#ifdef IMF2DBuffer2_Lock2DSize
             if (SUCCEEDED(IMFMediaBuffer_QueryInterface(buf, &K_IID_IMF2DBUFFER2_, (void **)&buf2d2)) && buf2d2 != NULL) {
                 BYTE *buf_start = NULL;
                 DWORD buf_len = 0u;
@@ -990,21 +988,21 @@ static LnvResult win_mf_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFram
                     buf2d2 = NULL;
                 }
             }
-            if (!locked_2d2)
-#endif
-            {
+            if (!locked_2d2) {
                 DWORD max_len = 0u;
                 DWORD cur_len = 0u;
                 hr = IMFMediaBuffer_Lock(buf, &scan0, &max_len, &cur_len);
-                if (SUCCEEDED(hr) && scan0 != NULL) {
+                if (SUCCEEDED(hr)) {
                     locked_flat = true;
-                    src_len = (size_t)cur_len;
-                    if (im->default_stride != 0) {
-                        pitch = (LONG)im->default_stride;
-                        have_span = true;
-                    } else if (im->coded_w <= (uint32_t)INT32_MAX) {
-                        pitch = (LONG)im->coded_w;
-                        have_span = true;
+                    if (scan0 != NULL) {
+                        src_len = (size_t)cur_len;
+                        if (im->default_stride != 0) {
+                            pitch = (LONG)im->default_stride;
+                            have_span = true;
+                        } else if (im->coded_w <= (uint32_t)INT32_MAX) {
+                            pitch = (LONG)im->coded_w;
+                            have_span = true;
+                        }
                     }
                 }
             }
@@ -1029,13 +1027,10 @@ static LnvResult win_mf_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFram
                 }
             }
 
-#ifdef IMF2DBuffer2_Lock2DSize
             if (locked_2d2) {
                 (void)IMF2DBuffer2_Unlock2D(buf2d2);
                 IMF2DBuffer2_Release(buf2d2);
-            } else
-#endif
-            if (locked_flat) {
+            } else if (locked_flat) {
                 (void)IMFMediaBuffer_Unlock(buf);
             }
             IMFMediaBuffer_Release(buf);

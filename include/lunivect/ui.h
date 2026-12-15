@@ -1063,12 +1063,12 @@ LNV_API LnvResult lnv_ui_find_event(const LnvUi *ui, const char *name, LnvUiEven
  */
 LNV_API LnvResult lnv_ui_register_event(LnvUi *ui, const char *name, uint32_t routing, LnvUiEventType *out_type);
 
-#define LNV_WIDGETS_LAYOUT 0x1u       /* Row, Column, Grid, Stack, Absolute, Dock, ScrollView */
-#define LNV_WIDGETS_BASIC 0x2u        /* the other Phase 2 widgets (UI §13) */
-#define LNV_WIDGETS_EXTENDED 0x4u     /* ListView, SplitView (RFC-0014; Menu, Dialog, TabView in T3-UI-04) */
+#define LNV_WIDGETS_LAYOUT 0x1u       /* Row, Column, Grid, Stack, Absolute, Dock, ScrollView (7) */
+#define LNV_WIDGETS_BASIC 0x2u        /* Panel, Window, Text, Icon, Button, Image, Canvas, CheckBox, RadioButton, Switch, ProgressBar, Slider, ToolTip, TextField (14) */
+#define LNV_WIDGETS_EXTENDED 0x4u     /* ListView, SplitView, Menu, MenuItem, MenuSeparator, Dialog, TabView, VideoView (8) */
 
 /**
- * Register a bitmask of built-in widget groups (LNV_WIDGETS_LAYOUT, LNV_WIDGETS_BASIC) on `ui` (RFC-0011 §6).
+ * Register a bitmask of built-in widget groups (LNV_WIDGETS_LAYOUT, LNV_WIDGETS_BASIC, LNV_WIDGETS_EXTENDED) on `ui` (RFC-0011 §6).
  * Already-registered classes in the requested group are skipped idempotently.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_IMPLEMENTED, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Registers static built-in metadata into `ui`.

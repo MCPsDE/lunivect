@@ -1583,6 +1583,66 @@ static void test_nested_dispatch_stops_on_destroyed_node(void)
     lnv_context_destroy(ctx);
 }
 
+/* [10#16] Frame timestamps near INT64_MAX must saturate deadline arithmetic to INT64_MAX instead of
+   signed integer overflow (UB / negative wraparound). */
+static void test_qa_deadline_near_int64_max(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode root, btn, sw, pb, tf;
+    LnvEvent ev;
+    int64_t near_max = INT64_MAX - 1000LL;
+    int64_t deadline = 0;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED) ==
+                LNV_OK);
+    root = lnv_ui_root(ui);
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &btn) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_SWITCH, &sw) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PROGRESS_BAR, &pb) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, btn, LNV_PROP_WIDTH, lnv_length_dp(80.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, btn, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+    LNV_CHECK_OK(lnv_node_set_string(ui, btn, LNV_PROP_TOOL_TIP, "Hint"));
+    LNV_CHECK_OK(lnv_node_append(ui, root, btn));
+    LNV_CHECK_OK(lnv_node_append(ui, root, sw));
+    LNV_CHECK_OK(lnv_node_append(ui, root, pb));
+    LNV_CHECK_OK(lnv_node_append(ui, root, tf));
+
+    step_frame(ui, 400.0f, 300.0f, near_max);
+
+    /* Hover btn to arm tooltip deadline, touch down to arm long-press deadline, toggle Switch,
+       arm indeterminate ProgressBar, and focus TextField (caret blink timer). */
+    ev = make_ptr_ev(LNV_EVENT_POINTER_MOVE, 1u, LNV_POINTER_MOUSE, LNV_BUTTON_NONE, 0u, 20.0f, 20.0f, near_max);
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    ev = make_ptr_ev(LNV_EVENT_POINTER_DOWN, 2u, LNV_POINTER_TOUCH, LNV_BUTTON_LEFT, 1u, 20.0f, 20.0f, near_max);
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    LNV_CHECK_OK(lnv_node_set_bool(ui, pb, LNV_PROP_INDETERMINATE, true));
+    LNV_CHECK_OK(lnv_node_focus(ui, tf, LNV_FOCUS_PROGRAM));
+    {
+        LnvEvent k;
+        memset(&k, 0, sizeof(k));
+        k.type = LNV_EVENT_KEY_DOWN;
+        k.timestamp_ns = near_max;
+        k.u.key.key = LNV_KEY_SPACE;
+        LNV_CHECK_OK(lnv_node_focus(ui, sw, LNV_FOCUS_PROGRAM));
+        LNV_CHECK_OK(lnv_ui_push_event(ui, &k));
+    }
+
+    step_frame(ui, 400.0f, 300.0f, near_max);
+    /* Saturated deadlines (INT64_MAX > near_max) must NOT wrap negative and trigger an immediate
+       extra frame (nor signed-overflow UB under UBSan). */
+    LNV_CHECK(!lnv_ui_needs_frame(ui, &deadline));
+    LNV_CHECK(deadline == INT64_MAX);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_events) = {
     {"ui.events.routing_handled_and_reentrancy", test_routing_handled_and_reentrancy},
     {"ui.events.hit_test_zindex_transform_clip_hover_cursor", test_hit_test_zindex_transform_clip_hover_cursor},
@@ -1594,5 +1654,6 @@ LNV_TEST_SUITE(ui_events) = {
     {"ui.events.queue_string_and_critical_limits", test_queue_string_and_critical_limits},
     {"ui.events.find_command_scopes_and_disabled", test_find_command_scopes_and_disabled},
     {"ui.events.nested_dispatch_stops_on_destroyed_node", test_nested_dispatch_stops_on_destroyed_node},
+    {"ui.events.qa_deadline_near_int64_max", test_qa_deadline_near_int64_max},
 };
 LNV_TEST_SUITE_COUNT(ui_events);
