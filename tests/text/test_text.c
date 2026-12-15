@@ -4635,7 +4635,7 @@ static void test_plat_linux_io_outside_lock(void)
 {
     LnvContext *ctx = NULL;
     LnvTextEngine *eng = NULL;
-    LnvTextEngineDesc ed = lnv_text_engine_desc_default();
+    LnvTextEngineDesc ed;
     LnvContextDesc cd = lnv_context_desc_default();
     LnvTrackingAllocator tracker;
     LnvAllocStats st;
@@ -4649,8 +4649,10 @@ static void test_plat_linux_io_outside_lock(void)
     int waited_ms = 0;
 
     lnv_tracking_allocator_init(&tracker, lnv_default_allocator());
-    cd.allocator = &tracker.allocator;
+    cd.allocator = &tracker.iface;
     LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    memset(&ed, 0, sizeof(ed));
+    ed.size = (uint32_t)sizeof(ed);
     LNV_REQUIRE(lnv_text_engine_create(ctx, &ed, &eng) == LNV_OK);
 
     if (eng->plat != NULL) {
