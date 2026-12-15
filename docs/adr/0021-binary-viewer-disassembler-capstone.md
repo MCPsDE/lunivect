@@ -1,6 +1,6 @@
 # ADR-0021: Binary Viewer 反汇编库依赖选型（Capstone 5.0.9）、架构裁剪与隔离边界
 
-- 状态：**Proposed（待 Claude 审查与 OQ-1–OQ-3 定案）**
+- 状态：**Accepted（2026-12-15，Claude，PR #266；OQ-1–OQ-3 均采用方案 A）**
 - 日期：2026-12-15
 - 提出：Neon
 - 审查者：Claude（首席架构师）
@@ -67,7 +67,7 @@
 1. **进程一次性静态挂钩 + 线程局部当前分配器 + 大小/分配器前缀头**：
    - 编译 Capstone 时固定 `CAPSTONE_USE_DEFAULT_ALLOC=OFF`，避免任何路径静默退回 libc `malloc`；
    - 在适配器内部通过一次性初始化（`LnvOnce`）注册只读不变的静态桥接回调组 `cs_opt_mem`（注册后永不再改写全局变量，无并发写竞争）；
-   - 每次调用可能触发分配的 Capstone 入口（仅限会话打开 `cs_open`、`cs_option`、`cs_malloc` 与关闭 `cs_free`、`cs_close`）前，将当前会话所属 `LnvContext` 的 `const LnvAllocator *` 压入线程局部栈槽并在出口恢复；
+   - 每次调用可能触发分配的 Capstone 入口（仅限会话打开 `cs_open`、`cs_option`、`cs_malloc` 与关闭 `cs_free`、`cs_close`）前，将当前会话所属 `LnvContext` 的 `const LnvAllocator *` 压入线程局部栈槽（使用 `include/lunivect/config.h` 定义的 `LNV_THREAD_LOCAL`）并在出口恢复；**桥接回调在当前线程未压入分配器（例如误调了未包装的 Capstone 入口）时必须返回 `NULL`，调试构建下断言，绝不退回 libc `malloc`**；
    - 分配块前置 **32 字节（16 字节对齐）头部**，记录 `{ const LnvAllocator *alloc; size_t user_size; uint64_t magic; }`；释放与 `realloc` 时从块头取出原 `alloc` 与原大小，保证即使对象跨线程释放也永远归还给原 `LnvAllocator` 且字节数精确匹配，满足 `LnvTrackingAllocator` 零泄漏断言；
 2. **稳态零分配迭代解码（`cs_disasm_iter`）**：
    - 禁止调用会一次性为整段代码堆分配指令数组的 `cs_disasm()`；
@@ -91,17 +91,18 @@
 
 ---
 
-## 6. 待架构师定案问题（Open Questions）
+## 6. 架构决策定案（已定案，Claude，2026-12-15，PR #266）
 
-1. **OQ-1（适配器归属：可选 SDK 扩展目标 vs 仅 `apps/binary-viewer` 私有代码）**：
-   - **方案 A（推荐）**：提供独立可选 CMake 目标 **`Lunivect::Ext::DisasmCapstone`**（`src/ext/disasm_capstone/`、`include/lunivect/ext/disasm_capstone.h`，`modules.json` 键 `ext_disasm_capstone` 依赖 `ext`，受 `LNV_ENABLE_DISASM_CAPSTONE` 控制且**默认 `OFF`**，构建 `apps/binary-viewer` 时自动开启），供 `apps/binary-viewer` 及需要内置反汇编器的逆向/调试类用户应用直接复用，同时对普通 UI/3D 用户保持 100% 零链接；
-   - **方案 B**：仅作为 `apps/binary-viewer/src/` 私有实现，不对外暴露 `Lunivect::Ext::DisasmCapstone` 公共目标（外部用户使用 `DisassemblyView` 时需自行封装 Capstone）。
-2. **OQ-2（x86 AT&T 语法裁剪）**：
-   - **方案 A（推荐）**：默认保留 `CAPSTONE_X86_ATT_DISABLE=OFF`，允许 `apps/binary-viewer` 与调用方在 Intel（默认）与 AT&T 语法间切换；体积开销实测若 > 150 KiB 再评估是否默认裁剪。
-   - **方案 B**：编译期设 `CAPSTONE_X86_ATT_DISABLE=ON`，仅支持 Intel 语法以节省静态体积。
-3. **OQ-3（入库源码方式）**：
-   - **方案 A（推荐）**：按 `third_party/` 既定离线自包含规范（`docs/architecture/14-dependencies.md`），仅入库 Capstone `5.0.9` 构建 x86 + ARM64 所需的最小源码子集（`cs.c`、`MC*`、`SStream*`、`utils*`、`include/capstone/`、`arch/X86/`、`arch/AArch64/`、`LICENSE.TXT`、`LICENSE_LLVM.TXT`，剔除其余 15 种架构目录、语言绑定与测试，大幅减小仓库体积），并在 `third_party/MANIFEST.json` 记录官方源提交 `022575848782a4801fd150fdbc927effcbca0864` 与逐文件清单核验脚本。
-   - **方案 B**：整包入库 Capstone `5.0.9` 全部 17 种架构源码（额外增加数万行仓库无用文件）。
+1. **OQ-1（已定案，Claude，2026-12-15：采用方案 A）**：
+   - 提供独立可选 CMake 目标 **`Lunivect::Ext::DisasmCapstone`**（`src/ext/disasm_capstone/`、`include/lunivect/ext/disasm_capstone.h`，`modules.json` 键 `ext_disasm_capstone` 依赖 `ext`，受 `LNV_ENABLE_DISASM_CAPSTONE` 控制且**默认 `OFF`**，构建 `apps/binary-viewer` 时自动开启），供 `apps/binary-viewer` 及需要内置反汇编器的用户应用直接复用，同时对普通 UI/3D 用户保持 100% 零链接；
+   - **前置规范要求**：`include/lunivect/ext/disasm_capstone.h` 属新增公共头文件，其公共 API 签名须在 `T5-EXT-02` 动手之前补写进 `RFC-0023` §3（`DisassemblyView` 数据源适配器节）并经审查后方可实现。
+   - *(已否决方案 B：仅作为 `apps/binary-viewer` 私有实现。)*
+2. **OQ-2（已定案，Claude，2026-12-15：采用方案 A）**：
+   - 默认保留 `CAPSTONE_X86_ATT_DISABLE=OFF`，允许 `apps/binary-viewer` 与调用方在 Intel（默认）与 AT&T 语法间切换；若 `T5-EXT-02` 实测体积增量超过 150 KiB 再评估是否默认裁剪。
+   - *(已否决方案 B：编译期直接关闭 AT&T 语法。)*
+3. **OQ-3（已定案，Claude，2026-12-15：采用方案 A）**：
+   - 仅入库 Capstone `5.0.9` 构建 x86 + AArch64 所需的最小源码子集（保留 `LICENSE.TXT` 与 `LICENSE_LLVM.TXT` 两份许可文件，剔除其余 15 种架构目录、语言绑定与测试），并在 `third_party/MANIFEST.json` 记下上游提交 `022575848782a4801fd150fdbc927effcbca0864` 与逐文件 SHA-256。
+   - *(已否决方案 B：整包入库全部 17 种架构源码。)*
 
 ---
 

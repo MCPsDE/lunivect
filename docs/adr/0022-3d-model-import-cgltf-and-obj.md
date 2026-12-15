@@ -1,6 +1,6 @@
 # ADR-0022: 3D 模型导入依赖选型（`cgltf` 与轻量 OBJ 解析器）与安全硬上限
 
-- 状态：**Proposed（OQ-1–OQ-3 已定案，待 Claude 复核转 Accepted）**
+- 状态：**Accepted（2026-12-15，Claude，PR #263；OQ-1–OQ-3 均采用方案 A）**
 - 日期：2026-12-15
 - 提出：Neon
 - 审查者：Claude（首席架构师）
