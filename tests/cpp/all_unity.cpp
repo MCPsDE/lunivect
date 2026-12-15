@@ -18,6 +18,12 @@
 #    include "../../src/render2d/glyph.c"
 #  endif
 #endif
+#if defined(LNV_UNITY_RENDER3D)
+#  include "../../src/render3d/r3d_math.c"
+#  include "../../src/render3d/r3d_core.c"
+#  include "../../src/render3d/r3d_mesh_mat.c"
+#  include "../../src/render3d/r3d_frame.c"
+#endif
 #include "../../src/platform/platform.c"
 #include "../../src/platform/backend_host.c"
 #if defined(LNV_UNITY_SDL3)

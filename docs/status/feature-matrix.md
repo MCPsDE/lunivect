@@ -104,7 +104,8 @@
 | Media | 视频解码、GPU 零拷贝视频帧、`LnvMediaPlayer`、字幕与 `VideoView`（T4-MED-02/03/04，RFC-0019、ADR-0008） | done (CI)（Windows MF+D3D11 零拷贝与 `dav1d 1.5.5` PR #153/#154/#155、SRT/WebVTT 字幕与 `VideoView` PR #157/#158/#161、macOS AVFoundation+VideoToolbox+`CVMetalTextureCache` 零拷贝与软解回退、Linux `dav1d` 基线与三后端 BT.709/BT.601 离屏 Golden、Android `AMediaCodec`+`AHardwareBuffer` Vulkan 平面导入交叉编译与 `shared.exports`、三桌面 `LNV_ENABLE_MEDIA=OFF` 零链接与 `ON --expect-present` 反证守卫；Android/macOS 真机硬件解码标 `manual`） | 4 |
 | Media | 可选动态 FFmpeg 后端（Layer 4、`LNV_MEDIA_FFMPEG` 默认 `OFF`，ADR-0008 / ADR-0015） | 60/58 done (CI)；59/57、61/59 done (CI, ABI 桩共享库) / implemented (untested on 真实 FFmpeg 5.1/7.1 共享库)（视频路径已实现运行时 `dlopen` / `LoadLibraryExW`（`LOAD_LIBRARY_SEARCH_APPLICATION_DIR \| LOAD_LIBRARY_SEARCH_SYSTEM32`）加载 `libavcodec`+`libavutil` 59/57、60/58、61/59 主 ABI 校验，零静态链接、零分发二进制；Linux CI 用真实 FFmpeg 6.1（60/58）验证，Windows/Linux/macOS CI 通过 `media.ffmpeg_abi.{59_57,61_59,version_mismatch}` 桩共享库验证动态加载、主版本核对、15 符号解析、`AVPacket`/`AVFrame` 偏移、`I420`/`I420_10LE`/`NV12`/`P010` 解码、快/精 Seek 与错版拒载；Linux 桌面 AAC/ALAC 音频扩展留 Phase 5） | 4–5 |
 | Game2D | `Lunivect::Game2D`（固定步长循环、输入映射、2D 精灵与图集/九宫格、瓦片地图、粒子、碰撞、资源管理器 + `.lnvpak` 集成、三后端 Golden 与 `apps/rhythm` 验证应用，T4-G2D-01 / T4-VAL-03，RFC-0020） | done (CI)（PR #143、#147、#148、#149、#160：Core CRC32C 与 `.lnvpak` + `LnvFileSystem::seek`/`map`、`fuzz_lnvpak`、`fuzz_rhythm_chart`、`game2d.*`、三后端离屏 Golden 与三桌面 `LNV_ENABLE_GAME2D=OFF` 零链接守卫全部通过；实机 1000 Hz 键盘抖动 `manual` 留负责人验收） | 4 |
-| Render3D / Scene3D | 全部 | not started | 6 |
+| Render3D | `Lunivect::Render3D` 核心（第 1 部分：网格/子网格/动态更新与 `RETAIN_CPU_COPY`、透视/正交相机、反向 Z 与标准 Z 回退、MSAA Resolve、显式与自动 GPU 实例化合批、视锥剔除、glTF 2.0 金属度-粗糙度 PBR 与无光照材质、方向光/点光/聚光前向光照、HDR 与四档色调映射、设备丢失恢复、稳态零堆分配，T6-R3D-01，RFC-0024） | in progress（第 1 部分 `implemented (untested on CI / macOS / Android)`；IBL 环境图与 CSM 阴影归第 2 部分，四后端 Golden 与零链接门禁归第 3 部分；蒙皮/变形/后处理/粒子/自定义着色器归 `T6-R3D-02`） | 6 |
+| Scene3D | 全部 | not started | 6 |
 | Inspect | 全部 | not started | 4+ |
 | Studio | 独立项目（Layout v1 冻结后按独立计划开工） | not started | 独立 |
 | 工具 | 合并发行版生成器 `tools/amalgamate`（T1-AMAL-01）：配置档 `core`、`render2d`（Core + GPU），`lunivect.h`/`lunivect.c`/`lunivect_config.h`、每个 GPU 后端一个文件（`d3d11.c`/`vulkan.c`/`metal.m` 与 `lunivect_gpu_{d3d11,vulkan,metal}.h`）、第三方依赖与声明、可复现 | done（PR #18、#40、#42，CI：`amal.*` 在 Windows（MSVC、clang-cl）、Linux（gcc、clang、ASan/UBSan、TSan）与 macOS（clang）上通过：Core 13 组、GPU validate/frames 与 D3D11/Vulkan/Metal（含嵌入接口）渲染、可复现；C 源码 C17 与 C++17 双编译） | 1 |
@@ -149,3 +150,13 @@ AGENTS §2.1：未完成的功能返回 `LNV_ERR_NOT_IMPLEMENTED` 并在此登�
 | `lnv_gpu_device_create` | `LNV_GPU_BACKEND_AUTO`，但这次构建没有编入任何 GPU 后端（例如关闭全部内置后端时的构建） | 2 |
 | `lnv_gpu_device_create_builtin_` | `lnv_gpu_device_create` 内部：请求的后端没有实现或没有编入（未编入的后端） | 2 / 6 |
 | `lnv_gpu_device_rebuild_` | `lnv_gpu_device_recover` 内部：后端未实现 `device_release`/`device_recreate`（例如自定义后端或未来尚未支持重建的新后端；D3D11、D3D12、Vulkan、Metal 独立设备与 D3D11/D3D12/Metal 嵌入设备均已实现） | 2 / 6 |
+| `lnv_r3d_env_create_from_equirect` | Render3D 环境图 / IBL 预过滤（归 `T6-R3D-01` 第 2 部分） | 6 |
+| `lnv_r3d_env_create_from_cubemap` | Render3D 环境图 / IBL 预过滤（归 `T6-R3D-01` 第 2 部分） | 6 |
+| `lnv_r3d_env_create_procedural_sky` | Render3D 程序化天空 IBL（归 `T6-R3D-01` 第 2 部分） | 6 |
+| `lnv_r3d_frame_draw_mesh_skinned` | Render3D GPU 骨骼蒙皮与变形目标绘制（归 `T6-R3D-02` Phase 6d） | 6 |
+| `lnv_r3d_frame_draw_particles` | Render3D 3D 粒子绘制（归 `T6-R3D-02` Phase 6e） | 6 |
+| `lnv_r3d_particles_create` | Render3D 3D 粒子系统创建（归 `T6-R3D-02` Phase 6e） | 6 |
+| `lnv_r3d_particles_step` | Render3D 3D 粒子系统步进（归 `T6-R3D-02` Phase 6e） | 6 |
+| `lnv_r3d_particles_burst` | Render3D 3D 粒子系统爆发发射（归 `T6-R3D-02` Phase 6e） | 6 |
+| `lnv_r3d_shader_create` | Render3D 自定义 3D 着色器（归 `T6-R3D-02` Phase 6f） | 6 |
+| `r3d_material_fill_` | `lnv_r3d_material_create` / `lnv_r3d_material_update` 内部：`LNV_R3D_MATERIAL_CUSTOM`（归 `T6-R3D-02` Phase 6f） | 6 |
