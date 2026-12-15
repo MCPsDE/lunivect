@@ -168,12 +168,19 @@ static void test_d3d12_device_and_caps(void)
     /* Hardware adapter check when available (non-fatal if runner has no hardware GPU). */
     dd.backend = LNV_GPU_BACKEND_D3D12;
     dd.flags = LNV_GPU_DEVICE_REQUIRE_HARDWARE;
-    if (lnv_gpu_device_create(f.ctx, &dd, &auto_dev) == LNV_OK && auto_dev != NULL) {
-        caps = lnv_gpu_caps_init();
-        LNV_CHECK_OK(lnv_gpu_device_caps(auto_dev, &caps));
-        printf("  d3d12 hardware: '%s'\n", caps.device_name);
-        LNV_CHECK(caps.backend == LNV_GPU_BACKEND_D3D12 && !caps.software);
-        lnv_gpu_device_destroy(auto_dev);
+    {
+        LnvResult hw_r = lnv_gpu_device_create(f.ctx, &dd, &auto_dev);
+        if (hw_r == LNV_OK && auto_dev != NULL) {
+            caps = lnv_gpu_caps_init();
+            LNV_CHECK_OK(lnv_gpu_device_caps(auto_dev, &caps));
+            printf("  d3d12 hardware: '%s'\n", caps.device_name);
+            LNV_CHECK(caps.backend == LNV_GPU_BACKEND_D3D12 && !caps.software);
+            lnv_gpu_device_destroy(auto_dev);
+        } else {
+            LNV_CHECK(hw_r == LNV_ERR_UNSUPPORTED);
+            printf("  d3d12 hardware: none available (%s); skipping hardware assertion\n",
+                   lnv_context_last_error(f.ctx));
+        }
     }
     d12_fx_destroy_(&f);
 }
