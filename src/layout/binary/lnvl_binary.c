@@ -1500,7 +1500,8 @@ LnvResult lnvl_binary_decode(const void *bytes, size_t len,
         }
     }
     for (i = 0u; i < doc->comp_count; i++) {
-        if (doc->comps[i].template_root_node != UINT32_MAX && doc->comps[i].template_root_node >= doc->node_count) goto fail;
+        /* Every compiled Component must have a valid template root node (KI-079). */
+        if (doc->comps[i].template_root_node >= doc->node_count) goto fail;
     }
     {
         bool comp_oom = false;
