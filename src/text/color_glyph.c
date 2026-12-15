@@ -22,6 +22,9 @@
 
 #define CG_PI 3.14159265358979323846
 #define CG_MAX_CANVAS_DIM 4096u
+/* Largest |coordinate| (pixels) accepted for canvas bounds before converting them to int32_t;
+ * anything beyond (or Inf/NaN from overflowing nested transforms) is LNV_ERR_LIMIT_EXCEEDED. */
+#define CG_MAX_BOUNDS_COORD 16777216.0f
 #define CG_STACK_CAP (LNV_TEXT_MAX_COLOR_DEPTH + 4u)
 #define CG_SCRATCH_KEEP_MAX_BYTES (4u << 20)
 
@@ -788,6 +791,11 @@ static LnvResult cg_bbox_include_outline(CgCtx_ *ctx, uint32_t glyph_id, CgAffin
         float y = (float)ol->points[i].y;
         float tx = m.xx * x + m.xy * y + m.dx;
         float ty = m.yx * x + m.yy * y + m.dy;
+        /* Nested PaintTransform/PaintScale can overflow to Inf or NaN; reject before the bounds
+         * are converted to int32_t (that conversion is undefined outside the int32_t range). */
+        if (!(fabsf(tx) <= CG_MAX_BOUNDS_COORD) || !(fabsf(ty) <= CG_MAX_BOUNDS_COORD)) {
+            return LNV_ERR_LIMIT_EXCEEDED;
+        }
         if (!bbox->valid) {
             bbox->valid = true;
             bbox->min_x = bbox->max_x = tx;
@@ -1787,6 +1795,11 @@ static LnvResult cg_rasterize_colrv1(LnvTextEngine *engine, FT_Face ft_face, uin
             if (x > fx1) fx1 = x;
             if (y < fy0) fy0 = y;
             if (y > fy1) fy1 = y;
+        }
+        if (!(fabsf(fx0) <= CG_MAX_BOUNDS_COORD) || !(fabsf(fx1) <= CG_MAX_BOUNDS_COORD) ||
+            !(fabsf(fy0) <= CG_MAX_BOUNDS_COORD) || !(fabsf(fy1) <= CG_MAX_BOUNDS_COORD)) {
+            cg_record_stats(&ctx);
+            return LNV_ERR_LIMIT_EXCEEDED;
         }
         min_x = (int32_t)floorf(fx0);
         min_y = (int32_t)floorf(fy0);

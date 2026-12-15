@@ -780,6 +780,83 @@ static void test_core_qa_dsp_active_clears(void)
     LNV_CHECK_EQ_U64(lnv_atomic_load_u64(&ast.live_bytes, LNV_ORDER_RELAXED), 0u);
 }
 
+typedef struct SeekCasFeederCtx_ {
+    LnvAudioOutput *out;
+    LnvAudioStream stream;
+    LnvAtomicU32 start;
+    LnvAtomicU32 done;
+} SeekCasFeederCtx_;
+
+static void seek_cas_feeder_worker_(void *arg)
+{
+    SeekCasFeederCtx_ *fc = (SeekCasFeederCtx_ *)arg;
+    while (lnv_atomic_load_u32(&fc->start, LNV_ORDER_ACQUIRE) == 0u) {
+        lnv_thread_yield();
+    }
+    (void)lnv_audio_stream_mark_eos(fc->out, fc->stream);
+    lnv_atomic_store_u32(&fc->done, 1u, LNV_ORDER_RELEASE);
+}
+
+/* [KI-076 / #228 follow-up] When seek_reset fails with LNV_ERR_BUSY, restoring eos_write_pos must use CAS
+   so a concurrent mark_eos from the feeder thread is never overwritten back to UINT64_MAX. */
+static void test_core_qa_seek_reset_busy_cas_preserves_new_eos(void)
+{
+    LnvContext *ctx = NULL;
+    LnvAudioEngineDesc ed = lnv_audio_engine_desc_default();
+    LnvAudioEngine *eng = NULL;
+    LnvAudioOutputDesc od = lnv_audio_output_desc_default();
+    LnvAudioOutput *out = NULL;
+    LnvAudioStreamDesc sd = lnv_audio_stream_desc_default();
+    LnvAudioStream s = { 0u };
+    LnvAudioStreamRt_ *rt;
+    float pcm[64 * 2];
+    uint32_t written = 0u, i;
+
+    memset(pcm, 0, sizeof(pcm));
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    ed.flags = LNV_AUDIO_ENGINE_OFFLINE;
+    LNV_REQUIRE(lnv_audio_engine_create(ctx, &ed, &eng) == LNV_OK);
+    LNV_REQUIRE(lnv_audio_output_open(eng, &od, &out) == LNV_OK);
+    sd.source_spec.format = LNV_AUDIO_FMT_F32;
+    sd.source_spec.sample_rate = 48000u;
+    sd.source_spec.channels = 2u;
+    LNV_REQUIRE(lnv_audio_stream_create(out, &sd, &s) == LNV_OK);
+    LNV_REQUIRE(lnv_audio_stream_write_pcm(out, s, pcm, 64u, &written) == LNV_OK);
+    rt = (LnvAudioStreamRt_ *)lnv_atomic_load_ptr(&out->streams[lnv_audio_handle_slot_(s.id)].rt_ptr,
+                                                  LNV_ORDER_RELAXED);
+    LNV_REQUIRE(rt != NULL);
+
+    /* Fill cmd_ring so seek_reset fails with LNV_ERR_BUSY while feeder marks EOS concurrently. */
+    for (i = 0u; i < 600u; ++i) {
+        if (lnv_audio_stream_set_gain(out, s, 1.0f) == LNV_ERR_BUSY) break;
+    }
+    LNV_CHECK_EQ_INT(lnv_audio_stream_set_gain(out, s, 1.0f), LNV_ERR_BUSY);
+
+    for (i = 0u; i < 8u; ++i) {
+        SeekCasFeederCtx_ fc;
+        LnvThread *th = NULL;
+        uint32_t spins = 0u;
+        lnv_atomic_store_u64(&rt->eos_write_pos, UINT64_MAX, LNV_ORDER_RELEASE);
+        memset(&fc, 0, sizeof(fc));
+        fc.out = out;
+        fc.stream = s;
+        LNV_REQUIRE(lnv_thread_create(NULL, seek_cas_feeder_worker_, &fc, "aud-eos-cas", &th) == LNV_OK);
+        lnv_atomic_store_u32(&fc.start, 1u, LNV_ORDER_RELEASE);
+        while (lnv_atomic_load_u32(&fc.done, LNV_ORDER_ACQUIRE) == 0u && spins < 256u) {
+            LNV_CHECK_EQ_INT(lnv_audio_stream_seek_reset(out, s, 0), LNV_ERR_BUSY);
+            spins++;
+        }
+        lnv_thread_join(th);
+        LNV_CHECK_EQ_INT(lnv_audio_stream_seek_reset(out, s, 0), LNV_ERR_BUSY);
+        LNV_CHECK_EQ_U64(lnv_atomic_load_u64(&rt->eos_write_pos, LNV_ORDER_ACQUIRE), 64u);
+    }
+
+    lnv_audio_stream_destroy(out, s);
+    lnv_audio_output_close(out);
+    lnv_audio_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(audio_core) = {
     { "audio.core.lifecycle_and_modes", test_core_lifecycle_and_modes },
     { "audio.core.real_backend_smoke", test_core_real_backend_smoke },
@@ -791,6 +868,7 @@ LNV_TEST_SUITE(audio_core) = {
     { "audio.core.qa_seek_reset_busy_keeps_eos", test_core_qa_seek_reset_busy_keeps_eos },
     { "audio.core.qa_seqlock_reader_fallback", test_core_qa_seqlock_reader_fallback },
     { "audio.core.qa_dsp_active_clears", test_core_qa_dsp_active_clears },
+    { "audio.core.qa_seek_reset_busy_cas_preserves_new_eos", test_core_qa_seek_reset_busy_cas_preserves_new_eos },
 };
 LNV_TEST_SUITE_COUNT(audio_core);
 
@@ -1870,8 +1948,120 @@ static void test_tsan_null_device_real_callback(void)
     LNV_CHECK_EQ_U64(lnv_atomic_load_u64(&ast.live_bytes, LNV_ORDER_RELAXED), 0u);
 }
 
+/* [KI-076 / #228 follow-up] When resampler rebuild after device reopen fails with OOM, active_graph
+   must remain NULL (RT thread outputs silence and never touches stream->resampler) until a later
+   poll succeeds, even if graph mutations occur in the meantime. Must pass cleanly under TSan with a
+   real miniaudio null callback thread running concurrently. */
+static void test_qa_reconfig_retry_tsan(void)
+{
+    uint32_t saw_pending = 0u;
+    int32_t base_reopen_allocs = 0;
+    int32_t delta;
+
+    /* Measure exact allocation count of a streamless null-device reopen on this platform so OOM
+       injection targets lnv_audio_reconfigure_stream_resamplers_ without triggering upstream
+       miniaudio's null-backend init assert. */
+    {
+        LnvTrackingAllocator tr;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvContext *ctx = NULL;
+        LnvAudioEngine *eng = NULL;
+        LnvAudioOutputDesc od = lnv_audio_output_desc_default();
+        LnvAudioOutput *out = NULL;
+        LnvAllocStats st_before, st_after;
+
+        LNV_REQUIRE(lnv_tracking_allocator_init(&tr, NULL) == LNV_OK);
+        cd.allocator = &tr.iface;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_audio_engine_create_null_for_test_(ctx, &eng) == LNV_OK);
+        od.follow_default_device = true;
+        LNV_REQUIRE(lnv_audio_output_open(eng, &od, &out) == LNV_OK);
+        lnv_tracking_allocator_stats(&tr, &st_before);
+        lnv_atomic_store_u32(&out->backend_default_changed, 1u, LNV_ORDER_RELEASE);
+        LNV_REQUIRE(lnv_audio_output_poll(out) == LNV_OK);
+        lnv_tracking_allocator_stats(&tr, &st_after);
+        base_reopen_allocs = (int32_t)(st_after.total_count - st_before.total_count);
+        lnv_audio_output_close(out);
+        lnv_audio_engine_destroy(eng);
+        lnv_context_destroy(ctx);
+        lnv_tracking_allocator_destroy(&tr);
+    }
+
+    for (delta = 1; delta <= 6; delta++) {
+        LnvTrackingAllocator tr;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvContext *ctx = NULL;
+        LnvAudioEngine *eng = NULL;
+        LnvAudioOutputDesc od = lnv_audio_output_desc_default();
+        LnvAudioOutput *out = NULL;
+        LnvAudioStreamDesc sd = lnv_audio_stream_desc_default();
+        LnvAudioStream s = { 0u };
+        LnvAllocStats st;
+        LnvResult pr;
+        float pcm[1024 * 2];
+        uint32_t written = 0u, i;
+
+        for (i = 0u; i < 1024u * 2u; ++i) pcm[i] = 0.05f;
+        LNV_REQUIRE(lnv_tracking_allocator_init(&tr, NULL) == LNV_OK);
+        cd.allocator = &tr.iface;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        LNV_REQUIRE(lnv_audio_engine_create_null_for_test_(ctx, &eng) == LNV_OK);
+        od.follow_default_device = true;
+        LNV_REQUIRE(lnv_audio_output_open(eng, &od, &out) == LNV_OK);
+
+        /* 44.1 kHz stream on 48 kHz null device: already has a live SpeexDSP resampler. */
+        sd.source_spec.format = LNV_AUDIO_FMT_F32;
+        sd.source_spec.sample_rate = 44100u;
+        sd.source_spec.channels = 2u;
+        sd.ring_capacity_frames = 4096u;
+        LNV_REQUIRE(lnv_audio_stream_create(out, &sd, &s) == LNV_OK);
+        LNV_REQUIRE(lnv_audio_stream_write_pcm(out, s, pcm, 1024u, &written) == LNV_OK);
+        LNV_REQUIRE(lnv_audio_stream_play(out, s) == LNV_OK);
+        lnv_sleep_ns(15LL * LNV_NS_PER_MS);
+
+        /* Trigger default-device reopen and inject OOM inside resampler rebuild (after reopen allocs). */
+        lnv_atomic_store_u32(&out->backend_default_changed, 1u, LNV_ORDER_RELEASE);
+        lnv_tracking_allocator_fail_after(&tr, base_reopen_allocs + delta);
+        pr = lnv_audio_output_poll(out);
+        lnv_tracking_allocator_fail_after(&tr, -1);
+        LNV_CHECK(pr == LNV_OK || pr == LNV_ERR_OUT_OF_MEMORY);
+
+        if (out->resampler_reconfig_pending) {
+            LnvAudioBus tmp_b = { 0u };
+            saw_pending++;
+            /* Graph MUST remain unpublished (NULL) while resampler rebuild is pending. */
+            LNV_CHECK(lnv_atomic_load_ptr(&out->active_graph, LNV_ORDER_ACQUIRE) == NULL);
+            /* Owner-side graph swaps while pending must update owner_graph only, never publish active_graph. */
+            if (lnv_audio_bus_create(out, NULL, &tmp_b) == LNV_OK) {
+                LNV_CHECK(lnv_atomic_load_ptr(&out->active_graph, LNV_ORDER_ACQUIRE) == NULL);
+                lnv_audio_bus_destroy(out, tmp_b);
+                LNV_CHECK(lnv_atomic_load_ptr(&out->active_graph, LNV_ORDER_ACQUIRE) == NULL);
+            }
+            /* Let the live miniaudio RT callback thread run several periods while retrying. */
+            lnv_sleep_ns(20LL * LNV_NS_PER_MS);
+            LNV_CHECK_EQ_INT(lnv_audio_output_poll(out), LNV_OK);
+            LNV_CHECK(!out->resampler_reconfig_pending);
+            LNV_CHECK(lnv_atomic_load_ptr(&out->active_graph, LNV_ORDER_ACQUIRE) != NULL);
+            /* Verify RT thread safely renders again after graph publication. */
+            (void)lnv_audio_stream_write_pcm(out, s, pcm, 1024u, &written);
+            lnv_sleep_ns(20LL * LNV_NS_PER_MS);
+        }
+
+        lnv_audio_stream_destroy(out, s);
+        LNV_CHECK_EQ_INT(lnv_audio_output_poll(out), LNV_OK);
+        lnv_audio_output_close(out);
+        lnv_audio_engine_destroy(eng);
+        lnv_context_destroy(ctx);
+        lnv_tracking_allocator_stats(&tr, &st);
+        LNV_CHECK_EQ_U64(st.live_count, 0u);
+        lnv_tracking_allocator_destroy(&tr);
+    }
+    LNV_CHECK(saw_pending > 0u);
+}
+
 LNV_TEST_SUITE(audio_concurrency) = {
     { "audio.concurrency.feeder_and_owner", test_feeder_owner_concurrency },
     { "audio.concurrency.tsan_null_device", test_tsan_null_device_real_callback },
+    { "audio.concurrency.qa_reconfig_retry_tsan", test_qa_reconfig_retry_tsan },
 };
 LNV_TEST_SUITE_COUNT(audio_concurrency);

@@ -129,8 +129,11 @@ LNV_API void lnv_tracking_allocator_stats(LnvTrackingAllocator *t, LnvAllocStats
 /** After `count` more successful allocations every allocation fails; count < 0 disables. */
 LNV_API void lnv_tracking_allocator_fail_after(LnvTrackingAllocator *t, int64_t count);
 
+/** Called on the thread that calls lnv_tracking_allocator_report, without the allocator's lock held:
+ *  it may use the allocator. `ptr` identifies the block; another thread may free it meanwhile. */
 typedef void (*LnvLeakFn)(void *user, const void *ptr, size_t size, uint64_t sequence);
-/** Calls `fn` for every live block (oldest first is not guaranteed). @return number of live blocks. */
+/** Calls `fn` for every block live when the report starts and still live when reached (newest first;
+ *  blocks allocated during the report are skipped). @return number of blocks reported. */
 LNV_API uint64_t lnv_tracking_allocator_report(LnvTrackingAllocator *t, LnvLeakFn fn, void *user);
 
 LNV_EXTERN_C_END

@@ -186,6 +186,58 @@ static void test_spsc_threads(void)
     lnv_spsc_ring_destroy(&c.ring);
 }
 
+/* lnv_spsc_ring_count from a third thread: between its two loads the consumer can pop past the
+ * tail it read first; tail - head then wrapped to almost 2^64. */
+typedef struct SpscCountCtx {
+    LnvSpscRing ring;
+    LnvAtomicU32 done;
+    size_t max_seen;
+} SpscCountCtx;
+
+static void spsc_count_producer(void *user)
+{
+    SpscCountCtx *c = (SpscCountCtx *)user;
+    uint64_t i;
+    for (i = 1; i <= QUEUE_ITEMS * 5u; ++i) {
+        while (!lnv_spsc_ring_push(&c->ring, &i)) lnv_cpu_relax();
+    }
+}
+
+static void spsc_count_observer(void *user)
+{
+    SpscCountCtx *c = (SpscCountCtx *)user;
+    while (lnv_atomic_load_u32(&c->done, LNV_ORDER_ACQUIRE) == 0u) {
+        size_t n = lnv_spsc_ring_count(&c->ring);
+        if (n > c->max_seen) c->max_seen = n;
+    }
+}
+
+static void test_spsc_count_observer(void)
+{
+    SpscCountCtx c;
+    LnvThread *producer, *observer;
+    uint64_t v, got = 0;
+    memset(&c, 0, sizeof(c));
+    LNV_CHECK_OK(lnv_spsc_ring_init(&c.ring, NULL, sizeof(uint64_t), 2));
+    LNV_CHECK_OK(lnv_thread_create(NULL, spsc_count_observer, &c, "spsc-observer", &observer));
+    LNV_CHECK_OK(lnv_thread_create(NULL, spsc_count_producer, &c, "spsc-producer", &producer));
+    while (got < QUEUE_ITEMS * 5u) {
+        if (lnv_spsc_ring_pop(&c.ring, &v)) {
+            got++;
+        } else {
+            lnv_cpu_relax();
+        }
+    }
+    lnv_thread_join(producer);
+    lnv_atomic_store_u32(&c.done, 1u, LNV_ORDER_RELEASE);
+    lnv_thread_join(observer);
+    if (c.max_seen > lnv_spsc_ring_capacity(&c.ring)) {
+        lnv_test_failf(__FILE__, __LINE__, "lnv_spsc_ring_count returned %llu for a ring of %llu",
+                       (unsigned long long)c.max_seen, (unsigned long long)lnv_spsc_ring_capacity(&c.ring));
+    }
+    lnv_spsc_ring_destroy(&c.ring);
+}
+
 typedef struct MpmcCtx {
     LnvMpmcQueue q;
     LnvAtomicU64 consumed_sum;
@@ -261,6 +313,7 @@ LNV_TEST_SUITE(containers) = {
     {"containers.hashmap_exact", test_hashmap_exact},
     {"containers.hashmap_oom_unchanged", test_hashmap_oom_unchanged},
     {"containers.spsc_threads", test_spsc_threads},
+    {"containers.spsc_count_observer", test_spsc_count_observer},
     {"containers.mpmc_threads", test_mpmc_threads},
     {"containers.mpmc_full_empty", test_mpmc_full_empty},
 };

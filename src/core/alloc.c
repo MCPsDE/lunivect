@@ -121,30 +121,34 @@ static void *lnv_tracking_alloc_(void *user, size_t size, size_t align)
     size_t total;
     unsigned char *block;
     LnvTrackingHeader_ *h;
+    bool reserved = false;
 
+    /* Take one successful allocation from fail_after_ under the same lock as the check, so concurrent
+     * callers cannot both pass a budget of one; give it back if the allocation fails after all. */
     lnv_tracking_lock_(t);
     if (t->fail_after_ == 0) {
         t->stats_.failed_count++;
         lnv_tracking_unlock_(t);
         return NULL;
     }
+    if (t->fail_after_ > 0) {
+        t->fail_after_--;
+        reserved = true;
+    }
     lnv_tracking_unlock_(t);
 
-    if (lnv_add_overflow_size(size, offset, &total)) {
-        lnv_tracking_lock_(t);
-        t->stats_.failed_count++;
-        lnv_tracking_unlock_(t);
-        return NULL;
+    block = NULL;
+    if (!lnv_add_overflow_size(size, offset, &total)) {
+        block = (unsigned char *)t->parent->alloc(t->parent->user, total, block_align);
     }
-    block = (unsigned char *)t->parent->alloc(t->parent->user, total, block_align);
 
     lnv_tracking_lock_(t);
     if (block == NULL) {
+        if (reserved && t->fail_after_ >= 0) t->fail_after_++;
         t->stats_.failed_count++;
         lnv_tracking_unlock_(t);
         return NULL;
     }
-    if (t->fail_after_ > 0) t->fail_after_--;
     h = lnv_tracking_header_(block + offset);
     h->sequence = t->next_seq_++;
     h->size = size;
@@ -252,15 +256,38 @@ void lnv_tracking_allocator_fail_after(LnvTrackingAllocator *t, int64_t count)
     lnv_tracking_unlock_(t);
 }
 
+/*
+ * `fn` runs without the lock: it may allocate, free or read the stats through this allocator (a
+ * log sink usually does). The live list is sorted by sequence, newest first, so each pass copies
+ * the next blocks below the last sequence reported and keeps no pointer into the list.
+ */
 uint64_t lnv_tracking_allocator_report(LnvTrackingAllocator *t, LnvLeakFn fn, void *user)
 {
-    uint64_t n = 0;
+    enum { CHUNK = 64 };
+    struct { const void *ptr; size_t size; uint64_t sequence; } chunk[CHUNK];
+    uint64_t n = 0, below = UINT64_MAX;
     const LnvTrackingHeader_ *h;
-    lnv_tracking_lock_(t);
-    for (h = t->head_; h != NULL; h = h->next) {
-        if (fn != NULL) fn(user, (const unsigned char *)h + sizeof(LnvTrackingHeader_), h->size, h->sequence);
-        n++;
+    size_t count, i;
+    if (fn == NULL) {
+        lnv_tracking_lock_(t);
+        for (h = t->head_; h != NULL; h = h->next) n++;
+        lnv_tracking_unlock_(t);
+        return n;
     }
-    lnv_tracking_unlock_(t);
+    do {
+        count = 0;
+        lnv_tracking_lock_(t);
+        for (h = t->head_; h != NULL && count < CHUNK; h = h->next) {
+            if (h->sequence >= below) continue;   /* reported already, or allocated since */
+            chunk[count].ptr = (const unsigned char *)h + sizeof(LnvTrackingHeader_);
+            chunk[count].size = h->size;
+            chunk[count].sequence = h->sequence;
+            count++;
+        }
+        lnv_tracking_unlock_(t);
+        for (i = 0; i < count; ++i) fn(user, chunk[i].ptr, chunk[i].size, chunk[i].sequence);
+        if (count > 0) below = chunk[count - 1u].sequence;
+        n += count;
+    } while (count == CHUNK);
     return n;
 }

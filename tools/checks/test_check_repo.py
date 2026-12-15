@@ -51,8 +51,8 @@ class Tree:
         p.write_bytes(raw if raw is not None else text.encode("utf-8"))
         return p
 
-    def errors(self):
-        return check_repo.run_checks(self.root)
+    def errors(self, allow_missing_configs=True):
+        return check_repo.run_checks(self.root, allow_missing_configs=allow_missing_configs)
 
     def close(self):
         self._tmp.cleanup()
@@ -406,6 +406,86 @@ class CheckRepoTest(unittest.TestCase):
             "| Bad | `LnvOldName` | `LnvDoesNotExist` |\n",
         )
         self.assertFlags("docs/migration/bad.md:3: unknown API identifier 'LnvDoesNotExist'")
+
+    # ---- 15-tools.md #5, #7, #11, #15, #18 regressions ---------------------------------------
+
+    def test_missing_configs_and_abi_baseline_fail_closed_by_default(self):
+        # 15-tools.md #7: default run_checks() fails when specs/abi-1.0.json, modules.json, etc. are missing.
+        strict_errs = self.t.errors(allow_missing_configs=False)
+        self.assertTrue(any("specs/abi-1.0.json is missing" in e for e in strict_errs), strict_errs)
+        self.assertTrue(any("tools/checks/generated.json" in e for e in strict_errs), strict_errs)
+        self.assertTrue(any("tests/fuzz" in e for e in strict_errs), strict_errs)
+        (self.t.root / "tools/checks/modules.json").unlink()
+        strict_errs2 = self.t.errors(allow_missing_configs=False)
+        self.assertTrue(any("tools/checks/modules.json" in e for e in strict_errs2), strict_errs2)
+
+    def test_nul_byte_mixed_todo_struct_sizeof_and_not_implemented_obj_c(self):
+        # 15-tools.md #15:
+        # 1) NUL byte in .c file must fail instead of silently skipping.
+        self.t.write("src/core/nul.c", "", raw=b"/* SPDX-License-Identifier: MIT */\nint x;\x00\n")
+        self.assertFlags("src/core/nul.c: unexpected NUL byte")
+        (self.t.root / "src/core/nul.c").unlink()
+
+        # 2) Same-line valid TODO + invalid FIXME must be caught.
+        self.t.write("src/core/mixed_todo.c", SPDX + "// TODO(T1-CORE-01) ok; FIXME later\n")
+        self.assertFlags("src/core/mixed_todo.c:2: TODO/FIXME without task id")
+        (self.t.root / "src/core/mixed_todo.c").unlink()
+
+        # 3) sizeof(struct LnvAllocator) must be caught by RFC-0021 size rule.
+        self.t.write("src/core/sz.c", SPDX + "int f(struct LnvAllocator *a){ return a->size < sizeof(struct LnvAllocator); }\n")
+        self.assertFlags("src/core/sz.c:2: compares .size/->size against sizeof(LnvAllocator)")
+        (self.t.root / "src/core/sz.c").unlink()
+
+        # 4) not_implemented.py must scan .m/.cpp and catch same-line comparison + return.
+        self.t.write("docs/status/feature-matrix.md", "## 未实现登记\n| 函数 |\n|---|\n")
+        self.t.write("src/core/apple.m", SPDX + "int apple_stub(int r){\n if (r == LNV_ERR_NOT_IMPLEMENTED) return LNV_ERR_NOT_IMPLEMENTED;\n return 0;\n}\n")
+        self.assertFlags("apple_stub returns LNV_ERR_NOT_IMPLEMENTED")
+        (self.t.root / "src/core/apple.m").unlink()
+        (self.t.root / "docs/status/feature-matrix.md").unlink()
+
+    def test_fuzz_ci_ignores_earlier_unrelated_for_t_loop(self):
+        # 15-tools.md #18: an earlier `for t in ...; do` in ci.yml must not hijack check_fuzz_ci.
+        self.t.write("tests/fuzz/fuzz_alpha.c", SPDX + "int LLVMFuzzerTestOneInput(void){return 0;}\n")
+        self.t.write("tests/fuzz/corpus/alpha/seed.bin", "x")
+        self.t.write(
+            ".github/workflows/ci.yml",
+            "jobs:\n"
+            "  prep:\n"
+            "    steps:\n"
+            "      - run: |\n"
+            "          for t in unrelated1 unrelated2; do\n"
+            "            echo $t\n"
+            "          done\n"
+            "  fuzz:\n"
+            "    steps:\n"
+            "      - name: Run fuzzers\n"
+            "        run: |\n"
+            "          for t in alpha; do\n"
+            "            echo $t\n"
+            "          done\n",
+        )
+        self.assertEqual(self.t.errors(), [])
+
+    def test_check_media_zero_link_fail_closed_sentinels(self):
+        # 15-tools.md #5: no-arg, empty map, and non-PE binary must all fail non-zero.
+        import check_media_zero_link as cmzl
+        self.assertNotEqual(cmzl.main([]), 0)
+        empty_map = self.t.write("out/empty.map", "")
+        self.assertNotEqual(cmzl.main(["--map", str(empty_map)]), 0)
+        garbage_map = self.t.write("out/garbage.map", "no lunivect symbols here\n")
+        self.assertNotEqual(cmzl.main(["--map", str(garbage_map)]), 0)
+        fake_pe = self.t.write("out/fake.dll", "not-a-pe")
+        with self.assertRaises(ValueError):
+            cmzl.parse_pe_imports(fake_pe)
+
+    def test_check_install_smoke_negative_guards_fail_when_missing(self):
+        # 15-tools.md #11: missing SDL3 guard when Platform=ON must raise instead of silently skipping.
+        import check_install_smoke as cis
+        cfg = self.t.write("prefix/lib/cmake/Lunivect/LunivectConfig.cmake", "# empty config\n")
+        with self.assertRaises(RuntimeError):
+            cis.run_negative_config_checks(
+                self.t.root / "prefix", cfg, self.t.root / "work", {"LNV_ENABLE_PLATFORM": "ON"}
+            )
 
 
 if __name__ == "__main__":

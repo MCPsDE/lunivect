@@ -833,7 +833,7 @@
     },
     "lnv_gpu_device_caps": {
       "header": "lunivect/gpu.h",
-      "signature": "LNV_API void lnv_gpu_device_caps(const LnvGpuDevice *device, LnvGpuCaps *out_caps);"
+      "signature": "LNV_API LnvResult lnv_gpu_device_caps(const LnvGpuDevice *device, LnvGpuCaps *out_caps);"
     },
     "lnv_gpu_device_context": {
       "header": "lunivect/gpu.h",
@@ -846,6 +846,10 @@
     "lnv_gpu_device_destroy": {
       "header": "lunivect/gpu.h",
       "signature": "LNV_API void lnv_gpu_device_destroy(LnvGpuDevice *device);"
+    },
+    "lnv_gpu_device_format_features": {
+      "header": "lunivect/gpu.h",
+      "signature": "LNV_API LnvGpuFormatFeatures lnv_gpu_device_format_features(const LnvGpuDevice *device, LnvGpuFormat format);"
     },
     "lnv_gpu_device_generation": {
       "header": "lunivect/gpu.h",
@@ -962,6 +966,10 @@
     "lnv_gpu_swapchain_destroy": {
       "header": "lunivect/gpu.h",
       "signature": "LNV_API void lnv_gpu_swapchain_destroy(LnvGpuSwapchain *swapchain);"
+    },
+    "lnv_gpu_swapchain_format": {
+      "header": "lunivect/gpu.h",
+      "signature": "LNV_API LnvGpuFormat lnv_gpu_swapchain_format(const LnvGpuSwapchain *swapchain);"
     },
     "lnv_gpu_swapchain_present": {
       "header": "lunivect/gpu.h",
@@ -3801,10 +3809,6 @@
       "header": "lunivect/gpu.h",
       "value": "6u"
     },
-    "LNV_GPU_BLEND_FACTOR_COUNT": {
-      "header": "lunivect/gpu.h",
-      "value": "10u"
-    },
     "LNV_GPU_BLEND_ONE": {
       "header": "lunivect/gpu.h",
       "value": "1u"
@@ -3925,6 +3929,54 @@
       "header": "lunivect/gpu.h",
       "value": "0x8u"
     },
+    "LNV_GPU_FEATURE_ANISOTROPY": {
+      "header": "lunivect/gpu.h",
+      "value": "(1ULL << 2)"
+    },
+    "LNV_GPU_FEATURE_COMPUTE": {
+      "header": "lunivect/gpu.h",
+      "value": "(1ULL << 4)"
+    },
+    "LNV_GPU_FEATURE_DEPTH_CLIP_ZERO_TO_ONE": {
+      "header": "lunivect/gpu.h",
+      "value": "(1ULL << 3)"
+    },
+    "LNV_GPU_FEATURE_DRAW_BASE_VERTEX": {
+      "header": "lunivect/gpu.h",
+      "value": "(1ULL << 1)"
+    },
+    "LNV_GPU_FEATURE_INDEPENDENT_BLEND": {
+      "header": "lunivect/gpu.h",
+      "value": "(1ULL << 0)"
+    },
+    "LNV_GPU_FEATURE_INDIRECT_DRAW": {
+      "header": "lunivect/gpu.h",
+      "value": "(1ULL << 7)"
+    },
+    "LNV_GPU_FEATURE_MSAA_RESOLVE": {
+      "header": "lunivect/gpu.h",
+      "value": "(1ULL << 10)"
+    },
+    "LNV_GPU_FEATURE_STORAGE_BUFFERS": {
+      "header": "lunivect/gpu.h",
+      "value": "(1ULL << 5)"
+    },
+    "LNV_GPU_FEATURE_STORAGE_TEXTURES": {
+      "header": "lunivect/gpu.h",
+      "value": "(1ULL << 6)"
+    },
+    "LNV_GPU_FEATURE_TEXTURE_2D_ARRAY_RENDER_TARGET": {
+      "header": "lunivect/gpu.h",
+      "value": "(1ULL << 9)"
+    },
+    "LNV_GPU_FEATURE_TEXTURE_CUBE_ARRAY": {
+      "header": "lunivect/gpu.h",
+      "value": "(1ULL << 8)"
+    },
+    "LNV_GPU_FEATURE_VERTEX_STORAGE_BUFFERS": {
+      "header": "lunivect/gpu.h",
+      "value": "(1ULL << 11)"
+    },
     "LNV_GPU_FILTER_LINEAR": {
       "header": "lunivect/gpu.h",
       "value": "1u"
@@ -3941,9 +3993,37 @@
       "header": "lunivect/gpu.h",
       "value": "6u"
     },
-    "LNV_GPU_FORMAT_COUNT": {
+    "LNV_GPU_FORMAT_FEATURE_BLENDABLE": {
       "header": "lunivect/gpu.h",
-      "value": "16u"
+      "value": "0x08u"
+    },
+    "LNV_GPU_FORMAT_FEATURE_DEPTH_STENCIL": {
+      "header": "lunivect/gpu.h",
+      "value": "0x20u"
+    },
+    "LNV_GPU_FORMAT_FEATURE_FILTERABLE": {
+      "header": "lunivect/gpu.h",
+      "value": "0x02u"
+    },
+    "LNV_GPU_FORMAT_FEATURE_MSAA": {
+      "header": "lunivect/gpu.h",
+      "value": "0x80u"
+    },
+    "LNV_GPU_FORMAT_FEATURE_RENDER_TARGET": {
+      "header": "lunivect/gpu.h",
+      "value": "0x04u"
+    },
+    "LNV_GPU_FORMAT_FEATURE_SAMPLED": {
+      "header": "lunivect/gpu.h",
+      "value": "0x01u"
+    },
+    "LNV_GPU_FORMAT_FEATURE_STORAGE": {
+      "header": "lunivect/gpu.h",
+      "value": "0x40u"
+    },
+    "LNV_GPU_FORMAT_FEATURE_SWAPCHAIN": {
+      "header": "lunivect/gpu.h",
+      "value": "0x10u"
     },
     "LNV_GPU_FORMAT_R16_FLOAT": {
       "header": "lunivect/gpu.h",
@@ -4113,10 +4193,6 @@
       "header": "lunivect/gpu.h",
       "value": "1u"
     },
-    "LNV_GPU_PRESENT_MODE_COUNT": {
-      "header": "lunivect/gpu.h",
-      "value": "3u"
-    },
     "LNV_GPU_SHADER_DXBC": {
       "header": "lunivect/gpu.h",
       "value": "1u"
@@ -4124,10 +4200,6 @@
     "LNV_GPU_SHADER_DXIL": {
       "header": "lunivect/gpu.h",
       "value": "4u"
-    },
-    "LNV_GPU_SHADER_FORMAT_COUNT": {
-      "header": "lunivect/gpu.h",
-      "value": "6u"
     },
     "LNV_GPU_SHADER_METALLIB": {
       "header": "lunivect/gpu.h",
@@ -4244,10 +4316,6 @@
     "LNV_GPU_VERTEX_FLOAT4": {
       "header": "lunivect/gpu.h",
       "value": "4u"
-    },
-    "LNV_GPU_VERTEX_FORMAT_COUNT": {
-      "header": "lunivect/gpu.h",
-      "value": "9u"
     },
     "LNV_GPU_VERTEX_UINT32": {
       "header": "lunivect/gpu.h",
@@ -4716,10 +4784,6 @@
     "LNV_NATIVE_SURFACE_COCOA": {
       "header": "lunivect/core/native.h",
       "value": "2u"
-    },
-    "LNV_NATIVE_SURFACE_KIND_COUNT": {
-      "header": "lunivect/core/native.h",
-      "value": "8u"
     },
     "LNV_NATIVE_SURFACE_NONE": {
       "header": "lunivect/core/native.h",

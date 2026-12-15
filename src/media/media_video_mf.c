@@ -278,9 +278,10 @@ void lnv_media_mf_video_probe_caps_(LnvContext *ctx, const LnvGpuDevice *gpu,
 #if defined(LNV_HAS_GPU)
     if (gpu != NULL && lnv_gpu_device_backend(gpu) == LNV_GPU_BACKEND_D3D11) {
         ID3D11Device *d3d = lnv_gpu_d3d11_device(gpu);
-        LnvGpuCaps gcaps;
-        lnv_gpu_device_caps(gpu, &gcaps);
-        nv12_ok = gcaps.external_texture_nv12;
+        LnvGpuCaps gcaps = lnv_gpu_caps_init();
+        if (lnv_gpu_device_caps(gpu, &gcaps) == LNV_OK) {
+            nv12_ok = gcaps.external_texture_nv12;
+        }
         mt_ok = win_d3d11_is_mt_protected_(d3d);
         if (has_mft && d3d != NULL) {
             has_dxva = win_d3d11_has_dxva_profile_(d3d, query->codec, bd);

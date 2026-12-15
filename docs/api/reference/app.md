@@ -85,6 +85,9 @@ typedef struct LnvAppCallbacks {
 } LnvAppCallbacks;
 ```
 
+Both callbacks run on the app thread (the context's owner thread), only from inside lnv_app_run or
+lnv_app_poll, including the system's live-resize loop that those calls pump.
+
 #### `LnvAppDesc`
 
 ```c

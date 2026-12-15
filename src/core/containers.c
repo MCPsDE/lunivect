@@ -19,6 +19,7 @@ void lnv_vec_init(LnvVec *v, const LnvAllocator *allocator, size_t elem_size, si
 
 void lnv_vec_destroy(LnvVec *v)
 {
+    if (v == NULL) return;
     if (v->data != NULL) lnv_free(v->allocator, v->data, v->capacity * v->elem_size, v->elem_align);
     v->data = NULL;
     v->count = v->capacity = 0;
@@ -152,6 +153,7 @@ void lnv_hashmap_u64_init(LnvHashMapU64 *m, const LnvAllocator *allocator)
 
 void lnv_hashmap_u64_destroy(LnvHashMapU64 *m)
 {
+    if (m == NULL) return;
     lnv_hm_free_arrays_(m->allocator, m->keys_, m->values_, m->dist_, m->capacity_);
     m->keys_ = m->values_ = NULL;
     m->dist_ = NULL;
@@ -329,6 +331,7 @@ LnvResult lnv_spsc_ring_init(LnvSpscRing *r, const LnvAllocator *allocator, size
 
 void lnv_spsc_ring_destroy(LnvSpscRing *r)
 {
+    if (r == NULL) return;
     if (r->buffer_ != NULL) lnv_free(r->allocator, r->buffer_, (r->mask_ + 1u) * r->elem_size_, LNV_DEFAULT_ALIGN);
     r->buffer_ = NULL;
 }
@@ -355,9 +358,13 @@ bool lnv_spsc_ring_pop(LnvSpscRing *r, void *out_elem)
 
 size_t lnv_spsc_ring_count(LnvSpscRing *r)
 {
-    uint64_t tail = lnv_atomic_load_u64(&r->tail_, LNV_ORDER_ACQUIRE);
+    /* Head first: the tail loaded afterwards is at least the head, whichever thread calls this.
+     * Loaded the other way round, a third thread could see the consumer pop past the tail it had
+     * read, and tail - head wrapped. The producer may push past the loaded head meanwhile, so clamp. */
     uint64_t head = lnv_atomic_load_u64(&r->head_, LNV_ORDER_ACQUIRE);
-    return (size_t)(tail - head);
+    uint64_t tail = lnv_atomic_load_u64(&r->tail_, LNV_ORDER_ACQUIRE);
+    uint64_t n = tail - head;
+    return n > (uint64_t)r->mask_ + 1u ? r->mask_ + 1u : (size_t)n;
 }
 
 size_t lnv_spsc_ring_capacity(const LnvSpscRing *r)
@@ -397,6 +404,7 @@ LnvResult lnv_mpmc_queue_init(LnvMpmcQueue *q, const LnvAllocator *allocator, si
 
 void lnv_mpmc_queue_destroy(LnvMpmcQueue *q)
 {
+    if (q == NULL) return;
     if (q->cells_ != NULL) lnv_free(q->allocator, q->cells_, (q->mask_ + 1u) * q->cell_stride_, LNV_DEFAULT_ALIGN);
     q->cells_ = NULL;
 }

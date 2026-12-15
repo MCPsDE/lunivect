@@ -66,7 +66,10 @@ LnvResult lnv_mutex_init(LnvMutex *mutex)
 {
     return pthread_mutex_init(LNV_PM_(mutex), NULL) == 0 ? LNV_OK : LNV_ERR_OUT_OF_MEMORY;
 }
-void lnv_mutex_destroy(LnvMutex *mutex) { (void)pthread_mutex_destroy(LNV_PM_(mutex)); }
+void lnv_mutex_destroy(LnvMutex *mutex)
+{
+    if (mutex != NULL) (void)pthread_mutex_destroy(LNV_PM_(mutex));
+}
 void lnv_mutex_lock(LnvMutex *mutex)
 {
     if (pthread_mutex_lock(LNV_PM_(mutex)) != 0) LNV_PANIC("pthread_mutex_lock failed");
@@ -88,7 +91,10 @@ LnvResult lnv_cond_init(LnvCondVar *cond)
     return rc == 0 ? LNV_OK : LNV_ERR_OUT_OF_MEMORY;
 #endif
 }
-void lnv_cond_destroy(LnvCondVar *cond) { (void)pthread_cond_destroy(LNV_PC_(cond)); }
+void lnv_cond_destroy(LnvCondVar *cond)
+{
+    if (cond != NULL) (void)pthread_cond_destroy(LNV_PC_(cond));
+}
 void lnv_cond_wait(LnvCondVar *cond, LnvMutex *mutex) { (void)pthread_cond_wait(LNV_PC_(cond), LNV_PM_(mutex)); }
 LnvResult lnv_cond_wait_timeout(LnvCondVar *cond, LnvMutex *mutex, int64_t timeout_ns)
 {

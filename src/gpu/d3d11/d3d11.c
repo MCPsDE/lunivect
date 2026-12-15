@@ -373,6 +373,38 @@ static void lnv_d3d_destroy(void *self)
 
 static void lnv_d3d_caps(void *self, LnvGpuCaps *out) { *out = lnv_d3d_(self)->caps; }
 
+static LnvGpuFormatFeatures lnv_d3d_format_features(void *self, LnvGpuFormat format)
+{
+    LnvD3D11_ *d = lnv_d3d_(self);
+    const LnvGpuFormatInfo *info = lnv_gpu_format_info(format);
+    DXGI_FORMAT dxgi = lnv_d3d_format_(format);
+    UINT sup = 0u;
+    LnvGpuFormatFeatures bits = 0u;
+    if (info == NULL || dxgi == DXGI_FORMAT_UNKNOWN) return 0u;
+    if (FAILED(LNV_COM(d->device, CheckFormatSupport, dxgi, &sup))) return 0u;
+    if ((sup & D3D11_FORMAT_SUPPORT_TEXTURE2D) != 0u &&
+        ((sup & D3D11_FORMAT_SUPPORT_SHADER_SAMPLE) != 0u || (sup & D3D11_FORMAT_SUPPORT_SHADER_LOAD) != 0u)) {
+        bits |= LNV_GPU_FORMAT_FEATURE_SAMPLED;
+    }
+    if ((sup & D3D11_FORMAT_SUPPORT_SHADER_SAMPLE) != 0u && info->filterable) {
+        bits |= LNV_GPU_FORMAT_FEATURE_FILTERABLE;
+    }
+    if ((sup & D3D11_FORMAT_SUPPORT_RENDER_TARGET) != 0u) {
+        bits |= LNV_GPU_FORMAT_FEATURE_RENDER_TARGET;
+    }
+    if ((sup & D3D11_FORMAT_SUPPORT_BLENDABLE) != 0u && info->blendable) {
+        bits |= LNV_GPU_FORMAT_FEATURE_BLENDABLE;
+    }
+    if (d->factory != NULL && lnv_gpu_swapchain_format_ok_(format) &&
+        (sup & D3D11_FORMAT_SUPPORT_RENDER_TARGET) != 0u) {
+        bits |= LNV_GPU_FORMAT_FEATURE_SWAPCHAIN;
+    }
+    if ((sup & D3D11_FORMAT_SUPPORT_MULTISAMPLE_RENDERTARGET) != 0u && d->caps.max_msaa_samples > 1u) {
+        bits |= LNV_GPU_FORMAT_FEATURE_MSAA;
+    }
+    return bits;
+}
+
 /* Fill caps and the DXGI factory from the device's adapter. */
 static LnvResult lnv_d3d_query_adapter_(LnvD3D11_ *d)
 {
@@ -387,15 +419,21 @@ static LnvResult lnv_d3d_query_adapter_(LnvD3D11_ *d)
     UINT quality = 0, samples;
     memset(&desc, 0, sizeof(desc));
     memset(c, 0, sizeof(*c));
+    c->size = (uint32_t)sizeof(*c);
     c->backend = LNV_GPU_BACKEND_D3D11;
     c->shader_format = LNV_GPU_SHADER_DXBC;
     c->max_texture_2d = D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION;
     c->max_texture_array_layers = D3D11_REQ_TEXTURE2D_ARRAY_AXIS_DIMENSION;
     c->uniform_offset_alignment = 256;   /* *SetConstantBuffers1 offsets are 16-constant units */
-    c->compute = true;
-    c->storage_textures = true;
     c->timestamp_queries = true;
     c->bc_compression = true;
+    c->features = LNV_GPU_FEATURE_INDEPENDENT_BLEND | LNV_GPU_FEATURE_DRAW_BASE_VERTEX |
+                  LNV_GPU_FEATURE_ANISOTROPY | LNV_GPU_FEATURE_DEPTH_CLIP_ZERO_TO_ONE;
+    c->max_uniform_block_size = LNV_GPU_MAX_UNIFORM_SIZE;
+    c->max_uniform_blocks_per_stage = LNV_GPU_MAX_UNIFORM_SLOTS;
+    c->max_sampled_textures_per_stage = LNV_GPU_MAX_TEXTURE_SLOTS;
+    c->max_samplers_per_stage = LNV_GPU_MAX_SAMPLER_SLOTS;
+    c->max_anisotropy = 16u;
     {
         UINT nv12_sup = 0u;
         if (SUCCEEDED(LNV_COM(d->device, CheckFormatSupport, DXGI_FORMAT_NV12, &nv12_sup)) &&
@@ -1688,12 +1726,14 @@ static void lnv_d3d_swapchain_release_back_(LnvD3DSwapchain_ *s)
     LNV_D3D_RELEASE(s->back.texture);
 }
 
-static LnvResult lnv_d3d_swapchain_create(void *self, const LnvGpuSwapchainDesc *desc, LnvGpuNative *out)
+static LnvResult lnv_d3d_swapchain_create(void *self, const LnvGpuSwapchainDesc *desc, LnvGpuNative *out,
+                                          LnvGpuFormat *out_format)
 {
     LnvD3D11_ *d = lnv_d3d_(self);
     LnvD3DSwapchain_ *s;
     DXGI_SWAP_CHAIN_DESC1 sd;
     IDXGISwapChain2 *sc2 = NULL;
+    LnvGpuFormat chosen = desc->format != LNV_GPU_FORMAT_UNDEFINED ? desc->format : LNV_GPU_FORMAT_BGRA8_UNORM;
     HWND hwnd;
     HRESULT hr;
     if (desc->surface.kind != LNV_NATIVE_SURFACE_WIN32) {
@@ -1705,12 +1745,12 @@ static LnvResult lnv_d3d_swapchain_create(void *self, const LnvGpuSwapchainDesc 
     s = (LnvD3DSwapchain_ *)lnv_alloc(d->allocator, sizeof(LnvD3DSwapchain_), LNV_ALIGNOF(LnvD3DSwapchain_));
     if (s == NULL) return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "D3D11: out of memory");
     memset(s, 0, sizeof(*s));
-    s->format = desc->format;
-    s->view_format = lnv_d3d_format_(desc->format);
+    s->format = chosen;
+    s->view_format = lnv_d3d_format_(chosen);
     /* Flip-model swapchains cannot use _SRGB formats; render through an sRGB view instead. */
-    s->storage_format = desc->format == LNV_GPU_FORMAT_BGRA8_UNORM_SRGB ? DXGI_FORMAT_B8G8R8A8_UNORM
-                      : desc->format == LNV_GPU_FORMAT_RGBA8_UNORM_SRGB ? DXGI_FORMAT_R8G8B8A8_UNORM
-                                                                        : s->view_format;
+    s->storage_format = chosen == LNV_GPU_FORMAT_BGRA8_UNORM_SRGB ? DXGI_FORMAT_B8G8R8A8_UNORM
+                      : chosen == LNV_GPU_FORMAT_RGBA8_UNORM_SRGB ? DXGI_FORMAT_R8G8B8A8_UNORM
+                                                                  : s->view_format;
     s->mode = desc->present_mode;
     s->flags = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
     if (d->tearing) s->flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
@@ -1739,6 +1779,7 @@ static LnvResult lnv_d3d_swapchain_create(void *self, const LnvGpuSwapchainDesc 
         LNV_D3D_RELEASE(sc2);
     }
     *out = LNV_D3D_NATIVE(s);
+    if (out_format != NULL) *out_format = chosen;
     return LNV_OK;
 }
 
@@ -1985,6 +2026,7 @@ static const LnvGpuBackendInterface lnv_d3d_iface_ = {
     lnv_d3d_timing_begin_frame,
     lnv_d3d_timing_end_frame,
     lnv_d3d_timing_read,
+    lnv_d3d_format_features,
 };
 
 static LnvD3D11_ *lnv_d3d_new_(LnvContext *ctx)
@@ -2155,7 +2197,7 @@ LnvResult lnv_gpu_device_restore_d3d11(LnvGpuDevice *device, const LnvGpuD3D11Im
 static LnvGpuFormat lnv_d3d_format_from_(DXGI_FORMAT f)
 {
     LnvGpuFormat g;
-    for (g = 1; g < LNV_GPU_FORMAT_COUNT; ++g) {
+    for (g = 1; g < LNV_GPU_FORMAT_COUNT_; ++g) {
         if (lnv_d3d_format_(g) == f) return g;
     }
     return LNV_GPU_FORMAT_UNDEFINED;

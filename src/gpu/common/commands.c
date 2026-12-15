@@ -468,11 +468,17 @@ void lnv_gpu_cmd_set_bind_group(LnvGpuCommandBuffer *cmd, uint32_t group, const 
             range = e->range;
             if (range == 0) {
                 range = rec->desc.byte_size - e->offset;
-                if (range > LNV_GPU_MAX_UNIFORM_SIZE) range = LNV_GPU_MAX_UNIFORM_SIZE;
+                if (range > dev->caps.max_uniform_block_size) range = dev->caps.max_uniform_block_size;
             }
             if (range > LNV_GPU_MAX_UNIFORM_SIZE || range > rec->desc.byte_size - e->offset) {
                 lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: entry %u: range %llu exceeds 64 KiB or the buffer", fn,
                                   (unsigned)i, (unsigned long long)range);
+                return;
+            }
+            if (range > dev->caps.max_uniform_block_size) {
+                lnv_gpu_cmd_fail_(cmd, LNV_ERR_LIMIT_EXCEEDED,
+                                  "%s: entry %u: uniform range %llu exceeds device max_uniform_block_size %u", fn,
+                                  (unsigned)i, (unsigned long long)range, (unsigned)dev->caps.max_uniform_block_size);
                 return;
             }
             st.kind[b] = LNV_GPU_BINDING_UNIFORM_BUFFER;
@@ -535,6 +541,11 @@ void lnv_gpu_cmd_push_uniforms(LnvGpuCommandBuffer *cmd, uint32_t group, uint32_
         return;
     }
     padded = ((uint64_t)size + 15u) & ~(uint64_t)15u;   /* constant buffers are 16-byte granular */
+    if (padded > dev->caps.max_uniform_block_size) {
+        lnv_gpu_cmd_fail_(cmd, LNV_ERR_LIMIT_EXCEEDED, "%s: uniform size %llu exceeds device max_uniform_block_size %u", fn,
+                          (unsigned long long)padded, (unsigned)dev->caps.max_uniform_block_size);
+        return;
+    }
     r = lnv_gpu_upload_alloc_(dev, padded, dev->caps.uniform_offset_alignment, &chunk, &off);
     if (r != LNV_OK) {
         cmd->error = r;   /* message already recorded */
@@ -688,6 +699,12 @@ void lnv_gpu_cmd_draw_indexed(LnvGpuCommandBuffer *cmd, uint32_t index_count, ui
 {
     LnvGpuCmd *c;
     if (!lnv_gpu_cmd_usable_(cmd)) return;
+    if (base_vertex != 0 && !(cmd->device->caps.features & LNV_GPU_FEATURE_DRAW_BASE_VERTEX)) {
+        lnv_gpu_cmd_fail_(cmd, LNV_ERR_UNSUPPORTED,
+                          "lnv_gpu_cmd_draw_indexed: non-zero base_vertex (%d) is not supported by this device",
+                          (int)base_vertex);
+        return;
+    }
     if (!lnv_gpu_validate_draw_(cmd, "lnv_gpu_cmd_draw_indexed", true, index_count, instance_count, first_index, first_instance)) {
         return;
     }
