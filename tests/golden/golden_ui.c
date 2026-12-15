@@ -31,7 +31,7 @@ static bool ui_g_env_on(const char *name)
 static uint32_t ui_g_device_flags(LnvGpuBackend backend)
 {
     uint32_t flags = LNV_GPU_DEVICE_DEBUG;
-    if (backend == LNV_GPU_BACKEND_D3D11) {
+    if (backend == LNV_GPU_BACKEND_D3D11 || backend == LNV_GPU_BACKEND_D3D12) {
         if (!ui_g_env_on("LNV_GOLDEN_HARDWARE")) flags |= LNV_GPU_DEVICE_SOFTWARE;
     } else if (backend == LNV_GPU_BACKEND_VULKAN) {
         if (!ui_g_env_on("LNV_GOLDEN_HARDWARE")) flags |= LNV_GPU_DEVICE_SOFTWARE;
@@ -44,6 +44,7 @@ static const char *ui_g_backend_name(LnvGpuBackend backend)
 {
     switch (backend) {
     case LNV_GPU_BACKEND_D3D11:  return "d3d11";
+    case LNV_GPU_BACKEND_D3D12:  return "d3d12";
     case LNV_GPU_BACKEND_VULKAN: return "vulkan";
     case LNV_GPU_BACKEND_METAL:  return "metal";
     default:                     return "unknown";
@@ -1439,6 +1440,22 @@ LNV_TEST_SUITE(golden_ui_d3d11) = {
     {"golden.d3d11.ui_video_view_100", test_golden_ui_d3d11_video_view},
 };
 LNV_TEST_SUITE_COUNT(golden_ui_d3d11);
+#endif
+
+#if defined(LNV_GOLDEN_D3D12)
+static void test_golden_ui_d3d12_p1(void) { ui_g_run_p1_scene(LNV_GPU_BACKEND_D3D12); }
+static void test_golden_ui_d3d12_p2(void) { ui_g_run_p2_scene(LNV_GPU_BACKEND_D3D12); }
+static void test_golden_ui_d3d12_p3(void) { ui_g_run_p3_text_scene(LNV_GPU_BACKEND_D3D12); }
+static void test_golden_ui_d3d12_real_font(void) { ui_g_run_real_font_scene(LNV_GPU_BACKEND_D3D12); }
+static void test_golden_ui_d3d12_video_view(void) { ui_g_run_video_view_scene(LNV_GPU_BACKEND_D3D12); }
+LNV_TEST_SUITE(golden_ui_d3d12) = {
+    {"golden.d3d12.ui_widgets_p1_100", test_golden_ui_d3d12_p1},
+    {"golden.d3d12.ui_widgets_p2_100", test_golden_ui_d3d12_p2},
+    {"golden.d3d12.ui_widgets_p3_text_100", test_golden_ui_d3d12_p3},
+    {"golden.d3d12.ui_widgets_real_font_100", test_golden_ui_d3d12_real_font},
+    {"golden.d3d12.ui_video_view_100", test_golden_ui_d3d12_video_view},
+};
+LNV_TEST_SUITE_COUNT(golden_ui_d3d12);
 #endif
 
 #if defined(LNV_GOLDEN_VULKAN)

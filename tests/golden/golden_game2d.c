@@ -33,7 +33,7 @@ static bool g2d_g_env_on(const char *name)
 static uint32_t g2d_g_device_flags(LnvGpuBackend backend)
 {
     uint32_t flags = LNV_GPU_DEVICE_DEBUG;
-    if (backend == LNV_GPU_BACKEND_D3D11) {
+    if (backend == LNV_GPU_BACKEND_D3D11 || backend == LNV_GPU_BACKEND_D3D12) {
         if (!g2d_g_env_on("LNV_GOLDEN_HARDWARE")) flags |= LNV_GPU_DEVICE_SOFTWARE;
     } else if (backend == LNV_GPU_BACKEND_VULKAN) {
         if (!g2d_g_env_on("LNV_GOLDEN_HARDWARE")) flags |= LNV_GPU_DEVICE_SOFTWARE;
@@ -46,6 +46,7 @@ static const char *g2d_g_backend_name(LnvGpuBackend backend)
 {
     switch (backend) {
     case LNV_GPU_BACKEND_D3D11:  return "d3d11";
+    case LNV_GPU_BACKEND_D3D12:  return "d3d12";
     case LNV_GPU_BACKEND_VULKAN: return "vulkan";
     case LNV_GPU_BACKEND_METAL:  return "metal";
     default:                     return "unknown";
@@ -367,6 +368,14 @@ LNV_TEST_SUITE(golden_game2d_d3d11) = {
     {"golden.d3d11.g2d_scene_100", test_golden_g2d_d3d11},
 };
 LNV_TEST_SUITE_COUNT(golden_game2d_d3d11);
+#endif
+
+#if defined(LNV_GOLDEN_D3D12)
+static void test_golden_g2d_d3d12(void) { g2d_g_run_scene(LNV_GPU_BACKEND_D3D12); }
+LNV_TEST_SUITE(golden_game2d_d3d12) = {
+    {"golden.d3d12.g2d_scene_100", test_golden_g2d_d3d12},
+};
+LNV_TEST_SUITE_COUNT(golden_game2d_d3d12);
 #endif
 
 #if defined(LNV_GOLDEN_VULKAN)

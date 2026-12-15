@@ -143,6 +143,7 @@ static bool g_init(GCtx *g, LnvGpuBackend backend)
         dd.flags = LNV_GPU_DEVICE_DEBUG;
     } else {
         dd.flags = (hw != NULL && hw[0] == '1') ? LNV_GPU_DEVICE_REQUIRE_HARDWARE : LNV_GPU_DEVICE_SOFTWARE;
+        if (backend == LNV_GPU_BACKEND_D3D12) dd.flags |= LNV_GPU_DEVICE_DEBUG;
         if (backend == LNV_GPU_BACKEND_VULKAN && validation != NULL && validation[0] == '1') dd.flags |= LNV_GPU_DEVICE_DEBUG;
     }
     if (lnv_gpu_device_create(g->ctx, &dd, &g->dev) != LNV_OK) return false;
@@ -576,6 +577,14 @@ GOLDEN_SCENES(D3D11_WRAP)
 #  define D3D11_ENTRY(name) {"golden.d3d11." #name, d3d11_##name},
 LNV_TEST_SUITE(golden_d3d11) = {GOLDEN_SCENES(D3D11_ENTRY)};
 LNV_TEST_SUITE_COUNT(golden_d3d11);
+#endif
+
+#if defined(LNV_GOLDEN_D3D12)
+#  define D3D12_WRAP(name) static void d3d12_##name(void) { t_##name(LNV_GPU_BACKEND_D3D12); }
+GOLDEN_SCENES(D3D12_WRAP)
+#  define D3D12_ENTRY(name) {"golden.d3d12." #name, d3d12_##name},
+LNV_TEST_SUITE(golden_d3d12) = {GOLDEN_SCENES(D3D12_ENTRY)};
+LNV_TEST_SUITE_COUNT(golden_d3d12);
 #endif
 
 #if defined(LNV_GOLDEN_VULKAN)

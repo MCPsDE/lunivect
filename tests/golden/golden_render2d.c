@@ -54,7 +54,7 @@ static bool r2d_g_env_on(const char *name)
 static uint32_t r2d_g_device_flags(LnvGpuBackend backend)
 {
     uint32_t flags = LNV_GPU_DEVICE_DEBUG;
-    if (backend == LNV_GPU_BACKEND_D3D11) {
+    if (backend == LNV_GPU_BACKEND_D3D11 || backend == LNV_GPU_BACKEND_D3D12) {
         if (!r2d_g_env_on("LNV_GOLDEN_HARDWARE")) flags |= LNV_GPU_DEVICE_SOFTWARE;
     } else if (backend == LNV_GPU_BACKEND_VULKAN) {
         if (!r2d_g_env_on("LNV_GOLDEN_HARDWARE")) flags |= LNV_GPU_DEVICE_SOFTWARE;
@@ -69,6 +69,7 @@ static const char *r2d_g_backend_name(LnvGpuBackend backend)
 {
     switch (backend) {
     case LNV_GPU_BACKEND_D3D11:  return "d3d11";
+    case LNV_GPU_BACKEND_D3D12:  return "d3d12";
     case LNV_GPU_BACKEND_VULKAN: return "vulkan";
     case LNV_GPU_BACKEND_METAL:  return "metal";
     default:                     return "unknown";
@@ -1543,6 +1544,9 @@ static void r2d_g_run_color_text_dpi(LnvGpuBackend backend, const char *scene_na
 
 #if defined(LNV_GOLDEN_D3D11)
 DEFINE_R2D_GOLDEN_SUITE(d3d11, LNV_GPU_BACKEND_D3D11)
+#endif
+#if defined(LNV_GOLDEN_D3D12)
+DEFINE_R2D_GOLDEN_SUITE(d3d12, LNV_GPU_BACKEND_D3D12)
 #endif
 #if defined(LNV_GOLDEN_VULKAN)
 DEFINE_R2D_GOLDEN_SUITE(vulkan, LNV_GPU_BACKEND_VULKAN)
