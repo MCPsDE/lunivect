@@ -1629,6 +1629,189 @@ static void test_rfc0015_paths_handlers_and_array_store(void)
     lnv_context_destroy(ctx);
 }
 
+/* [10#15] LnvStore must preserve LNV_PAINT_CONIC_GRADIENT angle across set/get. */
+static void test_qa_store_conic_gradient_angle(void)
+{
+    LnvContext *ctx = NULL;
+    LnvStore *st = NULL;
+    LnvGradientStop stops[2] = {
+        {0.0f, lnv_color8(255u, 0u, 0u, 255u)},
+        {1.0f, lnv_color8(0u, 0u, 255u, 255u)},
+    };
+    LnvValue v, out;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_store_create(ctx, NULL, &st) == LNV_OK);
+
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_BRUSH;
+    v.u.brush.kind = LNV_PAINT_CONIC_GRADIENT;
+    v.u.brush.p0 = lnv_vec2(32.0f, 32.0f);
+    v.u.brush.angle = 1.57f;
+    v.u.brush.stops = stops;
+    v.u.brush.stop_count = 2u;
+    v.u.brush.spread = LNV_GRADIENT_PAD;
+
+    LNV_CHECK_OK(lnv_store_set(st, "bg.conic", &v));
+    memset(&out, 0, sizeof(out));
+    LNV_CHECK_OK(lnv_store_get(st, "bg.conic", &out));
+    LNV_CHECK_EQ_INT(out.type, LNV_VALUE_BRUSH);
+    LNV_CHECK_EQ_U64(out.u.brush.kind, LNV_PAINT_CONIC_GRADIENT);
+    LNV_CHECK(fabsf(out.u.brush.angle - 1.57f) < 1e-5f);
+
+    lnv_store_destroy(st);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+static bool qa_readback_rgba_(LnvGpuDevice *dev, LnvGpuTexture tex, uint32_t w, uint32_t h,
+                              uint32_t pitch, unsigned char *out_rgba)
+{
+    LnvGpuBufferDesc bd;
+    LnvGpuBuffer rb = {0};
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuTextureRegion reg;
+    LnvResult r;
+
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = (uint64_t)pitch * (uint64_t)h;
+    bd.usage = LNV_GPU_BUFFER_COPY_DST;
+    bd.memory = LNV_GPU_MEMORY_READBACK;
+    if (lnv_gpu_buffer_create(dev, &bd, NULL, &rb) != LNV_OK) return false;
+
+    r = lnv_gpu_begin_frame(dev, NULL);
+    if (r == LNV_OK) r = lnv_gpu_acquire_command_buffer(dev, &cmd);
+    if (r == LNV_OK) {
+        memset(&reg, 0, sizeof(reg));
+        reg.width = w;
+        reg.height = h;
+        lnv_gpu_cmd_copy_texture_to_buffer(cmd, tex, &reg, rb, 0u, pitch);
+        r = lnv_gpu_submit(dev, cmd);
+    }
+    if (r == LNV_OK) r = lnv_gpu_end_frame(dev);
+    if (r == LNV_OK) r = lnv_gpu_wait_idle(dev);
+    if (r == LNV_OK) r = lnv_gpu_buffer_read(dev, rb, 0u, out_rgba, (uint64_t)pitch * (uint64_t)h);
+    lnv_gpu_buffer_destroy(dev, rb);
+    return r == LNV_OK;
+}
+
+/* [10#15] ui_draw must forward LNV_PAINT_CONIC_GRADIENT angle into LnvPaint so rotating angle by PI
+   visibly rotates the rendered conical gradient. */
+static void test_qa_draw_conic_gradient_angle(void)
+{
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *dev = NULL;
+    LnvRender2D *r2d = NULL;
+    LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+    LnvGpuTexture tex = {0};
+    LnvUi *ui = NULL;
+    LnvNode box;
+    LnvGradientStop stops[2] = {
+        {0.0f, lnv_color8(255u, 0u, 0u, 255u)},
+        {1.0f, lnv_color8(0u, 0u, 255u, 255u)},
+    };
+    LnvValue brush;
+    unsigned char px0[64u * 256u];
+    unsigned char px1[64u * 256u];
+    LnvGpuTextureDesc td;
+    LnvUiDesc ud;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    gd.backend = LNV_GPU_BACKEND_AUTO;
+    if (lnv_gpu_device_create(ctx, &gd, &dev) != LNV_OK || lnv_render2d_create(dev, NULL, &r2d) != LNV_OK) {
+        if (r2d != NULL) lnv_render2d_destroy(r2d);
+        if (dev != NULL) lnv_gpu_device_destroy(dev);
+        lnv_context_destroy(ctx);
+        return;
+    }
+
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.width = 64u;
+    td.height = 64u;
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+    LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, NULL, &tex) == LNV_OK);
+
+    ud = lnv_ui_desc_default();
+    ud.render2d = r2d;
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &box) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), box) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, box, LNV_PROP_WIDTH, lnv_length_dp(64.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, box, LNV_PROP_HEIGHT, lnv_length_dp(64.0f)));
+
+    memset(&brush, 0, sizeof(brush));
+    brush.type = LNV_VALUE_BRUSH;
+    brush.u.brush.kind = LNV_PAINT_CONIC_GRADIENT;
+    brush.u.brush.p0 = lnv_vec2(32.0f, 32.0f);
+    brush.u.brush.stops = stops;
+    brush.u.brush.stop_count = 2u;
+    brush.u.brush.spread = LNV_GRADIENT_PAD;
+
+    /* Pass 1: angle = 0.0f */
+    brush.u.brush.angle = 0.0f;
+    LNV_CHECK_OK(lnv_node_set(ui, box, LNV_PROP_BACKGROUND, &brush));
+    p5_step(ui, 64.0f, 64.0f, 10 * LNV_NS_PER_MS);
+    {
+        LnvRender2DTarget rt;
+        LnvCanvas *canvas = NULL;
+        memset(&rt, 0, sizeof(rt));
+        rt.size = (uint32_t)sizeof(rt);
+        rt.texture = tex;
+        rt.content_scale = 1.0f;
+        rt.load = LNV_GPU_LOAD_CLEAR;
+        rt.clear_color = lnv_color8(0u, 0u, 0u, 255u);
+        LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_render2d_begin(r2d, &rt, &canvas) == LNV_OK);
+        LNV_CHECK_OK(lnv_ui_draw(ui, canvas));
+        LNV_CHECK_OK(lnv_render2d_end(r2d, canvas, NULL));
+        LNV_CHECK_OK(lnv_gpu_end_frame(dev));
+    }
+    LNV_REQUIRE(qa_readback_rgba_(dev, tex, 64u, 64u, 256u, px0));
+
+    /* Pass 2: angle = PI (rotates gradient by 180 degrees) */
+    brush.u.brush.angle = 3.14159265f;
+    LNV_CHECK_OK(lnv_node_set(ui, box, LNV_PROP_BACKGROUND, &brush));
+    p5_step(ui, 64.0f, 64.0f, 20 * LNV_NS_PER_MS);
+    {
+        LnvRender2DTarget rt;
+        LnvCanvas *canvas = NULL;
+        memset(&rt, 0, sizeof(rt));
+        rt.size = (uint32_t)sizeof(rt);
+        rt.texture = tex;
+        rt.content_scale = 1.0f;
+        rt.load = LNV_GPU_LOAD_CLEAR;
+        rt.clear_color = lnv_color8(0u, 0u, 0u, 255u);
+        LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_render2d_begin(r2d, &rt, &canvas) == LNV_OK);
+        LNV_CHECK_OK(lnv_ui_draw(ui, canvas));
+        LNV_CHECK_OK(lnv_render2d_end(r2d, canvas, NULL));
+        LNV_CHECK_OK(lnv_gpu_end_frame(dev));
+    }
+    LNV_REQUIRE(qa_readback_rgba_(dev, tex, 64u, 64u, 256u, px1));
+
+    /* Sample at (52, 34) (just clockwise from +x): angle=0 is near red (stop 0), angle=PI is near purple/blue (stop ~0.5). */
+    {
+        const unsigned char *c0 = &px0[34u * 256u + 52u * 4u];
+        const unsigned char *c1 = &px1[34u * 256u + 52u * 4u];
+        int dr = (int)c0[0] - (int)c1[0];
+        int db = (int)c0[2] - (int)c1[2];
+        if (dr < 0) dr = -dr;
+        if (db < 0) db = -db;
+        LNV_CHECK(dr > 40 || db > 40);
+    }
+
+    lnv_ui_destroy(ui);
+    lnv_gpu_texture_destroy(dev, tex);
+    lnv_render2d_destroy(r2d);
+    lnv_gpu_device_destroy(dev);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_binding) = {
     {"ui.binding.store_paths_prefix_and_limits", test_store_paths_prefix_and_limits},
     {"ui.binding.store_string_with_nul_bytes", test_store_string_with_nul_bytes},
@@ -1637,6 +1820,7 @@ LNV_TEST_SUITE(ui_binding) = {
     {"ui.binding.one_way_batching_two_way_converter_and_clear", test_binding_batching_two_way_converter_and_clear},
     {"ui.binding.rfc0015_paths_handlers_and_array_store", test_rfc0015_paths_handlers_and_array_store},
     {"ui.binding.reentry_convert_and_model", test_binding_reentry_convert_and_model},
+    {"ui.binding.qa_store_conic_gradient_angle", test_qa_store_conic_gradient_angle},
 };
 LNV_TEST_SUITE_COUNT(ui_binding);
 
@@ -1653,5 +1837,6 @@ LNV_TEST_SUITE_COUNT(ui_semantics);
 
 LNV_TEST_SUITE(ui_draw) = {
     {"ui.draw.window_chrome_inherited_prop_and_draw", test_window_chrome_inherited_prop_and_draw},
+    {"ui.draw.qa_conic_gradient_angle", test_qa_draw_conic_gradient_angle},
 };
 LNV_TEST_SUITE_COUNT(ui_draw);

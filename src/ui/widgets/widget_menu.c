@@ -732,7 +732,7 @@ static bool lnv_wmi_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         if (ms != NULL && lnv_wmenu_item_is_enabled_(ui, n)) {
             if (lnv_wmenu_submenu_prop_(ui, n).id != 0u || ms->open_child_menu.id != 0u) {
                 ms->hover_pending_item = self->node;
-                lnv_widget_request_timer(self, ui->frame.time_ns + LNV_WMENU_HOVER_OPEN_NS);
+                lnv_widget_request_timer(self, lnv_ui_deadline_add_(ui->frame.time_ns, LNV_WMENU_HOVER_OPEN_NS));
             } else {
                 ms->hover_pending_item.id = 0u;
             }

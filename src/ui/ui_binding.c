@@ -104,6 +104,7 @@ typedef struct LnvStoreVal_ {
             LnvVec2 p0;
             LnvVec2 p1;
             float radius;
+            float angle;
             LnvGradientStop *stops;
             uint32_t stop_count;
             LnvGradientSpread spread;
@@ -190,6 +191,7 @@ static LnvResult lnv_store_val_copy_(const LnvAllocator *alloc, const LnvValue *
         tmp.u.brush.p0 = src->u.brush.p0;
         tmp.u.brush.p1 = src->u.brush.p1;
         tmp.u.brush.radius = src->u.brush.radius;
+        tmp.u.brush.angle = src->u.brush.angle;
         tmp.u.brush.spread = src->u.brush.spread;
         if (src->u.brush.stop_count > 0u) {
             size_t bytes = 0u;
@@ -275,6 +277,7 @@ static void lnv_store_val_materialize_(const LnvStoreVal_ *sv, LnvValue *dst)
         dst->u.brush.p0 = sv->u.brush.p0;
         dst->u.brush.p1 = sv->u.brush.p1;
         dst->u.brush.radius = sv->u.brush.radius;
+        dst->u.brush.angle = sv->u.brush.angle;
         dst->u.brush.stops = sv->u.brush.stops;
         dst->u.brush.stop_count = sv->u.brush.stop_count;
         dst->u.brush.spread = sv->u.brush.spread;

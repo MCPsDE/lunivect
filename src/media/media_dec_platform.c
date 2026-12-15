@@ -632,9 +632,16 @@ static LnvResult win_mf_seek_(LnvMediaAudioDecoder *dec, uint64_t target_frame,
 {
     WinMfDecImpl_ *imp = (WinMfDecImpl_ *)dec->impl;
     PROPVARIANT var;
-    uint64_t sr = dec->output_spec.sample_rate;
-    uint64_t raw_target = target_frame + (dec->source->mp4_info.has_gapless ? dec->source->mp4_info.encoder_delay : 0u);
-    LONGLONG hns = (LONGLONG)((raw_target * 10000000ULL) / (sr > 0u ? sr : 48000u));
+    uint64_t sr = dec->output_spec.sample_rate > 0u ? (uint64_t)dec->output_spec.sample_rate : 48000u;
+    uint64_t delay = dec->source->mp4_info.has_gapless ? (uint64_t)dec->source->mp4_info.encoder_delay : 0u;
+    uint64_t raw_target = (target_frame <= UINT64_MAX - delay) ? (target_frame + delay) : UINT64_MAX;
+    uint64_t hns_u64 = 0u;
+    LONGLONG hns;
+    if (!lnv_media_mul_div_u64_(raw_target, 10000000ULL, sr, &hns_u64) || hns_u64 > (uint64_t)INT64_MAX) {
+        hns = (LONGLONG)INT64_MAX;
+    } else {
+        hns = (LONGLONG)hns_u64;
+    }
     WinComScope_ com;
     HRESULT hr;
     (void)mode;
@@ -924,8 +931,12 @@ LnvResult lnv_media_platform_probe_(LnvMediaSource *src)
         if (src->mp4_info.has_gapless && src->mp4_info.original_samples > 0u) {
             src->track.total_frames = src->mp4_info.original_samples;
         } else if (src->mp4_info.timescale > 0u && src->mp4_info.duration_ticks > 0u) {
-            src->track.total_frames = (src->mp4_info.duration_ticks * (uint64_t)src->mp4_info.sample_rate)
-                                    / (uint64_t)src->mp4_info.timescale;
+            uint64_t tf = 0u;
+            if (!lnv_media_mul_div_u64_(src->mp4_info.duration_ticks, (uint64_t)src->mp4_info.sample_rate,
+                                        (uint64_t)src->mp4_info.timescale, &tf)) {
+                return lnv_context_fail(src->ctx, LNV_ERR_LIMIT_EXCEEDED, "media: MP4 track frames overflow uint64");
+            }
+            src->track.total_frames = tf;
         }
         src->track.duration_ns = lnv_media_frames_to_ns_(src->track.total_frames, src->track.native_spec.sample_rate);
         snprintf(src->track.container_name, sizeof(src->track.container_name), "%s", "mp4");

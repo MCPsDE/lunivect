@@ -73,9 +73,9 @@ LnvResult lnv_path_normalize(const char *path, size_t len, char *out, size_t out
 {
     size_t seg_start[LNV_PATH_MAX_SEGMENTS];
     size_t depth = 0, o = 0, i = 0, segments_seen = 0;
+    if (out_len != NULL) *out_len = 0;
     LNV_VERIFY_ARG(path != NULL || len == 0);
     LNV_VERIFY_ARG(out != NULL && out_len != NULL);
-    *out_len = 0;
     if (len == 0) return LNV_ERR_INVALID_ARGUMENT;
     if (len > LNV_PATH_MAX_BYTES) return LNV_ERR_LIMIT_EXCEEDED;
     if (!lnv_utf8_validate(path, len, NULL)) return LNV_ERR_INVALID_ARGUMENT;
@@ -118,8 +118,8 @@ LnvResult lnv_res_uri_to_path(const char *uri, size_t len, char *out, size_t out
 {
     static const char prefix[] = "res://";
     const size_t plen = sizeof(prefix) - 1u;
+    if (out_len != NULL) *out_len = 0;
     LNV_VERIFY_ARG(uri != NULL && out != NULL && out_len != NULL);
-    *out_len = 0;
     if (len < plen || memcmp(uri, prefix, plen) != 0) return LNV_ERR_INVALID_ARGUMENT;
     return lnv_path_normalize(uri + plen, len - plen, out, out_cap, out_len);
 }
@@ -717,13 +717,13 @@ LnvResult lnv_fs_read_all(const LnvFileSystem *fs, const char *path, const LnvAl
     size_t size, got = 0, alloc_size;
     unsigned char *data;
     LnvResult r;
+    if (out_data != NULL) *out_data = NULL;
+    if (out_size != NULL) *out_size = 0;
     LNV_VERIFY_ARG(fs != NULL && path != NULL && out_data != NULL && out_size != NULL);
     LNV_VERIFY_ARG(fs->size >= LNV_FILE_SYSTEM_SIZE_1_0
                    && fs->open_read != NULL && fs->read != NULL && fs->file_size != NULL && fs->close != NULL);
     LNV_VERIFY_ARG(allocator == NULL || (allocator->size >= LNV_ALLOCATOR_SIZE_1_0
                                          && allocator->alloc != NULL && allocator->free != NULL));
-    *out_data = NULL;
-    *out_size = 0;
     if (allocator == NULL) allocator = lnv_default_allocator();
 
     r = fs->open_read(fs->user, path, &file);

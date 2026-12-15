@@ -38,6 +38,7 @@ static bool lnv_uidraw_value_to_paint_(const LnvValue *v, LnvPaint *out_paint)
         out_paint->p0 = v->u.brush.p0;
         out_paint->p1 = v->u.brush.p1;
         out_paint->radius = v->u.brush.radius;
+        out_paint->angle = v->u.brush.angle;
         out_paint->stops = v->u.brush.stops;
         out_paint->stop_count = v->u.brush.stop_count;
         out_paint->spread = v->u.brush.spread;
