@@ -777,7 +777,32 @@ static HRESULT win_mf_open_reader_(WinMfVidImpl_ *im, LnvMediaVideoDecoder *dec,
     IMFAttributes_Release(attrs);
     if (FAILED(hr)) return hr;
 
-    im->stream_idx = (DWORD)MF_SOURCE_READER_FIRST_VIDEO_STREAM;
+    /* Select the requested video track index rather than hardcoding FIRST_VIDEO_STREAM (12#18). */
+    {
+        DWORD sidx = 0u;
+        uint32_t vid_seen = 0u;
+        bool found_stream = false;
+        for (sidx = 0u; sidx < LNV_MEDIA_MAX_TRACKS * 2u; ++sidx) {
+            IMFMediaType *nmt = NULL;
+            GUID major;
+            HRESULT ghr = IMFSourceReader_GetNativeMediaType(im->reader, sidx, 0u, &nmt);
+            if (ghr == MF_E_INVALIDSTREAMNUMBER) break;
+            if (FAILED(ghr) || nmt == NULL) continue;
+            memset(&major, 0, sizeof(major));
+            if (SUCCEEDED(IMFMediaType_GetGUID(nmt, &K_MF_MT_MAJOR_TYPE, &major)) &&
+                memcmp(&major, &K_MF_MEDIATYPE_VIDEO, sizeof(GUID)) == 0) {
+                if (vid_seen == dec->track_index) {
+                    im->stream_idx = sidx;
+                    found_stream = true;
+                    IMFMediaType_Release(nmt);
+                    break;
+                }
+                vid_seen++;
+            }
+            IMFMediaType_Release(nmt);
+        }
+        if (!found_stream) return MF_E_INVALIDSTREAMNUMBER;
+    }
     (void)IMFSourceReader_SetStreamSelection(im->reader, (DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE);
     hr = IMFSourceReader_SetStreamSelection(im->reader, im->stream_idx, TRUE);
     if (FAILED(hr)) return hr;

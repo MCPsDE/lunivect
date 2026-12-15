@@ -322,7 +322,104 @@ int main(void)
             dec.vtbl->destroy(&dec);
         }
 
-        printf("media.ffmpeg_abi.%u_%u PASS (%s, 4 layouts + fast/exact seek)\n",
+        /* 7. [12#5 / KI-139] Fatal receive_frame error must return INVALID_DATA (not EOF/OK). */
+        {
+            static const uint8_t k_err_pkt[4] = { 0xFEu, 0u, 0u, 0u };
+            LnvMediaSource err_src = src;
+            LnvMediaVideoSample_ err_smp;
+            LnvMediaVideoSampleTable_ err_tbl;
+            LnvMediaVideoDecoder err_dec;
+            memset(&err_smp, 0, sizeof(err_smp));
+            err_smp.offset = 0u;
+            err_smp.size = 4u;
+            err_smp.is_keyframe = true;
+            memset(&err_tbl, 0, sizeof(err_tbl));
+            err_tbl.samples = &err_smp;
+            err_tbl.count = 1u;
+            err_tbl.cap = 1u;
+            err_src.reader.mem_data = k_err_pkt;
+            err_src.reader.mem_size = sizeof(k_err_pkt);
+            err_src.reader.total_size = (int64_t)sizeof(k_err_pkt);
+            err_src.video_tables = &err_tbl;
+            memset(&err_dec, 0, sizeof(err_dec));
+            err_dec.ctx = ctx;
+            err_dec.alloc = lnv_context_allocator(ctx);
+            err_dec.source = &err_src;
+            err_dec.track_index = 0u;
+            err_dec.track.codec = LNV_MEDIA_CODEC_H264;
+            ABI_CHECK(lnv_media_ffmpeg_video_create_(&err_dec, &ddesc) == LNV_OK);
+            if (err_dec.vtbl != NULL) {
+                f = NULL;
+                ABI_CHECK(err_dec.vtbl->read_frame(&err_dec, &f) == LNV_ERR_INVALID_DATA);
+                ABI_CHECK(f == NULL);
+                err_dec.vtbl->destroy(&err_dec);
+            }
+        }
+
+        /* 8. [28#32 / KI-139] CPU frame allocation OOM must return OUT_OF_MEMORY (not UNSUPPORTED). */
+        {
+            LnvMediaVideoDecoder oom_dec;
+            memset(&oom_dec, 0, sizeof(oom_dec));
+            oom_dec.ctx = ctx;
+            oom_dec.alloc = lnv_context_allocator(ctx);
+            oom_dec.source = &src;
+            oom_dec.track_index = 0u;
+            oom_dec.track.codec = LNV_MEDIA_CODEC_H264;
+            ABI_CHECK(lnv_media_ffmpeg_video_create_(&oom_dec, &ddesc) == LNV_OK);
+            if (oom_dec.vtbl != NULL) {
+                f = NULL;
+                lnv_tracking_allocator_fail_after(&tr, 0);
+                ABI_CHECK(oom_dec.vtbl->read_frame(&oom_dec, &f) == LNV_ERR_OUT_OF_MEMORY);
+                lnv_tracking_allocator_fail_after(&tr, -1);
+                ABI_CHECK(f == NULL);
+                oom_dec.vtbl->destroy(&oom_dec);
+            }
+        }
+
+        /* 9. [12#5 / KI-139] MP4 avcC/hvcC extradata must be transferred via avcodec_parameters_to_context. */
+        {
+            static uint8_t k_extradata[4] = { 0x01u, 0x64u, 0x00u, 0x1Fu };
+            static const uint8_t k_ext_pkt[4] = { 0xFDu, 0u, 0u, 0u };
+            LnvMediaSource ext_src = src;
+            LnvMediaVideoSample_ ext_smp;
+            LnvMediaVideoSampleTable_ ext_tbl;
+            LnvMediaVideoDecoder ext_dec;
+            memset(&ext_smp, 0, sizeof(ext_smp));
+            ext_smp.offset = 0u;
+            ext_smp.size = 4u;
+            ext_smp.is_keyframe = true;
+            memset(&ext_tbl, 0, sizeof(ext_tbl));
+            ext_tbl.samples = &ext_smp;
+            ext_tbl.count = 1u;
+            ext_tbl.cap = 1u;
+            ext_tbl.extradata = k_extradata;
+            ext_tbl.extradata_size = (uint32_t)sizeof(k_extradata);
+            ext_src.reader.mem_data = k_ext_pkt;
+            ext_src.reader.mem_size = sizeof(k_ext_pkt);
+            ext_src.reader.total_size = (int64_t)sizeof(k_ext_pkt);
+            ext_src.video_tables = &ext_tbl;
+            memset(&ext_dec, 0, sizeof(ext_dec));
+            ext_dec.ctx = ctx;
+            ext_dec.alloc = lnv_context_allocator(ctx);
+            ext_dec.source = &ext_src;
+            ext_dec.track_index = 0u;
+            ext_dec.track.codec = LNV_MEDIA_CODEC_H264;
+            ABI_CHECK(lnv_media_ffmpeg_video_create_(&ext_dec, &ddesc) == LNV_OK);
+            if (ext_dec.vtbl != NULL) {
+                f = NULL;
+                ABI_CHECK(ext_dec.vtbl->read_frame(&ext_dec, &f) == LNV_OK);
+                ABI_CHECK(f != NULL);
+                if (f != NULL) {
+                    ABI_CHECK(f->cpu.data[0][0] == 4u);    /* extradata_size */
+                    ABI_CHECK(f->cpu.data[1][0] == 0x01u); /* extradata[0] */
+                    ABI_CHECK(f->cpu.data[2][0] == 0x64u); /* extradata[1] */
+                    lnv_media_video_frame_release(f);
+                }
+                ext_dec.vtbl->destroy(&ext_dec);
+            }
+        }
+
+        printf("media.ffmpeg_abi.%u_%u PASS (%s, 4 layouts + fast/exact seek + err/oom/extradata)\n",
                expect_avcodec, expect_avutil, caps.detail);
     }
 

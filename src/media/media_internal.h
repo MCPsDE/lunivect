@@ -286,6 +286,8 @@ typedef struct LnvMediaVideoSampleTable_ {
     uint32_t              count;
     uint32_t              cap;
     bool                  is_ivf;
+    uint8_t              *extradata;      /* MP4 avcC/hvcC codec config bytes (owned by source->alloc) */
+    uint32_t              extradata_size;
 } LnvMediaVideoSampleTable_;
 
 typedef void (*LnvMediaVideoFrameReleaseFn_)(LnvMediaVideoFrame *frame);
@@ -455,6 +457,7 @@ LnvResult lnv_media_video_decoder_read_frame_worker_(LnvMediaVideoDecoder *decod
                                                      LnvMediaVideoFrame **out_frame);
 LnvResult lnv_media_video_decoder_seek_worker_(LnvMediaVideoDecoder *decoder, int64_t target_ns,
                                                LnvMediaSeekMode mode, int64_t *out_actual_ns);
+LnvMediaVideoDecoder *lnv_media_player_video_decoder_for_test_(LnvMediaPlayer *player);
 
 LNV_EXTERN_C_END
 
