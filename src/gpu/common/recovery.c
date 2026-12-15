@@ -18,6 +18,7 @@ LNV_STATIC_ASSERT(offsetof(LnvGpuTextureRec_, native) == 0, "native first");
 LNV_STATIC_ASSERT(offsetof(LnvGpuSamplerRec_, native) == 0, "native first");
 LNV_STATIC_ASSERT(offsetof(LnvGpuShaderRec_, native) == 0, "native first");
 LNV_STATIC_ASSERT(offsetof(LnvGpuPipelineRec_, native) == 0, "native first");
+LNV_STATIC_ASSERT(offsetof(LnvGpuComputePipelineRec_, native) == 0, "native first");
 
 uint64_t lnv_gpu_device_generation(const LnvGpuDevice *device)
 {
@@ -60,6 +61,7 @@ void lnv_gpu_device_release_natives_(LnvGpuDevice *dev)
         lnv_gpu_release_native_(dev, LNV_GPU_OBJECT_SWAPCHAIN, sc->native);
         sc->native = 0;
     }
+    lnv_gpu_release_table_(dev, &dev->compute_pipelines, LNV_GPU_OBJECT_COMPUTE_PIPELINE);
     lnv_gpu_release_table_(dev, &dev->pipelines, LNV_GPU_OBJECT_PIPELINE);
     lnv_gpu_release_table_(dev, &dev->shaders, LNV_GPU_OBJECT_SHADER);
     lnv_gpu_release_table_(dev, &dev->samplers, LNV_GPU_OBJECT_SAMPLER);
@@ -98,6 +100,33 @@ static void lnv_gpu_shader_desc_from_code_(const LnvGpuShaderCode_ *c, const cha
     d->bindings = c->binding_count != 0 ? c->bindings : NULL;
     d->binding_count = c->binding_count;
     d->debug_name = name;
+    d->workgroup_size[0] = c->workgroup_size[0];
+    d->workgroup_size[1] = c->workgroup_size[1];
+    d->workgroup_size[2] = c->workgroup_size[2];
+    d->flags = c->flags;
+}
+
+static LnvResult lnv_gpu_recreate_compute_pipeline_(LnvGpuDevice *dev, LnvGpuComputePipelineRec_ *rec)
+{
+    const LnvGpuBackendInterface *be = dev->be;
+    LnvGpuShaderDesc sd;
+    LnvGpuComputePipelineDesc d;
+    LnvGpuNative cs = 0, native = 0;
+    LnvResult r;
+    if (!LNV_DESC_HAS(be, LnvGpuBackendInterface, compute_pipeline_destroy) || be->compute_pipeline_create == NULL) {
+        return LNV_ERR_UNSUPPORTED;
+    }
+    lnv_gpu_shader_desc_from_code_(rec->cs_code, "", &sd);
+    r = be->shader_create(dev->be_self, &sd, &cs);
+    if (r == LNV_OK) {
+        d = lnv_gpu_compute_pipeline_desc_default();
+        d.debug_name = rec->name;
+        r = be->compute_pipeline_create(dev->be_self, &d, cs, &native);
+        if (r == LNV_OK && native == 0) r = LNV_ERR_INVALID_DATA;
+    }
+    if (cs != 0) be->shader_destroy(dev->be_self, cs);
+    if (r == LNV_OK) rec->native = native;
+    return r;
 }
 
 /* A pipeline's shaders may be gone: create temporary shader objects from the kept code. */
@@ -197,6 +226,13 @@ static LnvResult lnv_gpu_recreate_objects_(LnvGpuDevice *dev, const char **out_k
         LnvGpuPipelineRec_ *rec = (LnvGpuPipelineRec_ *)p;
         r = lnv_gpu_recreate_pipeline_(dev, rec);
         if (r == LNV_OK) lnv_gpu_name_(dev, LNV_GPU_OBJECT_PIPELINE, rec->native, rec->name);
+    }
+    if (r == LNV_OK) *out_kind = "compute pipeline";
+    cursor = 0;
+    while (r == LNV_OK && lnv_handle_table_next(&dev->compute_pipelines, &cursor, &h, &p)) {
+        LnvGpuComputePipelineRec_ *rec = (LnvGpuComputePipelineRec_ *)p;
+        r = lnv_gpu_recreate_compute_pipeline_(dev, rec);
+        if (r == LNV_OK) lnv_gpu_name_(dev, LNV_GPU_OBJECT_COMPUTE_PIPELINE, rec->native, rec->name);
     }
     if (r == LNV_OK) *out_kind = "swapchain";
     for (sc = dev->swapchains; r == LNV_OK && sc != NULL; sc = sc->next) {

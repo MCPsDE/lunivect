@@ -149,5 +149,3 @@ AGENTS §2.1：未完成的功能返回 `LNV_ERR_NOT_IMPLEMENTED` 并在此登�
 | `lnv_gpu_device_create` | `LNV_GPU_BACKEND_AUTO`，但这次构建没有编入任何 GPU 后端（例如关闭全部内置后端时的构建） | 2 |
 | `lnv_gpu_device_create_builtin_` | `lnv_gpu_device_create` 内部：请求的后端没有实现或没有编入（D3D12 或未编入的后端） | 2 / 6 |
 | `lnv_gpu_device_rebuild_` | `lnv_gpu_device_recover` 内部：后端未实现 `device_release`/`device_recreate`（例如自定义后端或未来尚未支持重建的新后端；D3D11、Vulkan、Metal 独立设备均已实现） | 2 |
-| `lnv_gpu_buffer_create` | `LNV_GPU_BUFFER_STORAGE`、`LNV_GPU_BUFFER_INDIRECT` 用途 | 6 |
-| `lnv_gpu_texture_create` | `LNV_GPU_TEXTURE_STORAGE` 用途（Phase 6 Part 3 计算着色器） | 6 |

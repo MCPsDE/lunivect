@@ -1195,6 +1195,10 @@ LNV_INLINE bool lnv_shader_r2d_test_custom_ps_custom(LnvGpuShaderFormat format, 
     out->bindings = lnv_shader_r2d_test_custom_ps_custom_bindings;
     out->binding_count = 7u;
     out->debug_name = "r2d_test_custom.ps_custom";
+    out->workgroup_size[0] = 0u;
+    out->workgroup_size[1] = 0u;
+    out->workgroup_size[2] = 0u;
+    out->flags = 0u;
     switch (format) {
 #if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D11)
     case LNV_GPU_SHADER_DXBC:

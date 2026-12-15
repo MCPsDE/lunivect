@@ -65,33 +65,74 @@ R2D_CUSTOM_BINDINGS = {
 }
 TOOLCHAIN = json.loads((HERE / "toolchain.json").read_text(encoding="utf-8"))
 
-STAGES = {"vertex": ("vs_5_0", "LNV_GPU_STAGE_VERTEX"), "fragment": ("ps_5_0", "LNV_GPU_STAGE_FRAGMENT")}
-KIND_BY_SIT = {0: "LNV_GPU_BINDING_UNIFORM_BUFFER", 2: "LNV_GPU_BINDING_TEXTURE", 3: "LNV_GPU_BINDING_SAMPLER"}
+STAGES = {
+    "vertex": ("vs_5_0", "LNV_GPU_STAGE_VERTEX"),
+    "fragment": ("ps_5_0", "LNV_GPU_STAGE_FRAGMENT"),
+    "compute": ("cs_5_0", "LNV_GPU_STAGE_COMPUTE"),
+}
+KIND_BY_SIT = {
+    0: "LNV_GPU_BINDING_UNIFORM_BUFFER",
+    2: "LNV_GPU_BINDING_TEXTURE",
+    3: "LNV_GPU_BINDING_SAMPLER",
+    4: "LNV_GPU_BINDING_STORAGE_TEXTURE",
+    7: "LNV_GPU_BINDING_STORAGE_BUFFER_RO",
+    8: "LNV_GPU_BINDING_STORAGE_BUFFER_RW",
+}
 SRV_DIM_TEXTURE2D, SRV_DIM_TEXTURE2DARRAY = 4, 5
 SRV_DIM_TEXTURECUBE, SRV_DIM_TEXTURECUBEARRAY = 9, 10
 SRV_DIM_NAMES = {0: "unknown", 1: "buffer", 2: "Texture1D", 3: "Texture1DArray", 4: "Texture2D",
-                 5: "Texture2DArray", 6: "Texture2DMS", 7: "Texture2DMSArray", 8: "Texture3D",
+                 5: "Texture2DArray", 6: "TextureDMS", 7: "Texture2DMSArray", 8: "Texture3D",
                  9: "TextureCube", 10: "TextureCubeArray"}
-SLOT_LIMITS = {"LNV_GPU_BINDING_UNIFORM_BUFFER": 14, "LNV_GPU_BINDING_TEXTURE": 64,
-               "LNV_GPU_BINDING_TEXTURE_ARRAY": 64, "LNV_GPU_BINDING_TEXTURE_CUBE": 64,
-               "LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY": 64, "LNV_GPU_BINDING_SAMPLER": 16}
-REGISTER_LETTER = {"LNV_GPU_BINDING_UNIFORM_BUFFER": "b", "LNV_GPU_BINDING_TEXTURE": "t",
-                   "LNV_GPU_BINDING_TEXTURE_ARRAY": "t", "LNV_GPU_BINDING_TEXTURE_CUBE": "t",
-                   "LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY": "t", "LNV_GPU_BINDING_SAMPLER": "s"}
+SLOT_LIMITS = {
+    "LNV_GPU_BINDING_UNIFORM_BUFFER": 14,
+    "LNV_GPU_BINDING_TEXTURE": 64,
+    "LNV_GPU_BINDING_TEXTURE_ARRAY": 64,
+    "LNV_GPU_BINDING_TEXTURE_CUBE": 64,
+    "LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY": 64,
+    "LNV_GPU_BINDING_SAMPLER": 16,
+    "LNV_GPU_BINDING_STORAGE_BUFFER_RO": 64,
+    "LNV_GPU_BINDING_STORAGE_BUFFER_RW": 8,
+    "LNV_GPU_BINDING_STORAGE_TEXTURE": 8,
+    "LNV_GPU_BINDING_STORAGE_TEXTURE_ARRAY": 8,
+}
+REGISTER_LETTER = {
+    "LNV_GPU_BINDING_UNIFORM_BUFFER": "b",
+    "LNV_GPU_BINDING_TEXTURE": "t",
+    "LNV_GPU_BINDING_TEXTURE_ARRAY": "t",
+    "LNV_GPU_BINDING_TEXTURE_CUBE": "t",
+    "LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY": "t",
+    "LNV_GPU_BINDING_SAMPLER": "s",
+    "LNV_GPU_BINDING_STORAGE_BUFFER_RO": "t",
+    "LNV_GPU_BINDING_STORAGE_BUFFER_RW": "u",
+    "LNV_GPU_BINDING_STORAGE_TEXTURE": "u",
+    "LNV_GPU_BINDING_STORAGE_TEXTURE_ARRAY": "u",
+}
 SIT_NAMES = {0: "cbuffer", 1: "tbuffer", 2: "texture", 3: "sampler", 4: "RW texture", 5: "structured buffer",
              6: "RW structured buffer", 7: "byte-address buffer", 8: "RW byte-address buffer",
              9: "append buffer", 10: "consume buffer", 11: "RW structured buffer with counter"}
 
-# DXC: b# registers keep their number as binding, t# and s# are shifted so the three kinds never
-# collide (and the kind can be read back from the binding). shaderc rewrites them afterwards.
-BINDING_SHIFT = {"LNV_GPU_BINDING_UNIFORM_BUFFER": 0, "LNV_GPU_BINDING_TEXTURE": 100,
-                 "LNV_GPU_BINDING_TEXTURE_ARRAY": 100, "LNV_GPU_BINDING_TEXTURE_CUBE": 100,
-                 "LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY": 100, "LNV_GPU_BINDING_SAMPLER": 200}
-DXC_PROFILES = {"vertex": "vs_6_0", "fragment": "ps_6_0"}
+# DXC: b# registers keep their number as binding, t# (+100), s# (+200), u# (+300) are shifted so
+# the four register classes never collide (and the class can be read back from the binding).
+# shaderc rewrites them afterwards for Vulkan (group/binding) and Metal (non-colliding slot indices).
+BINDING_SHIFT = {
+    "LNV_GPU_BINDING_UNIFORM_BUFFER": 0,
+    "LNV_GPU_BINDING_TEXTURE": 100,
+    "LNV_GPU_BINDING_TEXTURE_ARRAY": 100,
+    "LNV_GPU_BINDING_TEXTURE_CUBE": 100,
+    "LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY": 100,
+    "LNV_GPU_BINDING_SAMPLER": 200,
+    "LNV_GPU_BINDING_STORAGE_BUFFER_RO": 100,
+    "LNV_GPU_BINDING_STORAGE_BUFFER_RW": 300,
+    "LNV_GPU_BINDING_STORAGE_TEXTURE": 300,
+    "LNV_GPU_BINDING_STORAGE_TEXTURE_ARRAY": 300,
+}
+DXC_PROFILES = {"vertex": "vs_6_0", "fragment": "ps_6_0", "compute": "cs_6_0"}
 DXC_ARGS = ["-spirv", "-HV", "2018", "-WX", "-O3", "-fspv-target-env=vulkan1.1", "-fvk-use-dx-position-w",
-            "-fvk-t-shift", "100", "0", "-fvk-s-shift", "200", "0"]
+            "-fvk-t-shift", "100", "0", "-fvk-s-shift", "200", "0", "-fvk-u-shift", "300", "0"]
 MSL_VERSION = "20100"
-SPIRV_CROSS_STAGES = {"vertex": "vert", "fragment": "frag"}
+SPIRV_CROSS_STAGES = {"vertex": "vert", "fragment": "frag", "compute": "comp"}
+MTL_STORAGE_BUF_BASE = 20   # 0..13 uniform, 16..19 vertex buffers, 20..27 storage buffers (<= 8 per stage)
+MTL_STORAGE_TEX_BASE = 64   # 0..63 sampled textures, 64..71 storage textures (u0..u7)
 
 Toolchain = collections.namedtuple("Toolchain", "fxc dxc spirv_cross")
 
@@ -181,13 +222,21 @@ def parse_signature(data):
 # ---- SPIR-V module ---------------------------------------------------------------------------------
 
 SPV_MAGIC = 0x07230203
-OP_NAME, OP_MEMBER_NAME, OP_ENTRY_POINT, OP_TYPE_IMAGE, OP_TYPE_POINTER = 5, 6, 15, 25, 32
-OP_VARIABLE, OP_DECORATE, OP_MEMBER_DECORATE = 59, 71, 72
+OP_NAME, OP_MEMBER_NAME, OP_ENTRY_POINT, OP_EXECUTION_MODE, OP_CAPABILITY = 5, 6, 15, 16, 17
+OP_TYPE_IMAGE, OP_TYPE_POINTER = 25, 32
+OP_VARIABLE, OP_LOAD, OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN, OP_COPY_OBJECT = 59, 61, 65, 66, 83
+OP_DECORATE, OP_MEMBER_DECORATE = 71, 72
+OP_IMAGE_FETCH, OP_IMAGE_READ, OP_IMAGE_TEXEL_POINTER, OP_IMAGE_SPARSE_READ = 95, 98, 100, 320
 SPV_DIM_2D = 1
 SPV_DIM_CUBE = 3
-DEC_BUILTIN, DEC_LOCATION, DEC_BINDING, DEC_DESCRIPTOR_SET, DEC_OFFSET = 11, 30, 33, 34, 35
-SC_UNIFORM_CONSTANT, SC_INPUT, SC_UNIFORM, SC_OUTPUT, SC_PRIVATE, SC_FUNCTION = 0, 1, 2, 3, 6, 7
-EXECUTION_MODEL = {"vertex": 0, "fragment": 4}
+SPV_CAP_STORAGE_IMAGE_WRITE_WITHOUT_FORMAT = 56
+SPV_EXEC_LOCAL_SIZE = 17
+DEC_BLOCK, DEC_BUFFER_BLOCK, DEC_BUILTIN, DEC_NON_READABLE = 2, 3, 11, 25
+DEC_LOCATION, DEC_BINDING, DEC_DESCRIPTOR_SET, DEC_OFFSET = 30, 33, 34, 35
+SC_UNIFORM_CONSTANT, SC_INPUT, SC_UNIFORM, SC_OUTPUT, SC_WORKGROUP, SC_PRIVATE, SC_FUNCTION, SC_STORAGE_BUFFER = (
+    0, 1, 2, 3, 4, 6, 7, 12
+)
+EXECUTION_MODEL = {"vertex": 0, "fragment": 4, "compute": 5}
 
 
 def _spv_string(words):
@@ -211,29 +260,42 @@ class SpirvModule:
         self.names, self.member_names, self.member_offsets = {}, {}, {}
         self.decorations = {}      # id -> {decoration: (word index of its literal or None, literal)}
         self.images, self.pointers, self.variables, self.entry_points = {}, {}, {}, []
+        self.capabilities = set()
+        self.local_sizes = {}      # entry_point_id -> (x, y, z)
+        self.instructions = []     # [(word_idx, op, ops)]
+        self.last_decorate_end = None
         i = 5
         while i < len(self.words):
             count, op = self.words[i] >> 16, self.words[i] & 0xFFFF
             if count == 0 or i + count > len(self.words):
                 raise ShaderError("corrupt SPIR-V instruction stream")
             ops = self.words[i + 1:i + count]
-            if op == OP_NAME and len(ops) >= 2:
+            self.instructions.append((i, op, ops))
+            if op == OP_CAPABILITY and len(ops) >= 1:
+                self.capabilities.add(ops[0])
+            elif op == OP_NAME and len(ops) >= 2:
                 self.names[ops[0]] = _spv_string(ops[1:])[0]
             elif op == OP_MEMBER_NAME and len(ops) >= 3:
                 self.member_names[(ops[0], ops[1])] = _spv_string(ops[2:])[0]
             elif op == OP_ENTRY_POINT and len(ops) >= 3:
                 name, used = _spv_string(ops[2:])
-                self.entry_points.append((ops[0], name, ops[2 + used:]))
-            elif op == OP_TYPE_IMAGE and len(ops) >= 7:
-                self.images[ops[0]] = (ops[2], ops[4])   # (Dim, Arrayed)
+                self.entry_points.append((ops[0], ops[1], name, ops[2 + used:]))
+            elif op == OP_EXECUTION_MODE and len(ops) >= 5 and ops[1] == SPV_EXEC_LOCAL_SIZE:
+                self.local_sizes[ops[0]] = (ops[2], ops[3], ops[4])
+            elif op == OP_TYPE_IMAGE and len(ops) >= 8:
+                # (Dim, Arrayed, Sampled, ImageFormat, word_idx_of_ImageFormat)
+                self.images[ops[0]] = (ops[2], ops[4], ops[6], ops[7], i + 8)
             elif op == OP_TYPE_POINTER and len(ops) == 3:
                 self.pointers[ops[0]] = ops[2]
             elif op == OP_VARIABLE and len(ops) >= 3:
                 self.variables[ops[1]] = (ops[0], ops[2])
             elif op == OP_DECORATE and len(ops) >= 2:
                 self.decorations.setdefault(ops[0], {})[ops[1]] = (i + 3, ops[2]) if len(ops) >= 3 else (None, None)
-            elif op == OP_MEMBER_DECORATE and len(ops) >= 4 and ops[2] == DEC_OFFSET:
-                self.member_offsets[(ops[0], ops[1])] = ops[3]
+                self.last_decorate_end = i + count
+            elif op == OP_MEMBER_DECORATE and len(ops) >= 4:
+                if ops[2] == DEC_OFFSET:
+                    self.member_offsets[(ops[0], ops[1])] = ops[3]
+                self.last_decorate_end = i + count
             i += count
 
     def decoration(self, target, decoration):
@@ -262,35 +324,114 @@ def check_cbuffer_layout(entry, name, module, pointer_type, members):
                               f"but {got} under Vulkan layout; add explicit padding so both agree")
 
 
+def _check_storage_images_write_only(entry, module, storage_img_vars):
+    """RFC-0022 Rev-OQ-3: reject any shader that reads from a storage texture (RWTexture2D[_Array])."""
+    if not storage_img_vars:
+        return
+    # Track pointer aliases and loaded image values derived from each storage image variable.
+    ptr_origin = {var: name for var, name in storage_img_vars.items()}
+    val_origin = {}
+    for _idx, op, ops in module.instructions:
+        if op in (OP_ACCESS_CHAIN, OP_IN_BOUNDS_ACCESS_CHAIN) and len(ops) >= 3:
+            if ops[2] in ptr_origin:
+                ptr_origin[ops[1]] = ptr_origin[ops[2]]
+        elif op == OP_COPY_OBJECT and len(ops) >= 3:
+            if ops[2] in ptr_origin:
+                ptr_origin[ops[1]] = ptr_origin[ops[2]]
+            if ops[2] in val_origin:
+                val_origin[ops[1]] = val_origin[ops[2]]
+        elif op == OP_LOAD and len(ops) >= 3:
+            if ops[2] in ptr_origin:
+                val_origin[ops[1]] = ptr_origin[ops[2]]
+        elif op in (OP_IMAGE_READ, OP_IMAGE_FETCH, OP_IMAGE_SPARSE_READ) and len(ops) >= 3:
+            if ops[2] in val_origin:
+                raise ShaderError(
+                    f"{entry}: storage texture '{val_origin[ops[2]]}' is read by the shader; "
+                    f"Lunivect 1.0 only supports write-only storage textures (RFC-0022 Rev-OQ-3)"
+                )
+        elif op == OP_IMAGE_TEXEL_POINTER and len(ops) >= 3:
+            if ops[2] in ptr_origin:
+                raise ShaderError(
+                    f"{entry}: storage texture '{ptr_origin[ops[2]]}' takes a texel pointer (read/atomic); "
+                    f"Lunivect 1.0 only supports write-only storage textures (RFC-0022 Rev-OQ-3)"
+                )
+
+
+def _metal_slot_map(decls):
+    """Deterministic per-shader Metal argument index matching src/gpu/metal/metal.m."""
+    sbuf_rank = {}
+    rank = 0
+    for d in sorted(decls, key=lambda x: (x[0], x[1])):
+        if d[2] in ("LNV_GPU_BINDING_STORAGE_BUFFER_RO", "LNV_GPU_BINDING_STORAGE_BUFFER_RW"):
+            sbuf_rank[(d[0], d[1])] = MTL_STORAGE_BUF_BASE + rank
+            rank += 1
+    out = {}
+    for d in decls:
+        kind, slot = d[2], d[4]
+        if kind in ("LNV_GPU_BINDING_STORAGE_BUFFER_RO", "LNV_GPU_BINDING_STORAGE_BUFFER_RW"):
+            out[(d[0], d[1])] = sbuf_rank[(d[0], d[1])]
+        elif kind in ("LNV_GPU_BINDING_STORAGE_TEXTURE", "LNV_GPU_BINDING_STORAGE_TEXTURE_ARRAY"):
+            out[(d[0], d[1])] = MTL_STORAGE_TEX_BASE + slot
+        else:
+            out[(d[0], d[1])] = slot
+    return out
+
+
 def reflect_spirv(entry, stage, blob, decls, cbuffers):
     """Check DXC's SPIR-V against the DXBC reflection (`decls` from reflect(), `cbuffers` from
-    parse_rdef()). Returns (Vulkan words, words for SPIRV-Cross, {"in"/"out": {semantic: location}}).
-    The Vulkan copy has the spec's set/binding; the SPIRV-Cross copy has set 0 and binding = slot."""
+    parse_rdef()). Returns (Vulkan words, words for SPIRV-Cross, io, workgroup_size, has_storage_tex).
+    The Vulkan copy has the spec's set/binding; the SPIRV-Cross copy has set 0 and Metal slot indices."""
     module = SpirvModule(blob)
-    eps = [ep for ep in module.entry_points if ep[1] == entry]
+    eps = [ep for ep in module.entry_points if ep[2] == entry]
     if len(eps) != 1 or eps[0][0] != EXECUTION_MODEL[stage]:
         raise ShaderError(f"{entry}: the SPIR-V has no {stage} entry point '{entry}'")
+    workgroup_size = (0, 0, 0)
+    if stage == "compute":
+        ls = module.local_sizes.get(eps[0][1])
+        if ls is None or ls[0] == 0 or ls[1] == 0 or ls[2] == 0:
+            raise ShaderError(f"{entry}: compute shader SPIR-V has no valid LocalSize ([numthreads])")
+        workgroup_size = ls
     by_name = {d[5]: d for d in decls}
+    mtl_slots = _metal_slot_map(decls)
     vulkan, cross = list(module.words), list(module.words)
+    storage_img_vars = {}
+    storage_img_fmt_indices = set()
     for var, (pointer_type, storage) in sorted(module.variables.items()):
         name = module.names.get(var, f"%{var}")
-        if storage not in (SC_UNIFORM_CONSTANT, SC_UNIFORM):
-            if storage not in (SC_INPUT, SC_OUTPUT, SC_PRIVATE, SC_FUNCTION):
-                raise ShaderError(f"{entry}: '{name}' uses SPIR-V storage class {storage}, which Phase 1 does not support")
+        if storage not in (SC_UNIFORM_CONSTANT, SC_UNIFORM, SC_STORAGE_BUFFER):
+            if storage not in (SC_INPUT, SC_OUTPUT, SC_WORKGROUP, SC_PRIVATE, SC_FUNCTION):
+                raise ShaderError(f"{entry}: '{name}' uses SPIR-V storage class {storage}, which is not supported")
             continue
         set_at, _set = module.decoration(var, DEC_DESCRIPTOR_SET)
         binding_at, binding = module.decoration(var, DEC_BINDING)
         if set_at is None or binding_at is None:
             raise ShaderError(f"{entry}: SPIR-V resource '{name}' has no descriptor set/binding")
-        if storage == SC_UNIFORM:
-            kind = "LNV_GPU_BINDING_UNIFORM_BUFFER"
-        elif binding >= 200:
+        pointee = module.pointers.get(pointer_type)
+        if storage in (SC_UNIFORM, SC_STORAGE_BUFFER):
+            is_ssbo = (storage == SC_STORAGE_BUFFER) or (DEC_BUFFER_BLOCK in module.decorations.get(pointee, {}))
+            if is_ssbo:
+                if binding >= 300:
+                    kind = "LNV_GPU_BINDING_STORAGE_BUFFER_RW"
+                elif binding >= 100 and binding < 200:
+                    kind = "LNV_GPU_BINDING_STORAGE_BUFFER_RO"
+                else:
+                    raise ShaderError(f"{entry}: storage buffer '{name}' has unexpected DXC binding {binding}")
+            else:
+                kind = "LNV_GPU_BINDING_UNIFORM_BUFFER"
+        elif 200 <= binding < 300:
             kind = "LNV_GPU_BINDING_SAMPLER"
         else:
-            img = module.images.get(module.pointers.get(pointer_type))
+            img = module.images.get(pointee)
             if img is not None:
-                spv_dim, arrayed = img
-                if spv_dim == SPV_DIM_2D:
+                spv_dim, arrayed, sampled, _img_fmt, fmt_word_idx = img
+                if sampled == 2 or binding >= 300:
+                    if spv_dim == SPV_DIM_2D:
+                        kind = "LNV_GPU_BINDING_STORAGE_TEXTURE_ARRAY" if arrayed else "LNV_GPU_BINDING_STORAGE_TEXTURE"
+                    else:
+                        raise ShaderError(f"{entry}: storage texture '{name}' has unsupported SPIR-V Dim {spv_dim}")
+                    storage_img_vars[var] = name
+                    storage_img_fmt_indices.add(fmt_word_idx)
+                elif spv_dim == SPV_DIM_2D:
                     kind = "LNV_GPU_BINDING_TEXTURE_ARRAY" if arrayed else "LNV_GPU_BINDING_TEXTURE"
                 elif spv_dim == SPV_DIM_CUBE:
                     kind = "LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY" if arrayed else "LNV_GPU_BINDING_TEXTURE_CUBE"
@@ -307,11 +448,33 @@ def reflect_spirv(entry, stage, blob, decls, cbuffers):
             raise ShaderError(f"{entry}: '{name}' is {kind} ({letter}{register}) for DXC but "
                               f"{decl[2]} ({REGISTER_LETTER[decl[2]]}{decl[4]}) for FXC")
         vulkan[set_at], vulkan[binding_at] = decl[0], decl[1]
-        cross[set_at], cross[binding_at] = 0, decl[4]
+        cross[set_at], cross[binding_at] = 0, mtl_slots[(decl[0], decl[1])]
         if kind == "LNV_GPU_BINDING_UNIFORM_BUFFER":
             check_cbuffer_layout(entry, name, module, pointer_type, cbuffers.get(name, {}).get("members", []))
+
+    _check_storage_images_write_only(entry, module, storage_img_vars)
+
+    if storage_img_vars:
+        # Patch write-only storage images to ImageFormat=Unknown(0) + NonReadable + StorageImageWriteWithoutFormat
+        # so HLSL RWTexture2D<float4> binds cleanly to RGBA8_UNORM / RGBA16_FLOAT / RGBA32_FLOAT on Vulkan.
+        for fmt_idx in storage_img_fmt_indices:
+            vulkan[fmt_idx] = 0
+            cross[fmt_idx] = 0
+        extra_decs = []
+        for var in sorted(storage_img_vars):
+            if DEC_NON_READABLE not in module.decorations.get(var, {}):
+                extra_decs += [(3 << 16) | OP_DECORATE, var, DEC_NON_READABLE]
+        if extra_decs and module.last_decorate_end is not None:
+            pos = module.last_decorate_end
+            vulkan = vulkan[:pos] + extra_decs + vulkan[pos:]
+            cross = cross[:pos] + extra_decs + cross[pos:]
+        if SPV_CAP_STORAGE_IMAGE_WRITE_WITHOUT_FORMAT not in module.capabilities:
+            cap_words = [(2 << 16) | OP_CAPABILITY, SPV_CAP_STORAGE_IMAGE_WRITE_WITHOUT_FORMAT]
+            vulkan = vulkan[:5] + cap_words + vulkan[5:]
+            cross = cross[:5] + cap_words + cross[5:]
+
     io = {"in": {}, "out": {}}
-    for var in eps[0][2]:
+    for var in eps[0][3]:
         storage = module.variables.get(var, (None, None))[1]
         if storage not in (SC_INPUT, SC_OUTPUT) or module.decoration(var, DEC_BUILTIN)[0] is not None:
             continue
@@ -328,12 +491,12 @@ def reflect_spirv(entry, stage, blob, decls, cbuffers):
             if index != location:
                 raise ShaderError(f"{entry}: vertex input {semantic} gets SPIR-V location {location}; DXC numbers inputs in "
                                   f"declaration order, so declare TEXCOORD0, TEXCOORD1, ... in order without gaps")
-    else:
+    elif stage == "fragment":
         for semantic, location in sorted(io["out"].items()):
             base, index = split_semantic(semantic)
             if base == "SV_TARGET" and index != location:
                 raise ShaderError(f"{entry}: {semantic} gets SPIR-V location {location}")
-    return vulkan, cross, io
+    return vulkan, cross, io, workgroup_size, bool(storage_img_vars)
 
 
 def check_stage_interfaces(ios):
@@ -455,9 +618,11 @@ def compile_msl(spirv_cross, spirv, entry, stage, workdir):
     if res.returncode != 0:
         raise ShaderError(f"spirv-cross failed for {entry}:\n{(res.stdout + res.stderr).strip()}")
     text = out.read_bytes().replace(b"\r\n", b"\n")
-    names = re.findall(rb"^(?:vertex|fragment)\s+\S+\s+(\w+)\(", text, re.M)
+    names = re.findall(rb"^(?:vertex|fragment|kernel)\s+\S+\s+(\w+)\(", text, re.M)
     if len(names) != 1:
         raise ShaderError(f"{entry}: expected one entry function in the MSL, found {len(names)}")
+    if stage == "compute" and re.search(rb"texture2d(?:_array)?<[^>]+,\s*access::read(?:_write)?\s*>", text):
+        raise ShaderError(f"{entry}: MSL contains readable storage texture; Lunivect 1.0 only supports write-only storage textures")
     return text, names[0].decode("ascii")
 
 
@@ -473,7 +638,7 @@ def reflect(spec_path, spec, stage, entry, full_blob):
     for r in sorted(resources, key=lambda r: (r["type"], r["bind_point"])):
         kind = KIND_BY_SIT.get(r["type"])
         if kind is None:
-            raise ShaderError(f"{entry}: '{r['name']}' is a {SIT_NAMES.get(r['type'], 'resource')}, which Phase 1 does not support")
+            raise ShaderError(f"{entry}: '{r['name']}' is a {SIT_NAMES.get(r['type'], 'resource')}, which is not supported")
         if kind == "LNV_GPU_BINDING_TEXTURE":
             if r["dim"] == SRV_DIM_TEXTURE2DARRAY:
                 kind = "LNV_GPU_BINDING_TEXTURE_ARRAY"
@@ -484,6 +649,15 @@ def reflect(spec_path, spec, stage, entry, full_blob):
             elif r["dim"] != SRV_DIM_TEXTURE2D:
                 dname = SRV_DIM_NAMES.get(r["dim"], f"dim {r['dim']}")
                 raise ShaderError(f"{entry}: '{r['name']}' is a {dname}, which is not supported")
+        elif kind == "LNV_GPU_BINDING_STORAGE_TEXTURE":
+            if r["dim"] == SRV_DIM_TEXTURE2DARRAY:
+                kind = "LNV_GPU_BINDING_STORAGE_TEXTURE_ARRAY"
+            elif r["dim"] != SRV_DIM_TEXTURE2D:
+                dname = SRV_DIM_NAMES.get(r["dim"], f"dim {r['dim']}")
+                raise ShaderError(f"{entry}: '{r['name']}' is an RW {dname}, which is not supported (only RWTexture2D and RWTexture2DArray)")
+        if kind in ("LNV_GPU_BINDING_STORAGE_BUFFER_RW", "LNV_GPU_BINDING_STORAGE_TEXTURE",
+                    "LNV_GPU_BINDING_STORAGE_TEXTURE_ARRAY") and stage != "compute":
+            raise ShaderError(f"{entry}: '{r['name']}' ({kind}) is only valid in compute shaders")
         if r["bind_count"] != 1:
             raise ShaderError(f"{entry}: '{r['name']}' is an array of {r['bind_count']}; resource arrays are not supported")
         if r["name"] not in table:
@@ -542,10 +716,11 @@ def compile_entry(spec_path, spec, source, stage, entry, tools, work, include_di
     decls = reflect(spec_path, spec, stage, entry, full)
     cbuffers = parse_rdef(dxbc_chunks(full)["RDEF"])[1]
     spirv = compile_dxc(tools.dxc, source, entry, stage, work, include_dirs=include_dirs)
-    vulkan, cross, io = reflect_spirv(entry, stage, spirv, decls, cbuffers)
+    vulkan, cross, io, workgroup_size, has_storage_tex = reflect_spirv(entry, stage, spirv, decls, cbuffers)
     msl, msl_entry = compile_msl(tools.spirv_cross, SpirvModule.pack(cross), entry, stage, work)
     return {"stage": stage, "entry": entry, "decls": decls, "cbuffers": cbuffers,
-            "dxbc": stripped, "spirv": vulkan, "msl": msl, "msl_entry": msl_entry, "io": io}
+            "dxbc": stripped, "spirv": vulkan, "msl": msl, "msl_entry": msl_entry, "io": io,
+            "workgroup_size": workgroup_size, "has_storage_tex": has_storage_tex}
 
 
 SHADER_PRUNE_PROLOGUE = [
@@ -580,6 +755,8 @@ def emit_entry(name, c):
         parts.append("};")
     bind_ptr = f"{base}_bindings" if decls else "NULL"
     msl_entry_line = [] if c["msl_entry"] == entry else [f'        out->entry_point = "{c["msl_entry"]}";']
+    wg = c.get("workgroup_size", (0, 0, 0))
+    flags_expr = "LNV_GPU_SHADER_FLAG_STORAGE_TEXTURES_WRITE_ONLY" if c.get("has_storage_tex") else "0u"
     parts += [
         f"/** Fill `out` with shader '{entry}' for `format`; false if this header has no code for it. */",
         f"LNV_INLINE bool {base}(LnvGpuShaderFormat format, LnvGpuShaderDesc *out)",
@@ -591,6 +768,10 @@ def emit_entry(name, c):
         f"    out->bindings = {bind_ptr};",
         f"    out->binding_count = {len(decls)}u;",
         f'    out->debug_name = "{name}.{entry}";',
+        f"    out->workgroup_size[0] = {wg[0]}u;",
+        f"    out->workgroup_size[1] = {wg[1]}u;",
+        f"    out->workgroup_size[2] = {wg[2]}u;",
+        f"    out->flags = {flags_expr};",
         "    switch (format) {",
         "#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D11)",
         "    case LNV_GPU_SHADER_DXBC:",

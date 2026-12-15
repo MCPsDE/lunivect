@@ -156,6 +156,10 @@ LNV_INLINE bool lnv_shader_quad_vs_main(LnvGpuShaderFormat format, LnvGpuShaderD
     out->bindings = lnv_shader_quad_vs_main_bindings;
     out->binding_count = 1u;
     out->debug_name = "quad.vs_main";
+    out->workgroup_size[0] = 0u;
+    out->workgroup_size[1] = 0u;
+    out->workgroup_size[2] = 0u;
+    out->flags = 0u;
     switch (format) {
 #if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D11)
     case LNV_GPU_SHADER_DXBC:
@@ -257,6 +261,10 @@ LNV_INLINE bool lnv_shader_quad_ps_main(LnvGpuShaderFormat format, LnvGpuShaderD
     out->bindings = NULL;
     out->binding_count = 0u;
     out->debug_name = "quad.ps_main";
+    out->workgroup_size[0] = 0u;
+    out->workgroup_size[1] = 0u;
+    out->workgroup_size[2] = 0u;
+    out->flags = 0u;
     switch (format) {
 #if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D11)
     case LNV_GPU_SHADER_DXBC:

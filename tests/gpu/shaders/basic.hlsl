@@ -14,8 +14,12 @@ Texture2D tex : register(t0);
 Texture2DArray tex_array : register(t1);
 TextureCube tex_cube : register(t2);
 TextureCubeArray tex_cube_array : register(t3);
+ByteAddressBuffer in_buf : register(t4);
 SamplerState smp : register(s0);
 SamplerComparisonState cmp_smp : register(s1);
+RWByteAddressBuffer out_buf : register(u0);
+RWTexture2D<float4> out_tex : register(u1);
+RWTexture2DArray<float4> out_tex_array : register(u2);
 
 struct VSIn {
     float2 pos : TEXCOORD0;
@@ -99,4 +103,57 @@ float4 ps_tex_cube(VSOut i) : SV_Target
 float4 ps_tex_cube_array(VSOut i) : SV_Target
 {
     return tex_cube_array.Sample(smp, color);
+}
+
+struct VSSsboIn {
+    float2 pos : TEXCOORD0;
+    float4 inst_color : TEXCOORD1;
+};
+
+struct VSSsboOut {
+    float4 pos : SV_Position;
+    float4 col : TEXCOORD0;
+};
+
+VSSsboOut vs_ssbo_inst(VSSsboIn i)
+{
+    VSSsboOut o;
+    float4 scale = asfloat(in_buf.Load4(0));
+    o.pos = float4(i.pos, 0.0, 1.0);
+    o.col = i.inst_color * scale;
+    return o;
+}
+
+float4 ps_vcolor(VSSsboOut i) : SV_Target
+{
+    return i.col;
+}
+
+[numthreads(4, 4, 1)]
+void cs_fill(uint3 tid : SV_DispatchThreadID)
+{
+    float4 col = asfloat(in_buf.Load4(0));
+    out_tex[tid.xy] = col;
+    uint idx = tid.y * 4u + tid.x;
+    out_buf.Store(idx * 4u, idx + 100u);
+}
+
+[numthreads(4, 4, 1)]
+void cs_fill_array(uint3 tid : SV_DispatchThreadID)
+{
+    float4 col = asfloat(in_buf.Load4(tid.z * 16u));
+    out_tex_array[uint3(tid.xy, tid.z)] = col;
+}
+
+[numthreads(1, 1, 1)]
+void cs_write_indirect(uint3 tid : SV_DispatchThreadID)
+{
+    uint4 draw_args = in_buf.Load4(0);
+    uint4 idx_args0 = in_buf.Load4(16);
+    uint idx_first_inst = in_buf.Load(32);
+    uint4 disp_args = in_buf.Load4(48);
+    out_buf.Store4(0, draw_args);
+    out_buf.Store4(32, idx_args0);
+    out_buf.Store(48, idx_first_inst);
+    out_buf.Store3(64, disp_args.xyz);
 }

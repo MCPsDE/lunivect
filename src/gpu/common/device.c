@@ -88,6 +88,11 @@ void lnv_gpu_release_native_(LnvGpuDevice *dev, LnvGpuObjectType type, LnvGpuNat
     case LNV_GPU_OBJECT_SWAPCHAIN:
         if (be->swapchain_destroy != NULL) be->swapchain_destroy(dev->be_self, native);
         break;
+    case LNV_GPU_OBJECT_COMPUTE_PIPELINE:
+        if (LNV_DESC_HAS(be, LnvGpuBackendInterface, compute_pipeline_destroy) && be->compute_pipeline_destroy != NULL) {
+            be->compute_pipeline_destroy(dev->be_self, native);
+        }
+        break;
     default: LNV_ASSERT(0); break;
     }
 }
@@ -604,6 +609,7 @@ static void lnv_gpu_device_free_(LnvGpuDevice *dev)
     lnv_handle_table_destroy(&dev->samplers);
     lnv_handle_table_destroy(&dev->shaders);
     lnv_handle_table_destroy(&dev->pipelines);
+    lnv_handle_table_destroy(&dev->compute_pipelines);
     for (i = 0; i < LNV_GPU_MAX_FRAMES_IN_FLIGHT; ++i) lnv_vec_destroy(&dev->slots[i].chunks);
     for (i = 0; i < LNV_GPU_MAX_COMMAND_BUFFERS; ++i) lnv_vec_destroy(&dev->cmd_pool[i].cmds);
     lnv_vec_destroy(&dev->retired);
@@ -644,6 +650,46 @@ void lnv_gpu_finalize_caps_(const LnvGpuBackendInterface *be, LnvGpuCaps *caps)
         if (caps->max_anisotropy < 1u) caps->max_anisotropy = 1u;
         if (caps->max_anisotropy > 16u) caps->max_anisotropy = 16u;
     }
+    if (!LNV_DESC_HAS(be, LnvGpuBackendInterface, compute_pipeline_destroy) || be->compute_pipeline_create == NULL ||
+        be->compute_pipeline_destroy == NULL) {
+        caps->features &= ~(uint64_t)LNV_GPU_FEATURE_COMPUTE;
+    }
+    if (!(caps->features & LNV_GPU_FEATURE_STORAGE_BUFFERS)) {
+        caps->storage_offset_alignment = 0u;
+        caps->max_storage_buffers_per_stage = 0u;
+        caps->features &= ~(uint64_t)LNV_GPU_FEATURE_VERTEX_STORAGE_BUFFERS;
+    } else {
+        if (caps->storage_offset_alignment == 0u || (caps->storage_offset_alignment & (caps->storage_offset_alignment - 1u)) != 0u) {
+            caps->storage_offset_alignment = 16u;
+        }
+        if (caps->storage_offset_alignment < 4u) caps->storage_offset_alignment = 4u;
+        if (caps->storage_offset_alignment > 256u) caps->storage_offset_alignment = 256u;
+        if (caps->max_storage_buffers_per_stage == 0u || caps->max_storage_buffers_per_stage > LNV_GPU_MAX_STORAGE_SLOTS) {
+            caps->max_storage_buffers_per_stage = LNV_GPU_MAX_STORAGE_SLOTS;
+        }
+    }
+    if (!(caps->features & LNV_GPU_FEATURE_STORAGE_TEXTURES)) {
+        caps->max_storage_textures_per_stage = 0u;
+    } else if (caps->max_storage_textures_per_stage == 0u || caps->max_storage_textures_per_stage > LNV_GPU_MAX_STORAGE_SLOTS) {
+        caps->max_storage_textures_per_stage = LNV_GPU_MAX_STORAGE_SLOTS;
+    }
+    if (!(caps->features & LNV_GPU_FEATURE_COMPUTE)) {
+        caps->max_compute_workgroup_size[0] = 0u;
+        caps->max_compute_workgroup_size[1] = 0u;
+        caps->max_compute_workgroup_size[2] = 0u;
+        caps->max_compute_workgroup_invocations = 0u;
+        caps->max_compute_workgroups[0] = 0u;
+        caps->max_compute_workgroups[1] = 0u;
+        caps->max_compute_workgroups[2] = 0u;
+    } else {
+        if (caps->max_compute_workgroup_size[0] == 0u) caps->max_compute_workgroup_size[0] = 64u;
+        if (caps->max_compute_workgroup_size[1] == 0u) caps->max_compute_workgroup_size[1] = 64u;
+        if (caps->max_compute_workgroup_size[2] == 0u) caps->max_compute_workgroup_size[2] = 64u;
+        if (caps->max_compute_workgroup_invocations == 0u) caps->max_compute_workgroup_invocations = 64u;
+        if (caps->max_compute_workgroups[0] == 0u) caps->max_compute_workgroups[0] = 65535u;
+        if (caps->max_compute_workgroups[1] == 0u) caps->max_compute_workgroups[1] = 65535u;
+        if (caps->max_compute_workgroups[2] == 0u) caps->max_compute_workgroups[2] = 65535u;
+    }
 }
 
 LnvResult lnv_gpu_publish_caps_snapshot_(LnvGpuDevice *dev, const LnvGpuCaps *caps)
@@ -677,6 +723,9 @@ LnvResult lnv_gpu_publish_caps_snapshot_(LnvGpuDevice *dev, const LnvGpuCaps *ca
                         if (!lnv_gpu_format_is_integer_(f) && (snap->caps.features & LNV_GPU_FEATURE_MSAA_RESOLVE)) {
                             bits |= LNV_GPU_FORMAT_FEATURE_MSAA_RESOLVE;
                         }
+                    }
+                    if (!info->srgb && info->renderable && (snap->caps.features & LNV_GPU_FEATURE_STORAGE_TEXTURES)) {
+                        bits |= LNV_GPU_FORMAT_FEATURE_STORAGE;
                     }
                 }
             }
@@ -747,6 +796,11 @@ LnvResult lnv_gpu_device_create_custom(LnvContext *ctx, const LnvGpuDeviceDesc *
     if (r == LNV_OK) {
         r = lnv_handle_table_init(&dev->pipelines, a, sizeof(LnvGpuPipelineRec_), LNV_ALIGNOF(LnvGpuPipelineRec_),
                                   LNV_HANDLE_TAG_GPU_PIPELINE, LNV_GPU_MAX_HANDLES);
+    }
+    if (r == LNV_OK) {
+        r = lnv_handle_table_init(&dev->compute_pipelines, a, sizeof(LnvGpuComputePipelineRec_),
+                                  LNV_ALIGNOF(LnvGpuComputePipelineRec_), LNV_HANDLE_TAG_GPU_COMPUTE_PIPELINE,
+                                  LNV_GPU_MAX_HANDLES);
     }
     if (r != LNV_OK) {
         lnv_gpu_device_free_(dev);
@@ -1110,6 +1164,9 @@ LnvResult lnv_gpu_submit(LnvGpuDevice *device, LnvGpuCommandBuffer *cmd)
     r = lnv_gpu_enter_(device, "lnv_gpu_submit");
     if (r == LNV_OK && cmd->error == LNV_OK && cmd->in_pass) {
         r = lnv_gpu_fail_(device, LNV_ERR_PRECONDITION, "lnv_gpu_submit: the render pass was not ended");
+    }
+    if (r == LNV_OK && cmd->error == LNV_OK && cmd->in_compute) {
+        r = lnv_gpu_fail_(device, LNV_ERR_PRECONDITION, "lnv_gpu_submit: the compute pass was not ended");
     }
     if (r == LNV_OK && cmd->error == LNV_OK && cmd->timing_depth != 0) {
         r = lnv_gpu_fail_(device, LNV_ERR_PRECONDITION, "lnv_gpu_submit: a timing scope was not ended");

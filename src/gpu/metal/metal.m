@@ -58,6 +58,8 @@
     } while (0)
 
 #define LNV_MTL_VB_BASE 16u
+#define LNV_MTL_STORAGE_BUF_BASE 20u
+#define LNV_MTL_STORAGE_TEX_BASE 64u
 #define LNV_MTL_MAX_PENDING_FRAMES 8u
 #define LNV_MTL_MAX_SWAPCHAIN_INFLIGHT 3u
 
@@ -95,8 +97,10 @@ typedef struct LnvMtlShader_ {
     LnvGpuShaderStage stage;
     id<MTLLibrary> library;
     id<MTLFunction> function;
+    uint32_t workgroup_size[3];
     uint32_t binding_count;
     LnvGpuBindingDecl bindings[LNV_GPU_MAX_BIND_GROUPS * LNV_GPU_MAX_BINDINGS_PER_GROUP];
+    uint32_t metal_slots[LNV_GPU_MAX_BIND_GROUPS * LNV_GPU_MAX_BINDINGS_PER_GROUP];
 } LnvMtlShader_;
 
 typedef struct LnvMtlPipeline_ {
@@ -110,8 +114,18 @@ typedef struct LnvMtlPipeline_ {
     MTLWinding front_winding;
     uint32_t vs_binding_count, ps_binding_count;
     LnvGpuBindingDecl vs_bindings[LNV_GPU_MAX_BIND_GROUPS * LNV_GPU_MAX_BINDINGS_PER_GROUP];
+    uint32_t vs_slots[LNV_GPU_MAX_BIND_GROUPS * LNV_GPU_MAX_BINDINGS_PER_GROUP];
     LnvGpuBindingDecl ps_bindings[LNV_GPU_MAX_BIND_GROUPS * LNV_GPU_MAX_BINDINGS_PER_GROUP];
+    uint32_t ps_slots[LNV_GPU_MAX_BIND_GROUPS * LNV_GPU_MAX_BINDINGS_PER_GROUP];
 } LnvMtlPipeline_;
+
+typedef struct LnvMtlComputePipeline_ {
+    id<MTLComputePipelineState> pso;
+    MTLSize threads_per_group;
+    uint32_t binding_count;
+    LnvGpuBindingDecl bindings[LNV_GPU_MAX_BIND_GROUPS * LNV_GPU_MAX_BINDINGS_PER_GROUP];
+    uint32_t slots[LNV_GPU_MAX_BIND_GROUPS * LNV_GPU_MAX_BINDINGS_PER_GROUP];
+} LnvMtlComputePipeline_;
 
 typedef struct LnvMtlInitItem_ {
     bool is_texture;
@@ -133,6 +147,8 @@ typedef struct LnvMtlGroup_ {
     LnvGpuNative object[LNV_GPU_MAX_BINDINGS_PER_GROUP];
     uint64_t offset[LNV_GPU_MAX_BINDINGS_PER_GROUP];
     uint64_t range[LNV_GPU_MAX_BINDINGS_PER_GROUP];
+    uint32_t mip_level[LNV_GPU_MAX_BINDINGS_PER_GROUP];
+    uint32_t array_layer[LNV_GPU_MAX_BINDINGS_PER_GROUP];
 } LnvMtlGroup_;
 
 typedef struct LnvMtlSwapchain_ {
@@ -187,8 +203,9 @@ typedef struct LnvMtl_ {
     uint32_t pending_head, pending_count;
     uint64_t completed;
 
-    /* Execution state (valid during a render pass inside execute). */
+    /* Execution state (valid during a render/compute pass inside execute). */
     const LnvMtlPipeline_ *pipeline;
+    const LnvMtlComputePipeline_ *compute_pipeline;
     LnvMtlBuffer_ *ib;
     uint64_t ib_offset;
     MTLIndexType ib_type;
@@ -512,6 +529,7 @@ static void lnv_mtl_release_device_(LnvMtl_ *d)
         LNV_MTL_RELEASE(d->queue);
         LNV_MTL_RELEASE(d->device);
         d->pipeline = NULL;
+        d->compute_pipeline = NULL;
         d->ib = NULL;
         d->ib_offset = 0;
         memset(d->groups, 0, sizeof(d->groups));
@@ -555,12 +573,28 @@ static void lnv_mtl_fill_caps_(LnvMtl_ *d)
     c->features = LNV_GPU_FEATURE_INDEPENDENT_BLEND | LNV_GPU_FEATURE_DRAW_BASE_VERTEX |
                   LNV_GPU_FEATURE_ANISOTROPY | LNV_GPU_FEATURE_DEPTH_CLIP_ZERO_TO_ONE |
                   LNV_GPU_FEATURE_TEXTURE_CUBE_ARRAY | LNV_GPU_FEATURE_TEXTURE_2D_ARRAY_RENDER_TARGET |
-                  LNV_GPU_FEATURE_MSAA_RESOLVE | LNV_GPU_FEATURE_DEPTH_BIAS_CLAMP;
+                  LNV_GPU_FEATURE_MSAA_RESOLVE | LNV_GPU_FEATURE_DEPTH_BIAS_CLAMP |
+                  LNV_GPU_FEATURE_COMPUTE | LNV_GPU_FEATURE_STORAGE_BUFFERS |
+                  LNV_GPU_FEATURE_STORAGE_TEXTURES | LNV_GPU_FEATURE_INDIRECT_DRAW |
+                  LNV_GPU_FEATURE_VERTEX_STORAGE_BUFFERS;
     c->max_uniform_block_size = LNV_GPU_MAX_UNIFORM_SIZE;
     c->max_uniform_blocks_per_stage = LNV_GPU_MAX_UNIFORM_SLOTS;
     c->max_sampled_textures_per_stage = LNV_GPU_MAX_TEXTURE_SLOTS;
     c->max_samplers_per_stage = LNV_GPU_MAX_SAMPLER_SLOTS;
     c->max_anisotropy = 16u;
+    c->storage_offset_alignment = 16u;
+    c->max_storage_buffers_per_stage = LNV_GPU_MAX_STORAGE_SLOTS;
+    c->max_storage_textures_per_stage = LNV_GPU_MAX_STORAGE_SLOTS;
+    {
+        MTLSize tg = d->device.maxThreadsPerThreadgroup;
+        c->max_compute_workgroup_size[0] = (uint32_t)(tg.width > UINT32_MAX ? UINT32_MAX : tg.width);
+        c->max_compute_workgroup_size[1] = (uint32_t)(tg.height > UINT32_MAX ? UINT32_MAX : tg.height);
+        c->max_compute_workgroup_size[2] = (uint32_t)(tg.depth > UINT32_MAX ? UINT32_MAX : tg.depth);
+        c->max_compute_workgroup_invocations = c->max_compute_workgroup_size[0];
+        c->max_compute_workgroups[0] = 65535u;
+        c->max_compute_workgroups[1] = 65535u;
+        c->max_compute_workgroups[2] = 65535u;
+    }
     c->max_msaa_samples = 1u;
     for (samples = 8u; samples > 1u; samples >>= 1) {
         if ([d->device supportsTextureSampleCount:(NSUInteger)samples]) {
@@ -748,6 +782,9 @@ static LnvGpuFormatFeatures lnv_mtl_format_features(void *self, LnvGpuFormat for
         bits |= LNV_GPU_FORMAT_FEATURE_MSAA;
         if (!lnv_gpu_format_is_integer_(format)) bits |= LNV_GPU_FORMAT_FEATURE_MSAA_RESOLVE;
     }
+    if (!info->srgb) {
+        bits |= LNV_GPU_FORMAT_FEATURE_STORAGE;
+    }
     return bits;
 }
 
@@ -929,6 +966,7 @@ static LnvResult lnv_mtl_texture_create(void *self, const LnvGpuTextureDesc *des
         td.storageMode = MTLStorageModePrivate;
         if (desc->usage & LNV_GPU_TEXTURE_SAMPLED) usage |= MTLTextureUsageShaderRead;
         if (desc->usage & (LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_DEPTH_STENCIL)) usage |= MTLTextureUsageRenderTarget;
+        if (desc->usage & LNV_GPU_TEXTURE_STORAGE) usage |= MTLTextureUsageShaderWrite;
         if (usage == 0) usage = MTLTextureUsageShaderRead;
         td.usage = usage;
         t->texture = [d->device newTextureWithDescriptor:td];
@@ -1038,6 +1076,30 @@ static void lnv_mtl_sampler_destroy(void *self, LnvGpuNative n)
     lnv_free(d->allocator, s, sizeof(LnvMtlSampler_), LNV_ALIGNOF(LnvMtlSampler_));
 }
 
+static void lnv_mtl_resolve_slots_(const LnvGpuBindingDecl *decls, uint32_t count, uint32_t *out_slots)
+{
+    uint32_t i, j;
+    for (i = 0; i < count; ++i) {
+        LnvGpuBindingKind k = decls[i].kind;
+        if (k == LNV_GPU_BINDING_STORAGE_BUFFER_RO || k == LNV_GPU_BINDING_STORAGE_BUFFER_RW) {
+            uint32_t rank = 0u;
+            for (j = 0; j < count; ++j) {
+                LnvGpuBindingKind kj = decls[j].kind;
+                if (kj != LNV_GPU_BINDING_STORAGE_BUFFER_RO && kj != LNV_GPU_BINDING_STORAGE_BUFFER_RW) continue;
+                if (decls[j].group < decls[i].group ||
+                    (decls[j].group == decls[i].group && decls[j].binding < decls[i].binding)) {
+                    rank++;
+                }
+            }
+            out_slots[i] = LNV_MTL_STORAGE_BUF_BASE + rank;
+        } else if (k == LNV_GPU_BINDING_STORAGE_TEXTURE || k == LNV_GPU_BINDING_STORAGE_TEXTURE_ARRAY) {
+            out_slots[i] = LNV_MTL_STORAGE_TEX_BASE + decls[i].slot;
+        } else {
+            out_slots[i] = decls[i].slot;
+        }
+    }
+}
+
 static LnvResult lnv_mtl_shader_create(void *self, const LnvGpuShaderDesc *desc, LnvGpuNative *out)
 {
     LnvMtl_ *d = lnv_mtl_(self);
@@ -1090,9 +1152,13 @@ static LnvResult lnv_mtl_shader_create(void *self, const LnvGpuShaderDesc *desc,
         s->stage = desc->stage;
         s->library = lib;
         s->function = fn;
+        s->workgroup_size[0] = desc->workgroup_size[0];
+        s->workgroup_size[1] = desc->workgroup_size[1];
+        s->workgroup_size[2] = desc->workgroup_size[2];
         s->binding_count = desc->binding_count;
         if (desc->binding_count != 0) {
             memcpy(s->bindings, desc->bindings, desc->binding_count * sizeof(LnvGpuBindingDecl));
+            lnv_mtl_resolve_slots_(s->bindings, s->binding_count, s->metal_slots);
         }
         *out = LNV_MTL_NATIVE(s);
         return LNV_OK;
@@ -1235,11 +1301,13 @@ static LnvResult lnv_mtl_pipeline_create(void *self, const LnvGpuPipelineDesc *d
         p->vs_binding_count = vs->binding_count;
         if (vs->binding_count != 0) {
             memcpy(p->vs_bindings, vs->bindings, vs->binding_count * sizeof(LnvGpuBindingDecl));
+            memcpy(p->vs_slots, vs->metal_slots, vs->binding_count * sizeof(uint32_t));
         }
         if (fs != NULL) {
             p->ps_binding_count = fs->binding_count;
             if (fs->binding_count != 0) {
                 memcpy(p->ps_bindings, fs->bindings, fs->binding_count * sizeof(LnvGpuBindingDecl));
+                memcpy(p->ps_slots, fs->metal_slots, fs->binding_count * sizeof(uint32_t));
             }
         }
         *out = LNV_MTL_NATIVE(p);
@@ -1254,6 +1322,60 @@ static void lnv_mtl_pipeline_destroy(void *self, LnvGpuNative n)
     LNV_MTL_RELEASE(p->dss);
     LNV_MTL_RELEASE(p->pso);
     lnv_free(d->allocator, p, sizeof(LnvMtlPipeline_), LNV_ALIGNOF(LnvMtlPipeline_));
+}
+
+static LnvResult lnv_mtl_compute_pipeline_create(void *self, const LnvGpuComputePipelineDesc *desc, LnvGpuNative csn,
+                                                 LnvGpuNative *out)
+{
+    LnvMtl_ *d = lnv_mtl_(self);
+    const LnvMtlShader_ *cs = LNV_MTL_PTR(const LnvMtlShader_, csn);
+    if (d->device_lost) return lnv_mtl_check_lost_(d, "compute_pipeline_create");
+    @autoreleasepool {
+        MTLComputePipelineDescriptor *cpd = [[MTLComputePipelineDescriptor alloc] init];
+        NSError *err = nil;
+        id<MTLComputePipelineState> pso;
+        LnvMtlComputePipeline_ *p;
+        cpd.computeFunction = cs->function;
+        if (desc->debug_name != NULL && desc->debug_name[0] != '\0') {
+            cpd.label = [NSString stringWithUTF8String:desc->debug_name];
+        }
+        pso = [d->device newComputePipelineStateWithDescriptor:cpd
+                                                       options:MTLPipelineOptionNone
+                                                    reflection:nil
+                                                         error:&err];
+        [cpd release];
+        if (pso == nil) {
+            const char *msg = err != nil ? [[err localizedDescription] UTF8String] : "unknown error";
+            return lnv_context_fail(d->ctx, LNV_ERR_IO, "Metal: newComputePipelineStateWithDescriptor failed: %s",
+                                    msg != NULL ? msg : "unknown error");
+        }
+        p = (LnvMtlComputePipeline_ *)lnv_alloc(d->allocator, sizeof(LnvMtlComputePipeline_),
+                                                LNV_ALIGNOF(LnvMtlComputePipeline_));
+        if (p == NULL) {
+            LNV_MTL_RELEASE(pso);
+            return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Metal: out of memory");
+        }
+        memset(p, 0, sizeof(*p));
+        p->pso = pso;
+        p->threads_per_group = MTLSizeMake((NSUInteger)cs->workgroup_size[0],
+                                           (NSUInteger)cs->workgroup_size[1],
+                                           (NSUInteger)cs->workgroup_size[2]);
+        p->binding_count = cs->binding_count;
+        if (cs->binding_count != 0u) {
+            memcpy(p->bindings, cs->bindings, cs->binding_count * sizeof(LnvGpuBindingDecl));
+            memcpy(p->slots, cs->metal_slots, cs->binding_count * sizeof(uint32_t));
+        }
+        *out = LNV_MTL_NATIVE(p);
+        return LNV_OK;
+    }
+}
+
+static void lnv_mtl_compute_pipeline_destroy(void *self, LnvGpuNative n)
+{
+    LnvMtl_ *d = lnv_mtl_(self);
+    LnvMtlComputePipeline_ *p = LNV_MTL_PTR(LnvMtlComputePipeline_, n);
+    LNV_MTL_RELEASE(p->pso);
+    lnv_free(d->allocator, p, sizeof(LnvMtlComputePipeline_), LNV_ALIGNOF(LnvMtlComputePipeline_));
 }
 
 static void lnv_mtl_set_debug_name(void *self, LnvGpuObjectType type, LnvGpuNative n, const char *name)
@@ -1283,15 +1405,16 @@ static void lnv_mtl_set_debug_name(void *self, LnvGpuObjectType type, LnvGpuNati
 /* ==== Execution ================================================================================== */
 
 static void lnv_mtl_apply_bindings_(const LnvMtl_ *d, id<MTLRenderCommandEncoder> ren,
-                                    const LnvGpuBindingDecl *decls, uint32_t count, bool is_vertex)
+                                    const LnvGpuBindingDecl *decls, const uint32_t *slots, uint32_t count,
+                                    bool is_vertex)
 {
     uint32_t i;
     for (i = 0; i < count; ++i) {
         const LnvGpuBindingDecl *b = &decls[i];
         const LnvMtlGroup_ *g = &d->groups[b->group];
         LnvGpuNative obj = g->object[b->binding];
-        NSUInteger slot = (NSUInteger)b->slot;
-        if (b->kind == LNV_GPU_BINDING_UNIFORM_BUFFER) {
+        NSUInteger slot = (NSUInteger)slots[i];
+        if (b->kind == LNV_GPU_BINDING_UNIFORM_BUFFER || b->kind == LNV_GPU_BINDING_STORAGE_BUFFER_RO) {
             const LnvMtlBuffer_ *buf = LNV_MTL_PTR(const LnvMtlBuffer_, obj);
             NSUInteger off = (NSUInteger)g->offset[b->binding];
             if (is_vertex) [ren setVertexBuffer:buf->buffer offset:off atIndex:slot];
@@ -1313,8 +1436,69 @@ static void lnv_mtl_before_draw_(const LnvMtl_ *d, id<MTLRenderCommandEncoder> r
 {
     const LnvMtlPipeline_ *p = d->pipeline;
     if (p == NULL) return;
-    if (p->vs_binding_count != 0) lnv_mtl_apply_bindings_(d, ren, p->vs_bindings, p->vs_binding_count, true);
-    if (p->ps_binding_count != 0) lnv_mtl_apply_bindings_(d, ren, p->ps_bindings, p->ps_binding_count, false);
+    if (p->vs_binding_count != 0) {
+        lnv_mtl_apply_bindings_(d, ren, p->vs_bindings, p->vs_slots, p->vs_binding_count, true);
+    }
+    if (p->ps_binding_count != 0) {
+        lnv_mtl_apply_bindings_(d, ren, p->ps_bindings, p->ps_slots, p->ps_binding_count, false);
+    }
+}
+
+static void lnv_mtl_before_dispatch_(const LnvMtl_ *d, id<MTLComputeCommandEncoder> comp)
+{
+    const LnvMtlComputePipeline_ *p = d->compute_pipeline;
+    uint32_t i;
+    if (p == NULL) return;
+    for (i = 0; i < p->binding_count; ++i) {
+        const LnvGpuBindingDecl *b = &p->bindings[i];
+        const LnvMtlGroup_ *g = &d->groups[b->group];
+        LnvGpuNative obj = g->object[b->binding];
+        NSUInteger slot = (NSUInteger)p->slots[i];
+        if (b->kind == LNV_GPU_BINDING_UNIFORM_BUFFER || b->kind == LNV_GPU_BINDING_STORAGE_BUFFER_RO ||
+            b->kind == LNV_GPU_BINDING_STORAGE_BUFFER_RW) {
+            const LnvMtlBuffer_ *buf = LNV_MTL_PTR(const LnvMtlBuffer_, obj);
+            [comp setBuffer:buf->buffer offset:(NSUInteger)g->offset[b->binding] atIndex:slot];
+        } else if (b->kind == LNV_GPU_BINDING_TEXTURE || b->kind == LNV_GPU_BINDING_TEXTURE_ARRAY ||
+                   b->kind == LNV_GPU_BINDING_TEXTURE_CUBE || b->kind == LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY) {
+            const LnvMtlTexture_ *tex = LNV_MTL_PTR(const LnvMtlTexture_, obj);
+            [comp setTexture:tex->texture atIndex:slot];
+        } else if (b->kind == LNV_GPU_BINDING_STORAGE_TEXTURE) {
+            const LnvMtlTexture_ *tex = LNV_MTL_PTR(const LnvMtlTexture_, obj);
+            uint32_t mip = g->mip_level[b->binding];
+            uint32_t layer = g->array_layer[b->binding];
+            if (tex->dimension == LNV_GPU_TEXTURE_DIMENSION_2D && mip == 0u && layer == 0u) {
+                [comp setTexture:tex->texture atIndex:slot];
+            } else {
+                id<MTLTexture> view = [tex->texture newTextureViewWithPixelFormat:tex->texture.pixelFormat
+                                                                      textureType:MTLTextureType2D
+                                                                           levels:NSMakeRange((NSUInteger)mip, 1u)
+                                                                           slices:NSMakeRange((NSUInteger)layer, 1u)];
+                if (view != nil) {
+                    [comp setTexture:view atIndex:slot];
+                    [view release];
+                }
+            }
+        } else if (b->kind == LNV_GPU_BINDING_STORAGE_TEXTURE_ARRAY) {
+            const LnvMtlTexture_ *tex = LNV_MTL_PTR(const LnvMtlTexture_, obj);
+            uint32_t mip = g->mip_level[b->binding];
+            if (mip == 0u) {
+                [comp setTexture:tex->texture atIndex:slot];
+            } else {
+                id<MTLTexture> view =
+                    [tex->texture newTextureViewWithPixelFormat:tex->texture.pixelFormat
+                                                    textureType:MTLTextureType2DArray
+                                                         levels:NSMakeRange((NSUInteger)mip, 1u)
+                                                         slices:NSMakeRange(0u, (NSUInteger)tex->layers)];
+                if (view != nil) {
+                    [comp setTexture:view atIndex:slot];
+                    [view release];
+                }
+            }
+        } else if (b->kind == LNV_GPU_BINDING_SAMPLER) {
+            const LnvMtlSampler_ *smp = LNV_MTL_PTR(const LnvMtlSampler_, obj);
+            [comp setSamplerState:smp->state atIndex:slot];
+        }
+    }
 }
 
 static void lnv_mtl_flush_inits_(LnvMtl_ *d, uint64_t frame, id<MTLBlitCommandEncoder> blit)
@@ -1364,6 +1548,8 @@ static LnvResult lnv_mtl_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
         id<MTLCommandBuffer> cb;
         id<MTLBlitCommandEncoder> blit = nil;
         id<MTLRenderCommandEncoder> ren = nil;
+        id<MTLComputeCommandEncoder> comp = nil;
+        bool comp_dispatched = false;
         size_t i;
         if (d->imported) {
             if (d->external_cb == nil || d->external_frame != frame) {
@@ -1535,6 +1721,8 @@ static LnvResult lnv_mtl_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
                     g->object[rb->binding] = rb->object;
                     g->offset[rb->binding] = rb->offset;
                     g->range[rb->binding] = rb->range;
+                    g->mip_level[rb->binding] = rb->mip_level;
+                    g->array_layer[rb->binding] = rb->array_layer;
                 }
                 break;
             }
@@ -1563,6 +1751,78 @@ static LnvResult lnv_mtl_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
                                     baseVertex:(NSInteger)c->u.draw_indexed.base_vertex
                                   baseInstance:(NSUInteger)c->u.draw_indexed.first_instance];
                 }
+                break;
+            }
+            case LNV_GPU_CMD_DRAW_INDIRECT: {
+                const LnvMtlBuffer_ *arg = LNV_MTL_PTR(const LnvMtlBuffer_, c->u.indirect.buffer);
+                lnv_mtl_before_draw_(d, ren);
+                [ren drawPrimitives:d->pipeline->primitive_type
+                     indirectBuffer:arg->buffer
+               indirectBufferOffset:(NSUInteger)c->u.indirect.offset];
+                break;
+            }
+            case LNV_GPU_CMD_DRAW_INDEXED_INDIRECT: {
+                const LnvMtlBuffer_ *arg = LNV_MTL_PTR(const LnvMtlBuffer_, c->u.indirect.buffer);
+                lnv_mtl_before_draw_(d, ren);
+                [ren drawIndexedPrimitives:d->pipeline->primitive_type
+                                 indexType:d->ib_type
+                               indexBuffer:d->ib->buffer
+                         indexBufferOffset:(NSUInteger)d->ib_offset
+                            indirectBuffer:arg->buffer
+                      indirectBufferOffset:(NSUInteger)c->u.indirect.offset];
+                break;
+            }
+            case LNV_GPU_CMD_BEGIN_COMPUTE_PASS:
+                if (blit != nil) {
+                    [blit endEncoding];
+                    blit = nil;
+                }
+                comp = [cb computeCommandEncoder];
+                d->compute_pipeline = NULL;
+                memset(d->groups, 0, sizeof(d->groups));
+                comp_dispatched = false;
+                break;
+            case LNV_GPU_CMD_END_COMPUTE_PASS:
+                if (comp != nil) {
+                    [comp endEncoding];
+                    comp = nil;
+                }
+                d->compute_pipeline = NULL;
+                comp_dispatched = false;
+                break;
+            case LNV_GPU_CMD_SET_COMPUTE_PIPELINE: {
+                const LnvMtlComputePipeline_ *p = LNV_MTL_PTR(const LnvMtlComputePipeline_, c->u.set_pipeline.pipeline);
+                d->compute_pipeline = p;
+                [comp setComputePipelineState:p->pso];
+                break;
+            }
+            case LNV_GPU_CMD_DISPATCH:
+                if (c->u.dispatch.groups_x != 0u && c->u.dispatch.groups_y != 0u && c->u.dispatch.groups_z != 0u) {
+                    if (comp_dispatched) {
+                        if (@available(macOS 10.14, iOS 12.0, *)) {
+                            [comp memoryBarrierWithScope:MTLBarrierScopeBuffers | MTLBarrierScopeTextures];
+                        }
+                    }
+                    lnv_mtl_before_dispatch_(d, comp);
+                    [comp dispatchThreadgroups:MTLSizeMake((NSUInteger)c->u.dispatch.groups_x,
+                                                           (NSUInteger)c->u.dispatch.groups_y,
+                                                           (NSUInteger)c->u.dispatch.groups_z)
+                         threadsPerThreadgroup:d->compute_pipeline->threads_per_group];
+                    comp_dispatched = true;
+                }
+                break;
+            case LNV_GPU_CMD_DISPATCH_INDIRECT: {
+                const LnvMtlBuffer_ *arg = LNV_MTL_PTR(const LnvMtlBuffer_, c->u.indirect.buffer);
+                if (comp_dispatched) {
+                    if (@available(macOS 10.14, iOS 12.0, *)) {
+                        [comp memoryBarrierWithScope:MTLBarrierScopeBuffers | MTLBarrierScopeTextures];
+                    }
+                }
+                lnv_mtl_before_dispatch_(d, comp);
+                [comp dispatchThreadgroupsWithIndirectBuffer:arg->buffer
+                                        indirectBufferOffset:(NSUInteger)c->u.indirect.offset
+                                       threadsPerThreadgroup:d->compute_pipeline->threads_per_group];
+                comp_dispatched = true;
                 break;
             }
             case LNV_GPU_CMD_COPY_BUFFER: {
@@ -1630,6 +1890,7 @@ static LnvResult lnv_mtl_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
                 break;
             }
         }
+        if (comp != nil) [comp endEncoding];
         if (ren != nil) [ren endEncoding];
         if (blit != nil) [blit endEncoding];
         if (!d->imported) {
@@ -2065,6 +2326,8 @@ static const LnvGpuBackendInterface lnv_mtl_iface_ = {
     NULL,   /* timing_end_frame */
     NULL,   /* timing_read */
     lnv_mtl_format_features,
+    lnv_mtl_compute_pipeline_create,
+    lnv_mtl_compute_pipeline_destroy,
 };
 
 static const LnvGpuBackendInterface lnv_mtl_iface_imported_ = {
@@ -2105,6 +2368,8 @@ static const LnvGpuBackendInterface lnv_mtl_iface_imported_ = {
     NULL,   /* timing_end_frame */
     NULL,   /* timing_read */
     lnv_mtl_format_features,
+    lnv_mtl_compute_pipeline_create,
+    lnv_mtl_compute_pipeline_destroy,
 };
 
 LnvResult lnv_gpu_metal_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc *desc,

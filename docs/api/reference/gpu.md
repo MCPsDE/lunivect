@@ -40,6 +40,7 @@ typedef uint32_t LnvGpuObjectType;
 #define LNV_GPU_OBJECT_SHADER 4u
 #define LNV_GPU_OBJECT_PIPELINE 5u
 #define LNV_GPU_OBJECT_SWAPCHAIN 6u
+#define LNV_GPU_OBJECT_COMPUTE_PIPELINE 7u
 ```
 
 ### Resolved command stream
@@ -66,6 +67,13 @@ typedef uint32_t LnvGpuCmdType;
 #define LNV_GPU_CMD_COPY_TEXTURE_TO_BUFFER 13u
 #define LNV_GPU_CMD_TIMESTAMP 14u                /* RFC-0005: write a GPU timestamp outside a pass */
 #define LNV_GPU_CMD_SET_STENCIL_REF 15u          /* RFC-0022: dynamic stencil reference inside a render pass */
+#define LNV_GPU_CMD_BEGIN_COMPUTE_PASS 16u       /* RFC-0022: begin compute pass outside any render/compute pass */
+#define LNV_GPU_CMD_END_COMPUTE_PASS 17u         /* RFC-0022: end compute pass */
+#define LNV_GPU_CMD_SET_COMPUTE_PIPELINE 18u     /* RFC-0022: bind compute pipeline inside compute pass */
+#define LNV_GPU_CMD_DISPATCH 19u                 /* RFC-0022: dispatch workgroups inside compute pass */
+#define LNV_GPU_CMD_DISPATCH_INDIRECT 20u        /* RFC-0022: indirect dispatch inside compute pass */
+#define LNV_GPU_CMD_DRAW_INDIRECT 21u            /* RFC-0022: indirect draw inside render pass */
+#define LNV_GPU_CMD_DRAW_INDEXED_INDIRECT 22u    /* RFC-0022: indirect indexed draw inside render pass */
 #define LNV_GPU_CMD_COPY_TEXTURE 23u             /* RFC-0022 OQ-4: texture-to-texture copy outside a pass */
 ```
 
@@ -123,8 +131,10 @@ typedef struct LnvGpuResolvedBinding {
     uint32_t binding;
     LnvGpuBindingKind kind;
     LnvGpuNative object;          /* buffer, texture or sampler */
-    uint64_t offset;              /* uniform buffers */
-    uint64_t range;               /* uniform buffers: bytes, never 0 */
+    uint64_t offset;              /* uniform / storage buffers */
+    uint64_t range;               /* uniform / storage buffers: bytes, never 0 */
+    uint32_t mip_level;           /* STORAGE_TEXTURE[_ARRAY]: target mip level */
+    uint32_t array_layer;         /* STORAGE_TEXTURE: target slice */
 } LnvGpuResolvedBinding;
 ```
 
@@ -150,6 +160,8 @@ typedef struct LnvGpuCmd {
         struct { uint32_t group; uint32_t count; const LnvGpuResolvedBinding *bindings; } bind_group;
         struct { uint32_t vertex_count, instance_count, first_vertex, first_instance; } draw;
         struct { uint32_t index_count, instance_count, first_index; int32_t base_vertex; uint32_t first_instance; } draw_indexed;
+        struct { LnvGpuNative buffer; uint64_t offset; } indirect;   /* DRAW_INDIRECT, DRAW_INDEXED_INDIRECT, DISPATCH_INDIRECT */
+        struct { uint32_t groups_x, groups_y, groups_z; } dispatch;
         struct { LnvGpuNative src; uint64_t src_offset; LnvGpuNative dst; uint64_t dst_offset; uint64_t size; } copy_buffer;
         /* Both texture copy directions; rows are row_pitch bytes apart in the buffer. */
         struct {
@@ -261,6 +273,11 @@ typedef struct LnvGpuBackendInterface {
     /* Optional (RFC-0022 B-01): query supported usages for `format` at device creation/recovery.
      * NULL = derive from desktop-baseline LnvGpuFormatInfo. */
     LnvGpuFormatFeatures (*format_features)(void *self, LnvGpuFormat format);
+
+    /* Optional group (RFC-0022): compute pipelines. NULL when LNV_GPU_FEATURE_COMPUTE is not set. */
+    LnvResult (*compute_pipeline_create)(void *self, const LnvGpuComputePipelineDesc *desc,
+                                         LnvGpuNative compute_shader, LnvGpuNative *out);
+    void (*compute_pipeline_destroy)(void *self, LnvGpuNative pipeline);
 } LnvGpuBackendInterface;
 ```
 
@@ -360,12 +377,19 @@ typedef struct LnvGpuShader { uint64_t id; } LnvGpuShader;
 typedef struct LnvGpuPipeline { uint64_t id; } LnvGpuPipeline;
 ```
 
+#### `LnvGpuComputePipeline`
+
+```c
+typedef struct LnvGpuComputePipeline { uint64_t id; } LnvGpuComputePipeline;
+```
+
 ```c
 #define LNV_HANDLE_TAG_GPU_BUFFER 0x21u
 #define LNV_HANDLE_TAG_GPU_TEXTURE 0x22u
 #define LNV_HANDLE_TAG_GPU_SAMPLER 0x23u
 #define LNV_HANDLE_TAG_GPU_SHADER 0x24u
 #define LNV_HANDLE_TAG_GPU_PIPELINE 0x25u
+#define LNV_HANDLE_TAG_GPU_COMPUTE_PIPELINE 0x26u
 ```
 
 Handle type tags (the low 8 bits of a handle). The GPU module owns 0x20..0x2F.
@@ -857,8 +881,8 @@ LNV_ERR_UNSUPPORTED (LnvGpuTransient multi-use semantics remain guaranteed by th
 #define LNV_GPU_BUFFER_UNIFORM 0x04u
 #define LNV_GPU_BUFFER_COPY_SRC 0x08u
 #define LNV_GPU_BUFFER_COPY_DST 0x10u
-#define LNV_GPU_BUFFER_STORAGE 0x20u    /* Phase 6: LNV_ERR_NOT_IMPLEMENTED */
-#define LNV_GPU_BUFFER_INDIRECT 0x40u   /* Phase 6: LNV_ERR_NOT_IMPLEMENTED */
+#define LNV_GPU_BUFFER_STORAGE 0x20u    /* RFC-0022: raw byte-address buffer (needs STORAGE_BUFFERS; 4-byte multiple size; incompatible with UNIFORM) */
+#define LNV_GPU_BUFFER_INDIRECT 0x40u   /* RFC-0022: indirect draw/dispatch args (needs INDIRECT_DRAW; incompatible with UNIFORM) */
 ```
 
 #### `LnvGpuMemory`
@@ -950,7 +974,7 @@ typedef uint32_t LnvGpuTextureUsage;
 #define LNV_GPU_TEXTURE_RENDER_TARGET 0x02u
 #define LNV_GPU_TEXTURE_COPY_SRC 0x04u
 #define LNV_GPU_TEXTURE_COPY_DST 0x08u
-#define LNV_GPU_TEXTURE_STORAGE 0x10u        /* Phase 6 compute: LNV_ERR_NOT_IMPLEMENTED */
+#define LNV_GPU_TEXTURE_STORAGE 0x10u        /* RFC-0022: 1.0 write-only storage texture (needs STORAGE_TEXTURES + FORMAT_FEATURE_STORAGE; 2D/2D_ARRAY, 1x) */
 #define LNV_GPU_TEXTURE_DEPTH_STENCIL 0x20u  /* depth/stencil attachment (RFC-0022); may combine with SAMPLED */
 ```
 
@@ -1216,6 +1240,7 @@ typedef uint32_t LnvGpuShaderStage;
 ```c
 #define LNV_GPU_STAGE_VERTEX 0x1u
 #define LNV_GPU_STAGE_FRAGMENT 0x2u
+#define LNV_GPU_STAGE_COMPUTE 0x4u
 ```
 
 #### `LnvGpuBindingKind`
@@ -1228,18 +1253,33 @@ typedef uint32_t LnvGpuBindingKind;
 #define LNV_GPU_BINDING_UNIFORM_BUFFER 1u
 #define LNV_GPU_BINDING_TEXTURE 2u
 #define LNV_GPU_BINDING_SAMPLER 3u
-#define LNV_GPU_BINDING_TEXTURE_ARRAY 4u      /* RFC-0005: HLSL Texture2DArray (shares LNV_GPU_MAX_TEXTURE_SLOTS) */
-#define LNV_GPU_BINDING_TEXTURE_CUBE 5u       /* RFC-0022: HLSL TextureCube (shares LNV_GPU_MAX_TEXTURE_SLOTS) */
-#define LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY 6u /* RFC-0022: HLSL TextureCubeArray (shares LNV_GPU_MAX_TEXTURE_SLOTS) */
+#define LNV_GPU_BINDING_TEXTURE_ARRAY 4u        /* RFC-0005: HLSL Texture2DArray (shares LNV_GPU_MAX_TEXTURE_SLOTS) */
+#define LNV_GPU_BINDING_TEXTURE_CUBE 5u         /* RFC-0022: HLSL TextureCube (shares LNV_GPU_MAX_TEXTURE_SLOTS) */
+#define LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY 6u   /* RFC-0022: HLSL TextureCubeArray (shares LNV_GPU_MAX_TEXTURE_SLOTS) */
+#define LNV_GPU_BINDING_STORAGE_BUFFER_RO 7u    /* RFC-0022: read-only ByteAddressBuffer SRV (t#, shares MAX_TEXTURE_SLOTS); valid in VS/FS/CS */
+#define LNV_GPU_BINDING_STORAGE_BUFFER_RW 8u    /* RFC-0022: read-write RWByteAddressBuffer UAV (u#, < MAX_STORAGE_SLOTS); valid in CS */
+#define LNV_GPU_BINDING_STORAGE_TEXTURE 9u      /* RFC-0022: write-only RWTexture2D UAV (u#, < MAX_STORAGE_SLOTS); 2D only; valid in CS */
+#define LNV_GPU_BINDING_STORAGE_TEXTURE_ARRAY 10u /* RFC-0022: write-only RWTexture2DArray UAV (u#, < MAX_STORAGE_SLOTS); 2D_ARRAY only; valid in CS */
 ```
 
 ```c
 #define LNV_GPU_MAX_UNIFORM_SLOTS 14u    /* API ceiling (D3D11 b0..b13); runtime limit is LnvGpuCaps::max_uniform_blocks_per_stage */
 #define LNV_GPU_MAX_TEXTURE_SLOTS 64u    /* API ceiling; runtime limit is LnvGpuCaps::max_sampled_textures_per_stage */
 #define LNV_GPU_MAX_SAMPLER_SLOTS 16u    /* API ceiling (D3D11 s0..s15); runtime limit is LnvGpuCaps::max_samplers_per_stage */
+#define LNV_GPU_MAX_STORAGE_SLOTS 8u     /* API ceiling (D3D11 FL 11_0 CS UAV u0..u7); runtime limit is LnvGpuCaps::max_storage_*_per_stage */
 ```
 
 Flat per-kind API declaration ceilings (runtime limits are bounded by LnvGpuCaps, RFC-0022 B-05).
+
+#### `LnvGpuShaderFlags`
+
+```c
+typedef uint32_t LnvGpuShaderFlags;
+```
+
+```c
+#define LNV_GPU_SHADER_FLAG_STORAGE_TEXTURES_WRITE_ONLY 0x1u /* RFC-0022 Rev-OQ-3: shaderc verified all STORAGE_TEXTURE[_ARRAY] bindings are write-only */
+```
 
 #### `LnvGpuBindingDecl`
 
@@ -1249,22 +1289,23 @@ typedef struct LnvGpuBindingDecl {
     uint32_t binding;             /* < LNV_GPU_MAX_BINDINGS_PER_GROUP */
     LnvGpuBindingKind kind;
     uint32_t min_size;            /* uniform buffers: bytes the shader reads; 0 = unchecked */
-    uint32_t slot;                /* < LNV_GPU_MAX_{UNIFORM,TEXTURE,SAMPLER}_SLOTS for its kind */
+    uint32_t slot;                /* < LNV_GPU_MAX_{UNIFORM,TEXTURE,SAMPLER,STORAGE}_SLOTS for its register class */
 } LnvGpuBindingDecl;
 ```
 
 One resource a shader uses, from shader reflection (generated by shaderc).
 `group`/`binding` address it in bind groups (Vulkan descriptor set/binding). `slot` is the
 flat per-kind index the compiled shader uses on backends without binding groups: the D3D11
-register (b# uniform buffers, t# textures, s# samplers) or the Metal argument index. Slots of
-the same kind must be unique within a shader; the vertex and fragment stages have separate slots.
+register (b# uniform buffers, t# textures and read-only storage buffers, s# samplers, u#
+read-write storage buffers and storage textures) or the Metal argument index. Slots of the
+same register class must be unique within a shader; each stage has separate slots.
 
 #### `LnvGpuShaderDesc`
 
 ```c
 typedef struct LnvGpuShaderDesc {
     uint32_t size;                /* = sizeof(LnvGpuShaderDesc) */
-    LnvGpuShaderStage stage;      /* exactly one stage */
+    LnvGpuShaderStage stage;      /* exactly one stage (VERTEX, FRAGMENT, or COMPUTE) */
     LnvGpuShaderFormat format;    /* must equal LnvGpuCaps::shader_format */
     const void *code;
     size_t code_size;
@@ -1272,6 +1313,9 @@ typedef struct LnvGpuShaderDesc {
     const LnvGpuBindingDecl *bindings;
     uint32_t binding_count;
     const char *debug_name;
+    /* RFC-0022 (read only when `size` covers them; populated by shaderc): */
+    uint32_t workgroup_size[3];   /* LNV_GPU_STAGE_COMPUTE: [numthreads(x,y,z)] >= 1; non-CS: {0, 0, 0} */
+    LnvGpuShaderFlags flags;      /* LNV_GPU_SHADER_FLAG_* (STORAGE_TEXTURES_WRITE_ONLY required if binding storage textures) */
 } LnvGpuShaderDesc;
 ```
 
@@ -1534,6 +1578,53 @@ destroyed afterwards.
 LNV_API void lnv_gpu_pipeline_destroy(LnvGpuDevice *device, LnvGpuPipeline pipeline);
 ```
 
+#### `LnvGpuComputePipelineDesc`
+
+```c
+typedef struct LnvGpuComputePipelineDesc {
+    uint32_t size;                /* = sizeof(LnvGpuComputePipelineDesc) */
+    LnvGpuShader compute_shader;  /* stage == LNV_GPU_STAGE_COMPUTE */
+    const char *debug_name;
+} LnvGpuComputePipelineDesc;
+```
+
+#### `lnv_gpu_compute_pipeline_desc_default`
+
+```c
+LNV_INLINE LnvGpuComputePipelineDesc lnv_gpu_compute_pipeline_desc_default(void)
+;
+```
+
+#### `lnv_gpu_compute_pipeline_create`
+
+```c
+LNV_API LnvResult lnv_gpu_compute_pipeline_create(LnvGpuDevice *device,
+                                                  const LnvGpuComputePipelineDesc *desc,
+                                                  LnvGpuComputePipeline *out_pipeline);
+```
+
+Create a compute pipeline (RFC-0022). The shader handle may be destroyed afterwards.
+Requires LNV_GPU_FEATURE_COMPUTE; shaders declaring STORAGE_TEXTURE[_ARRAY] must carry
+LNV_GPU_SHADER_FLAG_STORAGE_TEXTURES_WRITE_ONLY (otherwise LNV_ERR_UNSUPPORTED).
+@return LNV_OK, LNV_ERR_UNSUPPORTED, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE,
+        LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST, LNV_ERR_WRONG_THREAD.
+@ownership Caller owns the handle; destroy with lnv_gpu_compute_pipeline_destroy.
+@thread owner thread
+@stability stable
+
+#### `lnv_gpu_compute_pipeline_destroy`
+
+```c
+LNV_API void lnv_gpu_compute_pipeline_destroy(LnvGpuDevice *device, LnvGpuComputePipeline pipeline);
+```
+
+Invalidate the compute pipeline handle now; native object released after last possible GPU use (RFC-0022).
+Accepts stale/null handles.
+@return void.
+@ownership Releases the handle.
+@thread owner thread
+@stability stable
+
 ### Swapchains
 
 #### `LnvGpuSwapchainDesc`
@@ -1711,11 +1802,14 @@ typedef uint32_t LnvGpuIndexFormat;
 ```c
 typedef struct LnvGpuBindGroupEntry {
     uint32_t binding;
-    LnvGpuBuffer buffer;          /* UNIFORM usage */
-    uint64_t offset;              /* multiple of LnvGpuCaps::uniform_offset_alignment */
-    uint64_t range;               /* 0 = to the end of the buffer (at most LNV_GPU_MAX_UNIFORM_SIZE) */
-    LnvGpuTexture texture;        /* SAMPLED usage */
+    LnvGpuBuffer buffer;          /* UNIFORM or STORAGE usage */
+    uint64_t offset;              /* UNIFORM: multiple of uniform_offset_alignment; STORAGE: multiple of storage_offset_alignment */
+    uint64_t range;               /* 0 = to the end of the buffer (UNIFORM <= max_uniform_block_size; STORAGE multiple of 4) */
+    LnvGpuTexture texture;        /* SAMPLED or STORAGE usage */
     LnvGpuSampler sampler;
+    /* RFC-0022 (zero-initialized defaults match Phase 1-4 behavior): */
+    uint32_t mip_level;           /* STORAGE_TEXTURE[_ARRAY] only: target mip level (0 for SAMPLED textures) */
+    uint32_t array_layer;         /* STORAGE_TEXTURE only: target slice (0 for 2D; STORAGE_TEXTURE_ARRAY binds full array) */
 } LnvGpuBindGroupEntry;
 ```
 
@@ -1728,6 +1822,41 @@ typedef struct LnvGpuBindGroupDesc {
     const LnvGpuBindGroupEntry *entries;
     uint32_t entry_count;         /* <= LNV_GPU_MAX_BINDINGS_PER_GROUP */
 } LnvGpuBindGroupDesc;
+```
+
+#### `LnvGpuDrawIndirectArgs`
+
+```c
+typedef struct LnvGpuDrawIndirectArgs {
+    uint32_t vertex_count;
+    uint32_t instance_count;
+    uint32_t first_vertex;
+    uint32_t first_instance;
+} LnvGpuDrawIndirectArgs;
+```
+
+Standard indirect command argument layouts (byte-identical across D3D11, D3D12, Vulkan, Metal; RFC-0022).
+
+#### `LnvGpuDrawIndexedIndirectArgs`
+
+```c
+typedef struct LnvGpuDrawIndexedIndirectArgs {
+    uint32_t index_count;
+    uint32_t instance_count;
+    uint32_t first_index;
+    int32_t  base_vertex;
+    uint32_t first_instance;
+} LnvGpuDrawIndexedIndirectArgs;
+```
+
+#### `LnvGpuDispatchIndirectArgs`
+
+```c
+typedef struct LnvGpuDispatchIndirectArgs {
+    uint32_t groups_x;
+    uint32_t groups_y;
+    uint32_t groups_z;
+} LnvGpuDispatchIndirectArgs;
 ```
 
 #### `lnv_gpu_acquire_command_buffer`
@@ -1748,7 +1877,7 @@ LNV_API LnvResult lnv_gpu_submit(LnvGpuDevice *device, LnvGpuCommandBuffer *cmd)
 
 Submit and release the command buffer. Pending buffer/texture updates are applied first.
 @return LNV_OK; the first recording error of `cmd` (nothing of it executes; see lnv_context_last_error);
-        LNV_ERR_PRECONDITION (render pass still open); LNV_ERR_DEVICE_LOST.
+        LNV_ERR_PRECONDITION (render pass, compute pass, or timing scope still open); LNV_ERR_DEVICE_LOST.
 
 #### `lnv_gpu_cmd_error`
 
@@ -1825,6 +1954,8 @@ LNV_API void lnv_gpu_cmd_set_index_buffer(LnvGpuCommandBuffer *cmd, LnvGpuBuffer
 LNV_API void lnv_gpu_cmd_set_bind_group(LnvGpuCommandBuffer *cmd, uint32_t group, const LnvGpuBindGroupDesc *desc);
 ```
 
+Bind a group of resources inside an open render or compute pass.
+
 #### `lnv_gpu_cmd_push_uniforms`
 
 ```c
@@ -1832,7 +1963,7 @@ LNV_API void lnv_gpu_cmd_push_uniforms(LnvGpuCommandBuffer *cmd, uint32_t group,
                                        uint32_t size);
 ```
 
-Copy `size` bytes into per-frame memory and bind them as uniform buffer (group, binding).
+Copy `size` bytes into per-frame memory and bind them as uniform buffer (group, binding) inside a render or compute pass.
 
 #### `lnv_gpu_cmd_draw`
 
@@ -1848,6 +1979,98 @@ LNV_API void lnv_gpu_cmd_draw_indexed(LnvGpuCommandBuffer *cmd, uint32_t index_c
                                       uint32_t first_index, int32_t base_vertex, uint32_t first_instance);
 ```
 
+#### `lnv_gpu_cmd_draw_indirect`
+
+```c
+LNV_API void lnv_gpu_cmd_draw_indirect(LnvGpuCommandBuffer *cmd, LnvGpuBuffer buffer, uint64_t offset);
+```
+
+Draw primitives with arguments read from `buffer` (LNV_GPU_BUFFER_INDIRECT) at `offset` (multiple of 4) (RFC-0022).
+Requires LNV_GPU_FEATURE_INDIRECT_DRAW and an open render pass. Buffer must contain at least
+sizeof(LnvGpuDrawIndirectArgs) bytes from `offset`.
+@return void (errors recorded on `cmd`).
+@ownership Borrows `cmd`.
+@thread owner thread
+@stability stable
+
+#### `lnv_gpu_cmd_draw_indexed_indirect`
+
+```c
+LNV_API void lnv_gpu_cmd_draw_indexed_indirect(LnvGpuCommandBuffer *cmd, LnvGpuBuffer buffer, uint64_t offset);
+```
+
+Indexed draw with arguments read from `buffer` (LNV_GPU_BUFFER_INDIRECT) at `offset` (multiple of 4) (RFC-0022).
+Requires LNV_GPU_FEATURE_INDIRECT_DRAW, an open render pass, and a bound index buffer. Buffer must contain
+at least sizeof(LnvGpuDrawIndexedIndirectArgs) bytes from `offset`.
+@return void (errors recorded on `cmd`).
+@ownership Borrows `cmd`.
+@thread owner thread
+@stability stable
+
+#### `lnv_gpu_cmd_begin_compute_pass`
+
+```c
+LNV_API void lnv_gpu_cmd_begin_compute_pass(LnvGpuCommandBuffer *cmd);
+```
+
+Begin a compute pass outside any render or compute pass (RFC-0022). Requires LNV_GPU_FEATURE_COMPUTE.
+Graphics commands, copy commands, timing commands, and nested passes are forbidden until end_compute_pass.
+@return void (errors recorded on `cmd`).
+@ownership Borrows `cmd`.
+@thread owner thread
+@stability stable
+
+#### `lnv_gpu_cmd_end_compute_pass`
+
+```c
+LNV_API void lnv_gpu_cmd_end_compute_pass(LnvGpuCommandBuffer *cmd);
+```
+
+End the open compute pass (RFC-0022).
+@return void (errors recorded on `cmd`).
+@ownership Borrows `cmd`.
+@thread owner thread
+@stability stable
+
+#### `lnv_gpu_cmd_set_compute_pipeline`
+
+```c
+LNV_API void lnv_gpu_cmd_set_compute_pipeline(LnvGpuCommandBuffer *cmd, LnvGpuComputePipeline pipeline);
+```
+
+Bind a compute pipeline inside an open compute pass (RFC-0022).
+@return void (errors recorded on `cmd`).
+@ownership Borrows `cmd`.
+@thread owner thread
+@stability stable
+
+#### `lnv_gpu_cmd_dispatch`
+
+```c
+LNV_API void lnv_gpu_cmd_dispatch(LnvGpuCommandBuffer *cmd, uint32_t groups_x, uint32_t groups_y, uint32_t groups_z);
+```
+
+Dispatch `groups_x * groups_y * groups_z` workgroups inside an open compute pass (RFC-0022).
+If any dimension is 0, the call validates bindings and records a no-op; exceeding
+LnvGpuCaps::max_compute_workgroups[i] records LNV_ERR_LIMIT_EXCEEDED.
+@return void (errors recorded on `cmd`).
+@ownership Borrows `cmd`.
+@thread owner thread
+@stability stable
+
+#### `lnv_gpu_cmd_dispatch_indirect`
+
+```c
+LNV_API void lnv_gpu_cmd_dispatch_indirect(LnvGpuCommandBuffer *cmd, LnvGpuBuffer buffer, uint64_t offset);
+```
+
+Indirect compute dispatch reading LnvGpuDispatchIndirectArgs from `buffer` (LNV_GPU_BUFFER_INDIRECT)
+at `offset` (multiple of 4) inside an open compute pass (RFC-0022). Requires LNV_GPU_FEATURE_INDIRECT_DRAW.
+@return void (errors recorded on `cmd`).
+@ownership Borrows `cmd`.
+@thread owner thread
+@stability stable
+
 #### `lnv_gpu_cmd_copy_buffer`
 
 ```c
@@ -1855,7 +2078,7 @@ LNV_API void lnv_gpu_cmd_copy_buffer(LnvGpuCommandBuffer *cmd, LnvGpuBuffer src,
                                      uint64_t dst_offset, uint64_t size);
 ```
 
-Outside a render pass. Offsets and size are multiples of 4.
+Outside any render or compute pass. Offsets and size are multiples of 4.
 
 #### `lnv_gpu_cmd_copy_texture_to_buffer`
 

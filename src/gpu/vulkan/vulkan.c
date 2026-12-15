@@ -206,6 +206,7 @@ typedef struct LnvVk_ {
     VkDebugUtilsMessengerEXT messenger;
     VmaAllocator vma;
     bool swapchain_ext, present_wait, debug_names, anisotropy, independent_blend, depth_bias_clamp, cube_array;
+    bool queue_supports_compute, draw_indirect_first_instance, storage_image_write_no_fmt;
 #if LNV_VK_HAS_ANDROID_AHB
     bool ahb_ext;
     bool foreign_ext;
@@ -230,6 +231,7 @@ typedef struct LnvVk_ {
     VkCommandBuffer cb;
     uint64_t exec_serial;
     const LnvVkPipeline_ *pipeline;
+    const LnvVkPipeline_ *compute_pipeline;
     const LnvVkTexture_ *pass_ro_depth;
     LnvGpuResolvedBinding bound[LNV_GPU_MAX_BIND_GROUPS][LNV_GPU_MAX_BINDINGS_PER_GROUP];
     bool group_dirty[LNV_GPU_MAX_BIND_GROUPS];
@@ -446,6 +448,10 @@ static const char *lnv_vk_missing_feature_(const LnvVk_ *d, VkFormat f, LnvGpuTe
     if ((usage & LNV_GPU_TEXTURE_DEPTH_STENCIL) && !(have & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) return "depth/stencil";
     if ((usage & LNV_GPU_TEXTURE_COPY_SRC) && !(have & VK_FORMAT_FEATURE_TRANSFER_SRC_BIT)) return "copying from";
     if ((usage & LNV_GPU_TEXTURE_COPY_DST) && !(have & VK_FORMAT_FEATURE_TRANSFER_DST_BIT)) return "copying to";
+    if ((usage & LNV_GPU_TEXTURE_STORAGE) &&
+        (!d->storage_image_write_no_fmt || !(have & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT))) {
+        return "storage";
+    }
     return "";
 }
 
@@ -779,7 +785,7 @@ static LnvResult lnv_vk_alloc_set_(LnvVk_ *d, VkDescriptorSetLayout layout, VkDe
         VkDescriptorSetAllocateInfo ai;
         VkResult vr;
         if (f->pool_used == f->pool_count) {
-            VkDescriptorPoolSize sizes[3];
+            VkDescriptorPoolSize sizes[5];
             VkDescriptorPoolCreateInfo pi;
             if (!lnv_vk_grow_(d, (void **)&f->pools, &f->pool_cap, f->pool_count + 1u, sizeof(VkDescriptorPool))) {
                 return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
@@ -790,10 +796,14 @@ static LnvResult lnv_vk_alloc_set_(LnvVk_ *d, VkDescriptorSetLayout layout, VkDe
             sizes[1].descriptorCount = LNV_VK_POOL_SETS * 4u;
             sizes[2].type = VK_DESCRIPTOR_TYPE_SAMPLER;
             sizes[2].descriptorCount = LNV_VK_POOL_SETS * 4u;
+            sizes[3].type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            sizes[3].descriptorCount = LNV_VK_POOL_SETS * 4u;
+            sizes[4].type = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+            sizes[4].descriptorCount = LNV_VK_POOL_SETS * 4u;
             LNV_VK_ZERO(pi);
             pi.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
             pi.maxSets = LNV_VK_POOL_SETS;
-            pi.poolSizeCount = 3;
+            pi.poolSizeCount = 5;
             pi.pPoolSizes = sizes;
             vr = d->dt.vkCreateDescriptorPool(d->device, &pi, NULL, &f->pools[f->pool_count]);
             if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkCreateDescriptorPool");
@@ -863,6 +873,9 @@ static void lnv_vk_release_device_(LnvVk_ *d)
     d->independent_blend = false;
     d->depth_bias_clamp = false;
     d->cube_array = false;
+    d->queue_supports_compute = false;
+    d->draw_indirect_first_instance = false;
+    d->storage_image_write_no_fmt = false;
 #if LNV_VK_HAS_ANDROID_AHB
     d->ahb_ext = false;
     d->foreign_ext = false;
@@ -878,6 +891,7 @@ static void lnv_vk_release_device_(LnvVk_ *d)
     d->external_frame = 0;
     d->cb = VK_NULL_HANDLE;
     d->pipeline = NULL;
+    d->compute_pipeline = NULL;
     d->pass_ro_depth = NULL;
     d->wait_count = 0;
     d->imported_count = 0;
@@ -952,6 +966,10 @@ static LnvGpuFormatFeatures lnv_vk_format_features(void *self, LnvGpuFormat form
             bits |= LNV_GPU_FORMAT_FEATURE_MSAA_RESOLVE;
         }
     }
+    if (d->storage_image_write_no_fmt && !lnv_gpu_format_is_depth_(format) && !info->srgb &&
+        (opt & VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT) != 0u) {
+        bits |= LNV_GPU_FORMAT_FEATURE_STORAGE;
+    }
     return bits;
 }
 
@@ -1025,6 +1043,8 @@ static LnvResult lnv_vk_buffer_create(void *self, const LnvGpuBufferDesc *desc, 
         if (desc->usage & LNV_GPU_BUFFER_VERTEX) usage |= VK_BUFFER_USAGE_VERTEX_BUFFER_BIT;
         if (desc->usage & LNV_GPU_BUFFER_INDEX) usage |= VK_BUFFER_USAGE_INDEX_BUFFER_BIT;
         if (desc->usage & LNV_GPU_BUFFER_UNIFORM) usage |= VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
+        if (desc->usage & LNV_GPU_BUFFER_STORAGE) usage |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+        if (desc->usage & LNV_GPU_BUFFER_INDIRECT) usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
         if (desc->usage & LNV_GPU_BUFFER_COPY_SRC) usage |= VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
         if ((desc->usage & LNV_GPU_BUFFER_COPY_DST) || initial != NULL) usage |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     }
@@ -1166,6 +1186,10 @@ static VkImageView lnv_vk_slice_view_(LnvVk_ *d, LnvVkTexture_ *t, uint32_t mip,
     VkImageView v = VK_NULL_HANDLE;
     VkResult vr;
     if (mip == 0u && layer == 0u && t->rt_view != VK_NULL_HANDLE) return t->rt_view;
+    if (mip == 0u && layer == 0u && t->dimension == LNV_GPU_TEXTURE_DIMENSION_2D && t->mips == 1u &&
+        t->layers == 1u && t->view != VK_NULL_HANDLE && !lnv_gpu_format_is_depth_(t->format)) {
+        return t->view;
+    }
     f = &d->frames[d->recording_frame % d->fif];
     if (!lnv_vk_grow_(d, (void **)&f->temp_views, &f->temp_view_cap, f->temp_view_count + 1u, sizeof(VkImageView))) {
         if (d->exec_error == LNV_OK) {
@@ -1174,6 +1198,32 @@ static VkImageView lnv_vk_slice_view_(LnvVk_ *d, LnvVkTexture_ *t, uint32_t mip,
         return VK_NULL_HANDLE;
     }
     vr = lnv_vk_view_(d, t->image, t->vk_format, VK_IMAGE_VIEW_TYPE_2D, lnv_vk_aspect_(t->format), mip, 1u, layer, 1u, &v);
+    if (vr != VK_SUCCESS) {
+        if (d->exec_error == LNV_OK) d->exec_error = lnv_vk_fail_(d, vr, "vkCreateImageView");
+        return VK_NULL_HANDLE;
+    }
+    f->temp_views[f->temp_view_count++] = v;
+    return v;
+}
+
+static VkImageView lnv_vk_mip_array_view_(LnvVk_ *d, LnvVkTexture_ *t, uint32_t mip)
+{
+    LnvVkFrame_ *f;
+    VkImageView v = VK_NULL_HANDLE;
+    VkResult vr;
+    if (mip == 0u && t->mips == 1u && t->dimension == LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY &&
+        t->view != VK_NULL_HANDLE) {
+        return t->view;
+    }
+    f = &d->frames[d->recording_frame % d->fif];
+    if (!lnv_vk_grow_(d, (void **)&f->temp_views, &f->temp_view_cap, f->temp_view_count + 1u, sizeof(VkImageView))) {
+        if (d->exec_error == LNV_OK) {
+            d->exec_error = lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory allocating array mip view");
+        }
+        return VK_NULL_HANDLE;
+    }
+    vr = lnv_vk_view_(d, t->image, t->vk_format, VK_IMAGE_VIEW_TYPE_2D_ARRAY, lnv_vk_aspect_(t->format), mip, 1u, 0u,
+                      t->layers, &v);
     if (vr != VK_SUCCESS) {
         if (d->exec_error == LNV_OK) d->exec_error = lnv_vk_fail_(d, vr, "vkCreateImageView");
         return VK_NULL_HANDLE;
@@ -1248,6 +1298,7 @@ static LnvResult lnv_vk_texture_create(void *self, const LnvGpuTextureDesc *desc
     if (desc->usage & LNV_GPU_TEXTURE_SAMPLED) ii.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
     if (desc->usage & LNV_GPU_TEXTURE_RENDER_TARGET) ii.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     if (desc->usage & LNV_GPU_TEXTURE_DEPTH_STENCIL) ii.usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
+    if (desc->usage & LNV_GPU_TEXTURE_STORAGE) ii.usage |= VK_IMAGE_USAGE_STORAGE_BIT;
     if (desc->usage & LNV_GPU_TEXTURE_COPY_SRC) ii.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     if ((desc->usage & LNV_GPU_TEXTURE_COPY_DST) || initial != NULL) ii.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     if (t->sample_count > 1u && d->it.vkGetPhysicalDeviceImageFormatProperties != NULL) {
@@ -1496,12 +1547,18 @@ static VkColorComponentFlags lnv_vk_write_mask_(uint32_t m)
 
 static VkDescriptorType lnv_vk_descriptor_type_(LnvGpuBindingKind k)
 {
-    if (k == LNV_GPU_BINDING_UNIFORM_BUFFER) return VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    if (k == LNV_GPU_BINDING_TEXTURE || k == LNV_GPU_BINDING_TEXTURE_ARRAY ||
-        k == LNV_GPU_BINDING_TEXTURE_CUBE || k == LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY) {
-        return VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    switch (k) {
+    case LNV_GPU_BINDING_UNIFORM_BUFFER: return VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+    case LNV_GPU_BINDING_TEXTURE:
+    case LNV_GPU_BINDING_TEXTURE_ARRAY:
+    case LNV_GPU_BINDING_TEXTURE_CUBE:
+    case LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY: return VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    case LNV_GPU_BINDING_STORAGE_BUFFER_RO:
+    case LNV_GPU_BINDING_STORAGE_BUFFER_RW: return VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    case LNV_GPU_BINDING_STORAGE_TEXTURE:
+    case LNV_GPU_BINDING_STORAGE_TEXTURE_ARRAY: return VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    default: return VK_DESCRIPTOR_TYPE_SAMPLER;
     }
-    return VK_DESCRIPTOR_TYPE_SAMPLER;
 }
 
 static void lnv_vk_pipeline_free_(LnvVk_ *d, LnvVkPipeline_ *p)
@@ -1763,6 +1820,79 @@ static void lnv_vk_pipeline_destroy(void *self, LnvGpuNative n)
     lnv_vk_pipeline_free_(lnv_vk_(self), LNV_VK_PTR(LnvVkPipeline_, n));
 }
 
+static LnvResult lnv_vk_compute_pipeline_create(void *self, const LnvGpuComputePipelineDesc *desc, LnvGpuNative csn,
+                                                LnvGpuNative *out)
+{
+    LnvVk_ *d = lnv_vk_(self);
+    const LnvVkShader_ *cs = LNV_VK_PTR(const LnvVkShader_, csn);
+    LnvVkPipeline_ *p;
+    VkPipelineLayoutCreateInfo li;
+    VkComputePipelineCreateInfo ci;
+    uint32_t i, g;
+    VkResult vr;
+    LNV_UNUSED(desc);
+    p = (LnvVkPipeline_ *)lnv_vk_alloc_(d, sizeof(LnvVkPipeline_));
+    if (p == NULL) return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
+    memset(p, 0, sizeof(*p));
+    for (i = 0; i < cs->binding_count; ++i) {
+        const LnvGpuBindingDecl *b = &cs->bindings[i];
+        p->binding_mask[b->group] |= 1u << b->binding;
+        p->kind[b->group][b->binding] = b->kind;
+        if (b->group + 1u > p->set_count) p->set_count = b->group + 1u;
+    }
+    for (g = 0; g < p->set_count; ++g) {
+        VkDescriptorSetLayoutBinding lb[LNV_GPU_MAX_BINDINGS_PER_GROUP];
+        VkDescriptorSetLayoutCreateInfo sli;
+        uint32_t n = 0, b;
+        for (b = 0; b < LNV_GPU_MAX_BINDINGS_PER_GROUP; ++b) {
+            if (!(p->binding_mask[g] & (1u << b))) continue;
+            LNV_VK_ZERO(lb[n]);
+            lb[n].binding = b;
+            lb[n].descriptorType = lnv_vk_descriptor_type_(p->kind[g][b]);
+            lb[n].descriptorCount = 1;
+            lb[n].stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
+            n++;
+        }
+        LNV_VK_ZERO(sli);
+        sli.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+        sli.bindingCount = n;
+        sli.pBindings = lb;
+        vr = d->dt.vkCreateDescriptorSetLayout(d->device, &sli, NULL, &p->set_layouts[g]);
+        if (vr != VK_SUCCESS) {
+            lnv_vk_pipeline_free_(d, p);
+            return lnv_vk_fail_(d, vr, "vkCreateDescriptorSetLayout");
+        }
+    }
+    LNV_VK_ZERO(li);
+    li.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    li.setLayoutCount = p->set_count;
+    li.pSetLayouts = p->set_layouts;
+    vr = d->dt.vkCreatePipelineLayout(d->device, &li, NULL, &p->layout);
+    if (vr != VK_SUCCESS) {
+        lnv_vk_pipeline_free_(d, p);
+        return lnv_vk_fail_(d, vr, "vkCreatePipelineLayout");
+    }
+    LNV_VK_ZERO(ci);
+    ci.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+    ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+    ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT;
+    ci.stage.module = cs->module;
+    ci.stage.pName = cs->entry;
+    ci.layout = p->layout;
+    vr = d->dt.vkCreateComputePipelines(d->device, VK_NULL_HANDLE, 1, &ci, NULL, &p->pipeline);
+    if (vr != VK_SUCCESS) {
+        lnv_vk_pipeline_free_(d, p);
+        return lnv_vk_fail_(d, vr, "vkCreateComputePipelines");
+    }
+    *out = LNV_VK_NATIVE(p);
+    return LNV_OK;
+}
+
+static void lnv_vk_compute_pipeline_destroy(void *self, LnvGpuNative n)
+{
+    lnv_vk_pipeline_free_(lnv_vk_(self), LNV_VK_PTR(LnvVkPipeline_, n));
+}
+
 static void lnv_vk_set_name_(const LnvVk_ *d, VkObjectType type, uint64_t handle, const char *name)
 {
     VkDebugUtilsObjectNameInfoEXT ni;
@@ -1792,6 +1922,7 @@ static void lnv_vk_set_debug_name(void *self, LnvGpuObjectType type, LnvGpuNativ
         lnv_vk_set_name_(d, VK_OBJECT_TYPE_SHADER_MODULE, LNV_VK_U64(LNV_VK_PTR(LnvVkShader_, n)->module), name);
         break;
     case LNV_GPU_OBJECT_PIPELINE:
+    case LNV_GPU_OBJECT_COMPUTE_PIPELINE:
         lnv_vk_set_name_(d, VK_OBJECT_TYPE_PIPELINE, LNV_VK_U64(LNV_VK_PTR(LnvVkPipeline_, n)->pipeline), name);
         break;
     case LNV_GPU_OBJECT_SWAPCHAIN: {
@@ -2066,6 +2197,10 @@ static size_t lnv_vk_prepare_pass_(LnvVk_ *d, const LnvGpuCmd *cmds, size_t begi
     for (i = begin + 1; i < count && cmds[i].type != LNV_GPU_CMD_END_PASS; ++i) {
         const LnvGpuCmd *c = &cmds[i];
         uint32_t k;
+        if (c->type == LNV_GPU_CMD_DRAW_INDIRECT || c->type == LNV_GPU_CMD_DRAW_INDEXED_INDIRECT) {
+            lnv_vk_want_(d, VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
+            continue;
+        }
         if (c->type != LNV_GPU_CMD_SET_BIND_GROUP) continue;
         for (k = 0; k < c->u.bind_group.count; ++k) {
             LnvGpuBindingKind bk = c->u.bind_group.bindings[k].kind;
@@ -2211,10 +2346,43 @@ static void lnv_vk_begin_pass_(LnvVk_ *d, const LnvGpuCmd *c)
     memset(d->group_dirty, 0, sizeof(d->group_dirty));
 }
 
-/* Allocate, write and bind the descriptor sets of the bound pipeline whose groups changed. */
-static LnvResult lnv_vk_bind_sets_(LnvVk_ *d)
+/* Barrier before a compute dispatch: transitions sampled textures to SHADER_READ_ONLY_OPTIMAL,
+ * storage textures to GENERAL, and ensures earlier writes are visible to compute (and indirect). */
+static void lnv_vk_prepare_dispatch_(LnvVk_ *d, bool is_indirect)
 {
-    const LnvVkPipeline_ *p = d->pipeline;
+    const LnvVkPipeline_ *p = d->compute_pipeline;
+    uint32_t g, b;
+    VkPipelineStageFlags stages = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    VkAccessFlags access = VK_ACCESS_UNIFORM_READ_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
+    if (is_indirect) {
+        stages |= VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT;
+        access |= VK_ACCESS_INDIRECT_COMMAND_READ_BIT;
+    }
+    lnv_vk_want_(d, stages, access);
+    for (g = 0; g < p->set_count; ++g) {
+        if (p->binding_mask[g] == 0u) continue;
+        for (b = 0; b < LNV_GPU_MAX_BINDINGS_PER_GROUP; ++b) {
+            const LnvGpuResolvedBinding *rb;
+            LnvGpuBindingKind bk;
+            if (!(p->binding_mask[g] & (1u << b))) continue;
+            bk = p->kind[g][b];
+            rb = &d->bound[g][b];
+            if (bk == LNV_GPU_BINDING_TEXTURE || bk == LNV_GPU_BINDING_TEXTURE_ARRAY ||
+                bk == LNV_GPU_BINDING_TEXTURE_CUBE || bk == LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY) {
+                LnvVkTexture_ *t = LNV_VK_PTR(LnvVkTexture_, rb->object);
+                lnv_vk_transition_(d, t, 0u, t->mips, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false);
+            } else if (bk == LNV_GPU_BINDING_STORAGE_TEXTURE || bk == LNV_GPU_BINDING_STORAGE_TEXTURE_ARRAY) {
+                LnvVkTexture_ *t = LNV_VK_PTR(LnvVkTexture_, rb->object);
+                lnv_vk_transition_(d, t, rb->mip_level, 1u, VK_IMAGE_LAYOUT_GENERAL, false);
+            }
+        }
+    }
+    lnv_vk_flush_barriers_(d);
+}
+
+/* Allocate, write and bind the descriptor sets of `p` whose groups changed. */
+static LnvResult lnv_vk_bind_sets_(LnvVk_ *d, const LnvVkPipeline_ *p, VkPipelineBindPoint bp)
+{
     uint32_t g;
     for (g = 0; g < p->set_count; ++g) {
         VkWriteDescriptorSet w[LNV_GPU_MAX_BINDINGS_PER_GROUP];
@@ -2228,26 +2396,45 @@ static LnvResult lnv_vk_bind_sets_(LnvVk_ *d)
         if (r != LNV_OK) return r;
         for (b = 0; b < LNV_GPU_MAX_BINDINGS_PER_GROUP; ++b) {
             const LnvGpuResolvedBinding *rb = &d->bound[g][b];
+            LnvGpuBindingKind bk;
             if (!(p->binding_mask[g] & (1u << b))) continue;
+            bk = p->kind[g][b];
             LNV_VK_ZERO(w[n]);
             w[n].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
             w[n].dstSet = set;
             w[n].dstBinding = b;
             w[n].descriptorCount = 1;
-            w[n].descriptorType = lnv_vk_descriptor_type_(p->kind[g][b]);
-            if (p->kind[g][b] == LNV_GPU_BINDING_UNIFORM_BUFFER) {
+            w[n].descriptorType = lnv_vk_descriptor_type_(bk);
+            if (bk == LNV_GPU_BINDING_UNIFORM_BUFFER || bk == LNV_GPU_BINDING_STORAGE_BUFFER_RO ||
+                bk == LNV_GPU_BINDING_STORAGE_BUFFER_RW) {
                 bi[n].buffer = LNV_VK_PTR(LnvVkBuffer_, rb->object)->buffer;
                 bi[n].offset = rb->offset;
                 bi[n].range = rb->range;
                 w[n].pBufferInfo = &bi[n];
-            } else if (p->kind[g][b] == LNV_GPU_BINDING_TEXTURE || p->kind[g][b] == LNV_GPU_BINDING_TEXTURE_ARRAY ||
-                       p->kind[g][b] == LNV_GPU_BINDING_TEXTURE_CUBE ||
-                       p->kind[g][b] == LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY) {
+            } else if (bk == LNV_GPU_BINDING_TEXTURE || bk == LNV_GPU_BINDING_TEXTURE_ARRAY ||
+                       bk == LNV_GPU_BINDING_TEXTURE_CUBE || bk == LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY) {
                 const LnvVkTexture_ *tex = LNV_VK_PTR(const LnvVkTexture_, rb->object);
                 ii[n].sampler = VK_NULL_HANDLE;
                 ii[n].imageView = tex->view;
-                ii[n].imageLayout = (tex == d->pass_ro_depth) ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
-                                                              : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                ii[n].imageLayout = (bp == VK_PIPELINE_BIND_POINT_GRAPHICS && tex == d->pass_ro_depth)
+                                        ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+                                        : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                w[n].pImageInfo = &ii[n];
+            } else if (bk == LNV_GPU_BINDING_STORAGE_TEXTURE) {
+                LnvVkTexture_ *tex = LNV_VK_PTR(LnvVkTexture_, rb->object);
+                VkImageView v = lnv_vk_slice_view_(d, tex, rb->mip_level, rb->array_layer);
+                if (v == VK_NULL_HANDLE) return d->exec_error != LNV_OK ? d->exec_error : LNV_ERR_OUT_OF_MEMORY;
+                ii[n].sampler = VK_NULL_HANDLE;
+                ii[n].imageView = v;
+                ii[n].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+                w[n].pImageInfo = &ii[n];
+            } else if (bk == LNV_GPU_BINDING_STORAGE_TEXTURE_ARRAY) {
+                LnvVkTexture_ *tex = LNV_VK_PTR(LnvVkTexture_, rb->object);
+                VkImageView v = lnv_vk_mip_array_view_(d, tex, rb->mip_level);
+                if (v == VK_NULL_HANDLE) return d->exec_error != LNV_OK ? d->exec_error : LNV_ERR_OUT_OF_MEMORY;
+                ii[n].sampler = VK_NULL_HANDLE;
+                ii[n].imageView = v;
+                ii[n].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
                 w[n].pImageInfo = &ii[n];
             } else {
                 ii[n].sampler = LNV_VK_SAMPLER(rb->object);
@@ -2258,7 +2445,7 @@ static LnvResult lnv_vk_bind_sets_(LnvVk_ *d)
             n++;
         }
         d->dt.vkUpdateDescriptorSets(d->device, n, w, 0, NULL);
-        d->dt.vkCmdBindDescriptorSets(d->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, p->layout, g, 1, &set, 0, NULL);
+        d->dt.vkCmdBindDescriptorSets(d->cb, bp, p->layout, g, 1, &set, 0, NULL);
         d->group_dirty[g] = false;
     }
     return LNV_OK;
@@ -2308,6 +2495,7 @@ static LnvResult lnv_vk_execute(void *self, uint64_t frame, const LnvGpuCmd *cmd
     d->imported_count = 0;
     d->exec_error = LNV_OK;
     d->pipeline = NULL;
+    d->compute_pipeline = NULL;
     lnv_vk_emit_inits_(d);
     {
         bool in_pass = false;
@@ -2380,18 +2568,69 @@ static LnvResult lnv_vk_execute(void *self, uint64_t frame, const LnvGpuCmd *cmd
                 break;
             }
             case LNV_GPU_CMD_DRAW:
-                r = lnv_vk_bind_sets_(d);
+                r = lnv_vk_bind_sets_(d, d->pipeline, VK_PIPELINE_BIND_POINT_GRAPHICS);
                 if (r == LNV_OK) {
                     d->dt.vkCmdDraw(d->cb, c->u.draw.vertex_count, c->u.draw.instance_count, c->u.draw.first_vertex,
                                     c->u.draw.first_instance);
                 }
                 break;
             case LNV_GPU_CMD_DRAW_INDEXED:
-                r = lnv_vk_bind_sets_(d);
+                r = lnv_vk_bind_sets_(d, d->pipeline, VK_PIPELINE_BIND_POINT_GRAPHICS);
                 if (r == LNV_OK) {
                     d->dt.vkCmdDrawIndexed(d->cb, c->u.draw_indexed.index_count, c->u.draw_indexed.instance_count,
                                            c->u.draw_indexed.first_index, c->u.draw_indexed.base_vertex,
                                            c->u.draw_indexed.first_instance);
+                }
+                break;
+            case LNV_GPU_CMD_DRAW_INDIRECT:
+                r = lnv_vk_bind_sets_(d, d->pipeline, VK_PIPELINE_BIND_POINT_GRAPHICS);
+                if (r == LNV_OK) {
+                    d->dt.vkCmdDrawIndirect(d->cb, LNV_VK_PTR(LnvVkBuffer_, c->u.indirect.buffer)->buffer,
+                                            c->u.indirect.offset, 1u, 0u);
+                }
+                break;
+            case LNV_GPU_CMD_DRAW_INDEXED_INDIRECT:
+                r = lnv_vk_bind_sets_(d, d->pipeline, VK_PIPELINE_BIND_POINT_GRAPHICS);
+                if (r == LNV_OK) {
+                    d->dt.vkCmdDrawIndexedIndirect(d->cb, LNV_VK_PTR(LnvVkBuffer_, c->u.indirect.buffer)->buffer,
+                                                   c->u.indirect.offset, 1u, 0u);
+                }
+                break;
+            case LNV_GPU_CMD_BEGIN_COMPUTE_PASS:
+                d->compute_pipeline = NULL;
+                memset(d->group_dirty, 0, sizeof(d->group_dirty));
+                break;
+            case LNV_GPU_CMD_END_COMPUTE_PASS:
+                d->compute_pipeline = NULL;
+                break;
+            case LNV_GPU_CMD_SET_COMPUTE_PIPELINE: {
+                uint32_t g;
+                d->compute_pipeline = LNV_VK_PTR(const LnvVkPipeline_, c->u.set_pipeline.pipeline);
+                d->dt.vkCmdBindPipeline(d->cb, VK_PIPELINE_BIND_POINT_COMPUTE, d->compute_pipeline->pipeline);
+                for (g = 0; g < LNV_GPU_MAX_BIND_GROUPS; ++g) d->group_dirty[g] = true;
+                break;
+            }
+            case LNV_GPU_CMD_DISPATCH:
+                lnv_vk_prepare_dispatch_(d, false);
+                if (d->exec_error != LNV_OK) {
+                    r = d->exec_error;
+                } else {
+                    r = lnv_vk_bind_sets_(d, d->compute_pipeline, VK_PIPELINE_BIND_POINT_COMPUTE);
+                    if (r == LNV_OK) {
+                        d->dt.vkCmdDispatch(d->cb, c->u.dispatch.groups_x, c->u.dispatch.groups_y, c->u.dispatch.groups_z);
+                    }
+                }
+                break;
+            case LNV_GPU_CMD_DISPATCH_INDIRECT:
+                lnv_vk_prepare_dispatch_(d, true);
+                if (d->exec_error != LNV_OK) {
+                    r = d->exec_error;
+                } else {
+                    r = lnv_vk_bind_sets_(d, d->compute_pipeline, VK_PIPELINE_BIND_POINT_COMPUTE);
+                    if (r == LNV_OK) {
+                        d->dt.vkCmdDispatchIndirect(d->cb, LNV_VK_PTR(LnvVkBuffer_, c->u.indirect.buffer)->buffer,
+                                                    c->u.indirect.offset);
+                    }
                 }
                 break;
             case LNV_GPU_CMD_TIMESTAMP:
@@ -3129,6 +3368,8 @@ static const LnvGpuBackendInterface lnv_vk_iface_ = {
     lnv_vk_timing_end_frame,
     lnv_vk_timing_read,
     lnv_vk_format_features,
+    lnv_vk_compute_pipeline_create,
+    lnv_vk_compute_pipeline_destroy,
 };
 
 /* Imported devices: the host reports completion and owns presentation. */
@@ -3170,6 +3411,8 @@ static const LnvGpuBackendInterface lnv_vk_iface_imported_ = {
     lnv_vk_timing_end_frame,
     lnv_vk_timing_read,
     lnv_vk_format_features,
+    lnv_vk_compute_pipeline_create,
+    lnv_vk_compute_pipeline_destroy,
 };
 
 /* ==== Instance and device creation ================================================================================= */
@@ -3331,9 +3574,18 @@ static const char *lnv_vk_check_device_(LnvVk_ *d, VkPhysicalDevice phys, LnvVkC
     d->it.vkGetPhysicalDeviceQueueFamilyProperties(phys, &nq, qf);
     c->queue_family = UINT32_MAX;
     for (i = 0; i < nq; ++i) {
-        if (qf[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) {
+        if ((qf[i].queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) ==
+            (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) {
             c->queue_family = i;
             break;
+        }
+    }
+    if (c->queue_family == UINT32_MAX) {
+        for (i = 0; i < nq; ++i) {
+            if (qf[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) {
+                c->queue_family = i;
+                break;
+            }
         }
     }
     if (c->queue_family == UINT32_MAX) return "no graphics queue";
@@ -3471,6 +3723,8 @@ static LnvResult lnv_vk_create_device_(LnvVk_ *d, const LnvVkCandidate_ *c)
     d->independent_blend = have.features.independentBlend == VK_TRUE;
     d->depth_bias_clamp = have.features.depthBiasClamp == VK_TRUE;
     d->cube_array = have.features.imageCubeArray == VK_TRUE;
+    d->draw_indirect_first_instance = have.features.drawIndirectFirstInstance == VK_TRUE;
+    d->storage_image_write_no_fmt = have.features.shaderStorageImageWriteWithoutFormat == VK_TRUE;
 
     LNV_VK_ZERO(want);
     want.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
@@ -3478,6 +3732,8 @@ static LnvResult lnv_vk_create_device_(LnvVk_ *d, const LnvVkCandidate_ *c)
     want.features.independentBlend = have.features.independentBlend;
     want.features.depthBiasClamp = have.features.depthBiasClamp;
     want.features.imageCubeArray = have.features.imageCubeArray;
+    want.features.drawIndirectFirstInstance = have.features.drawIndirectFirstInstance;
+    want.features.shaderStorageImageWriteWithoutFormat = have.features.shaderStorageImageWriteWithoutFormat;
     tail = &want.pNext;
     if (core13) {
         LNV_VK_ZERO(f13);
@@ -3618,6 +3874,7 @@ static LnvResult lnv_vk_finish_init_(LnvVk_ *d)
         uint32_t nq = 32;
         d->it.vkGetPhysicalDeviceQueueFamilyProperties(d->phys, &nq, qf);
         d->timestamp_valid_bits = d->queue_family < nq ? qf[d->queue_family].timestampValidBits : 0u;
+        d->queue_supports_compute = d->queue_family < nq && (qf[d->queue_family].queueFlags & VK_QUEUE_COMPUTE_BIT) != 0u;
     }
     c->timestamp_queries = (d->props.limits.timestampComputeAndGraphics == VK_TRUE) && (d->timestamp_valid_bits != 0) &&
                            (d->props.limits.timestampPeriod > 0.0f);
@@ -3631,6 +3888,8 @@ static LnvResult lnv_vk_finish_init_(LnvVk_ *d)
         if (f.independentBlend == VK_TRUE) c->features |= LNV_GPU_FEATURE_INDEPENDENT_BLEND;
         if (d->cube_array) c->features |= LNV_GPU_FEATURE_TEXTURE_CUBE_ARRAY;
         if (d->depth_bias_clamp) c->features |= LNV_GPU_FEATURE_DEPTH_BIAS_CLAMP;
+        if (d->queue_supports_compute) c->features |= LNV_GPU_FEATURE_COMPUTE;
+        if (d->draw_indirect_first_instance) c->features |= LNV_GPU_FEATURE_INDIRECT_DRAW;
         if (f.samplerAnisotropy == VK_TRUE && d->props.limits.maxSamplerAnisotropy >= 2.0f) {
             uint32_t ma = (uint32_t)d->props.limits.maxSamplerAnisotropy;
             if (ma > 16u) ma = 16u;
@@ -3640,6 +3899,29 @@ static LnvResult lnv_vk_finish_init_(LnvVk_ *d)
         } else {
             c->max_anisotropy = 1u;
         }
+    }
+    c->storage_offset_alignment = (uint32_t)d->props.limits.minStorageBufferOffsetAlignment;
+    if (c->storage_offset_alignment == 0u) c->storage_offset_alignment = 1u;
+    c->max_storage_buffers_per_stage = d->props.limits.maxPerStageDescriptorStorageBuffers < LNV_GPU_MAX_STORAGE_SLOTS
+                                           ? d->props.limits.maxPerStageDescriptorStorageBuffers
+                                           : LNV_GPU_MAX_STORAGE_SLOTS;
+    c->max_storage_textures_per_stage = d->props.limits.maxPerStageDescriptorStorageImages < LNV_GPU_MAX_STORAGE_SLOTS
+                                            ? d->props.limits.maxPerStageDescriptorStorageImages
+                                            : LNV_GPU_MAX_STORAGE_SLOTS;
+    if (c->max_storage_buffers_per_stage > 0u) {
+        c->features |= LNV_GPU_FEATURE_STORAGE_BUFFERS | LNV_GPU_FEATURE_VERTEX_STORAGE_BUFFERS;
+    }
+    if (d->storage_image_write_no_fmt && c->max_storage_textures_per_stage > 0u) {
+        c->features |= LNV_GPU_FEATURE_STORAGE_TEXTURES;
+    }
+    if (d->queue_supports_compute) {
+        c->max_compute_workgroup_size[0] = d->props.limits.maxComputeWorkGroupSize[0];
+        c->max_compute_workgroup_size[1] = d->props.limits.maxComputeWorkGroupSize[1];
+        c->max_compute_workgroup_size[2] = d->props.limits.maxComputeWorkGroupSize[2];
+        c->max_compute_workgroup_invocations = d->props.limits.maxComputeWorkGroupInvocations;
+        c->max_compute_workgroups[0] = d->props.limits.maxComputeWorkGroupCount[0];
+        c->max_compute_workgroups[1] = d->props.limits.maxComputeWorkGroupCount[1];
+        c->max_compute_workgroups[2] = d->props.limits.maxComputeWorkGroupCount[2];
     }
     c->max_uniform_block_size = d->props.limits.maxUniformBufferRange < LNV_GPU_MAX_UNIFORM_SIZE
                                     ? d->props.limits.maxUniformBufferRange

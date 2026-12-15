@@ -89,6 +89,8 @@ typedef struct LnvD3DBuffer_ {
     uint64_t size;
     ID3D11Buffer *buffer;          /* GPU: the buffer; UPLOAD: VB|IB twin (lazy) */
     ID3D11Buffer *cbuffer;         /* UPLOAD: constant-buffer twin (lazy) */
+    ID3D11ShaderResourceView *srv; /* STORAGE: full-range raw ByteAddressBuffer SRV */
+    ID3D11UnorderedAccessView *uav;/* STORAGE: full-range raw RWByteAddressBuffer UAV */
     unsigned char *cpu;            /* UPLOAD and READBACK */
     uint64_t flushed_end;          /* UPLOAD: bytes made valid by upload_flush in this cycle */
     uint64_t vb_valid, cb_valid;   /* UPLOAD: bytes already copied to each twin in this cycle */
@@ -101,6 +103,7 @@ typedef struct LnvD3DTexture_ {
     ID3D11ShaderResourceView *srv;
     ID3D11RenderTargetView *rtv;
     ID3D11DepthStencilView *dsv;
+    ID3D11UnorderedAccessView *uav; /* STORAGE: default mip 0 UAV */
     LnvGpuFormat format;
     LnvGpuTextureDimension dimension;
     uint32_t width, height, mips, layers, sample_count;
@@ -110,11 +113,18 @@ typedef struct LnvD3DShader_ {
     LnvGpuShaderStage stage;
     ID3D11VertexShader *vs;
     ID3D11PixelShader *ps;
+    ID3D11ComputeShader *cs;
     void *bytecode;                /* vertex shaders: kept for input layouts */
     size_t bytecode_size;
     uint32_t binding_count;
     LnvGpuBindingDecl bindings[LNV_GPU_MAX_BIND_GROUPS * LNV_GPU_MAX_BINDINGS_PER_GROUP];
 } LnvD3DShader_;
+
+typedef struct LnvD3DComputePipeline_ {
+    ID3D11ComputeShader *cs;
+    uint32_t binding_count;
+    LnvGpuBindingDecl bindings[LNV_GPU_MAX_BIND_GROUPS * LNV_GPU_MAX_BINDINGS_PER_GROUP];
+} LnvD3DComputePipeline_;
 
 typedef struct LnvD3DPipeline_ {
     ID3D11InputLayout *layout;
@@ -150,6 +160,8 @@ typedef struct LnvD3DGroup_ {
     LnvGpuNative object[LNV_GPU_MAX_BINDINGS_PER_GROUP];
     uint64_t offset[LNV_GPU_MAX_BINDINGS_PER_GROUP];
     uint64_t range[LNV_GPU_MAX_BINDINGS_PER_GROUP];
+    uint32_t mip_level[LNV_GPU_MAX_BINDINGS_PER_GROUP];
+    uint32_t array_layer[LNV_GPU_MAX_BINDINGS_PER_GROUP];
 } LnvD3DGroup_;
 
 /* What is bound on one shader stage, to skip redundant calls. */
@@ -226,6 +238,8 @@ typedef struct LnvD3D11_ {
     uint32_t timing_count;
     /* execution state (valid during execute) */
     const LnvD3DPipeline_ *pipeline;
+    const LnvD3DComputePipeline_ *compute_pipeline;
+    bool in_compute;
     LnvD3DBuffer_ *vb[LNV_GPU_MAX_VERTEX_BUFFERS];
     UINT vb_offset[LNV_GPU_MAX_VERTEX_BUFFERS];
     bool vb_dirty;
@@ -236,6 +250,8 @@ typedef struct LnvD3D11_ {
     bool pass_rtv_temp[LNV_GPU_MAX_COLOR_TARGETS];
     ID3D11DepthStencilView *pass_dsv;
     bool pass_dsv_temp;
+    ID3D11View *temp_views[64];
+    uint32_t temp_view_count;
     LnvD3DStageCache_ vs_cache, ps_cache;
     LnvD3DSavedState_ saved;
 } LnvD3D11_;
@@ -493,6 +509,9 @@ static LnvGpuFormatFeatures lnv_d3d_format_features(void *self, LnvGpuFormat for
             bits |= LNV_GPU_FORMAT_FEATURE_MSAA_RESOLVE;
         }
     }
+    if (!info->srgb && (sup & D3D11_FORMAT_SUPPORT_TYPED_UNORDERED_ACCESS_VIEW) != 0u) {
+        bits |= LNV_GPU_FORMAT_FEATURE_STORAGE;
+    }
     return bits;
 }
 
@@ -520,13 +539,25 @@ static LnvResult lnv_d3d_query_adapter_(LnvD3D11_ *d)
     c->bc_compression = true;
     c->features = LNV_GPU_FEATURE_INDEPENDENT_BLEND | LNV_GPU_FEATURE_DRAW_BASE_VERTEX |
                   LNV_GPU_FEATURE_ANISOTROPY | LNV_GPU_FEATURE_DEPTH_CLIP_ZERO_TO_ONE |
-                  LNV_GPU_FEATURE_TEXTURE_CUBE_ARRAY | LNV_GPU_FEATURE_TEXTURE_2D_ARRAY_RENDER_TARGET |
-                  LNV_GPU_FEATURE_MSAA_RESOLVE | LNV_GPU_FEATURE_DEPTH_BIAS_CLAMP;
+                  LNV_GPU_FEATURE_COMPUTE | LNV_GPU_FEATURE_STORAGE_BUFFERS | LNV_GPU_FEATURE_STORAGE_TEXTURES |
+                  LNV_GPU_FEATURE_INDIRECT_DRAW | LNV_GPU_FEATURE_TEXTURE_CUBE_ARRAY |
+                  LNV_GPU_FEATURE_TEXTURE_2D_ARRAY_RENDER_TARGET | LNV_GPU_FEATURE_MSAA_RESOLVE |
+                  LNV_GPU_FEATURE_VERTEX_STORAGE_BUFFERS | LNV_GPU_FEATURE_DEPTH_BIAS_CLAMP;
     c->max_uniform_block_size = LNV_GPU_MAX_UNIFORM_SIZE;
     c->max_uniform_blocks_per_stage = LNV_GPU_MAX_UNIFORM_SLOTS;
     c->max_sampled_textures_per_stage = LNV_GPU_MAX_TEXTURE_SLOTS;
     c->max_samplers_per_stage = LNV_GPU_MAX_SAMPLER_SLOTS;
     c->max_anisotropy = 16u;
+    c->storage_offset_alignment = 16u;
+    c->max_storage_buffers_per_stage = LNV_GPU_MAX_STORAGE_SLOTS;
+    c->max_storage_textures_per_stage = LNV_GPU_MAX_STORAGE_SLOTS;
+    c->max_compute_workgroup_size[0] = D3D11_CS_THREAD_GROUP_MAX_X;
+    c->max_compute_workgroup_size[1] = D3D11_CS_THREAD_GROUP_MAX_Y;
+    c->max_compute_workgroup_size[2] = D3D11_CS_THREAD_GROUP_MAX_Z;
+    c->max_compute_workgroup_invocations = D3D11_CS_THREAD_GROUP_MAX_THREADS_PER_GROUP;
+    c->max_compute_workgroups[0] = D3D11_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION;
+    c->max_compute_workgroups[1] = D3D11_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION;
+    c->max_compute_workgroups[2] = D3D11_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION;
     {
         UINT nv12_sup = 0u;
         if (SUCCEEDED(LNV_COM(d->device, CheckFormatSupport, DXGI_FORMAT_NV12, &nv12_sup)) &&
@@ -712,6 +743,8 @@ static void lnv_d3d_buffer_free_(LnvD3D11_ *d, LnvD3DBuffer_ *b)
     size_t i;
     for (i = 0; i < b->pending_count; ++i) lnv_d3d_pending_release_(d, &b->pending[i]);
     if (b->pending != NULL) lnv_free(d->allocator, b->pending, b->pending_cap * sizeof(LnvD3DPendingRead_), LNV_ALIGNOF(LnvD3DPendingRead_));
+    LNV_D3D_RELEASE(b->srv);
+    LNV_D3D_RELEASE(b->uav);
     LNV_D3D_RELEASE(b->buffer);
     LNV_D3D_RELEASE(b->cbuffer);
     lnv_d3d_free_(d, b->cpu, (size_t)b->size);
@@ -739,12 +772,19 @@ static LnvResult lnv_d3d_buffer_create(void *self, const LnvGpuBufferDesc *desc,
     bd.Usage = D3D11_USAGE_DEFAULT;
     if (desc->usage & LNV_GPU_BUFFER_VERTEX) bd.BindFlags |= D3D11_BIND_VERTEX_BUFFER;
     if (desc->usage & LNV_GPU_BUFFER_INDEX) bd.BindFlags |= D3D11_BIND_INDEX_BUFFER;
+    if (desc->usage & LNV_GPU_BUFFER_STORAGE) {
+        bd.BindFlags |= D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+        bd.MiscFlags |= D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS;
+    }
+    if (desc->usage & LNV_GPU_BUFFER_INDIRECT) {
+        bd.MiscFlags |= D3D11_RESOURCE_MISC_DRAWINDIRECT_ARGS;
+    }
     if (desc->usage & LNV_GPU_BUFFER_UNIFORM) {
         /* *SetConstantBuffers1 binds whole 256-byte units: round up so every binding stays inside. */
         bd.BindFlags |= D3D11_BIND_CONSTANT_BUFFER;
         bd.ByteWidth = (UINT)((desc->byte_size + 255u) & ~(uint64_t)255u);
     }
-    if (bd.BindFlags == 0) bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;   /* copy-only buffers still need a bind flag */
+    if (bd.BindFlags == 0 && bd.MiscFlags == 0) bd.BindFlags = D3D11_BIND_VERTEX_BUFFER; /* copy-only buffers */
     b->is_constant = (bd.BindFlags & D3D11_BIND_CONSTANT_BUFFER) != 0;
     init.pSysMem = initial;
     init.SysMemPitch = 0;
@@ -767,6 +807,30 @@ static LnvResult lnv_d3d_buffer_create(void *self, const LnvGpuBufferDesc *desc,
     if (FAILED(hr)) {
         lnv_d3d_buffer_free_(d, b);
         return lnv_d3d_result_(d, hr, "CreateBuffer");
+    }
+    if (desc->usage & LNV_GPU_BUFFER_STORAGE) {
+        D3D11_SHADER_RESOURCE_VIEW_DESC sd;
+        D3D11_UNORDERED_ACCESS_VIEW_DESC ud;
+        memset(&sd, 0, sizeof(sd));
+        sd.Format = DXGI_FORMAT_R32_TYPELESS;
+        sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
+        sd.BufferEx.FirstElement = 0;
+        sd.BufferEx.NumElements = (UINT)(desc->byte_size / 4u);
+        sd.BufferEx.Flags = D3D11_BUFFEREX_SRV_FLAG_RAW;
+        hr = LNV_COM(d->device, CreateShaderResourceView, (ID3D11Resource *)b->buffer, &sd, &b->srv);
+        if (SUCCEEDED(hr)) {
+            memset(&ud, 0, sizeof(ud));
+            ud.Format = DXGI_FORMAT_R32_TYPELESS;
+            ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+            ud.Buffer.FirstElement = 0;
+            ud.Buffer.NumElements = (UINT)(desc->byte_size / 4u);
+            ud.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+            hr = LNV_COM(d->device, CreateUnorderedAccessView, (ID3D11Resource *)b->buffer, &ud, &b->uav);
+        }
+        if (FAILED(hr)) {
+            lnv_d3d_buffer_free_(d, b);
+            return lnv_d3d_result_(d, hr, "CreateBuffer SRV/UAV");
+        }
     }
     *out = LNV_D3D_NATIVE(b);
     return LNV_OK;
@@ -959,7 +1023,25 @@ static HRESULT lnv_d3d_create_dsv_slice_(LnvD3D11_ *d, const LnvD3DTexture_ *t, 
     return LNV_COM(d->device, CreateDepthStencilView, (ID3D11Resource *)t->texture, &dd, out);
 }
 
-/* Views of t->texture for the bind flags it has (SRV over all mips/layers, default mip 0 layer 0 RTV/DSV). */
+static HRESULT lnv_d3d_create_uav_slice_(LnvD3D11_ *d, const LnvD3DTexture_ *t, uint32_t mip, uint32_t layer,
+                                         bool full_array, ID3D11UnorderedAccessView **out)
+{
+    D3D11_UNORDERED_ACCESS_VIEW_DESC ud;
+    memset(&ud, 0, sizeof(ud));
+    ud.Format = lnv_d3d_format_(t->format);
+    if (t->dimension == LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY) {
+        ud.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2DARRAY;
+        ud.Texture2DArray.MipSlice = mip;
+        ud.Texture2DArray.FirstArraySlice = full_array ? 0u : layer;
+        ud.Texture2DArray.ArraySize = full_array ? t->layers : 1u;
+    } else {
+        ud.ViewDimension = D3D11_UAV_DIMENSION_TEXTURE2D;
+        ud.Texture2D.MipSlice = mip;
+    }
+    return LNV_COM(d->device, CreateUnorderedAccessView, (ID3D11Resource *)t->texture, &ud, out);
+}
+
+/* Views of t->texture for the bind flags it has (SRV over all mips/layers, default mip 0 layer 0 RTV/DSV/UAV). */
 static HRESULT lnv_d3d_texture_views_(LnvD3D11_ *d, LnvD3DTexture_ *t, UINT bind_flags, DXGI_FORMAT format)
 {
     HRESULT hr = S_OK;
@@ -995,6 +1077,9 @@ static HRESULT lnv_d3d_texture_views_(LnvD3D11_ *d, LnvD3DTexture_ *t, UINT bind
     }
     if (SUCCEEDED(hr) && (bind_flags & D3D11_BIND_DEPTH_STENCIL)) {
         hr = lnv_d3d_create_dsv_slice_(d, t, 0u, 0u, false, &t->dsv);
+    }
+    if (SUCCEEDED(hr) && (bind_flags & D3D11_BIND_UNORDERED_ACCESS)) {
+        hr = lnv_d3d_create_uav_slice_(d, t, 0u, 0u, true, &t->uav);
     }
     return hr;
 }
@@ -1033,6 +1118,7 @@ static LnvResult lnv_d3d_texture_create(void *self, const LnvGpuTextureDesc *des
     if (desc->usage & LNV_GPU_TEXTURE_SAMPLED) td.BindFlags |= D3D11_BIND_SHADER_RESOURCE;
     if (desc->usage & LNV_GPU_TEXTURE_RENDER_TARGET) td.BindFlags |= D3D11_BIND_RENDER_TARGET;
     if (desc->usage & LNV_GPU_TEXTURE_DEPTH_STENCIL) td.BindFlags |= D3D11_BIND_DEPTH_STENCIL;
+    if (desc->usage & LNV_GPU_TEXTURE_STORAGE) td.BindFlags |= D3D11_BIND_UNORDERED_ACCESS;
     if (td.BindFlags == 0) td.BindFlags = D3D11_BIND_SHADER_RESOURCE;   /* copy-only textures */
     hr = LNV_COM(d->device, CreateTexture2D, &td, NULL, &t->texture);
     if (SUCCEEDED(hr)) hr = lnv_d3d_texture_views_(d, t, td.BindFlags, view_fmt);
@@ -1040,6 +1126,7 @@ static LnvResult lnv_d3d_texture_create(void *self, const LnvGpuTextureDesc *des
         LNV_D3D_RELEASE(t->srv);
         LNV_D3D_RELEASE(t->rtv);
         LNV_D3D_RELEASE(t->dsv);
+        LNV_D3D_RELEASE(t->uav);
         LNV_D3D_RELEASE(t->texture);
         lnv_free(d->allocator, t, sizeof(LnvD3DTexture_), LNV_ALIGNOF(LnvD3DTexture_));
         return lnv_d3d_result_(d, hr, "CreateTexture2D");
@@ -1060,6 +1147,7 @@ static void lnv_d3d_texture_free_(LnvD3D11_ *d, LnvD3DTexture_ *t)
     LNV_D3D_RELEASE(t->srv);
     LNV_D3D_RELEASE(t->rtv);
     LNV_D3D_RELEASE(t->dsv);
+    LNV_D3D_RELEASE(t->uav);
     LNV_D3D_RELEASE(t->texture);
     lnv_free(d->allocator, t, sizeof(LnvD3DTexture_), LNV_ALIGNOF(LnvD3DTexture_));
 }
@@ -1135,17 +1223,26 @@ static LnvResult lnv_d3d_shader_create(void *self, const LnvGpuShaderDesc *desc,
                 s->bytecode_size = desc->code_size;
             }
         }
+    } else if (desc->stage == LNV_GPU_STAGE_COMPUTE) {
+        hr = LNV_COM(d->device, CreateComputeShader, desc->code, desc->code_size, NULL, &s->cs);
     } else {
         hr = LNV_COM(d->device, CreatePixelShader, desc->code, desc->code_size, NULL, &s->ps);
     }
     if (FAILED(hr)) {
         LNV_D3D_RELEASE(s->vs);
         LNV_D3D_RELEASE(s->ps);
+        LNV_D3D_RELEASE(s->cs);
         lnv_d3d_free_(d, s->bytecode, s->bytecode_size);
         lnv_free(d->allocator, s, sizeof(LnvD3DShader_), LNV_ALIGNOF(LnvD3DShader_));
-        return lnv_d3d_result_(d, hr, desc->stage == LNV_GPU_STAGE_VERTEX ? "CreateVertexShader" : "CreatePixelShader");
+        return lnv_d3d_result_(d, hr,
+                               desc->stage == LNV_GPU_STAGE_VERTEX  ? "CreateVertexShader"
+                             : desc->stage == LNV_GPU_STAGE_COMPUTE ? "CreateComputeShader"
+                                                                    : "CreatePixelShader");
     }
-    lnv_d3d_name_(s->vs != NULL ? (ID3D11DeviceChild *)s->vs : (ID3D11DeviceChild *)s->ps, desc->debug_name);
+    lnv_d3d_name_(s->vs != NULL ? (ID3D11DeviceChild *)s->vs
+                : s->cs != NULL ? (ID3D11DeviceChild *)s->cs
+                                : (ID3D11DeviceChild *)s->ps,
+                  desc->debug_name);
     *out = LNV_D3D_NATIVE(s);
     return LNV_OK;
 }
@@ -1156,6 +1253,7 @@ static void lnv_d3d_shader_destroy(void *self, LnvGpuNative n)
     LnvD3DShader_ *s = LNV_D3D_PTR(LnvD3DShader_, n);
     LNV_D3D_RELEASE(s->vs);
     LNV_D3D_RELEASE(s->ps);
+    LNV_D3D_RELEASE(s->cs);
     lnv_d3d_free_(d, s->bytecode, s->bytecode_size);
     lnv_free(d->allocator, s, sizeof(LnvD3DShader_), LNV_ALIGNOF(LnvD3DShader_));
 }
@@ -1328,6 +1426,32 @@ static void lnv_d3d_pipeline_destroy(void *self, LnvGpuNative n)
     lnv_d3d_pipeline_free_(lnv_d3d_(self), LNV_D3D_PTR(LnvD3DPipeline_, n));
 }
 
+static LnvResult lnv_d3d_compute_pipeline_create(void *self, const LnvGpuComputePipelineDesc *desc, LnvGpuNative csn,
+                                                 LnvGpuNative *out)
+{
+    LnvD3D11_ *d = lnv_d3d_(self);
+    const LnvD3DShader_ *cs = LNV_D3D_PTR(const LnvD3DShader_, csn);
+    LnvD3DComputePipeline_ *p;
+    LNV_UNUSED(desc);
+    p = (LnvD3DComputePipeline_ *)lnv_alloc(d->allocator, sizeof(LnvD3DComputePipeline_), LNV_ALIGNOF(LnvD3DComputePipeline_));
+    if (p == NULL) return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "D3D11: out of memory");
+    memset(p, 0, sizeof(*p));
+    p->cs = cs->cs;
+    (void)LNV_COM0(p->cs, AddRef);
+    p->binding_count = cs->binding_count;
+    if (cs->binding_count != 0) memcpy(p->bindings, cs->bindings, cs->binding_count * sizeof(LnvGpuBindingDecl));
+    *out = LNV_D3D_NATIVE(p);
+    return LNV_OK;
+}
+
+static void lnv_d3d_compute_pipeline_destroy(void *self, LnvGpuNative n)
+{
+    LnvD3D11_ *d = lnv_d3d_(self);
+    LnvD3DComputePipeline_ *p = LNV_D3D_PTR(LnvD3DComputePipeline_, n);
+    LNV_D3D_RELEASE(p->cs);
+    lnv_free(d->allocator, p, sizeof(LnvD3DComputePipeline_), LNV_ALIGNOF(LnvD3DComputePipeline_));
+}
+
 static void lnv_d3d_set_debug_name(void *self, LnvGpuObjectType type, LnvGpuNative n, const char *name)
 {
     LNV_UNUSED(self);
@@ -1475,6 +1599,139 @@ static void lnv_d3d_unbind_srvs_(LnvD3D11_ *d)
     memset(d->ps_cache.srv, 0, sizeof(d->ps_cache.srv));
 }
 
+static void lnv_d3d_release_temp_views_(LnvD3D11_ *d)
+{
+    uint32_t i;
+    for (i = 0; i < d->temp_view_count; ++i) LNV_D3D_RELEASE(d->temp_views[i]);
+    d->temp_view_count = 0u;
+}
+
+static LnvResult lnv_d3d_track_temp_view_(LnvD3D11_ *d, ID3D11View *v)
+{
+    if (d->temp_view_count >= 64u) {
+        LNV_D3D_RELEASE(v);
+        return lnv_context_fail(d->ctx, LNV_ERR_LIMIT_EXCEEDED, "D3D11: too many sub-range views in one execute");
+    }
+    d->temp_views[d->temp_view_count++] = v;
+    return LNV_OK;
+}
+
+static LnvResult lnv_d3d_get_buf_srv_(LnvD3D11_ *d, LnvD3DBuffer_ *buf, uint64_t offset, uint64_t range,
+                                      ID3D11ShaderResourceView **out)
+{
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd;
+    HRESULT hr;
+    if (offset == 0u && range == buf->size && buf->srv != NULL) {
+        *out = buf->srv;
+        return LNV_OK;
+    }
+    memset(&sd, 0, sizeof(sd));
+    sd.Format = DXGI_FORMAT_R32_TYPELESS;
+    sd.ViewDimension = D3D11_SRV_DIMENSION_BUFFEREX;
+    sd.BufferEx.FirstElement = (UINT)(offset / 4u);
+    sd.BufferEx.NumElements = (UINT)(range / 4u);
+    sd.BufferEx.Flags = D3D11_BUFFEREX_SRV_FLAG_RAW;
+    hr = LNV_COM(d->device, CreateShaderResourceView, (ID3D11Resource *)buf->buffer, &sd, out);
+    if (FAILED(hr)) return lnv_d3d_result_(d, hr, "CreateShaderResourceView (buffer range)");
+    return lnv_d3d_track_temp_view_(d, (ID3D11View *)*out);
+}
+
+static LnvResult lnv_d3d_get_buf_uav_(LnvD3D11_ *d, LnvD3DBuffer_ *buf, uint64_t offset, uint64_t range,
+                                      ID3D11UnorderedAccessView **out)
+{
+    D3D11_UNORDERED_ACCESS_VIEW_DESC ud;
+    HRESULT hr;
+    if (offset == 0u && range == buf->size && buf->uav != NULL) {
+        *out = buf->uav;
+        return LNV_OK;
+    }
+    memset(&ud, 0, sizeof(ud));
+    ud.Format = DXGI_FORMAT_R32_TYPELESS;
+    ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER;
+    ud.Buffer.FirstElement = (UINT)(offset / 4u);
+    ud.Buffer.NumElements = (UINT)(range / 4u);
+    ud.Buffer.Flags = D3D11_BUFFER_UAV_FLAG_RAW;
+    hr = LNV_COM(d->device, CreateUnorderedAccessView, (ID3D11Resource *)buf->buffer, &ud, out);
+    if (FAILED(hr)) return lnv_d3d_result_(d, hr, "CreateUnorderedAccessView (buffer range)");
+    return lnv_d3d_track_temp_view_(d, (ID3D11View *)*out);
+}
+
+static void lnv_d3d_unbind_cs_(LnvD3D11_ *d)
+{
+    static ID3D11UnorderedAccessView *const null_uavs[LNV_GPU_MAX_STORAGE_SLOTS] = {NULL};
+    static ID3D11ShaderResourceView *const null_srvs[LNV_D3D_SRV_SLOTS] = {NULL};
+    LNV_COM(d->context, CSSetUnorderedAccessViews, 0, LNV_GPU_MAX_STORAGE_SLOTS, null_uavs, NULL);
+    LNV_COM(d->context, CSSetShaderResources, 0, LNV_D3D_SRV_SLOTS, null_srvs);
+}
+
+static LnvResult lnv_d3d_before_dispatch_(LnvD3D11_ *d)
+{
+    const LnvD3DComputePipeline_ *p = d->compute_pipeline;
+    ID3D11UnorderedAccessView *uavs[LNV_GPU_MAX_STORAGE_SLOTS];
+    uint32_t i, uav_hi = 0u;
+    memset(uavs, 0, sizeof(uavs));
+    lnv_d3d_unbind_cs_(d);
+    for (i = 0; i < p->binding_count; ++i) {
+        const LnvGpuBindingDecl *b = &p->bindings[i];
+        const LnvD3DGroup_ *g = &d->groups[b->group];
+        LnvGpuNative obj = g->object[b->binding];
+        UINT slot = b->slot;
+        if (b->kind == LNV_GPU_BINDING_UNIFORM_BUFFER) {
+            LnvD3DBuffer_ *buf = LNV_D3D_PTR(LnvD3DBuffer_, obj);
+            ID3D11Buffer *cb = buf->buffer;
+            UINT first = (UINT)(g->offset[b->binding] / 16u);
+            UINT num = (UINT)(((g->range[b->binding] + 255u) & ~(uint64_t)255u) / 16u);
+            if (buf->kind == LNV_D3D_BUFFER_UPLOAD) {
+                LnvResult r = lnv_d3d_upload_twin_(d, buf, true, &cb);
+                if (r != LNV_OK) return r;
+            }
+            LNV_COM(d->context1, CSSetConstantBuffers1, slot, 1, &cb, &first, &num);
+        } else if (b->kind == LNV_GPU_BINDING_TEXTURE || b->kind == LNV_GPU_BINDING_TEXTURE_ARRAY ||
+                   b->kind == LNV_GPU_BINDING_TEXTURE_CUBE || b->kind == LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY) {
+            ID3D11ShaderResourceView *srv = LNV_D3D_PTR(LnvD3DTexture_, obj)->srv;
+            LNV_COM(d->context, CSSetShaderResources, slot, 1, &srv);
+        } else if (b->kind == LNV_GPU_BINDING_STORAGE_BUFFER_RO) {
+            ID3D11ShaderResourceView *srv = NULL;
+            LnvResult r = lnv_d3d_get_buf_srv_(d, LNV_D3D_PTR(LnvD3DBuffer_, obj), g->offset[b->binding],
+                                               g->range[b->binding], &srv);
+            if (r != LNV_OK) return r;
+            LNV_COM(d->context, CSSetShaderResources, slot, 1, &srv);
+        } else if (b->kind == LNV_GPU_BINDING_SAMPLER) {
+            ID3D11SamplerState *s = LNV_D3D_PTR(ID3D11SamplerState, obj);
+            LNV_COM(d->context, CSSetSamplers, slot, 1, &s);
+        } else if (b->kind == LNV_GPU_BINDING_STORAGE_BUFFER_RW) {
+            ID3D11UnorderedAccessView *uav = NULL;
+            LnvResult r = lnv_d3d_get_buf_uav_(d, LNV_D3D_PTR(LnvD3DBuffer_, obj), g->offset[b->binding],
+                                               g->range[b->binding], &uav);
+            if (r != LNV_OK) return r;
+            uavs[slot] = uav;
+            if (slot + 1u > uav_hi) uav_hi = slot + 1u;
+        } else if (b->kind == LNV_GPU_BINDING_STORAGE_TEXTURE || b->kind == LNV_GPU_BINDING_STORAGE_TEXTURE_ARRAY) {
+            const LnvD3DTexture_ *tex = LNV_D3D_PTR(const LnvD3DTexture_, obj);
+            uint32_t mip = g->mip_level[b->binding];
+            uint32_t layer = g->array_layer[b->binding];
+            bool full_arr = (b->kind == LNV_GPU_BINDING_STORAGE_TEXTURE_ARRAY);
+            ID3D11UnorderedAccessView *uav = NULL;
+            if (mip == 0u && layer == 0u && tex->uav != NULL) {
+                uav = tex->uav;
+            } else {
+                HRESULT hr = lnv_d3d_create_uav_slice_(d, tex, mip, layer, full_arr, &uav);
+                if (FAILED(hr)) return lnv_d3d_result_(d, hr, "CreateUnorderedAccessView (texture slice)");
+                {
+                    LnvResult r = lnv_d3d_track_temp_view_(d, (ID3D11View *)uav);
+                    if (r != LNV_OK) return r;
+                }
+            }
+            uavs[slot] = uav;
+            if (slot + 1u > uav_hi) uav_hi = slot + 1u;
+        }
+    }
+    if (uav_hi != 0u) {
+        LNV_COM(d->context, CSSetUnorderedAccessViews, 0, uav_hi, uavs, NULL);
+    }
+    return LNV_OK;
+}
+
 static LnvResult lnv_d3d_apply_bindings_(LnvD3D11_ *d, const LnvGpuBindingDecl *decls, uint32_t count, bool vertex_stage)
 {
     LnvD3DStageCache_ *cache = vertex_stage ? &d->vs_cache : &d->ps_cache;
@@ -1503,6 +1760,16 @@ static LnvResult lnv_d3d_apply_bindings_(LnvD3D11_ *d, const LnvGpuBindingDecl *
         } else if (b->kind == LNV_GPU_BINDING_TEXTURE || b->kind == LNV_GPU_BINDING_TEXTURE_ARRAY ||
                    b->kind == LNV_GPU_BINDING_TEXTURE_CUBE || b->kind == LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY) {
             ID3D11ShaderResourceView *srv = LNV_D3D_PTR(LnvD3DTexture_, obj)->srv;
+            if (cache->srv[slot] != srv) {
+                if (vertex_stage) LNV_COM(d->context, VSSetShaderResources, slot, 1, &srv);
+                else LNV_COM(d->context, PSSetShaderResources, slot, 1, &srv);
+                cache->srv[slot] = srv;
+            }
+        } else if (b->kind == LNV_GPU_BINDING_STORAGE_BUFFER_RO) {
+            ID3D11ShaderResourceView *srv = NULL;
+            LnvResult r = lnv_d3d_get_buf_srv_(d, LNV_D3D_PTR(LnvD3DBuffer_, obj), g->offset[b->binding],
+                                               g->range[b->binding], &srv);
+            if (r != LNV_OK) return r;
             if (cache->srv[slot] != srv) {
                 if (vertex_stage) LNV_COM(d->context, VSSetShaderResources, slot, 1, &srv);
                 else LNV_COM(d->context, PSSetShaderResources, slot, 1, &srv);
@@ -1865,6 +2132,8 @@ static LnvResult lnv_d3d_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
                 g->object[b->binding] = b->object;
                 g->offset[b->binding] = b->offset;
                 g->range[b->binding] = b->range;
+                g->mip_level[b->binding] = b->mip_level;
+                g->array_layer[b->binding] = b->array_layer;
             }
             break;
         }
@@ -1889,6 +2158,51 @@ static LnvResult lnv_d3d_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
                         c->u.draw_indexed.first_index, c->u.draw_indexed.base_vertex, c->u.draw_indexed.first_instance);
             }
             break;
+        case LNV_GPU_CMD_DRAW_INDIRECT: {
+            const LnvD3DBuffer_ *arg = LNV_D3D_PTR(const LnvD3DBuffer_, c->u.indirect.buffer);
+            r = lnv_d3d_before_draw_(d);
+            if (r != LNV_OK) break;
+            LNV_COM(d->context, DrawInstancedIndirect, arg->buffer, (UINT)c->u.indirect.offset);
+            break;
+        }
+        case LNV_GPU_CMD_DRAW_INDEXED_INDIRECT: {
+            const LnvD3DBuffer_ *arg = LNV_D3D_PTR(const LnvD3DBuffer_, c->u.indirect.buffer);
+            r = lnv_d3d_before_draw_(d);
+            if (r != LNV_OK) break;
+            LNV_COM(d->context, DrawIndexedInstancedIndirect, arg->buffer, (UINT)c->u.indirect.offset);
+            break;
+        }
+        case LNV_GPU_CMD_BEGIN_COMPUTE_PASS:
+            lnv_d3d_unbind_srvs_(d);
+            LNV_COM(d->context, OMSetRenderTargets, 0, NULL, NULL);
+            d->compute_pipeline = NULL;
+            d->in_compute = true;
+            memset(d->groups, 0, sizeof(d->groups));
+            break;
+        case LNV_GPU_CMD_END_COMPUTE_PASS:
+            lnv_d3d_unbind_cs_(d);
+            LNV_COM(d->context, CSSetShader, NULL, NULL, 0);
+            d->compute_pipeline = NULL;
+            d->in_compute = false;
+            break;
+        case LNV_GPU_CMD_SET_COMPUTE_PIPELINE: {
+            const LnvD3DComputePipeline_ *p = LNV_D3D_PTR(const LnvD3DComputePipeline_, c->u.set_pipeline.pipeline);
+            LNV_COM(d->context, CSSetShader, p->cs, NULL, 0);
+            d->compute_pipeline = p;
+            break;
+        }
+        case LNV_GPU_CMD_DISPATCH:
+            r = lnv_d3d_before_dispatch_(d);
+            if (r != LNV_OK) break;
+            LNV_COM(d->context, Dispatch, c->u.dispatch.groups_x, c->u.dispatch.groups_y, c->u.dispatch.groups_z);
+            break;
+        case LNV_GPU_CMD_DISPATCH_INDIRECT: {
+            const LnvD3DBuffer_ *arg = LNV_D3D_PTR(const LnvD3DBuffer_, c->u.indirect.buffer);
+            r = lnv_d3d_before_dispatch_(d);
+            if (r != LNV_OK) break;
+            LNV_COM(d->context, DispatchIndirect, arg->buffer, (UINT)c->u.indirect.offset);
+            break;
+        }
         case LNV_GPU_CMD_COPY_BUFFER: {
             LnvD3DBuffer_ *src = LNV_D3D_PTR(LnvD3DBuffer_, c->u.copy_buffer.src);
             LnvD3DBuffer_ *dst = LNV_D3D_PTR(LnvD3DBuffer_, c->u.copy_buffer.dst);
@@ -1969,6 +2283,13 @@ static LnvResult lnv_d3d_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
         }
     }
     if (pass != NULL) lnv_d3d_end_pass_(d, NULL);
+    if (d->in_compute) {
+        lnv_d3d_unbind_cs_(d);
+        LNV_COM(d->context, CSSetShader, NULL, NULL, 0);
+        d->compute_pipeline = NULL;
+        d->in_compute = false;
+    }
+    lnv_d3d_release_temp_views_(d);
     if (d->preserve_state) lnv_d3d_restore_state_(d);
     return r;
 }
@@ -2426,6 +2747,8 @@ static const LnvGpuBackendInterface lnv_d3d_iface_ = {
     lnv_d3d_timing_end_frame,
     lnv_d3d_timing_read,
     lnv_d3d_format_features,
+    lnv_d3d_compute_pipeline_create,
+    lnv_d3d_compute_pipeline_destroy,
 };
 
 static LnvD3D11_ *lnv_d3d_new_(LnvContext *ctx)

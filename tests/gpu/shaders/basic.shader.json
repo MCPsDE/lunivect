@@ -10,15 +10,24 @@
     { "stage": "vertex", "entry": "vs_depth" },
     { "stage": "fragment", "entry": "ps_depth_cmp" },
     { "stage": "fragment", "entry": "ps_tex_cube" },
-    { "stage": "fragment", "entry": "ps_tex_cube_array" }
+    { "stage": "fragment", "entry": "ps_tex_cube_array" },
+    { "stage": "vertex", "entry": "vs_ssbo_inst" },
+    { "stage": "fragment", "entry": "ps_vcolor" },
+    { "stage": "compute", "entry": "cs_fill" },
+    { "stage": "compute", "entry": "cs_fill_array" },
+    { "stage": "compute", "entry": "cs_write_indirect" }
   ],
   "bindings": {
     "Params": { "group": 0, "binding": 0 },
+    "in_buf": { "group": 0, "binding": 1 },
+    "out_buf": { "group": 0, "binding": 2 },
     "tex": { "group": 1, "binding": 0 },
     "smp": { "group": 1, "binding": 1 },
     "tex_array": { "group": 1, "binding": 2 },
     "cmp_smp": { "group": 1, "binding": 3 },
     "tex_cube": { "group": 1, "binding": 4 },
-    "tex_cube_array": { "group": 1, "binding": 5 }
+    "tex_cube_array": { "group": 1, "binding": 5 },
+    "out_tex": { "group": 1, "binding": 6 },
+    "out_tex_array": { "group": 1, "binding": 7 }
   }
 }
