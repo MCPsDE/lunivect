@@ -103,15 +103,33 @@ static bool s3d_fx_init_(S3dFx_ *f, LnvGpuBackend backend)
     if (lnv_context_create(&cd, &f->ctx) != LNV_OK) return false;
 
     gd.backend = backend;
+#if defined(__APPLE__)
+    gd.flags = 0u; /* Metal has no software rasterizer */
+#else
     gd.flags = LNV_GPU_DEVICE_SOFTWARE;
+#endif
     r = lnv_gpu_device_create(f->ctx, &gd, &f->dev);
     if (r != LNV_OK) {
         lnv_context_destroy(f->ctx);
         f->ctx = NULL;
         return false;
     }
-    if (lnv_r3d_create(f->dev, NULL, &f->r3d) != LNV_OK) return false;
-    if (lnv_s3d_create(f->r3d, NULL, &f->scene) != LNV_OK) return false;
+    if (lnv_r3d_create(f->dev, NULL, &f->r3d) != LNV_OK) {
+        lnv_gpu_device_destroy(f->dev);
+        f->dev = NULL;
+        lnv_context_destroy(f->ctx);
+        f->ctx = NULL;
+        return false;
+    }
+    if (lnv_s3d_create(f->r3d, NULL, &f->scene) != LNV_OK) {
+        lnv_r3d_destroy(f->r3d);
+        f->r3d = NULL;
+        lnv_gpu_device_destroy(f->dev);
+        f->dev = NULL;
+        lnv_context_destroy(f->ctx);
+        f->ctx = NULL;
+        return false;
+    }
     return true;
 }
 

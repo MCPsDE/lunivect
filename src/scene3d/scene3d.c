@@ -1122,11 +1122,63 @@ LnvResult lnv_s3d_asset_clip_at(const LnvScene3D *scene, LnvS3dAsset asset, uint
     return LNV_OK;
 }
 
+static void s3d_asset_destroy_clips_(LnvScene3D *scene, LnvS3dAsset_ *as)
+{
+    while (as->clip_count > 0u) {
+        --as->clip_count;
+        lnv_s3d_clip_destroy(scene, as->clips[as->clip_count]);
+    }
+}
+
+static void s3d_asset_destroy_skins_(LnvScene3D *scene, LnvS3dAsset_ *as)
+{
+    while (as->skin_count > 0u) {
+        --as->skin_count;
+        lnv_s3d_skin_destroy(scene, as->skins[as->skin_count]);
+    }
+}
+
+static void s3d_asset_destroy_nodes_(LnvScene3D *scene, LnvS3dAsset_ *as)
+{
+    while (as->node_count > 0u) {
+        --as->node_count;
+        lnv_s3d_node_destroy(scene, as->nodes[as->node_count]);
+    }
+}
+
+static void s3d_asset_destroy_materials_(LnvRender3D *r3d, LnvS3dAsset_ *as)
+{
+    while (as->material_count > 0u) {
+        --as->material_count;
+        lnv_r3d_material_destroy(r3d, as->materials[as->material_count]);
+    }
+}
+
+static void s3d_asset_destroy_meshes_(LnvRender3D *r3d, LnvS3dAsset_ *as)
+{
+    while (as->mesh_count > 0u) {
+        --as->mesh_count;
+        lnv_r3d_mesh_destroy(r3d, as->meshes[as->mesh_count]);
+    }
+}
+
+static void s3d_asset_destroy_gpu_res_(LnvGpuDevice *dev, LnvS3dAsset_ *as)
+{
+    if (dev == NULL) return;
+    while (as->sampler_count > 0u) {
+        --as->sampler_count;
+        lnv_gpu_sampler_destroy(dev, as->samplers[as->sampler_count]);
+    }
+    while (as->texture_count > 0u) {
+        --as->texture_count;
+        lnv_gpu_texture_destroy(dev, as->textures[as->texture_count]);
+    }
+}
+
 void lnv_s3d_asset_destroy(LnvScene3D *scene, LnvS3dAsset asset)
 {
     LnvS3dAsset_ *as;
     LnvGpuDevice *dev;
-    uint32_t i;
     if (scene == NULL || asset.id == 0u) return;
     if (lnv_s3d_check_thread_(scene) != LNV_OK) return;
     as = (LnvS3dAsset_ *)lnv_handle_table_get(&scene->assets, asset.id);
@@ -1134,32 +1186,15 @@ void lnv_s3d_asset_destroy(LnvScene3D *scene, LnvS3dAsset asset)
     dev = lnv_r3d_get_device_(scene->r3d);
 
     /* Strict reverse creation order cleanup (RFC-0024 §3.4). */
-    for (i = as->clip_count; i > 0u; --i) {
-        lnv_s3d_clip_destroy(scene, as->clips[i - 1u]);
-    }
-    for (i = as->skin_count; i > 0u; --i) {
-        lnv_s3d_skin_destroy(scene, as->skins[i - 1u]);
-    }
+    s3d_asset_destroy_clips_(scene, as);
+    s3d_asset_destroy_skins_(scene, as);
     if (as->root_node.id != 0u) {
         lnv_s3d_node_destroy(scene, as->root_node);
     }
-    for (i = as->node_count; i > 0u; --i) {
-        lnv_s3d_node_destroy(scene, as->nodes[i - 1u]);
-    }
-    for (i = as->material_count; i > 0u; --i) {
-        lnv_r3d_material_destroy(scene->r3d, as->materials[i - 1u]);
-    }
-    for (i = as->mesh_count; i > 0u; --i) {
-        lnv_r3d_mesh_destroy(scene->r3d, as->meshes[i - 1u]);
-    }
-    if (dev != NULL) {
-        for (i = as->sampler_count; i > 0u; --i) {
-            lnv_gpu_sampler_destroy(dev, as->samplers[i - 1u]);
-        }
-        for (i = as->texture_count; i > 0u; --i) {
-            lnv_gpu_texture_destroy(dev, as->textures[i - 1u]);
-        }
-    }
+    s3d_asset_destroy_nodes_(scene, as);
+    s3d_asset_destroy_materials_(scene->r3d, as);
+    s3d_asset_destroy_meshes_(scene->r3d, as);
+    s3d_asset_destroy_gpu_res_(dev, as);
     s3d_asset_free_payload_(scene, as);
     (void)lnv_handle_table_release(&scene->assets, asset.id);
 }
