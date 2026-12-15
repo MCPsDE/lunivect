@@ -471,7 +471,13 @@ static bool lnv_gpu_backend_available_(LnvGpuBackend b)
     switch (b) {
 #if defined(LNV_PLATFORM_WINDOWS)
     case LNV_GPU_BACKEND_D3D11:
+        return true;
     case LNV_GPU_BACKEND_D3D12:
+#  if defined(LNV_GPU_HAS_D3D12)
+        return true;
+#  else
+        return false;
+#  endif
 #endif
 #if defined(LNV_PLATFORM_APPLE)
     case LNV_GPU_BACKEND_METAL:
@@ -497,6 +503,9 @@ static LnvResult lnv_gpu_device_create_builtin_(LnvContext *ctx, const LnvGpuDev
     LnvResult r = LNV_ERR_NOT_IMPLEMENTED;
 #if defined(LNV_GPU_HAS_D3D11)
     if (d->backend == LNV_GPU_BACKEND_D3D11) r = lnv_gpu_d3d11_backend_create_(ctx, d, NULL, &iface, &self);
+#endif
+#if defined(LNV_GPU_HAS_D3D12)
+    if (d->backend == LNV_GPU_BACKEND_D3D12) r = lnv_gpu_d3d12_backend_create_(ctx, d, NULL, &iface, &self);
 #endif
 #if defined(LNV_GPU_HAS_VULKAN)
     if (d->backend == LNV_GPU_BACKEND_VULKAN) r = lnv_gpu_vulkan_backend_create_(ctx, d, NULL, &iface, &self);
@@ -530,9 +539,12 @@ LnvResult lnv_gpu_device_create(LnvContext *ctx, const LnvGpuDeviceDesc *desc, L
     if (r != LNV_OK) return r;
     switch (d.backend) {
     case LNV_GPU_BACKEND_AUTO:
-        /* D3D11 first on Windows (RHI §2: the Windows default); Metal on Apple; Vulkan elsewhere. */
+        /* D3D11 first on Windows (RHI §2 / ADR-0019 §2.2); D3D12 if D3D11 is off; Metal on Apple; Vulkan elsewhere. */
 #if defined(LNV_GPU_HAS_D3D11)
         d.backend = LNV_GPU_BACKEND_D3D11;
+        return lnv_gpu_device_create_builtin_(ctx, &d, out_device);
+#elif defined(LNV_GPU_HAS_D3D12)
+        d.backend = LNV_GPU_BACKEND_D3D12;
         return lnv_gpu_device_create_builtin_(ctx, &d, out_device);
 #elif defined(LNV_GPU_HAS_METAL)
         d.backend = LNV_GPU_BACKEND_METAL;

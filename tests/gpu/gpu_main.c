@@ -11,6 +11,9 @@ LNV_DECLARE_SUITE(gpu_frames)
 LNV_DECLARE_SUITE(gpu_d3d11)
 LNV_DECLARE_SUITE(gpu_render_d3d11)
 #endif
+#if defined(LNV_TEST_D3D12)
+LNV_DECLARE_SUITE(gpu_d3d12)
+#endif
 #if defined(LNV_TEST_VULKAN)
 LNV_DECLARE_SUITE(gpu_vulkan)
 LNV_DECLARE_SUITE(gpu_render_vulkan)
@@ -26,6 +29,9 @@ static const LnvTestSuiteRef g_suites[] = {
 #if defined(LNV_TEST_D3D11)
     LNV_SUITE_REF(gpu_d3d11),
     LNV_SUITE_REF(gpu_render_d3d11),
+#endif
+#if defined(LNV_TEST_D3D12)
+    LNV_SUITE_REF(gpu_d3d12),
 #endif
 #if defined(LNV_TEST_VULKAN)
     LNV_SUITE_REF(gpu_vulkan),

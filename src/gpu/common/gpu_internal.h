@@ -350,6 +350,13 @@ LnvResult lnv_gpu_d3d11_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc 
                                         const LnvGpuBackendInterface **out_iface, void **out_self);
 #endif
 
+#if defined(LNV_GPU_HAS_D3D12)
+struct LnvGpuD3D12Import;
+/* Create the D3D12 backend state (d3d12/d3d12.c). `import` NULL = create a device. Reports errors on `ctx`. */
+LnvResult lnv_gpu_d3d12_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc *desc, const struct LnvGpuD3D12Import *import,
+                                        const LnvGpuBackendInterface **out_iface, void **out_self);
+#endif
+
 #if defined(LNV_GPU_HAS_VULKAN)
 struct LnvGpuVulkanImport;
 /* Create the Vulkan backend state (vulkan/vulkan.c). `import` NULL = create instance and device. */

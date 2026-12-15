@@ -18,6 +18,11 @@ endif()
 if(LNV_GPU_D3D11)
     list(APPEND LNV_GPU_SOURCES d3d11/d3d11.c)
 endif()
+# Direct3D 12 (T6-GPU-02, ADR-0019): option LNV_GPU_D3D12 is declared in third_party/CMakeLists.txt
+# alongside lnv_d3d12ma. d3d12.dll is loaded dynamically via LoadLibraryExW (zero d3d12.lib link).
+if(LNV_GPU_D3D12)
+    list(APPEND LNV_GPU_SOURCES d3d12/d3d12.c d3d12/d3d12_alloc.cpp)
+endif()
 # Vulkan: built wherever third_party/ provides volk and VMA (Windows, Linux, Android). It needs no
 # SDK at build time; at run time a Vulkan loader and driver (or lavapipe) must be installed.
 if(TARGET lnv_vma)
@@ -48,6 +53,10 @@ function(lnv_gpu_setup target)
     if(LNV_GPU_D3D11)
         target_compile_definitions(${target} PUBLIC LNV_GPU_HAS_D3D11=1)
         target_link_libraries(${target} PUBLIC d3d11 dxgi dxguid)
+    endif()
+    if(LNV_GPU_D3D12)
+        target_compile_definitions(${target} PUBLIC LNV_GPU_HAS_D3D12=1)
+        target_link_libraries(${target} PUBLIC dxgi dxguid PRIVATE lnv_d3d12ma)
     endif()
     if(LNV_GPU_VULKAN)
         target_compile_definitions(${target} PUBLIC LNV_GPU_HAS_VULKAN=1)
