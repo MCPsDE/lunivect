@@ -171,7 +171,7 @@ lnv_render2d_end(r2d, frame, &(LnvGpuExternalCommands){
 | D3D11 | 默认 `PRESERVE_STATE`：录制前保存、录制后恢复 Lunivect 触及的全部管线状态（IA/VS/PS/RS/OM/采样器/常量缓冲/SRV/视口/裁剪），与 ImGui dx11 后端做法一致。可选 `ASSUME_DIRTY`：不保存恢复，宿主承诺之后会重设状态（更快）。 |
 | Vulkan | Lunivect 在宿主命令缓冲中录制一个完整的渲染段（dynamic rendering 或自建 render pass），只对宿主声明的目标图像做布局转换，从声明的初始布局转换到声明的最终布局。不提交、不等待队列。Lunivect 自身的上传通过同一命令缓冲完成，或通过宿主提供的上传回调。帧内资源回收依赖宿主调用 `lnv_gpu_frame_completed(dev, frame_id)` 告知 GPU 完成进度。 |
 | Metal | 宿主提供 `id<MTLCommandBuffer>` 与 `MTLRenderPassDescriptor`/目标纹理；Lunivect 创建并结束自己的 render command encoder。 |
-| D3D12 | 随 D3D12 后端交付（见 R-13）：宿主提供 `ID3D12GraphicsCommandList` 与目标资源当前状态；Lunivect 使用自己的描述符堆并在结束时恢复宿主的描述符堆绑定。 |
+| D3D12 | 随 D3D12 后端交付（见 R-13 与 `ADR-0019` §6.2）：宿主提供打开且不在通道内的 `ID3D12GraphicsCommandList` 及导入资源的 `initial_state`/`final_state`。因 D3D12 命令列表无读取当前绑定的接口，Lunivect 录制期间会切至自有描述符堆与管线状态，结束前保证将导入资源严格转换到 `final_state`；宿主在 Lunivect 返回后、执行自身绘制前须重新绑定自身描述符堆与管线状态（不提交、不 `Close`、不阻塞等待，完成由宿主经 `lnv_gpu_frame_completed` 报告）。 |
 
 所有契约都有自动化测试：测试宿主在 Lunivect 绘制前后读取并比较完整管线状态（D3D11）或用验证层检查布局（Vulkan）。
 
