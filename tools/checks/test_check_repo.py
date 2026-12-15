@@ -487,6 +487,37 @@ class CheckRepoTest(unittest.TestCase):
                 self.t.root / "prefix", cfg, self.t.root / "work", {"LNV_ENABLE_PLATFORM": "ON"}
             )
 
+    # ---- check 15: per-file known issues under docs/known-issues/ ------------------------------
+
+    def test_known_issues_per_file_check_integration(self):
+        self.t.write(
+            "docs/known-issues/KI-001.md",
+            "# KI-001\n- 影响：core\n- 状态：open\n- 登记：2026-12-15\n\nValid entry\n",
+        )
+        self.t.write(
+            "KNOWN_ISSUES.md",
+            "# 已知问题\n\n| ID | 描述 | 影响 | 状态 | 登记 |\n|---|---|---|---|---|\n"
+            "| KI-001 | Valid entry | core | open | 2026-12-15 |\n",
+        )
+        self.assertEqual(self.t.errors(), [])
+
+        # Heading mismatch is caught through check_repo.py.
+        self.t.write(
+            "docs/known-issues/KI-002.md",
+            "# KI-003\n- 影响：core\n- 状态：open\n- 登记：2026-12-15\n\nMismatch\n",
+        )
+        self.assertFlags("docs/known-issues/KI-002.md: filename stem 'KI-002' does not match heading 'KI-003'")
+        (self.t.root / "docs/known-issues/KI-002.md").unlink()
+
+        # Table referencing missing KI file is caught through check_repo.py.
+        self.t.write(
+            "KNOWN_ISSUES.md",
+            "# 已知问题\n\n| ID | 描述 | 影响 | 状态 | 登记 |\n|---|---|---|---|---|\n"
+            "| KI-001 | Valid entry | core | open | 2026-12-15 |\n"
+            "| KI-099 | Missing | core | open | 2026-12-15 |\n",
+        )
+        self.assertFlags("KNOWN_ISSUES.md: 'KI-099' appears in snapshot table but has no entry file")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
