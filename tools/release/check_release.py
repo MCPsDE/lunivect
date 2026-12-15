@@ -2,7 +2,7 @@
 """Lunivect 1.0 release gate verifier (T4S-REL-01 preparation).
 
 Checks machine-verifiable evidence for Release Gates G-01 through G-07,
-version consistency, and open KNOWN_ISSUES.md items, emitting a Markdown
+version consistency, and open docs/known-issues/KI-*.md items, emitting a Markdown
 (and optional JSON) readiness checklist.
 
 Non-negotiable rule: this script NEVER signs off on behalf of the owner,
@@ -33,6 +33,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 
 DEFAULT_REPO = pathlib.Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+import known_issues as ki_mod  # noqa: E402
 
 STATUS_PASS = "通过"
 STATUS_FAIL = "未通过"
@@ -68,7 +70,7 @@ REQUIRED_LEGAL_FILES = [
     "third_party/MANIFEST.json",
 ]
 
-# Keywords in KNOWN_ISSUES.md status column indicating closed/mitigated vs explicitly deferred/manual/accepted.
+# Keywords in docs/known-issues/KI-*.md status field indicating closed/mitigated vs explicitly deferred/manual/accepted.
 _CLOSED_MARKERS = ("已解决", "fixed", "mitigated", "closed")
 # Tight explicit deferral/waiver markers (avoid broad substrings like "平台限制"/"依赖后端"/"1.x"/"真机" alone).
 _WAIVED_OR_DEFERRED_MARKERS = (
@@ -163,30 +165,26 @@ def read_versions(repo: pathlib.Path) -> Tuple[Optional[str], Optional[str], Lis
     return cmake_ver, header_ver, errors
 
 
-def parse_known_issues(ki_path: pathlib.Path) -> Dict[str, Any]:
-    """Parse KNOWN_ISSUES.md table and categorize open items into deferred/waived vs unwaived."""
+def parse_known_issues(ki_dir: pathlib.Path) -> Dict[str, Any]:
+    """Parse docs/known-issues/KI-*.md entry files and categorize open items into deferred/waived vs unwaived."""
     closed: List[Dict[str, str]] = []
     open_waived: List[Dict[str, str]] = []
     open_unwaived: List[Dict[str, str]] = []
 
-    if not ki_path.is_file():
-        return {"closed": closed, "open_waived": open_waived, "open_unwaived": open_unwaived, "file_missing": True}
+    if not ki_dir.is_dir():
+        return {
+            "closed": closed,
+            "open_waived": open_waived,
+            "open_unwaived": open_unwaived,
+            "file_missing": True,
+            "parse_errors": [],
+        }
 
-    for raw_line in ki_path.read_text(encoding="utf-8", errors="replace").splitlines():
-        line = raw_line.strip()
-        if not (line.startswith("|") and line.endswith("|")):
-            continue
-        # Split on unescaped pipes only (cells may contain `\|`).
-        cells = [c.strip() for c in re.split(r"(?<!\\)\|", line[1:-1])]
-        if len(cells) < 5:
-            continue
-        kid_clean = re.sub(r"^[`*\s]+|[`*\s]+$", "", cells[0])
-        if not re.fullmatch(r"KI-\d+", kid_clean):
-            continue
-        kid, desc, impact, status, reg = kid_clean, cells[1], cells[2], cells[3], cells[4]
-        entry = {"id": kid, "desc": desc, "impact": impact, "status": status, "registered": reg}
-        st_low = status.lower()
-        # A row is closed if its leading status phrase says 已解决 / fixed / mitigated / closed (not "部分解决").
+    entries, parse_errors = ki_mod.load_entries(ki_dir)
+    for item in entries:
+        entry = item.to_dict()
+        st_low = item.status.lower()
+        # An entry is closed if its leading status phrase says 已解决 / fixed / mitigated / closed (not "部分解决").
         lead = re.sub(r"^[\*\s`]+", "", st_low)
         if any(lead.startswith(tok) for tok in _CLOSED_MARKERS):
             closed.append(entry)
@@ -194,7 +192,13 @@ def parse_known_issues(ki_path: pathlib.Path) -> Dict[str, Any]:
             open_waived.append(entry)
         else:
             open_unwaived.append(entry)
-    return {"closed": closed, "open_waived": open_waived, "open_unwaived": open_unwaived, "file_missing": False}
+    return {
+        "closed": closed,
+        "open_waived": open_waived,
+        "open_unwaived": open_unwaived,
+        "file_missing": False,
+        "parse_errors": parse_errors,
+    }
 
 
 def _run_py(cmd: List[str], cwd: pathlib.Path) -> Tuple[int, str]:
@@ -530,26 +534,31 @@ def run_release_checks(
     ))
 
     # ---- Known Issues Audit ----
-    ki_info = parse_known_issues(repo / "KNOWN_ISSUES.md")
+    ki_info = parse_known_issues(repo / "docs" / "known-issues")
     n_closed = len(ki_info["closed"])
     n_waived = len(ki_info["open_waived"])
     n_unwaived = len(ki_info["open_unwaived"])
     n_total_ki = n_closed + n_waived + n_unwaived
-    ki_failed = ki_info.get("file_missing", False) or n_total_ki == 0 or n_unwaived > 0
+    ki_parse_errors = ki_info.get("parse_errors", [])
+    ki_failed = ki_info.get("file_missing", False) or bool(ki_parse_errors) or n_total_ki == 0 or n_unwaived > 0
     if ki_info.get("file_missing"):
-        ki_ev = ["`KNOWN_ISSUES.md` 文件缺失，无法核查已知缺陷"]
+        ki_ev = ["`docs/known-issues/` 目录缺失，无法核查已知缺陷"]
+    elif ki_parse_errors:
+        ki_ev = [
+            f"`docs/known-issues/` 存在 {len(ki_parse_errors)} 处条目格式错误：{'; '.join(ki_parse_errors[:3])}"
+        ]
     elif n_total_ki == 0:
-        ki_ev = ["`KNOWN_ISSUES.md` 解析出 0 条 `KI-*` 记录（文件为空或表格式已破坏）"]
+        ki_ev = ["`docs/known-issues/` 解析出 0 条 `KI-*` 记录（目录为空）"]
     else:
         ki_ev = [
-            f"`KNOWN_ISSUES.md` 共解析 {n_total_ki} 条：已关闭/缓解 {n_closed} 条，已登记延后/人工/已知限制 {n_waived} 条，未关闭且无明确豁免/延后说明 **{n_unwaived}** 条",
+            f"`docs/known-issues/` 共解析 {n_total_ki} 条：已关闭/缓解 {n_closed} 条，已登记延后/人工/已知限制 {n_waived} 条，未关闭且无明确豁免/延后说明 **{n_unwaived}** 条",
         ]
         if n_unwaived > 0:
             ids = ", ".join(e["id"] for e in ki_info["open_unwaived"])
             ki_ev.append(f"需逐条确认或补记豁免的未关闭条目：{ids}")
     items.append(GateItem(
         "KI",
-        "`KNOWN_ISSUES.md` 未关闭且无豁免条目核查",
+        "`docs/known-issues/` 未关闭且无豁免条目核查",
         STATUS_FAIL if ki_failed else STATUS_PASS,
         ki_ev,
     ))
