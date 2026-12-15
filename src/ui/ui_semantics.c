@@ -165,8 +165,17 @@ LnvResult lnv_ui_semantics(const LnvUi *ui, LnvNode node, LnvSemantics *out)
         ui->self_mut->callback_depth++;
         cls->resolved_cb.semantics(&self, out);
         ui->self_mut->callback_depth--;
+        /* Do not use pre-callback n / cls / explicit_name: re-lookup by handle. */
+        n = lnv_ui_get_node_(ui, node);
+        if (n == NULL) {
+            memset(out, 0, sizeof(*out));
+            lnv_ui_flush_deferred_destroys_(ui->self_mut);
+            return LNV_ERR_STALE_HANDLE;
+        }
         /* Explicit `accessibleName` always overrides widget-derived name (RFC-0011 §11). */
+        explicit_name = lnv_uisem_str_prop_(ui, n, LNV_PROP_ACCESSIBLE_NAME);
         if (explicit_name != NULL) out->name = explicit_name;
+        lnv_ui_flush_deferred_destroys_(ui->self_mut);
     }
     return LNV_OK;
 }
@@ -186,10 +195,14 @@ static bool lnv_uisem_is_transparent_(const LnvUi *ui, LnvNode h)
         cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
         if (cls != NULL && cls->resolved_cb.semantic_virtual_children != NULL) {
             LnvWidgetSelf self;
+            uint32_t vcnt;
             self.ui = ui->self_mut;
             self.node = h;
             self.state = n->widget_state;
-            if (cls->resolved_cb.semantic_virtual_children(&self, NULL, 0u) > 0u) return false;
+            ui->self_mut->callback_depth++;
+            vcnt = cls->resolved_cb.semantic_virtual_children(&self, NULL, 0u);
+            ui->self_mut->callback_depth--;
+            if (vcnt > 0u) return false;
         }
     }
     return true;
@@ -197,58 +210,70 @@ static bool lnv_uisem_is_transparent_(const LnvUi *ui, LnvNode h)
 
 static LnvSemanticId lnv_uisem_nearest_nontransparent_(const LnvUi *ui, LnvNode h)
 {
+    LnvSemanticId none = {{0u}, 0u, 0u};
     LnvNode cur = h;
     uint32_t guard = 0u;
     while (cur.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 2u) {
         const LnvUiNode_ *n = lnv_ui_get_node_(ui, cur);
         if (n == NULL) break;
-        if ((n->flags & LNV_UI_NODE_FLAG_ROOT) != 0u || !lnv_uisem_is_transparent_(ui, cur)) {
+        if ((n->flags & LNV_UI_NODE_FLAG_ROOT) != 0u) {
             return lnv_semantic_id_node(cur);
         }
+        if (!lnv_uisem_is_transparent_(ui, cur)) {
+            return lnv_ui_get_node_(ui, cur) != NULL ? lnv_semantic_id_node(cur) : none;
+        }
+        /* Re-lookup after lnv_uisem_is_transparent_ (may invoke callbacks and reallocate ui->nodes). */
+        n = lnv_ui_get_node_(ui, cur);
+        if (n == NULL) break;
         if ((n->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) {
             return ui->root.id != 0u ? lnv_semantic_id_node(ui->root) : lnv_semantic_id_node(cur);
         }
         cur = n->parent;
     }
-    {
-        LnvSemanticId none = {{0u}, 0u, 0u};
-        return none;
-    }
+    return none;
 }
 
 /* ==== Children Enumeration (RFC-0011 §11 & RFC-0017 §2.3-§2.5) =============================== */
 
-static void lnv_uisem_collect_children_rec_(const LnvUi *ui, const LnvUiNode_ *parent, LnvNode *out, uint32_t max,
+static void lnv_uisem_collect_children_rec_(const LnvUi *ui, LnvNode parent_h, LnvNode *out, uint32_t max,
                                             uint32_t *total)
 {
-    LnvNode ch = parent->first_child;
+    const LnvUiNode_ *parent = lnv_ui_get_node_(ui, parent_h);
+    LnvNode ch;
+    if (parent == NULL) return;
+    ch = parent->first_child;
     while (ch.id != 0u) {
         const LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
+        LnvNode next;
         if (cn == NULL) break;
+        next = cn->next_sibling;
         if (cn->layout_cache.visibility == 0u && (cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) == 0u) {
             if (lnv_uisem_is_transparent_(ui, ch)) {
-                lnv_uisem_collect_children_rec_(ui, cn, out, max, total);
+                lnv_uisem_collect_children_rec_(ui, ch, out, max, total);
             } else {
                 if (out != NULL && *total < max) out[*total] = ch;
                 (*total)++;
             }
         }
-        ch = cn->next_sibling;
+        ch = next;
     }
 }
 
 uint32_t lnv_ui_semantic_children(const LnvUi *ui, LnvNode node, LnvNode *out, uint32_t max)
 {
     const LnvUiNode_ *n;
+    bool is_root;
     uint32_t total = 0u;
     if (ui == NULL || lnv_context_check_thread(ui->ctx) != LNV_OK) return 0u;
     n = lnv_ui_get_node_(ui, node);
     if (n == NULL) return 0u;
+    is_root = (n->flags & LNV_UI_NODE_FLAG_ROOT) != 0u;
 
-    lnv_uisem_collect_children_rec_(ui, n, out, max, &total);
+    ui->self_mut->callback_depth++;
+    lnv_uisem_collect_children_rec_(ui, node, out, max, &total);
 
     /* Include open popups under Root in the semantic tree. */
-    if ((n->flags & LNV_UI_NODE_FLAG_ROOT) != 0u) {
+    if (is_root) {
         size_t i;
         for (i = 0u; i < ui->popups.count; ++i) {
             LnvNode ph = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i)->content;
@@ -258,39 +283,47 @@ uint32_t lnv_ui_semantic_children(const LnvUi *ui, LnvNode node, LnvNode *out, u
                 continue;
             }
             if (lnv_uisem_is_transparent_(ui, ph)) {
-                lnv_uisem_collect_children_rec_(ui, pn, out, max, &total);
+                lnv_uisem_collect_children_rec_(ui, ph, out, max, &total);
             } else {
                 if (out != NULL && total < max) out[total] = ph;
                 total++;
             }
         }
     }
+    ui->self_mut->callback_depth--;
+    lnv_ui_flush_deferred_destroys_(ui->self_mut);
     return total;
 }
 
-static void lnv_uisem_collect_real_ex_rec_(const LnvUi *ui, const LnvUiNode_ *parent, LnvSemanticId *out, uint32_t max,
+static void lnv_uisem_collect_real_ex_rec_(const LnvUi *ui, LnvNode parent_h, LnvSemanticId *out, uint32_t max,
                                            uint32_t *total)
 {
-    LnvNode ch = parent->first_child;
+    const LnvUiNode_ *parent = lnv_ui_get_node_(ui, parent_h);
+    LnvNode ch;
+    if (parent == NULL) return;
+    ch = parent->first_child;
     while (ch.id != 0u) {
         const LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
+        LnvNode next;
         if (cn == NULL) break;
+        next = cn->next_sibling;
         if (cn->layout_cache.visibility == 0u && (cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) == 0u) {
             if (lnv_uisem_is_transparent_(ui, ch)) {
-                lnv_uisem_collect_real_ex_rec_(ui, cn, out, max, total);
+                lnv_uisem_collect_real_ex_rec_(ui, ch, out, max, total);
             } else {
                 if (out != NULL && *total < max) out[*total] = lnv_semantic_id_node(ch);
                 (*total)++;
             }
         }
-        ch = cn->next_sibling;
+        ch = next;
     }
 }
 
-static void lnv_uisem_collect_virtual_ex_(const LnvUi *ui, const LnvUiNode_ *n, LnvSemanticId *out, uint32_t max,
+static void lnv_uisem_collect_virtual_ex_(const LnvUi *ui, LnvNode owner_h, LnvSemanticId *out, uint32_t max,
                                           uint32_t *total)
 {
-    const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, owner_h);
+    const LnvUiClassEntry_ *cls;
     LnvWidgetSelf self;
     uint32_t vcnt;
     uint32_t stack_ids[256];
@@ -299,18 +332,28 @@ static void lnv_uisem_collect_virtual_ex_(const LnvUi *ui, const LnvUiNode_ *n, 
     bool heap_buf = false;
     uint32_t i, write_n;
 
+    if (n == NULL) return;
+    cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
     if (cls == NULL || cls->resolved_cb.semantic_virtual_children == NULL) return;
     self.ui = ui->self_mut;
-    self.node = n->self_handle;
+    self.node = owner_h;
     self.state = n->widget_state;
 
+    ui->self_mut->callback_depth++;
     vcnt = cls->resolved_cb.semantic_virtual_children(&self, NULL, 0u);
+    ui->self_mut->callback_depth--;
     if (vcnt == 0u) return;
 
     if (out == NULL || *total >= max) {
         *total += vcnt;
         return;
     }
+
+    n = lnv_ui_get_node_(ui, owner_h);
+    if (n == NULL) return;
+    cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
+    if (cls == NULL || cls->resolved_cb.semantic_virtual_children == NULL) return;
+    self.state = n->widget_state;
 
     write_n = max - *total;
     if (write_n > vcnt) write_n = vcnt;
@@ -325,10 +368,12 @@ static void lnv_uisem_collect_virtual_ex_(const LnvUi *ui, const LnvUiNode_ *n, 
             heap_buf = true;
         }
     }
+    ui->self_mut->callback_depth++;
     (void)cls->resolved_cb.semantic_virtual_children(&self, buf, write_n);
+    ui->self_mut->callback_depth--;
     for (i = 0u; i < write_n; ++i) {
         if (*total + i < max) {
-            out[*total + i] = lnv_semantic_id_virtual(n->self_handle, buf[i]);
+            out[*total + i] = lnv_semantic_id_virtual(owner_h, buf[i]);
         }
     }
     if (heap_buf) {
@@ -389,7 +434,11 @@ LnvResult lnv_ui_semantic_info(const LnvUi *ui, LnvSemanticId id, LnvSemanticInf
         r = lnv_ui_semantics(ui, id.node, &tmp.base);
         if (r != LNV_OK) return r;
 
-        explicit_name = lnv_uisem_str_prop_(ui, n, LNV_PROP_ACCESSIBLE_NAME);
+        /* Re-lookup node and class after lnv_ui_semantics (which may invoke widget callbacks). */
+        n = lnv_ui_get_node_(ui, id.node);
+        if (n == NULL) return LNV_ERR_STALE_HANDLE;
+        cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
+
         if (n->layout.has_arranged) {
             tmp.bounds_dip = lnv_node_window_bounds(ui, id.node);
         }
@@ -410,9 +459,22 @@ LnvResult lnv_ui_semantic_info(const LnvUi *ui, LnvSemanticId id, LnvSemanticInf
             self.ui = ui->self_mut;
             self.node = id.node;
             self.state = n->widget_state;
+            ui->self_mut->callback_depth++;
             r = cls->resolved_cb.semantic_info(&self, 0u, &tmp);
-            if (r != LNV_OK) return r;
+            ui->self_mut->callback_depth--;
+            if (r != LNV_OK) {
+                lnv_ui_flush_deferred_destroys_(ui->self_mut);
+                return r;
+            }
+            /* Do not use pre-callback n / cls / explicit_name: re-lookup by handle. */
+            n = lnv_ui_get_node_(ui, id.node);
+            if (n == NULL) {
+                lnv_ui_flush_deferred_destroys_(ui->self_mut);
+                return LNV_ERR_STALE_HANDLE;
+            }
+            explicit_name = lnv_uisem_str_prop_(ui, n, LNV_PROP_ACCESSIBLE_NAME);
             if (explicit_name != NULL) tmp.base.name = explicit_name;
+            lnv_ui_flush_deferred_destroys_(ui->self_mut);
         }
         *out_info = tmp;
         return LNV_OK;
@@ -427,14 +489,26 @@ LnvResult lnv_ui_semantic_info(const LnvUi *ui, LnvSemanticId id, LnvSemanticInf
         self.ui = ui->self_mut;
         self.node = id.node;
         self.state = n->widget_state;
+        ui->self_mut->callback_depth++;
         r = cls->resolved_cb.semantic_info(&self, id.sub_id, &tmp);
-        if (r != LNV_OK) return r;
+        ui->self_mut->callback_depth--;
+        if (r != LNV_OK) {
+            lnv_ui_flush_deferred_destroys_(ui->self_mut);
+            return r;
+        }
+        /* Re-lookup node after semantic_info callback; stop if destroyed. */
+        n = lnv_ui_get_node_(ui, id.node);
+        if (n == NULL) {
+            lnv_ui_flush_deferred_destroys_(ui->self_mut);
+            return LNV_ERR_STALE_HANDLE;
+        }
         if ((n->states & LNV_STATE_DISABLED) != 0u || (n->layout_cache.flags & LNV_UI_HOT_FLAG_ENABLED) == 0u) {
             tmp.base.states |= LNV_SEM_STATE_DISABLED;
         }
         if (n->layout_cache.visibility != 0u || (n->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) {
             tmp.base.states |= LNV_SEM_STATE_HIDDEN;
         }
+        lnv_ui_flush_deferred_destroys_(ui->self_mut);
     }
     *out_info = tmp;
     return LNV_OK;
@@ -466,22 +540,25 @@ LnvSemanticId lnv_ui_semantic_parent(const LnvUi *ui, LnvSemanticId id)
 uint32_t lnv_ui_semantic_children_ex(const LnvUi *ui, LnvSemanticId id, LnvSemanticId *out, uint32_t max)
 {
     const LnvUiNode_ *n;
+    bool is_root;
     uint32_t total = 0u;
     if (ui == NULL || lnv_context_check_thread(ui->ctx) != LNV_OK || id.reserved != 0u) return 0u;
     if (id.sub_id != 0u) return 0u; /* Phase 4: virtual children are leaves */
     n = lnv_ui_get_node_(ui, id.node);
     if (n == NULL) return 0u;
+    is_root = (n->flags & LNV_UI_NODE_FLAG_ROOT) != 0u;
 
+    ui->self_mut->callback_depth++;
     /* RFC-0017 §2.4-§2.5 ordering: SplitView lists panes then splitters; default is virtual then real (e.g. TabView). */
     if (n->widget_id == LNV_WIDGET_SPLIT_VIEW) {
-        lnv_uisem_collect_real_ex_rec_(ui, n, out, max, &total);
-        lnv_uisem_collect_virtual_ex_(ui, n, out, max, &total);
+        lnv_uisem_collect_real_ex_rec_(ui, id.node, out, max, &total);
+        lnv_uisem_collect_virtual_ex_(ui, id.node, out, max, &total);
     } else {
-        lnv_uisem_collect_virtual_ex_(ui, n, out, max, &total);
-        lnv_uisem_collect_real_ex_rec_(ui, n, out, max, &total);
+        lnv_uisem_collect_virtual_ex_(ui, id.node, out, max, &total);
+        lnv_uisem_collect_real_ex_rec_(ui, id.node, out, max, &total);
     }
 
-    if ((n->flags & LNV_UI_NODE_FLAG_ROOT) != 0u) {
+    if (is_root) {
         size_t i;
         for (i = 0u; i < ui->popups.count; ++i) {
             LnvNode ph = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i)->content;
@@ -491,13 +568,15 @@ uint32_t lnv_ui_semantic_children_ex(const LnvUi *ui, LnvSemanticId id, LnvSeman
                 continue;
             }
             if (lnv_uisem_is_transparent_(ui, ph)) {
-                lnv_uisem_collect_real_ex_rec_(ui, pn, out, max, &total);
+                lnv_uisem_collect_real_ex_rec_(ui, ph, out, max, &total);
             } else {
                 if (out != NULL && total < max) out[total] = lnv_semantic_id_node(ph);
                 total++;
             }
         }
     }
+    ui->self_mut->callback_depth--;
+    lnv_ui_flush_deferred_destroys_(ui->self_mut);
     return total;
 }
 
@@ -515,11 +594,17 @@ LnvSemanticId lnv_ui_semantic_focused(const LnvUi *ui)
     if (cls != NULL && cls->resolved_cb.semantic_focused_sub_id != NULL) {
         LnvWidgetSelf self;
         uint32_t sid;
+        LnvNode focused_h = ui->focused_node;
         self.ui = ui->self_mut;
-        self.node = ui->focused_node;
+        self.node = focused_h;
         self.state = n->widget_state;
+        ui->self_mut->callback_depth++;
         sid = cls->resolved_cb.semantic_focused_sub_id(&self);
-        if (sid != 0u) return lnv_semantic_id_virtual(ui->focused_node, sid);
+        ui->self_mut->callback_depth--;
+        lnv_ui_flush_deferred_destroys_(ui->self_mut);
+        if (sid != 0u && lnv_ui_get_node_(ui, focused_h) != NULL) {
+            return lnv_semantic_id_virtual(focused_h, sid);
+        }
     }
     return lnv_uisem_nearest_nontransparent_(ui, ui->focused_node);
 }
@@ -558,7 +643,12 @@ LnvSemanticId lnv_ui_semantic_hit_test(const LnvUi *ui, LnvVec2 point_dip)
             self.ui = ui->self_mut;
             self.node = cur;
             self.state = cn->widget_state;
+            ui->self_mut->callback_depth++;
             sid = cls->resolved_cb.semantic_hit_test_sub_id(&self, local_pt);
+            ui->self_mut->callback_depth--;
+            lnv_ui_flush_deferred_destroys_(ui->self_mut);
+            cn = lnv_ui_get_node_(ui, cur);
+            if (cn == NULL) break;
             if (sid != 0u) return lnv_semantic_id_virtual(cur, sid);
         }
         cur = cn->parent;
@@ -597,6 +687,9 @@ LnvResult lnv_ui_semantic_action_ex(LnvUi *ui, LnvSemanticId id, uint32_t action
                             (unsigned)action);
     }
 
+    /* Re-lookup node and class after lnv_ui_semantic_info (which may invoke widget callbacks). */
+    n = lnv_ui_get_node_(ui, id.node);
+    if (n == NULL) return LNV_ERR_STALE_HANDLE;
     cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
     if (id.sub_id != 0u) {
         if (cls == NULL || cls->resolved_cb.semantic_action == NULL) {
@@ -607,7 +700,11 @@ LnvResult lnv_ui_semantic_action_ex(LnvUi *ui, LnvSemanticId id, uint32_t action
             self.ui = ui;
             self.node = id.node;
             self.state = n->widget_state;
-            return cls->resolved_cb.semantic_action(&self, id.sub_id, action, arg);
+            ui->callback_depth++;
+            r = cls->resolved_cb.semantic_action(&self, id.sub_id, action, arg);
+            ui->callback_depth--;
+            lnv_ui_flush_deferred_destroys_(ui);
+            return r;
         }
     }
 
@@ -617,8 +714,19 @@ LnvResult lnv_ui_semantic_action_ex(LnvUi *ui, LnvSemanticId id, uint32_t action
         self.ui = ui;
         self.node = id.node;
         self.state = n->widget_state;
+        ui->callback_depth++;
         r = cls->resolved_cb.semantic_action(&self, 0u, action, arg);
-        if (r != LNV_ERR_UNSUPPORTED) return r;
+        ui->callback_depth--;
+        if (r != LNV_ERR_UNSUPPORTED) {
+            lnv_ui_flush_deferred_destroys_(ui);
+            return r;
+        }
+        /* Re-lookup node after semantic_action callback; stop if destroyed. */
+        n = lnv_ui_get_node_(ui, id.node);
+        if (n == NULL) {
+            lnv_ui_flush_deferred_destroys_(ui);
+            return LNV_ERR_STALE_HANDLE;
+        }
     }
 
     /* ListView realized row actions (SELECT / DESELECT / SCROLL_INTO_VIEW). */
@@ -698,10 +806,12 @@ LnvResult lnv_ui_semantic_action_ex(LnvUi *ui, LnvSemanticId id, uint32_t action
         nv.u.f = next;
         r = lnv_node_set(ui, id.node, LNV_PROP_VALUE, &nv);
         if (r != LNV_OK) return r;
-        va.property = LNV_PROP_VALUE;
-        va.old_value = old_v;
-        va.new_value = nv;
-        (void)lnv_uiev_dispatch_ext_(ui, id.node, LNV_UI_EVENT_VALUE_CHANGED, LNV_ROUTING_BUBBLE, &va);
+        if (lnv_ui_get_node_(ui, id.node) != NULL) {
+            va.property = LNV_PROP_VALUE;
+            va.old_value = old_v;
+            va.new_value = nv;
+            (void)lnv_uiev_dispatch_ext_(ui, id.node, LNV_UI_EVENT_VALUE_CHANGED, LNV_ROUTING_BUBBLE, &va);
+        }
         return LNV_OK;
     }
     return LNV_ERR_UNSUPPORTED;
