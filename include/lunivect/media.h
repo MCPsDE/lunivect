@@ -523,7 +523,7 @@ typedef struct LnvMediaMetaReadDesc {
  * Parse read-only tags and cover art from `source` into an immutable, decoupled LnvMediaMetadata.
  * Individual oversized items are skipped with `truncated = true` and `LNV_OK` returned.
  *
- * @thread any-thread (not concurrent on same source; fails with BUSY if attached to feeder)
+ * @thread any-thread (not concurrent on same source; fails with BUSY if attached to feeder or player)
  * @ownership Caller owns `*out_meta` (valid even after `source` is destroyed).
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_BUSY, LNV_ERR_IO, or LNV_ERR_OUT_OF_MEMORY.
  * @stability experimental
@@ -1177,6 +1177,9 @@ LNV_API void lnv_media_player_close(LnvMediaPlayer *player);
 
 /**
  * Select the active video track index (`UINT32_MAX` disables video decoding).
+ * If opening the replacement decoder fails, `generation` and `video_eof` are still updated;
+ * playback continues if an audio track remains active, otherwise the player transitions to
+ * `LNV_MEDIA_PLAYER_ERROR` and queues `LNV_MEDIA_EVENT_ERROR`.
  *
  * @thread owner-thread
  * @ownership Updates player track selection and increments `generation`.
@@ -1188,6 +1191,9 @@ LNV_API LnvResult lnv_media_player_select_video_track(LnvMediaPlayer *player, ui
 
 /**
  * Select the active audio track index (`UINT32_MAX` disables audio playback).
+ * If opening the replacement decoder fails, `generation` and `audio_eof` are still updated;
+ * playback continues if a video track remains active, otherwise the player transitions to
+ * `LNV_MEDIA_PLAYER_ERROR` and queues `LNV_MEDIA_EVENT_ERROR`.
  *
  * @thread owner-thread
  * @ownership Updates player audio track selection and increments `generation`.

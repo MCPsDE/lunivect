@@ -7,6 +7,7 @@
  * Compile with -DMOCK_IS_AVUTIL=1 -DMOCK_AVUTIL_MAJOR=<57|58|59>
  *           or -DMOCK_IS_AVCODEC=1 -DMOCK_AVCODEC_MAJOR=<59|60|61|99>.
  */
+#include <errno.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -36,6 +37,21 @@ typedef struct FfAvPacket_ {
     uint8_t *data;
     int      size;
 } FfAvPacket_;
+
+/* Must match struct tag `FfAvCodecParameters_` in src/media/media_video_ffmpeg.c. */
+typedef struct FfAvCodecParameters_ {
+    int      codec_type;
+    int      codec_id;
+    uint32_t codec_tag;
+    uint8_t *extradata;
+    int      extradata_size;
+} FfAvCodecParameters_;
+
+#if defined(__LP64__) || defined(_WIN64) || defined(__aarch64__) || defined(__x86_64__)
+typedef char mock_assert_par_tag_[offsetof(FfAvCodecParameters_, codec_tag) == 8u ? 1 : -1];
+typedef char mock_assert_par_extradata_[offsetof(FfAvCodecParameters_, extradata) == 16u ? 1 : -1];
+typedef char mock_assert_par_extradata_sz_[offsetof(FfAvCodecParameters_, extradata_size) == 24u ? 1 : -1];
+#endif
 
 typedef struct MockAvRational_ {
     int num;
@@ -132,6 +148,10 @@ typedef struct MockAvCtx_ {
     int     opened;
     int     has_frame;
     int     flushed;
+    int     codec_type;
+    int     codec_id;
+    uint8_t extradata[64];
+    int     extradata_size;
     uint8_t fmt_tag;
     uint8_t val_y;
     uint8_t val_u;
@@ -157,6 +177,10 @@ MOCK_EXPORT FfAvPacket_ *av_packet_alloc(void);
 MOCK_EXPORT void av_packet_free(FfAvPacket_ **pkt);
 MOCK_EXPORT int av_new_packet(FfAvPacket_ *pkt, int size);
 MOCK_EXPORT void av_packet_unref(FfAvPacket_ *pkt);
+MOCK_EXPORT FfAvCodecParameters_ *avcodec_parameters_alloc(void);
+MOCK_EXPORT void avcodec_parameters_free(FfAvCodecParameters_ **par);
+MOCK_EXPORT int avcodec_parameters_from_context(FfAvCodecParameters_ *par, const void *avctx);
+MOCK_EXPORT int avcodec_parameters_to_context(void *avctx, const FfAvCodecParameters_ *par);
 
 MOCK_EXPORT unsigned avcodec_version(void)
 {
@@ -176,8 +200,12 @@ MOCK_EXPORT const void *avcodec_find_decoder_by_name(const char *name)
 
 MOCK_EXPORT void *avcodec_alloc_context3(const void *codec)
 {
-    (void)codec;
-    return calloc(1u, sizeof(MockAvCtx_));
+    MockAvCtx_ *c = (MockAvCtx_ *)calloc(1u, sizeof(MockAvCtx_));
+    if (c != NULL && codec != NULL) {
+        c->codec_type = 0; /* AVMEDIA_TYPE_VIDEO */
+        c->codec_id = *(const int *)codec;
+    }
+    return c;
 }
 
 MOCK_EXPORT void avcodec_free_context(void **avctx)
@@ -233,8 +261,9 @@ MOCK_EXPORT int avcodec_receive_frame(void *avctx, void *frame)
     int i;
 
     if (c == NULL || f == NULL || !c->opened) return -22;
-    if (!c->has_frame) return -11; /* AVERROR(EAGAIN) / EOF */
+    if (!c->has_frame) return c->flushed ? -541478725 : -EAGAIN;
     c->has_frame = 0;
+    if (c->fmt_tag == 0xFEu) return -1094995529; /* AVERROR_INVALIDDATA */
 
     memset(f->data, 0, sizeof(f->data));
     memset(f->linesize, 0, sizeof(f->linesize));
@@ -248,7 +277,19 @@ MOCK_EXPORT int avcodec_receive_frame(void *avctx, void *frame)
     f->pts = c->pts;
     f->extended_data = f->data;
 
-    if (c->fmt_tag == 0u) {
+    if (c->fmt_tag == 0xFDu) {
+        /* Report received extradata size in Y[0] and first byte in U[0] (KI-139). */
+        f->format = MOCK_PIX_YUV420P;
+        f->linesize[0] = MOCK_FRAME_W;
+        f->linesize[1] = cw;
+        f->linesize[2] = cw;
+        f->data[0] = f->plane_buf[0];
+        f->data[1] = f->plane_buf[1];
+        f->data[2] = f->plane_buf[2];
+        memset(f->plane_buf[0], (uint8_t)c->extradata_size, (size_t)(MOCK_FRAME_W * MOCK_FRAME_H));
+        memset(f->plane_buf[1], c->extradata_size > 0 ? c->extradata[0] : 0u, (size_t)(cw * ch));
+        memset(f->plane_buf[2], c->extradata_size > 1 ? c->extradata[1] : 0u, (size_t)(cw * ch));
+    } else if (c->fmt_tag == 0u) {
         /* yuv420p (I420 8-bit) */
         f->format = MOCK_PIX_YUV420P;
         f->linesize[0] = MOCK_FRAME_W;
@@ -352,6 +393,50 @@ MOCK_EXPORT void av_packet_free(FfAvPacket_ **pkt)
     av_packet_unref(*pkt);
     free(*pkt);
     *pkt = NULL;
+}
+
+MOCK_EXPORT FfAvCodecParameters_ *avcodec_parameters_alloc(void)
+{
+    return (FfAvCodecParameters_ *)calloc(1u, sizeof(FfAvCodecParameters_));
+}
+
+MOCK_EXPORT void avcodec_parameters_free(FfAvCodecParameters_ **par)
+{
+    if (par == NULL || *par == NULL) return;
+    /* Match real FFmpeg: caller must clear borrowed extradata before calling free. */
+    if ((*par)->extradata != NULL) {
+        free((*par)->extradata);
+        (*par)->extradata = NULL;
+    }
+    free(*par);
+    *par = NULL;
+}
+
+MOCK_EXPORT int avcodec_parameters_from_context(FfAvCodecParameters_ *par, const void *avctx)
+{
+    const MockAvCtx_ *c = (const MockAvCtx_ *)avctx;
+    if (par == NULL || c == NULL) return -22;
+    par->codec_type = c->codec_type;
+    par->codec_id = c->codec_id;
+    return 0;
+}
+
+MOCK_EXPORT int avcodec_parameters_to_context(void *avctx, const FfAvCodecParameters_ *par)
+{
+    MockAvCtx_ *c = (MockAvCtx_ *)avctx;
+    if (c == NULL || par == NULL) return -22;
+    if (par->codec_id == 0) return -22; /* ensure codec_id wasn't clobbered */
+    c->codec_type = par->codec_type;
+    c->codec_id = par->codec_id;
+    c->extradata_size = 0;
+    if (par->extradata != NULL && par->extradata_size > 0) {
+        int take = par->extradata_size < (int)sizeof(c->extradata)
+                       ? par->extradata_size
+                       : (int)sizeof(c->extradata);
+        memcpy(c->extradata, par->extradata, (size_t)take);
+        c->extradata_size = take;
+    }
+    return 0;
 }
 
 #endif /* MOCK_IS_AVCODEC */

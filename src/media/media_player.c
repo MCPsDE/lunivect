@@ -1712,7 +1712,6 @@ LnvResult lnv_media_player_acquire_frame(LnvMediaPlayer *player, int64_t t_prese
         pf.has_frame = true;
         pf.changed = true;
         pf.zero_copy = fi.is_gpu_backed;
-        pf.frame_serial = ++player->frame_serial;
         pf.pts_ns = fi.pts_ns;
         pf.duration_ns = fi.duration_ns;
         pf.generation = cur_gen;
@@ -1723,7 +1722,8 @@ LnvResult lnv_media_player_acquire_frame(LnvMediaPlayer *player, int64_t t_prese
         if (player->gpu != NULL) {
             uint64_t completed = lnv_gpu_completed_frame(player->gpu);
             uint64_t cur_gpu_frame = lnv_gpu_current_frame(player->gpu);
-            uint32_t chosen_slot = player->pres_cursor;
+            uint32_t chosen_slot = 0u;
+            bool found = false;
             uint32_t i;
             LnvResult r;
 
@@ -1731,8 +1731,22 @@ LnvResult lnv_media_player_acquire_frame(LnvMediaPlayer *player, int64_t t_prese
                 uint32_t cand = (player->pres_cursor + i) % player->pres_ring_count;
                 if (player->pres_ring[cand].last_used_frame <= completed) {
                     chosen_slot = cand;
+                    found = true;
                     break;
                 }
+            }
+            /* Grow up to LNV_MP_PRES_RING_MAX rather than clobbering an in-flight GPU slot (KI-140). */
+            if (!found && player->pres_ring_count < LNV_MP_PRES_RING_MAX) {
+                chosen_slot = player->pres_ring_count++;
+                found = true;
+            }
+            if (!found) {
+                /* All ring slots are still referenced by submitted GPU frames: drop this frame
+                 * and retain current_presented without touching any in-flight GPU texture. */
+                lnv_media_video_frame_release(chosen);
+                *out_frame = player->current_presented;
+                out_frame->changed = false;
+                return LNV_OK;
             }
 
             r = mp_pres_slot_upload_or_copy_(player, &player->pres_ring[chosen_slot], chosen, &fi);
@@ -1756,6 +1770,7 @@ LnvResult lnv_media_player_acquire_frame(LnvMediaPlayer *player, int64_t t_prese
         }
 #endif
 
+        pf.frame_serial = ++player->frame_serial;
         if (player->current_frame != NULL) {
             lnv_media_video_frame_release(player->current_frame);
         }

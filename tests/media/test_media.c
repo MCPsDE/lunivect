@@ -2331,11 +2331,160 @@ static void test_media_feeder_qa_eos_seek_race(void)
 }
 #endif
 
+static void qa_wr_u32be_(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)((v >> 24) & 0xFFu);
+    p[1] = (uint8_t)((v >> 16) & 0xFFu);
+    p[2] = (uint8_t)((v >> 8) & 0xFFu);
+    p[3] = (uint8_t)(v & 0xFFu);
+}
+
+static size_t qa_mp4_box_(uint8_t *dst, const void *tag4, const uint8_t *payload, size_t pay_len)
+{
+    qa_wr_u32be_(dst, (uint32_t)(8u + pay_len));
+    memcpy(dst + 4, tag4, 4u);
+    if (pay_len > 0u && payload != NULL) memcpy(dst + 8, payload, pay_len);
+    return 8u + pay_len;
+}
+
+/* [12#14 / KI-142, 12#19] ADTS AAC header probe must report real sample rate & channels
+   (48 kHz mono instead of hardcoded 44.1 kHz stereo), and video-only MP4 must still parse
+   container metadata (udta/meta/ilst). */
+static void test_media_qa_adts_probe_and_video_only_mp4_meta(void)
+{
+    LnvContext *ctx = tmed_ctx_create_();
+
+    /* 1. ADTS AAC: 2 minimal 7-byte frames, MPEG-4, AAC-LC (profile=1), sr_idx=3 (48000 Hz), ch=1. */
+    {
+        uint8_t adts[14];
+        LnvMediaSource *src = NULL;
+        LnvMediaAudioTrackInfo ti;
+        /* Byte 0: 0xFF
+           Byte 1: 0xF1 (sync 0xF, ID=0 MPEG-4, layer=00, protection_absent=1)
+           Byte 2: (profile=1 << 6) | (sr_idx=3 << 2) | (priv=0 << 1) | (ch>>2) = 0x4C
+           Byte 3: ((ch & 3) << 6) | (frame_len=7 >> 11) = 0x40
+           Byte 4: (frame_len=7 >> 3) & 0xFF = 0x00
+           Byte 5: ((frame_len=7 & 7) << 5) | 0x1F = 0xFF
+           Byte 6: 0xFC */
+        static const uint8_t k_frame[7] = { 0xFFu, 0xF1u, 0x4Cu, 0x40u, 0x00u, 0xFFu, 0xFCu };
+        memcpy(adts, k_frame, 7u);
+        memcpy(adts + 7, k_frame, 7u);
+
+        LNV_REQUIRE(lnv_media_source_open_memory(ctx, adts, sizeof(adts), NULL, &src) == LNV_OK);
+        memset(&ti, 0, sizeof(ti));
+        LNV_CHECK_EQ_INT(lnv_media_source_audio_track_info(src, 0u, &ti), LNV_OK);
+        LNV_CHECK_EQ_INT(ti.codec, LNV_MEDIA_CODEC_AAC);
+        LNV_CHECK_EQ_INT(ti.native_spec.sample_rate, 48000u);
+        LNV_CHECK_EQ_INT(ti.native_spec.channels, 1u);
+        lnv_media_source_destroy(src);
+    }
+
+    /* 2. Video-only MP4 with H.264 avcC + udta/meta/ilst ©nam title. */
+    {
+        uint8_t avcc_pay[4] = { 0x01u, 0x64u, 0x00u, 0x1Fu };
+        uint8_t avcc_box[12];
+        uint8_t avc1_pay[78 + 12];
+        uint8_t avc1_box[8 + 78 + 12];
+        uint8_t stsd_pay[8 + sizeof(avc1_box)];
+        uint8_t stsd_box[8 + sizeof(stsd_pay)];
+        uint8_t stts_pay[16] = { 0,0,0,0, 0,0,0,1, 0,0,0,1, 0,0,0,100 };
+        uint8_t stsc_pay[20] = { 0,0,0,0, 0,0,0,1, 0,0,0,1, 0,0,0,1, 0,0,0,1 };
+        uint8_t stsz_pay[12] = { 0,0,0,0, 0,0,0,4, 0,0,0,1 };
+        uint8_t stco_pay[12] = { 0,0,0,0, 0,0,0,1, 0,0,0,0 }; /* offset 0, size 4 (inside ftyp) */
+        uint8_t stbl_pay[512];
+        uint8_t stbl_box[520];
+        uint8_t minf_box[528];
+        uint8_t hdlr_pay[16];
+        uint8_t mdia_pay[600];
+        uint8_t mdia_box[608];
+        uint8_t trak_box[616];
+        uint8_t data_pay[8 + 14];
+        uint8_t data_box[8 + sizeof(data_pay)];
+        uint8_t nam_box[8 + sizeof(data_box)];
+        uint8_t ilst_box[8 + sizeof(nam_box)];
+        uint8_t meta_pay[4 + sizeof(ilst_box)];
+        uint8_t meta_box[8 + sizeof(meta_pay)];
+        uint8_t udta_box[8 + sizeof(meta_box)];
+        uint8_t moov_pay[1024];
+        uint8_t mp4[1200];
+        size_t n = 0u, m = 0u, p = 0u;
+        LnvMediaSource *src = NULL;
+        LnvMediaMetadata *meta = NULL;
+        LnvMediaMetadataView mv;
+        LnvMediaVideoTrackInfo vti;
+
+        qa_mp4_box_(avcc_box, "avcC", avcc_pay, sizeof(avcc_pay));
+        memset(avc1_pay, 0, sizeof(avc1_pay));
+        avc1_pay[24] = 0u; avc1_pay[25] = 16u; /* width = 16 */
+        avc1_pay[26] = 0u; avc1_pay[27] = 16u; /* height = 16 */
+        memcpy(avc1_pay + 78, avcc_box, sizeof(avcc_box));
+        qa_mp4_box_(avc1_box, "avc1", avc1_pay, sizeof(avc1_pay));
+        memset(stsd_pay, 0, 8u);
+        stsd_pay[7] = 1u; /* entry_count = 1 */
+        memcpy(stsd_pay + 8, avc1_box, sizeof(avc1_box));
+        qa_mp4_box_(stsd_box, "stsd", stsd_pay, sizeof(stsd_pay));
+
+        n = 0u;
+        memcpy(stbl_pay + n, stsd_box, sizeof(stsd_box)); n += sizeof(stsd_box);
+        n += qa_mp4_box_(stbl_pay + n, "stts", stts_pay, sizeof(stts_pay));
+        n += qa_mp4_box_(stbl_pay + n, "stsc", stsc_pay, sizeof(stsc_pay));
+        n += qa_mp4_box_(stbl_pay + n, "stsz", stsz_pay, sizeof(stsz_pay));
+        n += qa_mp4_box_(stbl_pay + n, "stco", stco_pay, sizeof(stco_pay));
+        n = qa_mp4_box_(stbl_box, "stbl", stbl_pay, n);
+        n = qa_mp4_box_(minf_box, "minf", stbl_box, n);
+
+        memset(hdlr_pay, 0, sizeof(hdlr_pay));
+        memcpy(hdlr_pay + 8, "vide", 4u);
+        m = 0u;
+        m += qa_mp4_box_(mdia_pay + m, "hdlr", hdlr_pay, sizeof(hdlr_pay));
+        memcpy(mdia_pay + m, minf_box, n); m += n;
+        m = qa_mp4_box_(mdia_box, "mdia", mdia_pay, m);
+        m = qa_mp4_box_(trak_box, "trak", mdia_box, m);
+
+        memset(data_pay, 0, 8u);
+        data_pay[3] = 1u; /* UTF-8 */
+        memcpy(data_pay + 8, "PureVideoTitle", 14u);
+        qa_mp4_box_(data_box, "data", data_pay, sizeof(data_pay));
+        {
+            const uint8_t nam_tag[4] = { 0xA9u, (uint8_t)'n', (uint8_t)'a', (uint8_t)'m' };
+            qa_mp4_box_(nam_box, nam_tag, data_box, sizeof(data_box));
+        }
+        qa_mp4_box_(ilst_box, "ilst", nam_box, sizeof(nam_box));
+        memset(meta_pay, 0, 4u);
+        memcpy(meta_pay + 4, ilst_box, sizeof(ilst_box));
+        qa_mp4_box_(meta_box, "meta", meta_pay, sizeof(meta_pay));
+        qa_mp4_box_(udta_box, "udta", meta_box, sizeof(meta_box));
+
+        memcpy(moov_pay, trak_box, m);
+        memcpy(moov_pay + m, udta_box, sizeof(udta_box));
+
+        p = 0u;
+        p += qa_mp4_box_(mp4 + p, "ftyp", (const uint8_t *)"isom\0\0\0\0", 8u);
+        p += qa_mp4_box_(mp4 + p, "moov", moov_pay, m + sizeof(udta_box));
+
+        LNV_REQUIRE(lnv_media_source_open_memory(ctx, mp4, p, NULL, &src) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_source_video_track_count(src), 1u);
+        memset(&vti, 0, sizeof(vti));
+        LNV_CHECK_EQ_INT(lnv_media_source_video_track_info(src, 0u, &vti), LNV_OK);
+        LNV_CHECK_EQ_INT(vti.codec, LNV_MEDIA_CODEC_H264);
+        LNV_REQUIRE(lnv_media_source_read_metadata(src, NULL, &meta) == LNV_OK);
+        LNV_REQUIRE(lnv_media_metadata_view(meta, &mv) == LNV_OK);
+        LNV_CHECK_EQ_INT(mv.source_format, LNV_MEDIA_META_MP4);
+        LNV_CHECK(mv.title.utf8 != NULL && mv.title.utf8_size == 14u &&
+                  memcmp(mv.title.utf8, "PureVideoTitle", 14u) == 0);
+        lnv_media_metadata_destroy(meta);
+        lnv_media_source_destroy(src);
+    }
+
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(media) = {
     { "media.decode.core_and_limits", test_media_decode_core },
     { "media.decode.qa_chained_vorbis_channel_change", test_media_qa_chained_vorbis_channel_change },
     { "media.decode.qa_unseekable_prefix_free_size", test_media_qa_unseekable_prefix_free_size },
     { "media.decode.qa_unseekable_wav_forward_seek", test_media_qa_unseekable_wav_forward_seek },
+    { "media.decode.qa_adts_probe_and_video_only_mp4_meta", test_media_qa_adts_probe_and_video_only_mp4_meta },
 #if defined(LNV_TEST_MEDIA_DAV1D)
     { "media.decode.dav1d_smoke", test_media_dav1d_smoke },
 #endif

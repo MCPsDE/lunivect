@@ -40,6 +40,8 @@
 static const GUID K_LNV_MF_MT_MAJOR_TYPE       = { 0x48eba18e, 0xf8c9, 0x4687, { 0xbf, 0x11, 0x0a, 0x74, 0xc9, 0xf9, 0x6a, 0x8f } };
 static const GUID K_LNV_MF_MT_SUBTYPE          = { 0xf7e34c9a, 0x42e8, 0x4714, { 0xb7, 0x4b, 0xcb, 0x29, 0xd7, 0x2c, 0x35, 0xe5 } };
 static const GUID K_LNV_MF_MT_AUDIO_BITS       = { 0xf2deb57f, 0x40fa, 0x4764, { 0xaa, 0x33, 0xed, 0x4f, 0x2d, 0x1f, 0xf6, 0x69 } };
+static const GUID K_LNV_MF_MT_AUDIO_CHANNELS   = { 0x37e48bf5, 0x645e, 0x4c5b, { 0x89, 0xde, 0xad, 0xa9, 0xe2, 0x9b, 0x69, 0x6a } };
+static const GUID K_LNV_MF_MT_AUDIO_RATE       = { 0x5faeeae7, 0x0290, 0x4c31, { 0x9e, 0x8a, 0xc5, 0x34, 0xf6, 0x8d, 0x9d, 0xba } };
 static const GUID K_LNV_MF_MEDIATYPE_AUDIO     = { 0x73647561, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 } };
 static const GUID K_LNV_MFAUDIO_PCM            = { 0x00000001, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 } };
 static const GUID K_LNV_MFAUDIO_FLOAT          = { 0x00000003, 0x0000, 0x0010, { 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71 } };
@@ -861,17 +863,13 @@ void lnv_media_platform_probe_caps_(LnvContext *ctx, LnvMediaCodecCaps *out_aac,
 #elif defined(__ANDROID__)
     {
         int api = android_get_device_api_level();
-        AMediaCodec *aac_test = AMediaCodec_createDecoderByType("audio/mp4a-latm");
-        bool has_aac = (aac_test != NULL);
-        if (aac_test != NULL) AMediaCodec_delete(aac_test);
-
+        /* Android platform audio decoder is not yet implemented (KI-141); report honestly. */
         out_aac->layer = LNV_MEDIA_LAYER_PLATFORM;
-        out_aac->supported = has_aac;
+        out_aac->supported = false;
         out_aac->supports_integer_passthrough = false;
-        out_aac->supports_custom_reader = has_aac && (api >= 28);
-        out_aac->supports_fd_reader = has_aac;
-        snprintf(out_aac->detail, sizeof(out_aac->detail),
-                 api >= 28 ? "android-api%d-custom" : "android-api%d-fd-only", api);
+        out_aac->supports_custom_reader = false;
+        out_aac->supports_fd_reader = false;
+        snprintf(out_aac->detail, sizeof(out_aac->detail), "android-api%d:aac-not-implemented", api);
 
         out_alac->layer = LNV_MEDIA_LAYER_PLATFORM;
         out_alac->supported = false;
@@ -941,10 +939,29 @@ LnvResult lnv_media_platform_probe_(LnvMediaSource *src)
         src->track.duration_ns = lnv_media_frames_to_ns_(src->track.total_frames, src->track.native_spec.sample_rate);
         snprintf(src->track.container_name, sizeof(src->track.container_name), "%s", "mp4");
     } else {
-        /* ADTS AAC defaults before full frame parse. */
+        /* Parse the 7-byte ADTS AAC frame header (ISO/IEC 14496-3) for real sample rate & channels (KI-142). */
+        static const uint32_t k_adts_sr[13] = {
+            96000u, 88200u, 64000u, 48000u, 44100u, 32000u, 24000u,
+            22050u, 16000u, 12000u, 11025u, 8000u, 7350u
+        };
+        static const uint32_t k_adts_ch[8] = { 0u, 1u, 2u, 3u, 4u, 5u, 6u, 8u };
+        uint32_t sr = 44100u;
+        uint32_t ch = 2u;
+        int64_t saved = lnv_mr_tell_(&src->reader);
+        uint8_t ah[7];
+        if (lnv_mr_seek_(&src->reader, (int64_t)src->audio_start_offset, LNV_MEDIA_SEEK_SET) >= 0 &&
+            lnv_mr_read_exact_(&src->reader, ah, 7u) &&
+            ah[0] == 0xFFu && (ah[1] & 0xF6u) == 0xF0u) {
+            uint32_t sr_idx = (uint32_t)((ah[2] >> 2) & 0x0Fu);
+            uint32_t ch_cfg = (uint32_t)(((ah[2] & 0x01u) << 2) | ((ah[3] >> 6) & 0x03u));
+            if (sr_idx < 13u) sr = k_adts_sr[sr_idx];
+            if (ch_cfg < 8u && k_adts_ch[ch_cfg] > 0u) ch = k_adts_ch[ch_cfg];
+        }
+        if (saved >= 0) (void)lnv_mr_seek_(&src->reader, saved, LNV_MEDIA_SEEK_SET);
+
         src->track.native_spec.format = LNV_AUDIO_FMT_F32;
-        src->track.native_spec.sample_rate = 44100u;
-        src->track.native_spec.channels = 2u;
+        src->track.native_spec.sample_rate = sr;
+        src->track.native_spec.channels = ch;
         src->track.native_spec.valid_bits = 32u;
         snprintf(src->track.container_name, sizeof(src->track.container_name), "%s", "adts");
     }
@@ -1011,6 +1028,26 @@ LnvResult lnv_media_platform_create_(LnvMediaAudioDecoder *dec)
     if (FAILED(hr)) {
         res = LNV_ERR_UNSUPPORTED;
         goto win_fail;
+    }
+
+    /* Read back the negotiated MF output media type so output_spec & bytes_per_frame match real PCM (KI-142). */
+    {
+        IMFMediaType *cur_mt = NULL;
+        if (SUCCEEDED(IMFSourceReader_GetCurrentMediaType(imp->reader, (DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM,
+                                                          &cur_mt)) && cur_mt != NULL) {
+            UINT32 mf_sr = 0u, mf_ch = 0u;
+            bool has_sr = SUCCEEDED(IMFMediaType_GetUINT32(cur_mt, &K_LNV_MF_MT_AUDIO_RATE, &mf_sr)) && mf_sr > 0u;
+            bool has_ch = SUCCEEDED(IMFMediaType_GetUINT32(cur_mt, &K_LNV_MF_MT_AUDIO_CHANNELS, &mf_ch)) && mf_ch > 0u;
+            IMFMediaType_Release(cur_mt);
+            if (has_sr || has_ch) {
+                uint32_t sr = has_sr ? (uint32_t)mf_sr : dec->output_spec.sample_rate;
+                uint32_t ch = has_ch ? (uint32_t)mf_ch : dec->output_spec.channels;
+                res = lnv_media_validate_audio_params_(dec->ctx, ch, sr, 0u);
+                if (res != LNV_OK) goto win_fail;
+                dec->output_spec.sample_rate = sr;
+                dec->output_spec.channels = ch;
+            }
+        }
     }
 
     imp->bytes_per_frame = lnv_media_bytes_per_sample_(dec->output_spec.format) * dec->output_spec.channels;
