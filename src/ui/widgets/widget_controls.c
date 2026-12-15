@@ -678,7 +678,7 @@ static void lnv_wc_sw_toggle_(const LnvWidgetSelf *self)
             st->anim_to = new_c ? 1.0f : 0.0f;
             st->anim_start_ns = self->ui->frame.time_ns;
             st->animating = true;
-            lnv_widget_request_timer(self, self->ui->frame.time_ns + 16LL * LNV_NS_PER_MS);
+            lnv_widget_request_timer(self, lnv_ui_deadline_add_(self->ui->frame.time_ns, 16LL * LNV_NS_PER_MS));
         } else {
             st->animating = false;
         }
@@ -699,7 +699,7 @@ static bool lnv_wc_sw_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             (self->ui->frame.time_ns - st->anim_start_ns) >= LNV_WC_SWITCH_ANIM_NS) {
             st->animating = false;
         } else {
-            lnv_widget_request_timer(self, self->ui->frame.time_ns + 16LL * LNV_NS_PER_MS);
+            lnv_widget_request_timer(self, lnv_ui_deadline_add_(self->ui->frame.time_ns, 16LL * LNV_NS_PER_MS));
         }
         return true;
     }
@@ -811,7 +811,7 @@ static void lnv_wc_pb_maybe_arm_timer_(const LnvWidgetSelf *self)
     if (indet && n->layout_cache.visibility == 0u && !lnv_wc_reduced_motion_(self->ui)) {
         int64_t base = self->ui->has_frame ? self->ui->frame.time_ns : 0;
         st->timer_active = true;
-        lnv_widget_request_timer(self, base + 16LL * LNV_NS_PER_MS);
+        lnv_widget_request_timer(self, lnv_ui_deadline_add_(base, 16LL * LNV_NS_PER_MS));
     } else {
         st->timer_active = false;
     }

@@ -182,7 +182,7 @@ typedef struct LnvGlyphRasterDesc {
 
 | 类别 | 识别特征 | 代表类型 | 1.x 允许的变化 | 1.x 禁止的变化 |
 |---|---|---|---|---|
-| **① 带 `size` 输入/接口表结构** | 首字段为 `uint32_t size`，由调用方填 `sizeof(T)` 并以 `const T *` 传入 | `LnvContextDesc`、`LnvWindowDesc`、`LnvGlyphRasterDesc`、`LnvGpuRenderPassDesc`（RFC-0022 迁入）、`LnvAllocator`、`LnvFileSystem`、`LnvJobExecutor`、`LnvLogSink`、`LnvPlatformHostServices`、`LnvUiHostServices`、`LnvWidgetCallbacks` 等 | 仅允许在**末尾追加可安全忽略的可选字段**（见下文硬性规则），且旧程序不传（`size` 较小）或传零值时保持 1.0 语义 | 删除/重排/改类型/改对齐既有字段；要求新追加字段非零才工作；追加“被旧库忽略会导致行为错误”的字段 |
+| **① 带 `size` 输入/接口表结构** | 首字段为 `uint32_t size`，由调用方填 `sizeof(T)` 并以 `const T *` 传入 | `LnvContextDesc`、`LnvWindowDesc`、`LnvGlyphRasterDesc`、`LnvGpuRenderPassDesc`（RFC-0022 迁入）、`LnvGpuComputePipelineDesc`（RFC-0022 新增）、`LnvAllocator`、`LnvFileSystem`、`LnvJobExecutor`、`LnvLogSink`、`LnvPlatformHostServices`、`LnvUiHostServices`、`LnvWidgetCallbacks` 等 | 仅允许在**末尾追加可安全忽略的可选字段**（见下文硬性规则），且旧程序不传（`size` 较小）或传零值时保持 1.0 语义 | 删除/重排/改类型/改对齐既有字段；要求新追加字段非零才工作；追加“被旧库忽略会导致行为错误”的字段 |
 | **② 带 `size` 输出查询结构** | 首字段为 `uint32_t size`，由调用方先填 `sizeof(T)` 再以 `T *` 传入由库填写 | `LnvPlatformRawInputCaps`、`LnvGpuCaps`（RFC-0022 迁入；及未来 `1.x` 扩展查询结构） | 仅允许在**末尾追加字段**；库仅写入 `min(out->size, sizeof(T))` 字节，绝不触碰超出范围的尾部字节，并写回实际写入字节数 | 不检查 `out->size` 直接整结构 `memset`/`memcpy` 写越界，或对照 `sizeof(T)` 拒绝较小旧 `size` |
 | **③ 固定布局值 / 输出 / 数组元素 / 值嵌入结构** | 无 `size` 字段（含纯值类型、按值嵌入外层结构的子结构、数组元素、只写 `void` 输出结构） | `LnvRect`、`LnvEvent`、`LnvAppCallbacks`、`LnvPlatformCaps`、`LnvGpuBindGroupDesc`、`LnvPropertyDesc`、`LnvEventDesc`、`LnvJob`、`LnvAudioSpec`、`LnvAudioPosition` | **1.x 内完全冻结**（`sizeof`、`_Alignof`、所有成员 `offsetof` 零变化）；需新能力时新增函数（如 `_ex`）或独立的 ①/② 类带 `size` 结构体 | 追加任何字段、更改任何字段类型/顺序/数组长度 |
 | **④ 不透明指针与生成式句柄** | 头文件仅前向声明 `typedef struct LnvFoo LnvFoo;` 或 `typedef struct LnvBar { uint64_t id; } LnvBar;` | `LnvContext *`、`LnvUi *`、`LnvNode`、`LnvGpuTexture`、`LnvAudioStream` | 不透明结构内部布局可任意演进；生成式句柄保持 8 字节，新对象从 `07-memory-and-lifetime.md` §1 空闲段分配新标签 | 改变句柄布局或复用已废弃对象标签 |
@@ -193,7 +193,7 @@ typedef struct LnvGlyphRasterDesc {
 
 ### 4.3 枚举与位标志规则
 
-- 所有公共枚举与位标志均以定宽无符号整数 `typedef uint32_t LnvXxx;` + `#define LNV_XXX_... <N>u` 声明（绝不使用依赖编译器位宽的原生 C `enum` 作为结构体成员或参数）；
+- 所有公共枚举与位标志均以定宽无符号整数 `typedef uint32_t LnvXxx;` + `#define LNV_XXX_... <N>u` 声明（绝不使用依赖编译器位宽的原生 C `enum` 作为结构体成员或参数）；对于超过 32 位的可扩展设备能力位掩码（如 `RFC-0022` 新增的 `LnvGpuFeatureFlags`），允许使用 `typedef uint64_t LnvXxx;` + `(1ULL << k)` 声明；
 - `1.x` 仅允许追加新常量值/新标志位，**禁止修改、删除或复用既有数值**；
 - 所有接收位标志的稳定函数遇到未知标志位必须返回 `LNV_ERR_INVALID_ARGUMENT` 或 `LNV_ERR_UNSUPPORTED`。
 

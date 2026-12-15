@@ -855,6 +855,7 @@ LnvResult lnv_ui_register_widget(LnvUi *ui, const LnvWidgetClassDesc *desc, LnvW
 {
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL && desc != NULL);
+    if (out_widget != NULL) *out_widget = 0u;
     r = lnv_ui_enter_(ui, "lnv_ui_register_widget");
     if (r != LNV_OK) return r;
     return lnv_uireg_register_internal_(ui, desc, false, false, out_widget);
@@ -865,6 +866,7 @@ LnvResult lnv_ui_find_widget(const LnvUi *ui, const char *name, LnvWidgetClassId
     const LnvUiClassEntry_ *c;
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL && name != NULL && out_widget != NULL);
+    *out_widget = 0u;
     r = lnv_ui_enter_(ui, "lnv_ui_find_widget");
     if (r != LNV_OK) return r;
     c = lnv_uireg_class_by_name_(ui, name);
@@ -878,6 +880,7 @@ LnvResult lnv_ui_find_event(const LnvUi *ui, const char *name, LnvUiEventType *o
     const LnvUiEventEntry_ *e;
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL && name != NULL && out_type != NULL);
+    *out_type = 0u;
     r = lnv_ui_enter_(ui, "lnv_ui_find_event");
     if (r != LNV_OK) return r;
     e = lnv_uireg_event_by_name_(ui, name);
@@ -890,6 +893,7 @@ LnvResult lnv_ui_register_event(LnvUi *ui, const char *name, uint32_t routing, L
 {
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL && name != NULL && out_type != NULL);
+    *out_type = 0u;
     r = lnv_ui_enter_(ui, "lnv_ui_register_event");
     if (r != LNV_OK) return r;
     return lnv_uireg_add_event_(ui, name, routing, 0u, out_type);
@@ -900,6 +904,7 @@ LnvResult lnv_ui_find_property(const LnvUi *ui, const char *name, LnvPropId *out
     const LnvUiPropEntry_ *p;
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL && name != NULL && out_prop != NULL);
+    *out_prop = 0u;
     r = lnv_ui_enter_(ui, "lnv_ui_find_property");
     if (r != LNV_OK) return r;
     p = lnv_uireg_prop_by_name_(ui, name);
@@ -913,11 +918,11 @@ LnvResult lnv_ui_property_info(const LnvUi *ui, LnvPropId prop, LnvPropertyInfo 
     const LnvUiPropEntry_ *p;
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL && out_info != NULL);
+    memset(out_info, 0, sizeof(*out_info));
     r = lnv_ui_enter_(ui, "lnv_ui_property_info");
     if (r != LNV_OK) return r;
     p = lnv_uireg_prop_by_id_(ui, prop);
     if (p == NULL) return LNV_ERR_NOT_FOUND;
-    memset(out_info, 0, sizeof(*out_info));
     out_info->name = p->name;
     out_info->type = p->type;
     out_info->flags = p->flags;

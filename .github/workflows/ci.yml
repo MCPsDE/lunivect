@@ -442,11 +442,19 @@ jobs:
       - name: liblunivect.so exports exactly the public API (runs on the build machine)
         run: ctest --preset android-arm64-release -R '^shared\.exports$'
 
+  # Every target still runs 60 s, but the 27 targets are split across parallel shards: run serially they
+  # took ~27 min and were the longest job in CI. The i-th target runs in shard (i mod job-total), so
+  # changing the shard count only touches the matrix and the "/4" in the job name; the target list stays
+  # one loop so check_repo.py can compare it with tests/fuzz/.
   fuzz:
-    name: Fuzz smoke (libFuzzer, 60 s per target)
+    name: Fuzz smoke ${{ matrix.shard }}/4 (libFuzzer, 60 s per target)
     permissions:
       contents: read
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false   # a crash in one shard must not cancel the others and hide their results
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -461,17 +469,24 @@ jobs:
       - name: Run fuzzers
         env:
           LSAN_OPTIONS: "suppressions=${{ github.workspace }}/tests/fuzz/lsan.supp"
+          SHARD_INDEX: ${{ strategy.job-index }}
+          SHARD_TOTAL: ${{ strategy.job-total }}
         run: |
+          i=0
           for t in utf8 path lnvpak image_png image_jpeg r2d_path font text_layout text_field layout_syntax layout_bind layout_sema_inc layout_binary lnvl_lsp media_wav media_flac media_mp3 media_ogg_opus media_ogg_vorbis media_meta_id3 media_meta_flac media_meta_ogg media_meta_mp4 media_video_container media_subtitle rhythm_chart osu_parser; do
+            i=$((i + 1))
+            [ $(( (i - 1) % SHARD_TOTAL )) -eq "$SHARD_INDEX" ] || continue
+            echo "::group::fuzz $t (shard $((SHARD_INDEX + 1))/$SHARD_TOTAL)"
             mkdir -p "work-$t"
             cp tests/fuzz/corpus/$t/* "work-$t/"
             ./build/linux-clang-fuzz/tests/lnv_fuzz_$t -max_total_time=60 -timeout=5 -rss_limit_mb=2048 "work-$t"
+            echo "::endgroup::"
           done
       - name: Upload crashing inputs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
-          name: fuzz-crashes
+          name: fuzz-crashes-${{ matrix.shard }}
           path: |
             crash-*
             timeout-*

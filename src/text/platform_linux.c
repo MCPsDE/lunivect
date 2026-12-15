@@ -28,6 +28,8 @@ struct LnvTextPlat_ {
     FcCachedFile_ *files;
     uint32_t file_count;
     uint32_t file_cap;
+    LnvTextPlatFileLoaderFn_ file_loader_override;
+    void *file_loader_user;
 };
 
 static int fc_ascii_icmp(const char *a, const char *b)
@@ -91,23 +93,36 @@ static const char *normalize_fc_lang(const char *lang)
     return lang;
 }
 
-static bool fc_load_matched(LnvTextPlat_ *plat, const LnvAllocator *alloc, FcPattern *match,
-                            LnvTextBlob_ **out_blob, uint32_t *out_face_index, char *out_family, size_t family_cap)
+typedef struct FcPendingLoad_ {
+    bool need_load;
+    bool hit_cache;
+    uint64_t path_hash;
+    uint32_t face_index;
+    LnvTextBlob_ *blob;
+    char stack_path[4096];
+    char *heap_path;
+    size_t heap_path_size;
+    const char *path_ptr;
+    LnvTextPlatFileLoaderFn_ loader_fn;
+    void *loader_user;
+} FcPendingLoad_;
+
+/* Must be called with plat->lock held. Performs NO file I/O (KI-117). */
+static void fc_prepare_match_locked_(LnvTextPlat_ *plat, const LnvAllocator *alloc, FcPattern *match,
+                                     char *out_family, size_t family_cap, FcPendingLoad_ *out_plan)
 {
     FcChar8 *file_str = NULL;
     FcChar8 *fam_str = NULL;
     int idx = 0;
+    size_t path_len;
     uint64_t h;
-    LnvTextBlob_ *blob = NULL;
     uint32_t i;
 
-    *out_blob = NULL;
-    *out_face_index = 0u;
+    memset(out_plan, 0, sizeof(*out_plan));
     if (out_family != NULL && family_cap > 0u) out_family[0] = '\0';
-
-    if (match == NULL) return false;
+    if (match == NULL) return;
     if (FcPatternGetString(match, FC_FILE, 0, &file_str) != FcResultMatch || file_str == NULL) {
-        return false;
+        return;
     }
     (void)FcPatternGetInteger(match, FC_INDEX, 0, &idx);
     if (idx < 0) idx = 0;
@@ -116,42 +131,124 @@ static bool fc_load_matched(LnvTextPlat_ *plat, const LnvAllocator *alloc, FcPat
         (void)snprintf(out_family, family_cap, "%s", (const char *)fam_str);
     }
 
-    h = lnv_hash_bytes(file_str, strlen((const char *)file_str), 0x464346494C453031ull);
+    path_len = strlen((const char *)file_str);
+    h = lnv_hash_bytes(file_str, path_len, 0x464346494C453031ull);
+    out_plan->path_hash = h;
+    out_plan->face_index = (uint32_t)idx;
+
     for (i = 0u; i < plat->file_count; ++i) {
         if (plat->files[i].path_hash == h) {
-            blob = plat->files[i].blob;
-            lnv_text_blob_retain_(blob);
+            out_plan->blob = plat->files[i].blob;
+            lnv_text_blob_retain_(out_plan->blob);
+            out_plan->hit_cache = true;
+            return;
+        }
+    }
+
+    if (path_len + 1u <= sizeof(out_plan->stack_path)) {
+        memcpy(out_plan->stack_path, file_str, path_len + 1u);
+        out_plan->path_ptr = out_plan->stack_path;
+    } else {
+        out_plan->heap_path = (char *)lnv_alloc(alloc, path_len + 1u, 1u);
+        if (out_plan->heap_path == NULL) return;
+        memcpy(out_plan->heap_path, file_str, path_len + 1u);
+        out_plan->heap_path_size = path_len + 1u;
+        out_plan->path_ptr = out_plan->heap_path;
+    }
+    out_plan->loader_fn = plat->file_loader_override;
+    out_plan->loader_user = plat->file_loader_user;
+    out_plan->need_load = true;
+}
+
+/* Must be called with plat->lock NOT held. Reads the font file outside the mutex and inserts into
+ * the cache under a short critical section, discarding our duplicate blob if another thread won (KI-117). */
+static bool fc_finish_load_unlocked_(LnvTextPlat_ *plat, const LnvAllocator *alloc, FcPendingLoad_ *plan,
+                                     LnvTextBlob_ **out_blob, uint32_t *out_face_index)
+{
+    LnvTextBlob_ *loaded = NULL;
+    LnvTextBlob_ *winner = NULL;
+    LnvResult lr;
+    uint32_t i;
+
+    *out_blob = NULL;
+    *out_face_index = 0u;
+
+    if (plan->hit_cache) {
+        *out_blob = plan->blob;
+        *out_face_index = plan->face_index;
+        return true;
+    }
+    if (!plan->need_load || plan->path_ptr == NULL) {
+        return false;
+    }
+
+    if (plan->loader_fn != NULL) {
+        lr = plan->loader_fn(alloc, plan->path_ptr, &loaded, plan->loader_user);
+    } else {
+        lr = lnv_text_blob_from_file_(alloc, plan->path_ptr, &loaded);
+    }
+    if (plan->heap_path != NULL) {
+        lnv_free(alloc, plan->heap_path, plan->heap_path_size, 1u);
+        plan->heap_path = NULL;
+        plan->heap_path_size = 0u;
+    }
+    if (lr != LNV_OK || loaded == NULL) {
+        return false;
+    }
+
+    lnv_mutex_lock(&plat->lock);
+    for (i = 0u; i < plat->file_count; ++i) {
+        if (plat->files[i].path_hash == plan->path_hash) {
+            winner = plat->files[i].blob;
+            lnv_text_blob_retain_(winner);
             break;
         }
     }
-    if (blob == NULL) {
-        if (lnv_text_blob_from_file_(alloc, (const char *)file_str, &blob) != LNV_OK) {
-            return false;
-        }
+    if (winner == NULL) {
         if (plat->file_count == plat->file_cap) {
             uint32_t nc = plat->file_cap == 0u ? 32u : plat->file_cap * 2u;
             size_t ob = (size_t)plat->file_cap * sizeof(FcCachedFile_);
-            size_t nb = (size_t)nc * sizeof(FcCachedFile_);
-            FcCachedFile_ *na = (FcCachedFile_ *)lnv_alloc(alloc, nb, LNV_TEXT_ALIGNOF(FcCachedFile_));
-            if (na != NULL) {
-                if (plat->files != NULL) {
-                    memcpy(na, plat->files, ob);
-                    lnv_free(alloc, plat->files, ob, LNV_TEXT_ALIGNOF(FcCachedFile_));
+            size_t nb = 0u;
+            if (nc > plat->file_cap && !lnv_mul_overflow_size((size_t)nc, sizeof(FcCachedFile_), &nb)) {
+                FcCachedFile_ *na = (FcCachedFile_ *)lnv_alloc(alloc, nb, LNV_TEXT_ALIGNOF(FcCachedFile_));
+                if (na != NULL) {
+                    if (plat->files != NULL) {
+                        memcpy(na, plat->files, ob);
+                        lnv_free(alloc, plat->files, ob, LNV_TEXT_ALIGNOF(FcCachedFile_));
+                    }
+                    plat->files = na;
+                    plat->file_cap = nc;
                 }
-                plat->files = na;
-                plat->file_cap = nc;
             }
         }
         if (plat->file_count < plat->file_cap) {
-            lnv_text_blob_retain_(blob);
-            plat->files[plat->file_count].path_hash = h;
-            plat->files[plat->file_count].blob = blob;
+            lnv_text_blob_retain_(loaded);
+            plat->files[plat->file_count].path_hash = plan->path_hash;
+            plat->files[plat->file_count].blob = loaded;
             plat->file_count++;
         }
+        winner = loaded;
+        loaded = NULL;
     }
-    *out_blob = blob;
-    *out_face_index = (uint32_t)idx;
+    lnv_mutex_unlock(&plat->lock);
+
+    /* Release losing duplicate blob outside plat->lock. */
+    if (loaded != NULL) {
+        lnv_text_blob_release_(loaded);
+    }
+
+    *out_blob = winner;
+    *out_face_index = plan->face_index;
     return true;
+}
+
+void lnv_text_plat_set_file_loader_for_test_(LnvTextPlat_ *plat, LnvTextPlatFileLoaderFn_ fn, void *user)
+{
+    if (plat == NULL) return;
+    lnv_mutex_lock(&plat->lock);
+    plat->file_loader_override = fn;
+    plat->file_loader_user = user;
+    lnv_mutex_unlock(&plat->lock);
 }
 
 LnvResult lnv_text_plat_create_(const LnvAllocator *alloc, char *out_default_lang, size_t lang_cap,
@@ -213,10 +310,14 @@ bool lnv_text_plat_match_family_(LnvTextPlat_ *plat, const LnvAllocator *alloc, 
     FcPattern *pat, *match;
     FcResult fres = FcResultNoMatch;
     const char *fc_fam;
-    bool ok = false;
+    FcPendingLoad_ plan;
 
+    *out_blob = NULL;
+    *out_face_index = 0u;
+    if (out_family != NULL && family_cap > 0u) out_family[0] = '\0';
     if (plat == NULL || plat->cfg == NULL || family == NULL || family[0] == '\0') return false;
     fc_fam = (fc_ascii_icmp(family, "system-ui") == 0) ? "sans-serif" : family;
+    memset(&plan, 0, sizeof(plan));
 
     lnv_mutex_lock(&plat->lock);
     pat = FcPatternCreate();
@@ -250,14 +351,14 @@ bool lnv_text_plat_match_family_(LnvTextPlat_ *plat, const LnvAllocator *alloc, 
                 }
             }
             if (accept) {
-                ok = fc_load_matched(plat, alloc, match, out_blob, out_face_index, out_family, family_cap);
+                fc_prepare_match_locked_(plat, alloc, match, out_family, family_cap, &plan);
             }
             FcPatternDestroy(match);
         }
         FcPatternDestroy(pat);
     }
     lnv_mutex_unlock(&plat->lock);
-    return ok;
+    return fc_finish_load_unlocked_(plat, alloc, &plan, out_blob, out_face_index);
 }
 
 bool lnv_text_plat_fallback_cluster_(LnvTextPlat_ *plat, const LnvAllocator *alloc, const uint32_t *codepoints,
@@ -269,9 +370,13 @@ bool lnv_text_plat_fallback_cluster_(LnvTextPlat_ *plat, const LnvAllocator *all
     FcCharSet *cs;
     FcResult fres = FcResultNoMatch;
     uint32_t i;
-    bool ok = false;
+    FcPendingLoad_ plan;
 
+    *out_blob = NULL;
+    *out_face_index = 0u;
+    if (out_family != NULL && family_cap > 0u) out_family[0] = '\0';
     if (plat == NULL || plat->cfg == NULL || codepoints == NULL || cp_count == 0u) return false;
+    memset(&plan, 0, sizeof(plan));
 
     lnv_mutex_lock(&plat->lock);
     pat = FcPatternCreate();
@@ -298,14 +403,14 @@ bool lnv_text_plat_fallback_cluster_(LnvTextPlat_ *plat, const LnvAllocator *all
         FcDefaultSubstitute(pat);
         match = FcFontMatch(plat->cfg, pat, &fres);
         if (match != NULL) {
-            ok = fc_load_matched(plat, alloc, match, out_blob, out_face_index, out_family, family_cap);
+            fc_prepare_match_locked_(plat, alloc, match, out_family, family_cap, &plan);
             FcPatternDestroy(match);
         }
     }
     if (cs != NULL) FcCharSetDestroy(cs);
     if (pat != NULL) FcPatternDestroy(pat);
     lnv_mutex_unlock(&plat->lock);
-    return ok;
+    return fc_finish_load_unlocked_(plat, alloc, &plan, out_blob, out_face_index);
 }
 
 bool lnv_text_plat_sa_line_breaks_(LnvTextPlat_ *plat, const uint32_t *codepoints, uint32_t cp_count,
@@ -360,6 +465,11 @@ bool lnv_text_plat_sa_line_breaks_(LnvTextPlat_ *plat, const uint32_t *codepoint
 {
     (void)plat; (void)codepoints; (void)cp_count; (void)lang; (void)out_breaks;
     return false;
+}
+
+void lnv_text_plat_set_file_loader_for_test_(LnvTextPlat_ *plat, LnvTextPlatFileLoaderFn_ fn, void *user)
+{
+    (void)plat; (void)fn; (void)user;
 }
 
 #endif /* LNV_TEXT_HAS_FONTCONFIG */

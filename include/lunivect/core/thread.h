@@ -106,7 +106,8 @@ typedef uint32_t LnvThreadPriority;
  * Apply a priority hint to the calling thread. Best effort: on failure the thread keeps its
  * previous priority and the caller decides whether to log the downgrade.
  * Mechanisms: Windows SetThreadPriority, MMCSS for AUDIO; Linux per-thread nice value, SCHED_FIFO
- * for AUDIO; Android per-thread nice value (AUDIO = -16). Apple platforms: not implemented yet.
+ * for AUDIO; Android per-thread nice value (AUDIO = -16); Apple platforms pthread_set_qos_class_self_np
+ * (AUDIO uses QOS_CLASS_USER_INTERACTIVE).
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ACCESS_DENIED (needs a privilege the process
  *         lacks, e.g. RLIMIT_RTPRIO for SCHED_FIFO), LNV_ERR_UNSUPPORTED (no mechanism on this platform).
  * @thread any-thread (affects only the calling thread)

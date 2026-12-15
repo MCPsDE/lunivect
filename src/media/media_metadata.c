@@ -62,9 +62,13 @@ static int meta_ascii_casecmp_(const char *a, const char *b)
     return (int)(unsigned char)*a - (int)(unsigned char)*b;
 }
 
-/* Sanitize arbitrary bytes as valid UTF-8 into arena (invalid bytes -> U+FFFD). */
+/* Sanitize arbitrary bytes as valid UTF-8 into arena (invalid bytes -> U+FFFD).
+ * Checks BOTH single-field limit (max_out) and remaining total text budget (max_total_rem)
+ * BEFORE allocating from the arena so skipped tags never leak arena bytes (KI-135 / 12#11). */
 static bool meta_sanitize_utf8_arena_(LnvArena *arena, const uint8_t *src, size_t len,
-                                      uint32_t max_out, char **out_str, uint32_t *out_len, bool *out_over)
+                                      uint32_t max_out, uint32_t max_total_rem,
+                                      char **out_str, uint32_t *out_len,
+                                      bool *out_over, bool *out_over_total)
 {
     /* Worst case each invalid byte becomes 3 bytes (U+FFFD). */
     size_t worst;
@@ -74,12 +78,13 @@ static bool meta_sanitize_utf8_arena_(LnvArena *arena, const uint8_t *src, size_
     *out_str = NULL;
     *out_len = 0u;
     if (out_over != NULL) *out_over = false;
+    if (out_over_total != NULL) *out_over_total = false;
 
     /* Trim trailing NULs common in ID3/MP4 text fields. */
     while (len > 0u && src[len - 1u] == 0u) len--;
     if (len == 0u) return true;
 
-    /* Quick UTF-8 length pre-pass to enforce max_out BEFORE allocating. */
+    /* Quick UTF-8 length pre-pass to enforce max_out and total budget BEFORE allocating. */
     while (i < len) {
         uint32_t cp = lnv_utf8_decode((const char *)src, len, &i);
         o += (cp < 0x80u) ? 1u : (cp < 0x800u) ? 2u : (cp < 0x10000u) ? 3u : 4u;
@@ -87,6 +92,10 @@ static bool meta_sanitize_utf8_arena_(LnvArena *arena, const uint8_t *src, size_
             if (out_over != NULL) *out_over = true;
             return true;
         }
+    }
+    if (o > (size_t)max_total_rem) {
+        if (out_over_total != NULL) *out_over_total = true;
+        return true;
     }
 
     worst = o + 1u;
@@ -167,10 +176,14 @@ static bool meta_make_utf8_field_(MetaBuild_ *b, const uint8_t *src, size_t len,
     char *u8 = NULL;
     uint32_t u8_len = 0u;
     bool over = false;
+    bool over_total = false;
+    uint32_t rem = (b->text_bytes_used < b->lim.max_text_total_bytes)
+                 ? (b->lim.max_text_total_bytes - b->text_bytes_used) : 0u;
     memset(out_tf, 0, sizeof(*out_tf));
     *out_skipped = false;
 
-    if (!meta_sanitize_utf8_arena_(&b->meta->arena, src, len, b->lim.max_tag_value_bytes, &u8, &u8_len, &over)) {
+    if (!meta_sanitize_utf8_arena_(&b->meta->arena, src, len, b->lim.max_tag_value_bytes, rem,
+                                   &u8, &u8_len, &over, &over_total)) {
         return false;
     }
     if (over) {
@@ -178,12 +191,12 @@ static bool meta_make_utf8_field_(MetaBuild_ *b, const uint8_t *src, size_t len,
         *out_skipped = true;
         return true;
     }
-    if (u8_len == 0u) return true;
-    if (b->text_bytes_used + u8_len > b->lim.max_text_total_bytes) {
+    if (over_total) {
         meta_set_trunc_(b, LNV_MEDIA_TRUNC_TEXT_TOTAL);
         *out_skipped = true;
         return true;
     }
+    if (u8_len == 0u) return true;
     out_tf->utf8 = u8;
     out_tf->utf8_size = u8_len;
     b->text_bytes_used += u8_len;
@@ -1119,7 +1132,9 @@ static bool meta_parse_flac_(MetaBuild_ *b, LnvMediaReader_ *r, int64_t base_off
             } else {
                 uint8_t *buf = (uint8_t *)lnv_alloc(b->meta->alloc, (size_t)blen, 1u);
                 if (buf == NULL) return false;
-                if (!b->is_seekable && b->nonseek_bytes_read + blen > b->lim.max_nonseek_meta_bytes) {
+                if (!b->is_seekable &&
+                    (b->nonseek_bytes_read >= b->lim.max_nonseek_meta_bytes ||
+                     blen > b->lim.max_nonseek_meta_bytes - b->nonseek_bytes_read)) {
                     lnv_free(b->meta->alloc, buf, (size_t)blen, 1u);
                     meta_set_trunc_(b, LNV_MEDIA_TRUNC_NONSEEK_READ);
                     break;
@@ -1145,9 +1160,15 @@ static bool meta_parse_flac_(MetaBuild_ *b, LnvMediaReader_ *r, int64_t base_off
             } else {
                 uint8_t sink[512];
                 uint32_t rem = blen;
+                if (b->nonseek_bytes_read >= b->lim.max_nonseek_meta_bytes ||
+                    blen > b->lim.max_nonseek_meta_bytes - b->nonseek_bytes_read) {
+                    meta_set_trunc_(b, LNV_MEDIA_TRUNC_NONSEEK_READ);
+                    break;
+                }
                 while (rem > 0u) {
                     size_t w = rem > sizeof(sink) ? sizeof(sink) : rem;
                     if (!lnv_mr_read_exact_(r, sink, w)) return true;
+                    b->nonseek_bytes_read += (uint32_t)w;
                     rem -= (uint32_t)w;
                 }
             }
@@ -1530,8 +1551,13 @@ static void mp4_walk_boxes_(Mp4Ctx_ *mc, int64_t start, int64_t end, uint32_t de
                             mc->info->has_gapless = true;
                             mc->info->encoder_delay = mc->elst_media_time;
                             if (mc->mvhd_timescale > 0u && mc->info->timescale > 0u && mc->elst_seg_dur > 0u) {
-                                mc->info->original_samples = (mc->elst_seg_dur * (uint64_t)mc->info->timescale)
-                                                           / (uint64_t)mc->mvhd_timescale;
+                                uint64_t os = 0u;
+                                if (!lnv_media_mul_div_u64_(mc->elst_seg_dur, (uint64_t)mc->info->timescale,
+                                                            (uint64_t)mc->mvhd_timescale, &os)) {
+                                    mc->info->duration_overflow = true;
+                                } else {
+                                    mc->info->original_samples = os;
+                                }
                             }
                         }
                     }
@@ -1566,11 +1592,16 @@ LnvResult lnv_media_mp4_probe_tracks_(LnvMediaSource *src)
     }
     {
         uint64_t tot_frames = 0u;
+        if (src->mp4_info.duration_overflow) {
+            return lnv_context_fail(src->ctx, LNV_ERR_LIMIT_EXCEEDED, "media: MP4 track duration overflows uint64");
+        }
         if (src->mp4_info.has_gapless && src->mp4_info.original_samples > 0u) {
             tot_frames = src->mp4_info.original_samples;
         } else if (src->mp4_info.timescale > 0u && src->mp4_info.duration_ticks > 0u) {
-            tot_frames = (src->mp4_info.duration_ticks * (uint64_t)src->mp4_info.sample_rate)
-                       / (uint64_t)src->mp4_info.timescale;
+            if (!lnv_media_mul_div_u64_(src->mp4_info.duration_ticks, (uint64_t)src->mp4_info.sample_rate,
+                                        (uint64_t)src->mp4_info.timescale, &tot_frames)) {
+                return lnv_context_fail(src->ctx, LNV_ERR_LIMIT_EXCEEDED, "media: MP4 track frames overflow uint64");
+            }
         }
         return lnv_media_validate_audio_params_(src->ctx, src->mp4_info.channels,
                                                 src->mp4_info.sample_rate, tot_frames);
@@ -1618,7 +1649,7 @@ LnvResult lnv_media_parse_metadata_internal_(LnvMediaSource *src, const LnvMedia
             if (!src->has_leading_id3v2) {
                 ok = meta_parse_wav_id3_(&b, &src->reader, (int64_t)src->audio_start_offset);
             }
-        } else if (src->mp4_info.valid) {
+        } else if (src->mp4_info.valid || strcmp(src->container_name, "mp4") == 0) {
             int64_t fsz = lnv_mr_size_(&src->reader);
             if (fsz >= 16 && src->reader.is_seekable) {
                 Mp4Ctx_ mc;
@@ -1663,11 +1694,20 @@ LnvResult lnv_media_source_read_metadata(LnvMediaSource *source, const LnvMediaM
         LNV_ASSERT(false); /* read_metadata while source is attached to an active feeder */
         return LNV_ERR_BUSY;
     }
+    if (lnv_atomic_load_u32(&source->attached_to_player, LNV_ORDER_ACQUIRE) != 0u) {
+        return LNV_ERR_BUSY;
+    }
     if (desc != NULL) {
         if (desc->size != 0u && desc->size < sizeof(uint32_t)) {
             return LNV_ERR_INVALID_ARGUMENT;
         }
-        lim = (desc->limits.size != 0u) ? lnv_media_resolve_limits_(&desc->limits) : source->limits;
+        if ((desc->size == 0u ||
+             desc->size >= (uint32_t)(offsetof(LnvMediaMetaReadDesc, limits) + sizeof(LnvMediaLimits))) &&
+            desc->limits.size != 0u) {
+            lim = lnv_media_resolve_limits_(&desc->limits);
+        } else {
+            lim = source->limits;
+        }
         if (desc->size == 0u || desc->size >= offsetof(LnvMediaMetaReadDesc, skip_covers) + sizeof(bool)) {
             skip_covers = desc->skip_covers;
         }

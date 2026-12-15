@@ -234,6 +234,109 @@ LnvMediaVideoFrame *lnv_media_video_frame_alloc_cpu_(const LnvAllocator *alloc,
     return frame;
 }
 
+bool lnv_media_nv12_clamp_dims_(uint32_t track_w, uint32_t track_h,
+                                uint32_t coded_w, uint32_t coded_h,
+                                uint32_t *out_w, uint32_t *out_h)
+{
+    uint32_t w, h;
+    if (out_w == NULL || out_h == NULL) return false;
+    *out_w = 0u;
+    *out_h = 0u;
+    if (coded_w == 0u || coded_h == 0u) return false;
+    w = (track_w > 0u && track_w < coded_w) ? track_w : coded_w;
+    h = (track_h > 0u && track_h < coded_h) ? track_h : coded_h;
+    if (w == 0u || h == 0u ||
+        w > LNV_MEDIA_MAX_VIDEO_WIDTH || h > LNV_MEDIA_MAX_VIDEO_HEIGHT ||
+        (uint64_t)w * (uint64_t)h > (uint64_t)LNV_MEDIA_MAX_VIDEO_WIDTH * 4320ULL) {
+        return false;
+    }
+    *out_w = w;
+    *out_h = h;
+    return true;
+}
+
+bool lnv_media_nv12_subspan_(const uint8_t *buf_start, size_t buf_len,
+                             const uint8_t *scan0, size_t *out_usable_len)
+{
+    uintptr_t start_u;
+    uintptr_t scan_u;
+    size_t offset;
+    if (buf_start == NULL || scan0 == NULL || out_usable_len == NULL) return false;
+    *out_usable_len = 0u;
+    start_u = (uintptr_t)buf_start;
+    scan_u = (uintptr_t)scan0;
+    if (scan_u < start_u) return false;
+    offset = (size_t)(scan_u - start_u);
+    if (offset > buf_len) return false;
+    *out_usable_len = buf_len - offset;
+    return true;
+}
+
+bool lnv_media_nv12_validate_src_(const uint8_t *src, size_t src_len,
+                                  int32_t src_pitch, uint32_t src_plane_h,
+                                  uint32_t copy_w, uint32_t copy_h,
+                                  size_t *out_uv_offset)
+{
+    uint32_t cw, ch;
+    size_t pitch, uv_row_bytes, uv_off, uv_stride_rows, uv_last_row_end, total_req;
+
+    if (out_uv_offset != NULL) *out_uv_offset = 0u;
+    if (src == NULL || copy_w == 0u || copy_h == 0u) return false;
+    if (copy_w > LNV_MEDIA_MAX_VIDEO_WIDTH || copy_h > LNV_MEDIA_MAX_VIDEO_HEIGHT ||
+        (uint64_t)copy_w * (uint64_t)copy_h > (uint64_t)LNV_MEDIA_MAX_VIDEO_WIDTH * 4320ULL) {
+        return false;
+    }
+    if (src_plane_h < copy_h || src_pitch <= 0) return false;
+
+    cw = (copy_w + 1u) / 2u;
+    ch = (copy_h + 1u) / 2u;
+    uv_row_bytes = (size_t)cw * 2u;
+    pitch = (size_t)(uint32_t)src_pitch;
+    if (pitch < (size_t)copy_w || pitch < uv_row_bytes) return false;
+
+    if (lnv_mul_overflow_size((size_t)src_plane_h, pitch, &uv_off)) return false;
+    if (lnv_mul_overflow_size((size_t)(ch - 1u), pitch, &uv_stride_rows)) return false;
+    if (lnv_add_overflow_size(uv_stride_rows, uv_row_bytes, &uv_last_row_end)) return false;
+    if (lnv_add_overflow_size(uv_off, uv_last_row_end, &total_req)) return false;
+    if (total_req > src_len) return false;
+
+    if (out_uv_offset != NULL) *out_uv_offset = uv_off;
+    return true;
+}
+
+bool lnv_media_nv12_copy_checked_(const uint8_t *src, size_t src_len,
+                                  int32_t src_pitch, uint32_t src_plane_h,
+                                  uint32_t copy_w, uint32_t copy_h,
+                                  uint8_t *dst_y, uint32_t dst_y_pitch,
+                                  uint8_t *dst_uv, uint32_t dst_uv_pitch)
+{
+    size_t uv_off = 0u;
+    size_t pitch, uv_row_bytes;
+    uint32_t cw, ch, row;
+    const uint8_t *uv_src;
+
+    if (dst_y == NULL || dst_uv == NULL) return false;
+    if (!lnv_media_nv12_validate_src_(src, src_len, src_pitch, src_plane_h, copy_w, copy_h, &uv_off)) {
+        return false;
+    }
+    cw = (copy_w + 1u) / 2u;
+    ch = (copy_h + 1u) / 2u;
+    uv_row_bytes = (size_t)cw * 2u;
+    if ((size_t)dst_y_pitch < (size_t)copy_w || (size_t)dst_uv_pitch < uv_row_bytes) {
+        return false;
+    }
+
+    pitch = (size_t)(uint32_t)src_pitch;
+    uv_src = src + uv_off;
+    for (row = 0u; row < copy_h; ++row) {
+        memcpy(dst_y + (size_t)row * (size_t)dst_y_pitch, src + (size_t)row * pitch, (size_t)copy_w);
+    }
+    for (row = 0u; row < ch; ++row) {
+        memcpy(dst_uv + (size_t)row * (size_t)dst_uv_pitch, uv_src + (size_t)row * pitch, uv_row_bytes);
+    }
+    return true;
+}
+
 void lnv_media_video_frame_retain(LnvMediaVideoFrame *frame)
 {
     if (frame == NULL) return;

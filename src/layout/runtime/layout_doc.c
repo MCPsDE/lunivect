@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: MIT
  */
 #include "layout_internal.h"
+#include "lunivect/core/overflow.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -20,6 +21,7 @@ uint32_t lnv_layout_diag_count(const LnvLayoutDiagList *list)
 LnvResult lnv_layout_diag_get(const LnvLayoutDiagList *list, uint32_t index, LnvLayoutDiag *out_diag)
 {
     const LnvlSemaDiag *sd;
+    if (out_diag != NULL) memset(out_diag, 0, sizeof(*out_diag));
     if (list == NULL || out_diag == NULL || list->sema == NULL || index >= list->sema->count) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
@@ -329,9 +331,13 @@ LnvResult lnv_layout_load_uri(LnvContext *ctx, const char *res_uri,
 
     if (out_doc != NULL) *out_doc = NULL;
     if (out_diags != NULL) *out_diags = NULL;
-    if (ctx == NULL || res_uri == NULL || desc == NULL || desc->size < sizeof(LnvLayoutLoadDesc) ||
-        desc->fs == NULL || out_doc == NULL) {
+    if (ctx == NULL) {
         return LNV_ERR_INVALID_ARGUMENT;
+    }
+    if (res_uri == NULL || desc == NULL || desc->size < sizeof(LnvLayoutLoadDesc) ||
+        desc->fs == NULL || out_doc == NULL) {
+        return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT,
+                                "lnv_layout_load_uri: invalid arguments (res_uri, desc, desc->fs, and out_doc must be valid)");
     }
 
     r = lnv_res_uri_to_path(res_uri, strlen(res_uri), rel, sizeof(rel), &rel_len);
@@ -339,7 +345,7 @@ LnvResult lnv_layout_load_uri(LnvContext *ctx, const char *res_uri,
         if (out_diags != NULL) {
             *out_diags = make_single_diag_(ctx, "LNVL5001", res_uri, "invalid or unsafe res:// URI");
         }
-        return r;
+        return lnv_context_fail(ctx, r, "lnv_layout_load_uri: invalid or unsafe res:// URI '%s'", res_uri);
     }
 
     alloc = lnv_context_allocator(ctx);
@@ -350,7 +356,7 @@ LnvResult lnv_layout_load_uri(LnvContext *ctx, const char *res_uri,
                                            r == LNV_ERR_LIMIT_EXCEEDED ? "LNVL2004" : "LNVL5003",
                                            res_uri, "failed to read layout URI");
         }
-        return r;
+        return lnv_context_fail(ctx, r, "lnv_layout_load_uri: failed to read '%s' (%s)", res_uri, lnv_result_name(r));
     }
 
     sub_desc = *desc;
@@ -747,53 +753,84 @@ LnvResult lnv_layout_build_theme_from_block_(LnvContext *ctx,
         eff_base = tmp_base;
     }
 
+    /* Hard ceilings + overflow-checked pool sizes prevent 32-bit size_t wrap and DoS amplification (KI-120). */
+    enum {
+        LNVL_THEME_MAX_TOKENS_  = 65536u,
+        LNVL_THEME_MAX_RULES_   = 65536u,
+        LNVL_THEME_MAX_SETTERS_ = 262144u,
+        LNVL_THEME_MAX_STOPS_   = 262144u,
+        LNVL_THEME_MAX_TRACKS_  = 262144u
+    };
+    if (blk->token_count > LNVL_THEME_MAX_TOKENS_ || blk->rule_count > LNVL_THEME_MAX_RULES_) {
+        r = LNV_ERR_LIMIT_EXCEEDED;
+        goto cleanup;
+    }
+
     for (i = 0u; i < blk->token_count; ++i) {
         const LnvlSemaThemeToken *tk = &doc->theme_tokens[blk->token_start + i];
         if (tk->val_idx < doc->val_count) {
             const LnvlSemaVal *sv = &doc->vals[tk->val_idx];
-            if (sv->kind == LNVL_VALP_BRUSH && sv->u.brush.brush_type != 0u) total_stops += sv->u.brush.stop_count;
-            if (sv->kind == LNVL_VALP_TRACKS) total_tracks += sv->u.list.count;
+            if (sv->kind == LNVL_VALP_BRUSH && sv->u.brush.brush_type != 0u) {
+                if (sv->u.brush.stop_count > LNVL_THEME_MAX_STOPS_ - total_stops) { r = LNV_ERR_LIMIT_EXCEEDED; goto cleanup; }
+                total_stops += sv->u.brush.stop_count;
+            }
+            if (sv->kind == LNVL_VALP_TRACKS) {
+                if (sv->u.list.count > LNVL_THEME_MAX_TRACKS_ - total_tracks) { r = LNV_ERR_LIMIT_EXCEEDED; goto cleanup; }
+                total_tracks += sv->u.list.count;
+            }
         }
     }
     for (i = 0u; i < blk->rule_count; ++i) {
         const LnvlSemaStyleRule *sr = &doc->style_rules[blk->rule_start + i];
+        if (sr->setter_count > LNVL_THEME_MAX_SETTERS_ - total_setters) { r = LNV_ERR_LIMIT_EXCEEDED; goto cleanup; }
         total_setters += sr->setter_count;
         for (j = 0u; j < sr->setter_count; ++j) {
             const LnvlSemaStyleSetter *ss = &doc->style_setters[sr->setter_start + j];
             if (ss->val_idx < doc->val_count) {
                 const LnvlSemaVal *sv = &doc->vals[ss->val_idx];
-                if (sv->kind == LNVL_VALP_BRUSH && sv->u.brush.brush_type != 0u) total_stops += sv->u.brush.stop_count;
-                if (sv->kind == LNVL_VALP_TRACKS) total_tracks += sv->u.list.count;
+                if (sv->kind == LNVL_VALP_BRUSH && sv->u.brush.brush_type != 0u) {
+                    if (sv->u.brush.stop_count > LNVL_THEME_MAX_STOPS_ - total_stops) { r = LNV_ERR_LIMIT_EXCEEDED; goto cleanup; }
+                    total_stops += sv->u.brush.stop_count;
+                }
+                if (sv->kind == LNVL_VALP_TRACKS) {
+                    if (sv->u.list.count > LNVL_THEME_MAX_TRACKS_ - total_tracks) { r = LNV_ERR_LIMIT_EXCEEDED; goto cleanup; }
+                    total_tracks += sv->u.list.count;
+                }
             }
         }
     }
 
     if (blk->token_count > 0u) {
-        tokens = (LnvThemeToken *)lnv_alloc(alloc, (size_t)blk->token_count * sizeof(*tokens),
-                                            LNV_ALIGNOF(LnvThemeToken));
+        size_t bytes = 0u;
+        if (lnv_mul_overflow_size((size_t)blk->token_count, sizeof(*tokens), &bytes)) { r = LNV_ERR_LIMIT_EXCEEDED; goto cleanup; }
+        tokens = (LnvThemeToken *)lnv_alloc(alloc, bytes, LNV_ALIGNOF(LnvThemeToken));
         if (tokens == NULL) { r = LNV_ERR_OUT_OF_MEMORY; goto cleanup; }
-        memset(tokens, 0, (size_t)blk->token_count * sizeof(*tokens));
+        memset(tokens, 0, bytes);
     }
     if (blk->rule_count > 0u) {
-        rules = (LnvStyleRule *)lnv_alloc(alloc, (size_t)blk->rule_count * sizeof(*rules),
-                                          LNV_ALIGNOF(LnvStyleRule));
+        size_t bytes = 0u;
+        if (lnv_mul_overflow_size((size_t)blk->rule_count, sizeof(*rules), &bytes)) { r = LNV_ERR_LIMIT_EXCEEDED; goto cleanup; }
+        rules = (LnvStyleRule *)lnv_alloc(alloc, bytes, LNV_ALIGNOF(LnvStyleRule));
         if (rules == NULL) { r = LNV_ERR_OUT_OF_MEMORY; goto cleanup; }
-        memset(rules, 0, (size_t)blk->rule_count * sizeof(*rules));
+        memset(rules, 0, bytes);
     }
     if (total_setters > 0u) {
-        setters = (LnvStyleSetter *)lnv_alloc(alloc, (size_t)total_setters * sizeof(*setters),
-                                              LNV_ALIGNOF(LnvStyleSetter));
+        size_t bytes = 0u;
+        if (lnv_mul_overflow_size((size_t)total_setters, sizeof(*setters), &bytes)) { r = LNV_ERR_LIMIT_EXCEEDED; goto cleanup; }
+        setters = (LnvStyleSetter *)lnv_alloc(alloc, bytes, LNV_ALIGNOF(LnvStyleSetter));
         if (setters == NULL) { r = LNV_ERR_OUT_OF_MEMORY; goto cleanup; }
-        memset(setters, 0, (size_t)total_setters * sizeof(*setters));
+        memset(setters, 0, bytes);
     }
     if (total_stops > 0u) {
-        stops_pool = (LnvGradientStop *)lnv_alloc(alloc, (size_t)total_stops * sizeof(*stops_pool),
-                                                  LNV_ALIGNOF(LnvGradientStop));
+        size_t bytes = 0u;
+        if (lnv_mul_overflow_size((size_t)total_stops, sizeof(*stops_pool), &bytes)) { r = LNV_ERR_LIMIT_EXCEEDED; goto cleanup; }
+        stops_pool = (LnvGradientStop *)lnv_alloc(alloc, bytes, LNV_ALIGNOF(LnvGradientStop));
         if (stops_pool == NULL) { r = LNV_ERR_OUT_OF_MEMORY; goto cleanup; }
     }
     if (total_tracks > 0u) {
-        tracks_pool = (LnvGridTrack *)lnv_alloc(alloc, (size_t)total_tracks * sizeof(*tracks_pool),
-                                                LNV_ALIGNOF(LnvGridTrack));
+        size_t bytes = 0u;
+        if (lnv_mul_overflow_size((size_t)total_tracks, sizeof(*tracks_pool), &bytes)) { r = LNV_ERR_LIMIT_EXCEEDED; goto cleanup; }
+        tracks_pool = (LnvGridTrack *)lnv_alloc(alloc, bytes, LNV_ALIGNOF(LnvGridTrack));
         if (tracks_pool == NULL) { r = LNV_ERR_OUT_OF_MEMORY; goto cleanup; }
     }
 

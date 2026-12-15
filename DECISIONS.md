@@ -306,3 +306,12 @@
     - 原因：GitHub 在公开仓库上拒绝 `pull_request_target`，作业根本不会运行（KI-036 已经遇到过一次）。
     - 16-ci.md 6.2 担心 `pull_request` 运行的是 PR 分支上的工作流文件，PR 可以改它来拿写权限。但只有同仓库的 PR 才拿得到写令牌，而能往本仓库推分支的人，本来就能用 `push` 触发的工作流拿到同样的写权限，所以这样不会多给任何人权限。fork 的 PR 只有只读令牌，作业也会把它们过滤掉。
     - 修改工作流文件的 PR 仍由审查者手动合并。
+- 2026-12-15 · Claude（架构）：已知问题改为每条一个文件，`KNOWN_ISSUES.md` 改成定期生成的总表，各 PR 不再修改它。
+    - 原因：每个登记或关闭 KI 的 PR 都改 `KNOWN_ISSUES.md` 表格的同一处，合进一个，其余的就和 main 冲突，只能逐个先同步 main、再等一整轮 CI。2026-12-14 那一批 PR 因此逐个合并，每个约 32 分钟。`HANDOFF.md` 已经按同样的原因改成每个任务一份交接文件（AGENTS.md §3.6），这里照同一个办法处理。
+    - 唯一事实来源：`docs/known-issues/KI-<NNN>.md`，一条一个文件。内容保留现有五列：标题行 `# KI-<NNN>`，然后是"影响""状态""登记"三项，最后是描述正文。状态用词沿用现表（`open`、`已解决（日期，PR）`、`superseded by KI-<NNN>` 等），`tools/release/check_release.py` 的关闭/豁免判定规则不变。
+    - `KNOWN_ISSUES.md` 由工具从这些文件生成，文件开头写明"生成的快照，以 `docs/known-issues/` 为准"。各 PR 只增改条目文件；总表在每轮的 `handoff: YYYY-MM-DD 汇总` PR 里重新生成。CI 不要求它与条目文件同步，只检查表里的每个编号都有对应的条目文件。
+    - 工具：`tools/known_issues.py`，提供 `render`（生成 `KNOWN_ISSUES.md`）、`check`（格式、编号唯一、文件名与标题一致，接入 `check_repo.py`）、`list [--open]`（在终端列出）三个子命令，附单元测试。`check_release.py` 改为读条目文件。
+    - 编号分段，避免两个 PR 新建同名文件：Neon 用 120–299，Claude 用 300–399，云端会话、GPT/Codex 等其他参与者从 400 起，由派活的人在任务说明里给出具体区间。万一撞号，后合并的 PR 改号。
+    - 由 Neon 实现（一个 PR，包括迁移现有条目、工具、测试和 AGENTS.md/CONTRIBUTING.md 的说明）。迁移脚本按现表逐行生成文件，不改任何条目的文字；迁移 PR 合并后，仍在改 `KNOWN_ISSUES.md` 的 PR 由作者改成修改对应的条目文件。
+- 2026-12-15 · Claude（架构）：**ADR-0020 Accepted**（PR #264，`T7-ADR-01`，OpenGL ES 3.0 / 桌面 OpenGL 3.3 共用兼容后端与着色器策略，`docs/adr/0020-gles3-and-gl33-backend.md`）：OQ-1–OQ-4 均采用方案 A——（1）新增 `LNV_GPU_BACKEND_GLES3 = 5u`（覆盖 GLES 3.0+ 与桌面 GL 3.3 Core）；（2）新增 `LNV_GPU_SHADER_GLSL_ES3 = 6u` 与 `LNV_GPU_SHADER_GLSL_330 = 7u`，由 `tools/shaderc` 经 SPIRV-Cross 离线生成；（3）Android `AUTO` 模式在 `API < 29` 直接选 GLES 3.0、`API >= 29` 优先 Vulkan 并配保守驱动黑名单（显式请求 Vulkan 绕过黑名单）；（4）嵌入模式提供 `lnv_gpu_texture_import_gles3_fbo` 将宿主 FBO 包装为只写渲染目标纹理句柄，支持同进程多 `QOpenGLWidget`。
+

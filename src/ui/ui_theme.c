@@ -1536,6 +1536,7 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvUiNode_ *n, const LnvU
             if (new_eff_disabled != eff_disabled) {
                 eff_disabled = new_eff_disabled;
                 n->states = (n->states & ~LNV_STATE_DISABLED) | (eff_disabled ? LNV_STATE_DISABLED : 0u);
+                n->dirty |= (uint16_t)LNV_UI_DIRTY_STYLE;
                 child_cascade = true;
                 r = lnv_uistyle_apply_node_(ui, n, parent, eff_theme);
                 if (r != LNV_OK || lnv_ui_get_node_(ui, self_h) == NULL) {
@@ -1643,7 +1644,14 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvUiNode_ *n, const LnvU
         if (cn == NULL) break;
         next = cn->next_sibling;
         r = lnv_uistyle_reconcile_rec_(ui, cn, n, eff_theme, eff_disabled, child_cascade);
-        if (r != LNV_OK) return r;
+        if (r != LNV_OK) {
+            /* Restore subtree/inherit dirty flags on ancestors so the next update retries the failed child (N1). */
+            LnvUiNode_ *self_n = lnv_ui_get_node_(ui, self_h);
+            if (self_n != NULL) {
+                self_n->dirty |= (uint16_t)(LNV_UI_DIRTY_SUBTREE_STYLE | (child_cascade ? LNV_UI_DIRTY_INHERIT : 0u));
+            }
+            return r;
+        }
         if (lnv_ui_get_node_(ui, self_h) == NULL) return LNV_OK;
         if (lnv_ui_get_node_(ui, child) != NULL) next = cn->next_sibling;
         child = next;

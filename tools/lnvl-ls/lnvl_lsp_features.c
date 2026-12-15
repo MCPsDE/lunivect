@@ -375,6 +375,10 @@ typedef struct SemTokCtx_ {
     uint32_t             prev_line;
     uint32_t             prev_col;
     uint32_t             emitted;
+    uint32_t             cursor_off;
+    LnvlLspPos           cursor_pos;
+    bool                 cursor_valid;
+    uint64_t             utf16_bytes_scanned;
     LnvResult            err;
 } SemTokCtx_;
 
@@ -394,10 +398,12 @@ static void semtok_emit_span_(SemTokCtx_ *ctx, uint32_t off, uint32_t len, uint3
             seg_end++;
         }
         if (seg_end > cur) {
-            sp = lnvl_line_index_offset_to_pos(&ctx->doc->line_index, ctx->doc->text, ctx->doc->text_len,
-                                               ctx->srv->pos_encoding, cur);
-            ep = lnvl_line_index_offset_to_pos(&ctx->doc->line_index, ctx->doc->text, ctx->doc->text_len,
-                                               ctx->srv->pos_encoding, seg_end);
+            sp = lnvl_line_index_advance_pos(&ctx->doc->line_index, ctx->doc->text, ctx->doc->text_len,
+                                             ctx->srv->pos_encoding, &ctx->cursor_off, &ctx->cursor_pos,
+                                             &ctx->cursor_valid, cur, &ctx->utf16_bytes_scanned);
+            ep = lnvl_line_index_advance_pos(&ctx->doc->line_index, ctx->doc->text, ctx->doc->text_len,
+                                             ctx->srv->pos_encoding, &ctx->cursor_off, &ctx->cursor_pos,
+                                             &ctx->cursor_valid, seg_end, &ctx->utf16_bytes_scanned);
             enc_len = ep.character > sp.character ? (ep.character - sp.character) : 0u;
             if (enc_len > 0u && (ctx->emitted == 0u || sp.line > ctx->prev_line
                                  || (sp.line == ctx->prev_line && sp.character >= ctx->prev_col))) {
@@ -516,6 +522,7 @@ LnvResult lnvl_lsp_handle_semantic_tokens_(LnvlLspServer *srv, const LnvlJsonVal
         ctx.buf = &b;
         ctx.err = LNV_OK;
         semtok_walk_(&ctx, lnvl_cst_green_root(doc->cst), 0u, LNVL_CST_DOCUMENT, false, 0u);
+        lnvl_lsp_pos_add_scan_bytes_(ctx.utf16_bytes_scanned);
         r = ctx.err;
     }
     if (r == LNV_OK) r = lnv_strbuf_append_cstr(&b, "]}");
@@ -1207,8 +1214,37 @@ LnvResult lnvl_lsp_handle_hover_(LnvlLspServer *srv, const LnvlJsonVal *id,
 static bool build_relative_uri_(const char *base_uri, size_t base_len,
                                 const char *rel, size_t rel_len, LnvStrBuf *out_uri)
 {
-    size_t slash = base_len;
-    if (rel_len == 0u || strstr(rel, "..") != NULL) return false;
+    size_t i, seg_start = 0u, base_trim = 0u, slash;
+    if (base_uri == NULL || rel == NULL || rel_len == 0u || rel[0] == '/') return false;
+
+    /* Bounded scan on [0, rel_len) (KI-124): reject NUL, control chars, backslash, query/fragment,
+     * percent-encoded traversal (%2e/%2f/%5c), and any ".." path segment. */
+    for (i = 0u; i <= rel_len; ++i) {
+        if (i == rel_len || rel[i] == '/') {
+            size_t seg_len = i - seg_start;
+            if (seg_len == 2u && rel[seg_start] == '.' && rel[seg_start + 1u] == '.') return false;
+            seg_start = i + 1u;
+            continue;
+        }
+        {
+            unsigned char ch = (unsigned char)rel[i];
+            if (ch < 0x20u || ch == 0x7Fu || ch == '\\' || ch == '?' || ch == '#') return false;
+            if (ch == '%' && i + 2u < rel_len) {
+                int h1 = hex_val_(rel[i + 1u]);
+                int h2 = hex_val_(rel[i + 2u]);
+                if (h1 >= 0 && h2 >= 0) {
+                    unsigned char dec = (unsigned char)((h1 << 4) | h2);
+                    if (dec == '.' || dec == '/' || dec == '\\' || dec < 0x20u) return false;
+                }
+            }
+        }
+    }
+
+    /* Strip query/fragment from base_uri before locating directory slash. */
+    while (base_trim < base_len && base_uri[base_trim] != '?' && base_uri[base_trim] != '#') {
+        base_trim++;
+    }
+    slash = base_trim;
     while (slash > 0u && base_uri[slash - 1u] != '/') slash--;
     if (slash == 0u) return false;
     if (lnv_strbuf_append(out_uri, lnv_str_make(base_uri, slash)) != LNV_OK) return false;

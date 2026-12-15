@@ -5,6 +5,37 @@
 
 ---
 
+## 2026-12-15 · Neon · 汇总：G-07 27/27 PASS、Phase 5–7 先行规范复核与 `T5-QA-01` 审计修复进展
+
+### 当前 `main` 已合并里程碑（截至 `91e0b543`，只记录已合并事实）
+
+- **Phase 4S 全部开发任务与 G-07 门禁达成（`done (CI)`）**：
+  - **`T4S-SEC-01`（G-07 27/27 PASS）**：完成全部 3 轮 Linux ASan+UBSan 长时间 fuzz 与解析器缺陷修复（`#198` 第 1 轮 23 目标、`#200` `KI-068` COLRv1 像素预算、`#201` `KI-069`/`KI-070` MP4 修复、`#202` 日志与 RSS 归档、`#223` 第 2 轮 5 目标、**`#240` 第 3 轮 `media_meta_mp4` 饱和并合并 27/27 PASS 报告**）；
+  - **`T4S-GPU-01`**：D3D12 与 OpenGL ES 3.0 后端适配审查报告 `docs/rendering/04-backend-fit-d3d12-gles3.md`（B-01–B-10 定案，**`#216`**）；
+  - **其余 Phase 4S 收尾项**：`T4S-TEST-01`（`#207`）、`T4S-MAC-01` LastResort 过滤跟进（`#208`）、`T4S-PERF-01` 性能门槛 / 4.24 MiB 决定 / `/MAP` 模块分解 / 按后端裁剪着色器（`#209`–`#211`、`#213`）、`T4S-REL-01 (prep)` 发布检查脚本与 CHANGELOG 工具（`#214`）。
+- **1.0 范围扩大与 Phase 5–7 / Phase R 规划、治理及先行规范（`done (CI)`）**：
+  - **范围、治理与任务书**：`#215`（1.0 范围扩大至 Phase 5–7 + Phase R；完成法律终审、版权人改 `cux-rn`、`KI-001` 商标检索定案、`TR-SEC-02` 改免费工具组合）、`T5-PLAN-01`（`#217`）、`T5-PLAN-02` 纳入 `17-gaps.md` 全量 27 项（`#225`）、私密安全漏洞报告渠道 `SECURITY.md`（`#222`）；
+  - **安全与 CI 基础设施**：`T5-SEC-01`（`#220` 接入 CodeQL C/C++ & Python 与 OpenSSF Scorecard 工作流，同步加固 `merge-on-green` 推送摘标签）、`#238`（`KI-118` 恢复 `pull_request` 触发）、`#245`（Fuzz 冒烟拆分 4 并行分片）、`#246`（`DECISIONS.md` 定案 `KNOWN_ISSUES` 迁移为 `docs/known-issues/KI-<NNN>.md` 每条独立文件）；
+  - **先行 RFC / ADR 及其跨规范复核修订**：
+    - `T6-RFC-01` / `T6-RFC-01b`：`RFC-0022`（`#218`，`#226` 同步 `Accepted` 状态行与 `DECISIONS.md`，**`#244`** 完成跨规范复核 10 项修订与 `Rev-OQ-1`–`3` 定案）；
+    - `T6-ADR-01` / `T6-ADR-01b`：`ADR-0019`（`#219`，**`#254`** 完成 D3D12 官方规范复核 14 项修订与 `05-context-and-embedding.md` §4.1 同步，`#255` 同步 `Rev-OQ-1/2` 定案措辞）；
+    - `T5-RFC-01` / `T5-RFC-01b`：`RFC-0023`（`#221`，**`#255`** 完成跨规范复核 14 项修订与 §2.7.1 多视口定案，头部状态行随 `T5-UI-05` 首个提交更新）；
+  - **Phase 6 GPU 扩展启动**：`T6-GPU-01` 第 1 部分（**`#226`**：`RFC-0022` B-01–B-09 落地、`KI-073` 修复、原子设备能力快照与 `specs/abi-1.0.json` 同步至 699 稳定函数 / 982 常量 / 142 实验类型）。
+- **`T5-QA-01`（Gemini 分模块缺陷审查核实与修复，`in progress` — 已合并 19 个 PR）**：
+  - 工具与门禁：`#224`（`15-tools.md` 全部 18 项，含 `check_release`/`check_abi` 门禁修复与 `tools/**/test_*.py` 自动发现）；
+  - Core / Platform / App：`#233`（Platform/App）、`#236`（Core 核实与修复）、`#256`（Core 剩余低危与 `28#36` 输出清零）；
+  - Game2D / Animation：`#227`（Game2D）、`#232`（Animation）；
+  - UI：`#230`（UI 重入与 UAF）、`#234`（UI OOM 与错误路径）、`#237`（定时器循环与 `src/ui` 核实）、`#257`（UI 剩余低危）；
+  - Text / Docs：`#229`（Text）、`#231`（指南/示例/`SKILL.md`）、`#243`（Text `O(N^2)` 排版/光标与 COLRv1 仿射检查 `KI-115`/`KI-116`）、`#251`（`KI-117` Linux fontconfig 锁外 I/O）、`#258`（`text-docs` §3 收尾）；
+  - Audio / Media：`#228`（Audio）、`#241`（`KI-076` RT 重采样器重配竞争与 EOS CAS）、`#235`（Media 首批）、`#242`（`KI-109` Win MF CPU NV12 边界校验）、`#252`（Media 中危第 1 批 `KI-130`–`KI-138` 与 `#242` 跟进，含 `5d8ee2e3` `LNV_HAS_AUDIO` 条件编译守卫）；
+  - Layout：`#247`（语法/语义/二进制/LSP 9 项高危 `KI-077`–`079`、`KI-120`–`125`）、`#250`（运行时 4 项高危 `KI-126`–`129` 与 `layout.h` 重入契约）。
+
+### 接下来工作方向
+1. 待现有涉及 `KNOWN_ISSUES.md` 表格的已批准 PR 全部合入 `main` 后，完成 `KNOWN_ISSUES` 逐条文件化迁移（`DECISIONS.md` `#246`）与剩余待合 UI 中危 PR 同步；
+2. 迁移完成后推进 `T5-QA-01` 剩余低危批次（含 GPU 低危），并继续 `T6-GPU-01` 后续部分、`T5-SEC-02` 与 Phase 5–7 实现。
+
+---
+
 ## 2026-12-14 · Neon · 汇总：Phase 4S 主体开发与文档/SDK/macOS Tier 1 合入进展
 
 ### 当前 `main` 已合并里程碑（截至 `f0695900`）

@@ -307,6 +307,9 @@ static LnvResult and_vid_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFra
                 struct LnvAImage_ *img = NULL;
                 AHardwareBuffer *ahb = NULL;
                 (void)AMediaCodec_releaseOutputBuffer(im->codec, (size_t)out_idx, true);
+                if ((bi.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM) != 0u) {
+                    im->output_eos = true;
+                }
                 if (im->dyn.air_acquire(im->img_reader, &img) == 0 && img != NULL) {
                     if (im->dyn.aimg_get_ahb(img, &ahb) == 0 && ahb != NULL) {
                         LnvMediaVideoFrame *f = (LnvMediaVideoFrame *)lnv_alloc(dec->alloc, sizeof(*f),
@@ -353,6 +356,7 @@ static LnvResult and_vid_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFra
                 bool is_planar = (im->color_fmt == LNV_AND_COLOR_YUV420_PLANAR);
                 LnvMediaVideoFrameInfo fi;
                 LnvMediaVideoFrame *f = NULL;
+                LnvResult cpu_err = LNV_ERR_INVALID_DATA;
 
                 memset(&fi, 0, sizeof(fi));
                 fi.pts_ns = (int64_t)bi.presentationTimeUs * 1000LL;
@@ -362,43 +366,50 @@ static LnvResult and_vid_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFra
                 fi.color_space = im->color_space;
                 fi.is_gpu_backed = false;
 
-                if (src != NULL && w > 0u && h > 0u && (size_t)bi.offset < out_sz) {
-                    const uint8_t *base = src + bi.offset;
+                if (src != NULL && w > 0u && h > 0u && bi.offset >= 0 && (size_t)bi.offset < out_sz) {
+                    const uint8_t *base = src + (size_t)bi.offset;
                     size_t avail = out_sz - (size_t)bi.offset;
                     uint32_t cw = (w + 1u) / 2u;
                     uint32_t ch = (h + 1u) / 2u;
-                    size_t y_plane_sz = (size_t)stride * (size_t)slice_h;
                     if (is_planar) {
                         uint32_t c_stride = (stride + 1u) / 2u;
-                        size_t u_plane_sz = (size_t)c_stride * ((size_t)(slice_h + 1u) / 2u);
-                        if (y_plane_sz + 2u * u_plane_sz <= avail) {
-                            uint32_t pw[3] = { w, cw, cw };
-                            uint32_t ph[3] = { h, ch, ch };
-                            uint32_t bpp[3] = { 1u, 1u, 1u };
-                            uint8_t *dp[3] = { NULL, NULL, NULL };
-                            uint32_t dpitch[3] = { 0u, 0u, 0u };
-                            f = lnv_media_video_frame_alloc_cpu_(dec->alloc, &fi, pw, ph, bpp, 3u, dp, dpitch);
-                            if (f != NULL) {
-                                uint32_t r;
-                                const uint8_t *u_src = base + y_plane_sz;
-                                const uint8_t *v_src = u_src + u_plane_sz;
-                                for (r = 0u; r < h; ++r) memcpy(dp[0] + (size_t)r * dpitch[0], base + (size_t)r * stride, w);
-                                for (r = 0u; r < ch; ++r) memcpy(dp[1] + (size_t)r * dpitch[1], u_src + (size_t)r * c_stride, cw);
-                                for (r = 0u; r < ch; ++r) memcpy(dp[2] + (size_t)r * dpitch[2], v_src + (size_t)r * c_stride, cw);
+                        if (stride <= 32768u && slice_h <= 32768u && c_stride >= cw) {
+                            size_t y_plane_sz = (size_t)stride * (size_t)slice_h;
+                            size_t u_plane_sz = (size_t)c_stride * ((size_t)(slice_h + 1u) / 2u);
+                            if (y_plane_sz <= avail && u_plane_sz <= (avail - y_plane_sz) / 2u) {
+                                uint32_t pw[3] = { w, cw, cw };
+                                uint32_t ph[3] = { h, ch, ch };
+                                uint32_t bpp[3] = { 1u, 1u, 1u };
+                                uint8_t *dp[3] = { NULL, NULL, NULL };
+                                uint32_t dpitch[3] = { 0u, 0u, 0u };
+                                f = lnv_media_video_frame_alloc_cpu_(dec->alloc, &fi, pw, ph, bpp, 3u, dp, dpitch);
+                                if (f == NULL) {
+                                    cpu_err = LNV_ERR_OUT_OF_MEMORY;
+                                } else {
+                                    uint32_t r;
+                                    const uint8_t *u_src = base + y_plane_sz;
+                                    const uint8_t *v_src = u_src + u_plane_sz;
+                                    for (r = 0u; r < h; ++r) memcpy(dp[0] + (size_t)r * dpitch[0], base + (size_t)r * stride, w);
+                                    for (r = 0u; r < ch; ++r) memcpy(dp[1] + (size_t)r * dpitch[1], u_src + (size_t)r * c_stride, cw);
+                                    for (r = 0u; r < ch; ++r) memcpy(dp[2] + (size_t)r * dpitch[2], v_src + (size_t)r * c_stride, cw);
+                                }
                             }
                         }
-                    } else if (y_plane_sz + (size_t)stride * (size_t)ch <= avail) {
+                    } else if (stride <= (uint32_t)INT32_MAX &&
+                               lnv_media_nv12_validate_src_(base, avail, (int32_t)stride, slice_h, w, h, NULL)) {
                         uint32_t pw[3] = { w, cw, 0u };
                         uint32_t ph[3] = { h, ch, 0u };
                         uint32_t bpp[3] = { 1u, 2u, 0u };
                         uint8_t *dp[3] = { NULL, NULL, NULL };
                         uint32_t dpitch[3] = { 0u, 0u, 0u };
                         f = lnv_media_video_frame_alloc_cpu_(dec->alloc, &fi, pw, ph, bpp, 2u, dp, dpitch);
-                        if (f != NULL) {
-                            uint32_t r;
-                            const uint8_t *uv_src = base + y_plane_sz;
-                            for (r = 0u; r < h; ++r) memcpy(dp[0] + (size_t)r * dpitch[0], base + (size_t)r * stride, w);
-                            for (r = 0u; r < ch; ++r) memcpy(dp[1] + (size_t)r * dpitch[1], uv_src + (size_t)r * stride, (size_t)cw * 2u);
+                        if (f == NULL) {
+                            cpu_err = LNV_ERR_OUT_OF_MEMORY;
+                        } else if (!lnv_media_nv12_copy_checked_(base, avail, (int32_t)stride, slice_h, w, h,
+                                                                 dp[0], dpitch[0], dp[1], dpitch[1])) {
+                            lnv_media_video_frame_release(f);
+                            f = NULL;
+                            cpu_err = LNV_ERR_INVALID_DATA;
                         }
                     }
                 }
@@ -411,11 +422,11 @@ static LnvResult and_vid_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFra
                     *out_frame = f;
                     return LNV_OK;
                 }
-                return LNV_ERR_OUT_OF_MEMORY;
+                return cpu_err;
             }
         }
     }
-    return LNV_OK;
+    return LNV_ERR_TIMEOUT;
 }
 
 static LnvResult and_vid_seek_(LnvMediaVideoDecoder *dec, int64_t target_ns, LnvMediaSeekMode mode,
@@ -603,6 +614,9 @@ LnvResult lnv_media_android_video_create_(LnvMediaVideoDecoder *dec, const LnvMe
                 im->dyn.air_delete(im->img_reader);
                 im->img_reader = NULL;
                 im->window = NULL;
+                /* Recreate AMediaCodec so a failed configure/start does not leave it in Configured/Error state (KI-143). */
+                AMediaCodec_delete(im->codec);
+                im->codec = AMediaCodec_createDecoderByType(mime);
                 fb = LNV_MEDIA_HW_FALLBACK_DRIVER_ERROR;
             }
         }
@@ -617,7 +631,8 @@ LnvResult lnv_media_android_video_create_(LnvMediaVideoDecoder *dec, const LnvMe
             and_vid_destroy_(dec);
             return LNV_ERR_UNSUPPORTED;
         }
-        if (AMediaCodec_configure(im->codec, sel_fmt, NULL, NULL, 0u) != AMEDIA_OK ||
+        if (im->codec == NULL ||
+            AMediaCodec_configure(im->codec, sel_fmt, NULL, NULL, 0u) != AMEDIA_OK ||
             AMediaCodec_start(im->codec) != AMEDIA_OK) {
             AMediaFormat_delete(sel_fmt);
             dec->impl = im;

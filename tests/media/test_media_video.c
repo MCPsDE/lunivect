@@ -12,6 +12,7 @@
 #include "lnv_test.h"
 #include "lunivect/media.h"
 #include "lunivect/gpu.h"
+#include "media_internal.h"
 #if defined(LNV_HAS_RENDER2D)
 #  include "lunivect/render2d.h"
 #endif
@@ -29,7 +30,6 @@ extern void lnv_test_media_video_apple_vt_(void);
 
 #if defined(_WIN32)
 #  include "lunivect/gpu_d3d11.h"
-#  include "media_internal.h"
 #  ifndef WIN32_LEAN_AND_MEAN
 #    define WIN32_LEAN_AND_MEAN
 #  endif
@@ -1541,6 +1541,94 @@ static void test_media_video_win_mf_d3d11_stress(void)
     lnv_context_destroy(ctx);
     (void)DeleteFileW(wpath);
 }
+
+/* KI-109 regression: container MP4 avc1 declares 1024x1024 while the H.264 bitstream is 128x64.
+ * MF CPU NV12 decode must clamp copy dimensions to coded_w x coded_h and never read OOB. */
+static void test_media_video_win_mf_oversized_container_dims(void)
+{
+    wchar_t tmp_dir[MAX_PATH];
+    wchar_t wpath[MAX_PATH];
+    FILE *fp = NULL;
+    long flen = 0;
+    uint8_t *buf = NULL;
+    size_t i;
+    bool patched = false;
+    LnvContext *ctx = NULL;
+    LnvMediaSource *src = NULL;
+    LnvMediaVideoTrackInfo ti;
+    LnvMediaVideoDecoderDesc vd;
+    LnvMediaVideoDecoder *dec = NULL;
+    LnvMediaVideoFrame *f = NULL;
+    LnvMediaVideoFrameInfo fi;
+    LnvMediaVideoCpuPlanes cp;
+
+    LNV_REQUIRE(GetTempPathW(MAX_PATH, tmp_dir) > 0u);
+    swprintf(wpath, MAX_PATH, L"%slnv_ki109_h264_%lu.mp4", tmp_dir, (unsigned long)GetCurrentProcessId());
+    if (!synth_win_h264_mp4_(wpath)) {
+        printf("  SKIP media.video.win_mf_oversized_container_dims: IMFSinkWriter H.264 encoder unavailable\n");
+        return;
+    }
+
+    fp = _wfopen(wpath, L"rb");
+    (void)DeleteFileW(wpath);
+    LNV_REQUIRE(fp != NULL);
+    LNV_REQUIRE(fseek(fp, 0, SEEK_END) == 0);
+    flen = ftell(fp);
+    LNV_REQUIRE(flen > 64 && flen < 4 * 1024 * 1024);
+    LNV_REQUIRE(fseek(fp, 0, SEEK_SET) == 0);
+    buf = (uint8_t *)malloc((size_t)flen);
+    LNV_REQUIRE(buf != NULL);
+    LNV_REQUIRE(fread(buf, 1u, (size_t)flen, fp) == (size_t)flen);
+    fclose(fp);
+    fp = NULL;
+
+    /* Patch VisualSampleEntry ('avc1') width/height (offset +24/+26 after 8-byte box header,
+     * i.e. +28/+30 after the 'avc1' type tag) from 128x64 to 1024x1024. */
+    for (i = 4u; i + 32u <= (size_t)flen; ++i) {
+        if (memcmp(buf + i, "avc1", 4) == 0) {
+            uint16_t old_w = (uint16_t)(((uint16_t)buf[i + 28u] << 8) | buf[i + 29u]);
+            uint16_t old_h = (uint16_t)(((uint16_t)buf[i + 30u] << 8) | buf[i + 31u]);
+            if (old_w == 128u && old_h == 64u) {
+                buf[i + 28u] = (uint8_t)(1024u >> 8);
+                buf[i + 29u] = (uint8_t)(1024u & 0xFFu);
+                buf[i + 30u] = (uint8_t)(1024u >> 8);
+                buf[i + 31u] = (uint8_t)(1024u & 0xFFu);
+                patched = true;
+                break;
+            }
+        }
+    }
+    LNV_REQUIRE(patched);
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_media_source_open_memory(ctx, buf, (size_t)flen, NULL, &src) == LNV_OK);
+    LNV_REQUIRE(lnv_media_source_video_track_info(src, 0u, &ti) == LNV_OK);
+    LNV_CHECK_EQ_U64(ti.width, 1024u);
+    LNV_CHECK_EQ_U64(ti.height, 1024u);
+
+    vd = lnv_media_video_decoder_desc_default();
+    vd.prefer_hardware = false;
+    vd.allow_software_fallback = true;
+    LNV_REQUIRE(lnv_media_video_decoder_create(src, &vd, &dec) == LNV_OK);
+
+    LNV_REQUIRE(lnv_media_video_decoder_read_frame(dec, &f) == LNV_OK && f != NULL);
+    LNV_CHECK_EQ_INT(lnv_media_video_frame_info(f, &fi), LNV_OK);
+    LNV_CHECK_EQ_U64(fi.width, 128u);
+    LNV_CHECK_EQ_U64(fi.height, 64u);
+    LNV_CHECK(!fi.is_gpu_backed);
+    LNV_CHECK_EQ_INT(lnv_media_video_frame_cpu_planes(f, &cp), LNV_OK);
+    LNV_CHECK_EQ_INT(cp.plane_count, 2u);
+    LNV_CHECK_EQ_U64(cp.width[0], 128u);
+    LNV_CHECK_EQ_U64(cp.height[0], 64u);
+    LNV_CHECK_EQ_U64(cp.width[1], 64u);
+    LNV_CHECK_EQ_U64(cp.height[1], 32u);
+
+    lnv_media_video_frame_release(f);
+    lnv_media_video_decoder_destroy(dec);
+    lnv_media_source_destroy(src);
+    lnv_context_destroy(ctx);
+    free(buf);
+}
 #endif /* _WIN32 && LNV_HAS_RENDER2D */
 
 static void test_media_video_ivf_max_pts_no_overflow(void)
@@ -1879,8 +1967,158 @@ static void test_media_video_ffmpeg_probe_and_fallback(void)
     lnv_context_destroy(ctx);
 }
 
+static void test_media_video_qa_nv12_bounds_and_copy(void)
+{
+    uint32_t w = 0u, h = 0u;
+    size_t usable = 0u;
+    size_t uv_off = 0u;
+    uint8_t small_buf[128];
+    uint8_t dst_y[128 * 80];
+    uint8_t dst_uv[128 * 40];
+
+    /* 1. Dimension clamping (container vs coded + 8K budget). */
+    LNV_CHECK(lnv_media_nv12_clamp_dims_(1024u, 1024u, 128u, 64u, &w, &h));
+    LNV_CHECK_EQ_U64(w, 128u);
+    LNV_CHECK_EQ_U64(h, 64u);
+
+    LNV_CHECK(lnv_media_nv12_clamp_dims_(128u, 64u, 128u, 80u, &w, &h));
+    LNV_CHECK_EQ_U64(w, 128u);
+    LNV_CHECK_EQ_U64(h, 64u);
+
+    LNV_CHECK(lnv_media_nv12_clamp_dims_(0u, 0u, 128u, 64u, &w, &h));
+    LNV_CHECK_EQ_U64(w, 128u);
+    LNV_CHECK_EQ_U64(h, 64u);
+
+    LNV_CHECK(!lnv_media_nv12_clamp_dims_(128u, 64u, 0u, 64u, &w, &h));
+    LNV_CHECK(!lnv_media_nv12_clamp_dims_(128u, 64u, 128u, 0u, &w, &h));
+    LNV_CHECK(!lnv_media_nv12_clamp_dims_(8193u, 64u, 8193u, 64u, &w, &h));
+    LNV_CHECK(!lnv_media_nv12_clamp_dims_(64u, 8193u, 64u, 8193u, &w, &h));
+    LNV_CHECK(!lnv_media_nv12_clamp_dims_(8192u, 8192u, 8192u, 8192u, &w, &h));
+    LNV_CHECK(lnv_media_nv12_clamp_dims_(8192u, 4320u, 8192u, 4320u, &w, &h));
+    LNV_CHECK(lnv_media_nv12_clamp_dims_(4320u, 8192u, 4320u, 8192u, &w, &h));
+    LNV_CHECK(!lnv_media_nv12_clamp_dims_(128u, 64u, 128u, 64u, NULL, &h));
+
+    /* 2. Subspan check (Lock2DSize buf_start / buf_len / scan0). */
+    LNV_CHECK(lnv_media_nv12_subspan_(small_buf, sizeof(small_buf), small_buf, &usable));
+    LNV_CHECK_EQ_U64(usable, sizeof(small_buf));
+    LNV_CHECK(lnv_media_nv12_subspan_(small_buf, sizeof(small_buf), small_buf + 32u, &usable));
+    LNV_CHECK_EQ_U64(usable, sizeof(small_buf) - 32u);
+    LNV_CHECK(lnv_media_nv12_subspan_(small_buf, sizeof(small_buf), small_buf + sizeof(small_buf), &usable));
+    LNV_CHECK_EQ_U64(usable, 0u);
+    LNV_CHECK(!lnv_media_nv12_subspan_(small_buf + 16u, 64u, small_buf + 8u, &usable));
+    LNV_CHECK(!lnv_media_nv12_subspan_(small_buf, 64u, small_buf + 65u, &usable));
+    LNV_CHECK(!lnv_media_nv12_subspan_(NULL, 64u, small_buf, &usable));
+
+    /* 3. Negative / zero pitch and invalid plane height rejected without touching dst. */
+    memset(small_buf, 0x5Au, sizeof(small_buf));
+    memset(dst_y, 0xCC, sizeof(dst_y));
+    memset(dst_uv, 0xDD, sizeof(dst_uv));
+    LNV_CHECK(!lnv_media_nv12_copy_checked_(small_buf, sizeof(small_buf), -16, 4u, 4u, 4u, dst_y, 16u, dst_uv, 16u));
+    LNV_CHECK(!lnv_media_nv12_copy_checked_(small_buf, sizeof(small_buf), INT32_MIN, 4u, 4u, 4u, dst_y, 16u, dst_uv, 16u));
+    LNV_CHECK(!lnv_media_nv12_copy_checked_(small_buf, sizeof(small_buf), 0, 4u, 4u, 4u, dst_y, 16u, dst_uv, 16u));
+    LNV_CHECK(!lnv_media_nv12_copy_checked_(small_buf, sizeof(small_buf), 16, 3u, 4u, 4u, dst_y, 16u, dst_uv, 16u));
+    LNV_CHECK_EQ_INT(dst_y[0], 0xCC);
+    LNV_CHECK_EQ_INT(dst_uv[0], 0xDD);
+
+    /* 4. 32-bit wrap-around in plane offset calculation (0x40000000 * 0x10000 == 0 mod 2^32) rejected safely. */
+    LNV_CHECK(!lnv_media_nv12_validate_src_(small_buf, sizeof(small_buf), 0x10000, 0x40000000u, 64u, 64u, &uv_off));
+    LNV_CHECK(!lnv_media_nv12_validate_src_(small_buf, 0x100000u, INT32_MAX, UINT32_MAX, 64u, 64u, &uv_off));
+
+    /* 5. Odd width (101x65): pitch == 101 must fail (UV row needs 2*ceil(101/2) = 102 bytes). */
+    {
+        const uint32_t ow = 101u, oh = 65u;
+        const uint32_t ocw = (ow + 1u) / 2u; /* 51 */
+        const uint32_t och = (oh + 1u) / 2u; /* 33 */
+        const uint32_t uv_row = ocw * 2u;    /* 102 */
+        const size_t exact_req = (size_t)oh * (size_t)uv_row + (size_t)(och - 1u) * (size_t)uv_row + (size_t)uv_row;
+        uint8_t *short_src = (uint8_t *)malloc(exact_req - 1u);
+        uint8_t *exact_src = (uint8_t *)malloc(exact_req);
+        uint32_t r, c;
+        LNV_REQUIRE(short_src != NULL && exact_src != NULL);
+        memset(short_src, 0x11, exact_req - 1u);
+        for (r = 0u; r < oh; ++r) {
+            for (c = 0u; c < ow; ++c) {
+                exact_src[(size_t)r * uv_row + c] = (uint8_t)((r * 7u + c * 3u) & 0xFFu);
+            }
+            exact_src[(size_t)r * uv_row + ow] = 0xEEu; /* padding byte beyond odd Y width */
+        }
+        for (r = 0u; r < och; ++r) {
+            for (c = 0u; c < uv_row; ++c) {
+                exact_src[(size_t)oh * uv_row + (size_t)r * uv_row + c] = (uint8_t)((0x80u + r + c) & 0xFFu);
+            }
+        }
+
+        /* Pitch == 101 (< 102) rejected even when src_len is huge. */
+        LNV_CHECK(!lnv_media_nv12_copy_checked_(exact_src, exact_req, (int32_t)ow, oh, ow, oh, dst_y, 128u, dst_uv, 128u));
+        /* Truncated by 1 byte rejected (ASan guarantees zero OOB read). */
+        LNV_CHECK(!lnv_media_nv12_copy_checked_(short_src, exact_req - 1u, (int32_t)uv_row, oh, ow, oh, dst_y, 128u, dst_uv, 128u));
+        /* Narrow destination pitches rejected. */
+        LNV_CHECK(!lnv_media_nv12_copy_checked_(exact_src, exact_req, (int32_t)uv_row, oh, ow, oh, dst_y, ow - 1u, dst_uv, 128u));
+        LNV_CHECK(!lnv_media_nv12_copy_checked_(exact_src, exact_req, (int32_t)uv_row, oh, ow, oh, dst_y, 128u, dst_uv, uv_row - 1u));
+        /* Exact-fit buffer succeeds and copies exact Y and UV bytes. */
+        memset(dst_y, 0xAA, sizeof(dst_y));
+        memset(dst_uv, 0xBB, sizeof(dst_uv));
+        LNV_CHECK(lnv_media_nv12_copy_checked_(exact_src, exact_req, (int32_t)uv_row, oh, ow, oh, dst_y, 128u, dst_uv, 128u));
+        for (r = 0u; r < oh; ++r) {
+            for (c = 0u; c < ow; ++c) {
+                LNV_CHECK_EQ_INT(dst_y[(size_t)r * 128u + c], (int)((r * 7u + c * 3u) & 0xFFu));
+            }
+            LNV_CHECK_EQ_INT(dst_y[(size_t)r * 128u + ow], 0xAA);
+        }
+        for (r = 0u; r < och; ++r) {
+            for (c = 0u; c < uv_row; ++c) {
+                LNV_CHECK_EQ_INT(dst_uv[(size_t)r * 128u + c], (int)((0x80u + r + c) & 0xFFu));
+            }
+        }
+        free(short_src);
+        free(exact_src);
+    }
+
+    /* 6. Minimum 1x1 frame. */
+    {
+        uint8_t *tiny = (uint8_t *)malloc(4u);
+        uint8_t dy[4] = { 0 };
+        uint8_t duv[4] = { 0 };
+        LNV_REQUIRE(tiny != NULL);
+        tiny[0] = 0x42u; tiny[1] = 0xFFu; tiny[2] = 0x81u; tiny[3] = 0x82u;
+        LNV_CHECK(!lnv_media_nv12_copy_checked_(tiny, 4u, 1, 1u, 1u, 1u, dy, 4u, duv, 4u));
+        LNV_CHECK(!lnv_media_nv12_copy_checked_(tiny, 3u, 2, 1u, 1u, 1u, dy, 4u, duv, 4u));
+        LNV_CHECK(lnv_media_nv12_copy_checked_(tiny, 4u, 2, 1u, 1u, 1u, dy, 4u, duv, 4u));
+        LNV_CHECK_EQ_INT(dy[0], 0x42);
+        LNV_CHECK_EQ_INT(duv[0], 0x81);
+        LNV_CHECK_EQ_INT(duv[1], 0x82);
+        free(tiny);
+    }
+
+    /* 7. Macroblock-padded src_plane_h > copy_h with tight last UV row. */
+    {
+        const uint32_t cw_copy = 128u, ch_copy = 64u, plane_h = 80u, pitch = 144u;
+        const size_t req = (size_t)plane_h * pitch + (size_t)(32u - 1u) * pitch + cw_copy;
+        uint8_t *src = (uint8_t *)malloc(req);
+        LNV_REQUIRE(src != NULL);
+        memset(src, 0x20, (size_t)plane_h * pitch);
+        memset(src + (size_t)plane_h * pitch, 0x90, req - (size_t)plane_h * pitch);
+
+        /* Buffer sized only for copy_h (missing plane_h padding) must fail. */
+        LNV_CHECK(!lnv_media_nv12_copy_checked_(src, (size_t)ch_copy * pitch + 32u * pitch,
+                                                (int32_t)pitch, plane_h, cw_copy, ch_copy,
+                                                dst_y, 128u, dst_uv, 128u));
+        /* One byte short of tight last UV row must fail. */
+        LNV_CHECK(!lnv_media_nv12_copy_checked_(src, req - 1u, (int32_t)pitch, plane_h, cw_copy, ch_copy,
+                                                dst_y, 128u, dst_uv, 128u));
+        /* Exact tight last UV row succeeds and reads UV starting at plane_h * pitch. */
+        LNV_CHECK(lnv_media_nv12_copy_checked_(src, req, (int32_t)pitch, plane_h, cw_copy, ch_copy,
+                                               dst_y, 128u, dst_uv, 128u));
+        LNV_CHECK_EQ_INT(dst_y[0], 0x20);
+        LNV_CHECK_EQ_INT(dst_uv[0], 0x90);
+        LNV_CHECK_EQ_INT(dst_uv[31u * 128u + 127u], 0x90);
+        free(src);
+    }
+}
+
 LNV_TEST_SUITE(media_video) = {
     {"media.video.caps", test_media_video_caps},
+    {"media.video.qa_nv12_bounds_and_copy", test_media_video_qa_nv12_bounds_and_copy},
     {"media.video.dav1d_and_render", test_media_video_dav1d_and_render},
     {"media.video.untrusted_limits", test_media_video_untrusted_limits},
     {"media.video.mp4_short_read_alloc_size", test_media_video_mp4_short_read_alloc_size},
@@ -1894,6 +2132,7 @@ LNV_TEST_SUITE(media_video) = {
     {"media.video.ffmpeg_probe_and_fallback", test_media_video_ffmpeg_probe_and_fallback},
 #if defined(_WIN32) && defined(LNV_HAS_RENDER2D)
     {"media.video.win_mf_d3d11_stress", test_media_video_win_mf_d3d11_stress},
+    {"media.video.win_mf_oversized_container_dims", test_media_video_win_mf_oversized_container_dims},
 #endif
 #if defined(__APPLE__)
     {"media.video.apple_vt_metal", lnv_test_media_video_apple_vt_},

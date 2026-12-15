@@ -380,9 +380,9 @@ LnvResult lnv_handle_table_create(LnvHandleTable *table, uint64_t *out_handle, v
     uint32_t index;
     LnvHtSlot_ *slot;
     void *payload;
-    LNV_VERIFY_ARG(table != NULL && out_handle != NULL);
-    *out_handle = LNV_HANDLE_NULL;
+    if (out_handle != NULL) *out_handle = LNV_HANDLE_NULL;
     if (out_payload != NULL) *out_payload = NULL;
+    LNV_VERIFY_ARG(table != NULL && out_handle != NULL);
 
     if (table->free_head_ != 0) {
         index = table->free_head_ - 1u;
