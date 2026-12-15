@@ -156,13 +156,15 @@ LnvResult lnv_ui_semantics(const LnvUi *ui, LnvNode node, LnvSemantics *out)
     if ((out->states & LNV_SEM_STATE_FOCUSABLE) != 0u) out->actions |= LNV_SEM_ACTION_FOCUS;
     if (n->layout.has_arranged) out->actions |= LNV_SEM_ACTION_SCROLL_INTO_VIEW;
 
-    /* Widget class callback may override or augment any semantic field. */
+    /* Widget class callback may override or augment any semantic field. Raise callback_depth per ui_internal.h. */
     if (cls != NULL && cls->resolved_cb.semantics != NULL) {
         LnvWidgetSelf self;
         self.ui = ui->self_mut;
         self.node = node;
         self.state = n->widget_state;
+        ui->self_mut->callback_depth++;
         cls->resolved_cb.semantics(&self, out);
+        ui->self_mut->callback_depth--;
         /* Explicit `accessibleName` always overrides widget-derived name (RFC-0011 §11). */
         if (explicit_name != NULL) out->name = explicit_name;
     }
@@ -1092,11 +1094,16 @@ bool lnv_uisem_is_state_prop_(LnvPropId prop_id)
            prop_id == LNV_PROP_READ_ONLY || prop_id == LNV_PROP_FOCUSABLE || prop_id == LNV_PROP_VISIBILITY;
 }
 
-bool lnv_uisem_capture_states_(const LnvUi *ui, LnvNode node, uint32_t *out_states)
+bool lnv_uisem_capture_states_(LnvUi *ui, LnvNode node, uint32_t *out_states)
 {
     LnvSemantics sem;
+    LnvResult r;
     if (ui == NULL || ui->sem_observer == NULL || node.id == 0u || out_states == NULL) return false;
-    if (lnv_ui_semantics(ui, node, &sem) != LNV_OK) return false;
+    /* lnv_ui_semantics invokes widget callbacks: hold callback_depth so destroys defer until callers finish. */
+    ui->callback_depth++;
+    r = lnv_ui_semantics(ui, node, &sem);
+    ui->callback_depth--;
+    if (r != LNV_OK) return false;
     *out_states = sem.states;
     return true;
 }
@@ -1104,8 +1111,12 @@ bool lnv_uisem_capture_states_(const LnvUi *ui, LnvNode node, uint32_t *out_stat
 void lnv_uisem_notify_state_from_old_(LnvUi *ui, LnvNode node, bool had_old, uint32_t old_states)
 {
     LnvSemantics sem;
+    LnvResult r;
     if (!had_old || ui == NULL || ui->sem_observer == NULL || node.id == 0u) return;
-    if (lnv_ui_semantics(ui, node, &sem) != LNV_OK) return;
+    ui->callback_depth++;
+    r = lnv_ui_semantics(ui, node, &sem);
+    ui->callback_depth--;
+    if (r != LNV_OK) return;
     lnv_uisem_notify_state_(ui, lnv_semantic_id_node(node), old_states, sem.states);
 }
 
@@ -1244,12 +1255,15 @@ void lnv_uisem_notify_node_destroyed_(LnvUi *ui, const LnvUiNode_ *n, LnvNode ol
     }
 }
 
-void lnv_uisem_on_prop_changed_(LnvUi *ui, const LnvUiNode_ *n, LnvPropId prop_id, bool had_old_states,
+void lnv_uisem_on_prop_changed_(LnvUi *ui, LnvNode node, LnvPropId prop_id, bool had_old_states,
                                 uint32_t old_states)
 {
+    const LnvUiNode_ *n;
     LnvSemanticId sid;
-    if (ui == NULL || ui->sem_observer == NULL || n == NULL) return;
-    sid = lnv_semantic_id_node(n->self_handle);
+    if (ui == NULL || ui->sem_observer == NULL || node.id == 0u) return;
+    n = lnv_ui_get_node_(ui, node);
+    if (n == NULL) return;
+    sid = lnv_semantic_id_node(node);
 
     if (prop_id == LNV_PROP_ACCESSIBLE_NAME || prop_id == LNV_PROP_ACCESSIBLE_DESCRIPTION ||
         prop_id == LNV_PROP_TITLE) {
@@ -1299,7 +1313,9 @@ void lnv_uisem_on_prop_changed_(LnvUi *ui, const LnvUiNode_ *n, LnvPropId prop_i
     }
     if (lnv_uisem_is_state_prop_(prop_id)) {
         if (had_old_states) {
-            lnv_uisem_notify_state_from_old_(ui, n->self_handle, true, old_states);
+            lnv_uisem_notify_state_from_old_(ui, node, true, old_states);
+            n = lnv_ui_get_node_(ui, node);
+            if (n == NULL) return;
         }
         if (prop_id == LNV_PROP_VISIBILITY && n->parent.id != 0u) {
             lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(n->parent));

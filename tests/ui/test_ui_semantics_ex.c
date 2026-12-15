@@ -926,6 +926,208 @@ static void test_state_changed_bits_and_prop_diffs(void)
     lnv_context_destroy(ctx);
 }
 
+/* ---- 7. Re-entrant semantics callback (self-destroy & handle-table/prop-table growth) ------- */
+
+typedef struct SemReentryState {
+    uint32_t dummy;
+} SemReentryState;
+
+typedef struct SemReentryCtrl {
+    bool destroy_self;
+    bool grow_tables;
+    uint32_t calls;
+    uint32_t grow_tag;
+} SemReentryCtrl;
+
+static SemReentryCtrl g_sem_reentry;
+
+static void sem_reentry_cb(const LnvWidgetSelf *self, LnvSemantics *io_sem)
+{
+    (void)io_sem;
+    g_sem_reentry.calls++;
+    if (g_sem_reentry.destroy_self) {
+        g_sem_reentry.destroy_self = false;
+        lnv_node_destroy(self->ui, self->node);
+        return;
+    }
+    if (g_sem_reentry.grow_tables) {
+        uint32_t i;
+        char wname[48];
+        char pname[48];
+        LnvPropertyDesc pd;
+        LnvWidgetClassDesc wd;
+        LnvWidgetClassId extra_cid = 0u;
+        g_sem_reentry.grow_tables = false;
+        /* Force ui->nodes handle table reallocation so every raw LnvUiNode_* pointer becomes dangling. */
+        for (i = 0u; i < 300u; ++i) {
+            LnvNode tmp;
+            if (lnv_node_create(self->ui, LNV_WIDGET_PANEL, &tmp) == LNV_OK) {
+                (void)lnv_node_append(self->ui, lnv_ui_root(self->ui), tmp);
+            }
+        }
+        /* Force ui->props registry growth so every raw LnvUiPropEntry_* pointer may relocate. */
+        g_sem_reentry.grow_tag++;
+        snprintf(wname, sizeof(wname), "SemGrowDynWidget%u", (unsigned)g_sem_reentry.grow_tag);
+        snprintf(pname, sizeof(pname), "semGrowDynProp%u", (unsigned)g_sem_reentry.grow_tag);
+        memset(&pd, 0, sizeof(pd));
+        pd.name = pname;
+        pd.type = LNV_VALUE_FLOAT;
+        pd.default_value.type = LNV_VALUE_FLOAT;
+        pd.default_value.u.f = 1.0f;
+        pd.min_value = -INFINITY;
+        pd.max_value = INFINITY;
+        memset(&wd, 0, sizeof(wd));
+        wd.size = (uint32_t)sizeof(wd);
+        wd.name = wname;
+        wd.base = "Node";
+        wd.properties = &pd;
+        wd.property_count = 1u;
+        (void)lnv_ui_register_widget(self->ui, &wd, &extra_cid);
+    }
+}
+
+static LnvResult sem_reentry_register(LnvUi *ui, LnvWidgetClassId *out_cid)
+{
+    static LnvWidgetCallbacks cbs;
+    LnvWidgetClassDesc desc;
+    memset(&cbs, 0, sizeof(cbs));
+    cbs.size = (uint32_t)sizeof(cbs);
+    cbs.semantics = sem_reentry_cb;
+    memset(&desc, 0, sizeof(desc));
+    desc.size = (uint32_t)sizeof(desc);
+    desc.name = "SemReentryWidget";
+    desc.base = "Control";
+    desc.state_size = (uint32_t)sizeof(SemReentryState);
+    desc.state_align = (uint32_t)LNV_ALIGNOF(SemReentryState);
+    desc.callbacks = &cbs;
+    return lnv_ui_register_widget(ui, &desc, out_cid);
+}
+
+static void test_reentry_semantics_callback_destroy_and_grow(void)
+{
+    LnvTrackingAllocator ta;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvWidgetClassId cid = 0u;
+    LnvNode root, parent, w;
+    LnvTheme *t_light = NULL;
+    LnvTheme *t_dark = NULL;
+    SemStateLog log;
+    int64_t t = 16000000LL;
+
+    memset(&g_sem_reentry, 0, sizeof(g_sem_reentry));
+    lnv_tracking_allocator_init(&ta, NULL);
+    cd.allocator = &ta.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(sem_reentry_register(ui, &cid) == LNV_OK);
+    LNV_REQUIRE(lnv_theme_create_builtin(ctx, LNV_BUILTIN_THEME_LIGHT, NULL, &t_light) == LNV_OK);
+    LNV_REQUIRE(lnv_theme_create_builtin(ctx, LNV_BUILTIN_THEME_DARK, NULL, &t_dark) == LNV_OK);
+    LNV_CHECK_OK(lnv_ui_set_theme(ui, t_light));
+
+    root = lnv_ui_root(ui);
+    memset(&log, 0, sizeof(log));
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(ui, semex_state_observer, &log));
+
+    /* 1a. Self-destroy inside semantics callback during lnv_node_set_bool(LNV_PROP_ENABLED). */
+    LNV_REQUIRE(lnv_node_create(ui, cid, &w) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, root, w));
+    semex_step(ui, 400.0f, 300.0f, t);
+    t += 16000000LL;
+    g_sem_reentry.destroy_self = true;
+    LNV_CHECK_OK(lnv_node_set_bool(ui, w, LNV_PROP_ENABLED, false));
+    LNV_CHECK(!lnv_node_is_valid(ui, w));
+
+    /* 1b. Self-destroy inside semantics callback during lnv_node_set_bool(LNV_PROP_FOCUSABLE). */
+    LNV_REQUIRE(lnv_node_create(ui, cid, &w) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, root, w));
+    semex_step(ui, 400.0f, 300.0f, t);
+    t += 16000000LL;
+    g_sem_reentry.destroy_self = true;
+    LNV_CHECK_OK(lnv_node_set_bool(ui, w, LNV_PROP_FOCUSABLE, true));
+    LNV_CHECK(!lnv_node_is_valid(ui, w));
+
+    /* 1c. Self-destroy inside semantics callback during lnv_node_set_state(LNV_STATE_CHECKED). */
+    LNV_REQUIRE(lnv_node_create(ui, cid, &w) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, root, w));
+    semex_step(ui, 400.0f, 300.0f, t);
+    t += 16000000LL;
+    g_sem_reentry.destroy_self = true;
+    LNV_CHECK_OK(lnv_node_set_state(ui, w, LNV_STATE_CHECKED, true));
+    LNV_CHECK(!lnv_node_is_valid(ui, w));
+
+    /* 1d. Self-destroy inside semantics callback during theme switch (lnv_uistyle_apply_node_). */
+    LNV_REQUIRE(lnv_node_create(ui, cid, &w) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, root, w));
+    semex_step(ui, 400.0f, 300.0f, t);
+    t += 16000000LL;
+    LNV_CHECK_OK(lnv_ui_set_theme(ui, t_dark));
+    g_sem_reentry.destroy_self = true;
+    semex_step(ui, 400.0f, 300.0f, t);
+    t += 16000000LL;
+    LNV_CHECK(!lnv_node_is_valid(ui, w));
+
+    /* 1e. Self-destroy inside semantics callback during parent disabled propagation (reconcile_rec_). */
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &parent) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, cid, &w) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, parent, w));
+    LNV_CHECK_OK(lnv_node_append(ui, root, parent));
+    semex_step(ui, 400.0f, 300.0f, t);
+    t += 16000000LL;
+    LNV_CHECK_OK(lnv_node_set_bool(ui, parent, LNV_PROP_ENABLED, false));
+    g_sem_reentry.destroy_self = true;
+    semex_step(ui, 400.0f, 300.0f, t);
+    t += 16000000LL;
+    LNV_CHECK(!lnv_node_is_valid(ui, w));
+    lnv_node_destroy(ui, parent);
+
+    /* 2. Node-pool + prop-registry growth inside semantics callback across set/clear/set_state/reconcile/theme. */
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &parent) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, cid, &w) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, parent, w));
+    LNV_CHECK_OK(lnv_node_append(ui, root, parent));
+    semex_step(ui, 400.0f, 300.0f, t);
+    t += 16000000LL;
+
+    g_sem_reentry.grow_tables = true;
+    LNV_CHECK_OK(lnv_node_set_bool(ui, w, LNV_PROP_FOCUSABLE, true));
+    LNV_CHECK(lnv_node_is_valid(ui, w));
+
+    g_sem_reentry.grow_tables = true;
+    LNV_CHECK_OK(lnv_node_clear(ui, w, LNV_PROP_FOCUSABLE));
+    LNV_CHECK(lnv_node_is_valid(ui, w));
+
+    g_sem_reentry.grow_tables = true;
+    LNV_CHECK_OK(lnv_node_set_state(ui, w, LNV_STATE_SELECTED, true));
+    LNV_CHECK(lnv_node_is_valid(ui, w));
+
+    LNV_CHECK_OK(lnv_node_set_bool(ui, parent, LNV_PROP_ENABLED, false));
+    g_sem_reentry.grow_tables = true;
+    semex_step(ui, 400.0f, 300.0f, t);
+    t += 16000000LL;
+    LNV_CHECK(lnv_node_is_valid(ui, w));
+
+    LNV_CHECK_OK(lnv_ui_set_theme(ui, t_light));
+    g_sem_reentry.grow_tables = true;
+    semex_step(ui, 400.0f, 300.0f, t);
+    LNV_CHECK(lnv_node_is_valid(ui, w));
+    LNV_CHECK(g_sem_reentry.calls >= 10u);
+
+    lnv_theme_release(t_light);
+    lnv_theme_release(t_dark);
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+    {
+        LnvAllocStats end_st;
+        lnv_tracking_allocator_stats(&ta, &end_st);
+        LNV_CHECK_EQ_U64(end_st.live_bytes, 0u);
+    }
+    lnv_tracking_allocator_destroy(&ta);
+}
+
 LNV_TEST_SUITE(ui_semantics_ex) = {
     {"ui.semantics.ex.split_view_virtual_splitters", test_split_view_virtual_splitters},
     {"ui.semantics.ex.tab_view_virtual_tabs", test_tab_view_virtual_tabs},
@@ -933,5 +1135,6 @@ LNV_TEST_SUITE(ui_semantics_ex) = {
     {"ui.semantics.ex.widgets_extended_and_live_region", test_widgets_extended_semantics_and_live_region},
     {"ui.semantics.ex.observer_dedup_overflow_zero_alloc", test_observer_dedup_overflow_zero_alloc_and_compat},
     {"ui.semantics.ex.state_changed_bits_and_prop_diffs", test_state_changed_bits_and_prop_diffs},
+    {"ui.semantics.ex.reentry_semantics_callback_destroy_and_grow", test_reentry_semantics_callback_destroy_and_grow},
 };
 LNV_TEST_SUITE_COUNT(ui_semantics_ex);
