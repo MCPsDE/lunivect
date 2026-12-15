@@ -87,6 +87,14 @@ bool sema_intern_sym_(SemaCtx_ *S, LnvlSymKind kind, const char *name, size_t le
 bool sema_add_res_(SemaCtx_ *S, const char *uri, size_t len, uint32_t *out_str_idx);
 bool sema_push_u32_(LnvlSemaDoc *doc, uint32_t v, uint32_t *out_pos);
 bool sema_push_val_(LnvlSemaDoc *doc, const LnvlSemaVal *v, uint32_t *out_idx);
+static inline bool sema_ctx_push_val_(SemaCtx_ *S, const LnvlSemaVal *v, uint32_t *out_idx)
+{
+    if (!sema_push_val_(S->doc, v, out_idx)) {
+        S->oom = true;
+        return false;
+    }
+    return true;
+}
 bool sema_push_grad_stop_(LnvlSemaDoc *doc, const LnvlSemaGradStop *st);
 bool sema_push_track_(LnvlSemaDoc *doc, const LnvlSemaTrack *tr);
 bool sema_push_tr_arg_(LnvlSemaDoc *doc, const LnvlSemaTrArg *ta);
