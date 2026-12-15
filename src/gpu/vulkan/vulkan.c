@@ -22,6 +22,7 @@
  *    buffer; the host submits and reports frame completion.
  */
 #include "../common/gpu_internal.h"
+#include "lunivect/core/overflow.h"
 #include "lunivect/gpu_vulkan.h"
 
 #if defined(_WIN32)
@@ -3456,10 +3457,9 @@ static LnvResult lnv_vk_enum_inst_exts_(LnvVk_ *d, PFN_vkEnumerateInstanceExtens
         VkResult vr = fn(layer, &count, NULL);
         if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkEnumerateInstanceExtensionProperties");
         if (count == 0) return LNV_OK;
-        if ((size_t)count > SIZE_MAX / sizeof(VkExtensionProperties)) {
+        if (lnv_mul_overflow_size((size_t)count, sizeof(VkExtensionProperties), &bytes)) {
             return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: extension list too large");
         }
-        bytes = (size_t)count * sizeof(VkExtensionProperties);
         items = (VkExtensionProperties *)lnv_vk_alloc_(d, bytes);
         if (items == NULL) return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
         got = count;
@@ -3490,10 +3490,9 @@ static LnvResult lnv_vk_enum_inst_layers_(LnvVk_ *d, PFN_vkEnumerateInstanceLaye
         VkResult vr = fn(&count, NULL);
         if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkEnumerateInstanceLayerProperties");
         if (count == 0) return LNV_OK;
-        if ((size_t)count > SIZE_MAX / sizeof(VkLayerProperties)) {
+        if (lnv_mul_overflow_size((size_t)count, sizeof(VkLayerProperties), &bytes)) {
             return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: layer list too large");
         }
-        bytes = (size_t)count * sizeof(VkLayerProperties);
         items = (VkLayerProperties *)lnv_vk_alloc_(d, bytes);
         if (items == NULL) return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
         got = count;
@@ -3524,10 +3523,9 @@ static LnvResult lnv_vk_enum_dev_exts_(LnvVk_ *d, VkPhysicalDevice phys, VkExten
         VkResult vr = d->it.vkEnumerateDeviceExtensionProperties(phys, NULL, &count, NULL);
         if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkEnumerateDeviceExtensionProperties");
         if (count == 0) return LNV_OK;
-        if ((size_t)count > SIZE_MAX / sizeof(VkExtensionProperties)) {
+        if (lnv_mul_overflow_size((size_t)count, sizeof(VkExtensionProperties), &bytes)) {
             return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: device extension list too large");
         }
-        bytes = (size_t)count * sizeof(VkExtensionProperties);
         items = (VkExtensionProperties *)lnv_vk_alloc_(d, bytes);
         if (items == NULL) return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
         got = count;
@@ -3557,10 +3555,9 @@ static LnvResult lnv_vk_enum_phys_devs_(LnvVk_ *d, VkPhysicalDevice **out_items,
         VkResult vr = d->it.vkEnumeratePhysicalDevices(d->instance, &count, NULL);
         if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkEnumeratePhysicalDevices");
         if (count == 0) return LNV_OK;
-        if ((size_t)count > SIZE_MAX / sizeof(VkPhysicalDevice)) {
+        if (lnv_mul_overflow_size((size_t)count, sizeof(VkPhysicalDevice), &bytes)) {
             return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: physical device list too large");
         }
-        bytes = (size_t)count * sizeof(VkPhysicalDevice);
         items = (VkPhysicalDevice *)lnv_vk_alloc_(d, bytes);
         if (items == NULL) return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
         got = count;
@@ -3717,8 +3714,9 @@ static const char *lnv_vk_check_device_(LnvVk_ *d, VkPhysicalDevice phys, LnvVkC
     if (c->props.apiVersion < VK_API_VERSION_1_1) return "Vulkan 1.0 only, 1.1 is required";
     d->it.vkGetPhysicalDeviceQueueFamilyProperties(phys, &nq, NULL);
     if (nq > 0) {
-        if ((size_t)nq > SIZE_MAX / sizeof(VkQueueFamilyProperties)) return "queue family list too large";
-        qf_bytes = (size_t)nq * sizeof(VkQueueFamilyProperties);
+        if (lnv_mul_overflow_size((size_t)nq, sizeof(VkQueueFamilyProperties), &qf_bytes)) {
+            return "queue family list too large";
+        }
         qf = (VkQueueFamilyProperties *)lnv_vk_alloc_(d, qf_bytes);
         if (qf == NULL) return "out of memory enumerating queue families";
         d->it.vkGetPhysicalDeviceQueueFamilyProperties(phys, &nq, qf);
