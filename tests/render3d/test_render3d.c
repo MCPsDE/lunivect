@@ -1615,9 +1615,8 @@ static void test_r3d_postprocess_bloom_and_aa(void)
         uint8_t px_bloom[64u * 64u * 4u];
         uint8_t px_none[64u * 64u * 4u];
         uint8_t px_fxaa[64u * 64u * 4u];
-        uint8_t px_smaa[64u * 64u * 4u];
         uint32_t i, halo_no = 0u, halo_yes = 0u;
-        uint32_t fxaa_smooth = 0u, smaa_smooth = 0u, none_mid = 0u;
+        uint32_t fxaa_smooth = 0u, none_mid = 0u;
 
         if (!r3d_fx_init_(&f, backends[b], NULL)) continue;
         ran++;
@@ -1676,12 +1675,12 @@ static void test_r3d_postprocess_bloom_and_aa(void)
             LNV_CHECK(halo_yes > 40u);
         }
 
-        /* 2. Diagonal edge: AA_NONE vs AA_FXAA vs AA_SMAA. */
+        /* 2. Diagonal edge: AA_NONE vs AA_FXAA; AA_SMAA honestly returns LNV_ERR_NOT_IMPLEMENTED. */
         {
-            LnvR3dAntiAlias modes[3] = {LNV_R3D_AA_NONE, LNV_R3D_AA_FXAA, LNV_R3D_AA_SMAA};
-            uint8_t *bufs[3] = {px_none, px_fxaa, px_smaa};
+            LnvR3dAntiAlias modes[2] = {LNV_R3D_AA_NONE, LNV_R3D_AA_FXAA};
+            uint8_t *bufs[2] = {px_none, px_fxaa};
             uint32_t m;
-            for (m = 0u; m < 3u; ++m) {
+            for (m = 0u; m < 2u; ++m) {
                 LnvR3dTarget tgt = lnv_r3d_target_init();
                 LnvR3dFrame *frame = NULL;
                 tgt.color_texture = rt;
@@ -1697,23 +1696,31 @@ static void test_r3d_postprocess_bloom_and_aa(void)
                 r3d_readback_rgba8_(f.dev, rt, 64u, 64u, bufs[m]);
             }
 
-            /* Interior white and corner black must stay intact under FXAA and SMAA. */
+            /* Interior white and corner black must stay intact under FXAA. */
             LNV_CHECK(px_fxaa[(32u * 64u + 32u) * 4u + 0u] > 200u);
-            LNV_CHECK(px_smaa[(32u * 64u + 32u) * 4u + 0u] > 200u);
             LNV_CHECK(px_fxaa[(2u * 64u + 2u) * 4u + 0u] < 10u);
-            LNV_CHECK(px_smaa[(2u * 64u + 2u) * 4u + 0u] < 10u);
 
-            /* Both FXAA and SMAA must introduce smooth intermediate pixels along the aliased diagonal edge. */
+            /* FXAA must introduce smooth intermediate pixels along the aliased diagonal edge. */
             for (i = 0u; i < 64u * 64u; ++i) {
                 uint8_t v0 = px_none[i * 4u + 0u];
                 uint8_t vf = px_fxaa[i * 4u + 0u];
-                uint8_t vs = px_smaa[i * 4u + 0u];
                 if (v0 > 15u && v0 < 240u) none_mid++;
                 if (vf > 15u && vf < 240u) fxaa_smooth++;
-                if (vs > 15u && vs < 240u) smaa_smooth++;
             }
             LNV_CHECK(fxaa_smooth > none_mid + 10u);
-            LNV_CHECK(smaa_smooth > none_mid + 10u);
+
+            /* SMAA is not implemented yet and must fail honestly rather than falling back to FXAA. */
+            {
+                LnvR3dTarget tgt = lnv_r3d_target_init();
+                LnvR3dFrame *frame = NULL;
+                tgt.color_texture = rt;
+                tgt.post.size = (uint32_t)sizeof(tgt.post);
+                tgt.post.anti_alias = LNV_R3D_AA_SMAA;
+                LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+                LNV_CHECK(lnv_r3d_begin(f.r3d, &tgt, &cam, &frame) == LNV_ERR_NOT_IMPLEMENTED);
+                LNV_CHECK(frame == NULL);
+                LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+            }
         }
 
         lnv_r3d_material_destroy(f.r3d, mat_white);

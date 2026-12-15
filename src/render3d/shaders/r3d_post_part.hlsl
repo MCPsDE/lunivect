@@ -81,7 +81,6 @@ float3 pp_srgb_to_linear(float3 c)
 float4 ps_aa(PpVSOut i) : SV_Target
 {
     float2 t = pp_p0.xy;
-    int mode = (int)(pp_p0.z + 0.5);
     float4 cM = tex_pp_src.Sample(smp_pp, i.uv);
     float3 cN = tex_pp_src.Sample(smp_pp, i.uv + float2( 0.0, -t.y)).rgb;
     float3 cS = tex_pp_src.Sample(smp_pp, i.uv + float2( 0.0,  t.y)).rgb;
@@ -122,17 +121,6 @@ float4 ps_aa(PpVSOut i) : SV_Target
         float sub = saturate(abs(lAvg - lM) / max(lRange, 1e-4));
         float sub_blend = (-2.0 * sub + 3.0) * (sub * sub);
         float blend = sub_blend * sub_blend * 0.75;
-
-        if (mode == 2)
-        {
-            // SMAA-style local-contrast morphological edge span blend along tangent direction
-            float2 tang = is_horiz ? float2(t.x, 0.0) : float2(0.0, t.y);
-            float2 uv_edge = i.uv + perp * 0.5;
-            float l_end_p = pp_luma(tex_pp_src.Sample(smp_pp, uv_edge + tang * 2.0).rgb);
-            float l_end_n = pp_luma(tex_pp_src.Sample(smp_pp, uv_edge - tang * 2.0).rgb);
-            float span_factor = saturate((abs(l_end_p - lM) + abs(l_end_n - lM)) / max(lRange * 2.0, 1e-4));
-            blend = max(blend, span_factor * 0.5);
-        }
 
         out_col = tex_pp_src.Sample(smp_pp, i.uv + perp * blend).rgb;
     }

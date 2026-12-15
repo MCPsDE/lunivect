@@ -62,6 +62,10 @@ LnvResult lnv_r3d_begin(LnvRender3D *r3d, const LnvR3dTarget *target, const LnvR
     if (target->env.id != 0u && lnv_handle_table_get(&r3d->envs, target->env.id) == NULL) {
         return lnv_context_fail(r3d->ctx, LNV_ERR_STALE_HANDLE, "lnv_r3d_begin: unknown/stale LnvR3dEnv handle");
     }
+    if (target->post.size != 0u && target->post.anti_alias == LNV_R3D_AA_SMAA) {
+        return lnv_context_fail(r3d->ctx, LNV_ERR_NOT_IMPLEMENTED,
+                                "lnv_r3d_begin: LNV_R3D_AA_SMAA is not implemented yet");
+    }
 
     /* Validate camera parameters. */
     if (!lnv_r3d_mat4_is_finite_(&camera->view)) {
@@ -1299,7 +1303,7 @@ LnvResult lnv_r3d_end(LnvRender3D *r3d, LnvR3dFrame *frame, LnvGpuCommandBuffer 
         LnvR3dToneMap tm = use_defaults ? LNV_R3D_TONEMAP_NEUTRAL : pp->tone_map;
         bool bloom_on = (!use_defaults && pp->bloom_enabled && pp->bloom_intensity > 0.0f);
         LnvR3dAntiAlias aa_mode = use_defaults ? LNV_R3D_AA_NONE : pp->anti_alias;
-        bool aa_on = (aa_mode == LNV_R3D_AA_FXAA || aa_mode == LNV_R3D_AA_SMAA);
+        bool aa_on = (aa_mode == LNV_R3D_AA_FXAA);
         bool encode_srgb = aa_on ? true : (!frame->target_is_srgb && !frame->target_is_float);
 
         if (bloom_on) {

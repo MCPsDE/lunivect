@@ -844,6 +844,7 @@ LNV_API LnvResult lnv_r3d_begin(LnvRender3D *r3d, const LnvR3dTarget *target, co
 Begin recording a 3D frame. Requires an open GPU frame (lnv_gpu_begin_frame) and no other
 open LnvR3dFrame on `r3d`. Automatically handles device-loss generation recovery.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE,
+        LNV_ERR_NOT_IMPLEMENTED (when `target->post.anti_alias == LNV_R3D_AA_SMAA`),
         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST, LNV_ERR_WRONG_THREAD.
 @ownership `out_frame` is borrowed from `r3d` and valid until lnv_r3d_end().
 @thread owner thread of `device`

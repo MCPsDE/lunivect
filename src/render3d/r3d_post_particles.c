@@ -385,10 +385,11 @@ LnvResult lnv_r3d_pp_record_aa_(LnvRender3D *r3d, LnvGpuCommandBuffer *cmd, LnvG
     r = r3d_get_aa_pipeline_(r3d, &key, &pipe);
     if (r != LNV_OK) return r;
 
+    (void)mode;
     memset(&ubo, 0, sizeof(ubo));
     ubo.pp_p0[0] = 1.0f / (float)vw;
     ubo.pp_p0[1] = 1.0f / (float)vh;
-    ubo.pp_p0[2] = (mode == LNV_R3D_AA_SMAA) ? 2.0f : 1.0f;
+    ubo.pp_p0[2] = 1.0f;
     ubo.pp_p0[3] = (dst_is_srgb || dst_is_float) ? 1.0f : 0.0f;
     ubo.pp_uv[2] = 1.0f;
     ubo.pp_uv[3] = 1.0f;
