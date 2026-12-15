@@ -1,0 +1,6 @@
+{
+  "mode": "render3d_custom",
+  "shader_mode": "unlit",
+  "source": "custom_unlit_glow.hlsl",
+  "name": "custom_unlit_glow"
+}

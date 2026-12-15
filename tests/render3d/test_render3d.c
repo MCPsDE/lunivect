@@ -13,6 +13,8 @@
 #include "lunivect/core/thread.h"
 #include "lunivect/gpu.h"
 #include "lunivect/render3d.h"
+#include "shaders/generated/custom_pbr_stripe.h"
+#include "shaders/generated/custom_unlit_glow.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -365,7 +367,8 @@ static void test_r3d_caps_and_contracts(void)
     }
     LNV_CHECK(lnv_r3d_particles_create(f.r3d, NULL, &ps) == LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK(ps.id == 0u);
-    LNV_CHECK(lnv_r3d_shader_create(f.r3d, NULL, &sh) == LNV_ERR_NOT_IMPLEMENTED);
+    LNV_CHECK(lnv_r3d_shader_create(f.r3d, NULL, &sh) == LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(sh.id == 0u);
 
     /* Invalid mesh index out of bounds rejected cleanly. */
     {
@@ -1923,6 +1926,145 @@ static void test_r3d_particles_gpu_and_cpu(void)
     LNV_CHECK(ran > 0u);
 }
 
+static void test_r3d_custom_shaders(void)
+{
+    LnvGpuBackend backends[4];
+    uint32_t nb = r3d_list_backends_(backends);
+    uint32_t b, ran = 0u;
+
+    for (b = 0u; b < nb; ++b) {
+        R3dFx_ f;
+        LnvGpuTexture rt, tex0;
+        LnvR3dMesh quad;
+        LnvGpuShaderDesc frags[4];
+        LnvR3dShaderDesc sd;
+        LnvR3dShader sh_pbr = {0}, sh_unlit = {0}, sh_bad = {0};
+        LnvR3dMaterial mat_pbr = {0}, mat_unlit = {0};
+        LnvR3dMaterialDesc md;
+        LnvR3dCamera cam = r3d_front_camera_(3.0f);
+        LnvR3dTarget tgt = lnv_r3d_target_init();
+        LnvR3dLight sun = lnv_r3d_light_init();
+        LnvMat4 left_m = lnv_mat4_translate(lnv_vec3(-0.75f, 0.0f, 0.0f));
+        LnvMat4 right_m = lnv_mat4_translate(lnv_vec3(0.75f, 0.0f, 0.0f));
+        float u_pbr[8] = {0.2f, 0.9f, 0.3f, 3.0f, 0.1f, 0.5f, 0.25f, 0.0f};
+        float u_unlit[8] = {0.9f, 0.2f, 0.1f, 2.0f, 0.2f, 0.4f, 1.0f, 1.0f};
+        uint8_t px[64u * 64u * 4u];
+        uint32_t fr;
+        uint64_t before_allocs;
+
+        if (!r3d_fx_init_(&f, backends[b], NULL)) continue;
+        ran++;
+
+        rt = r3d_make_rt_(f.dev, 64u, 64u, LNV_GPU_FORMAT_RGBA8_UNORM);
+        quad = r3d_make_quad_mesh_(f.r3d, 0.65f, 0u);
+
+        {
+            static const uint8_t k_tex[16] = {
+                255u, 255u, 255u, 255u, 200u, 200u, 200u, 255u,
+                200u, 200u, 200u, 255u, 255u, 255u, 255u, 255u,
+            };
+            LnvGpuTextureDesc td;
+            LnvGpuTextureData tdata;
+            memset(&td, 0, sizeof(td));
+            td.size = (uint32_t)sizeof(td);
+            td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+            td.width = 2u; td.height = 2u; td.mip_levels = 1u; td.sample_count = 1u;
+            td.usage = LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_DST;
+            tdata.data = k_tex; tdata.row_pitch = 8u;
+            LNV_REQUIRE(lnv_gpu_texture_create(f.dev, &td, &tdata, &tex0) == LNV_OK);
+        }
+
+        lnv_r3d_custom_shader_custom_pbr_stripe(frags, &sd);
+        LNV_REQUIRE(lnv_r3d_shader_create(f.r3d, &sd, &sh_pbr) == LNV_OK);
+
+        /* Oversized uniform_size (> 256) rejected with LNV_ERR_LIMIT_EXCEEDED. */
+        sd.uniform_size = LNV_R3D_MAX_CUSTOM_UNIFORM_SIZE + 1u;
+        LNV_CHECK(lnv_r3d_shader_create(f.r3d, &sd, &sh_bad) == LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK(sh_bad.id == 0u);
+
+        lnv_r3d_custom_shader_custom_unlit_glow(frags, &sd);
+        LNV_REQUIRE(lnv_r3d_shader_create(f.r3d, &sd, &sh_unlit) == LNV_OK);
+
+        md = lnv_r3d_material_desc_init();
+        md.kind = LNV_R3D_MATERIAL_CUSTOM;
+        md.double_sided = true;
+        md.custom_shader = sh_pbr;
+        md.custom_uniforms = u_pbr;
+        md.custom_uniform_size = sizeof(u_pbr);
+        md.custom_textures[0].texture = tex0;
+        LNV_REQUIRE(lnv_r3d_material_create(f.r3d, &md, &mat_pbr) == LNV_OK);
+
+        md = lnv_r3d_material_desc_init();
+        md.kind = LNV_R3D_MATERIAL_CUSTOM;
+        md.double_sided = true;
+        md.custom_shader = sh_unlit;
+        md.custom_uniforms = u_unlit;
+        md.custom_uniform_size = sizeof(u_unlit);
+        LNV_REQUIRE(lnv_r3d_material_create(f.r3d, &md, &mat_unlit) == LNV_OK);
+
+        sun.kind = LNV_R3D_LIGHT_DIRECTIONAL;
+        sun.direction = lnv_vec3(0.0f, 0.0f, -1.0f);
+        sun.intensity = 2.5f;
+        tgt.color_texture = rt;
+        tgt.clear_color.r = 0.0f; tgt.clear_color.g = 0.0f; tgt.clear_color.b = 0.0f; tgt.clear_color.a = 1.0f;
+
+        /* Warm-up 3 frames, then verify steady-state zero heap allocations. */
+        for (fr = 0u; fr < 3u; ++fr) {
+            LnvR3dFrame *frame = NULL;
+            LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+            LNV_REQUIRE(lnv_r3d_begin(f.r3d, &tgt, &cam, &frame) == LNV_OK);
+            lnv_r3d_frame_add_light(frame, &sun);
+            lnv_r3d_frame_draw_mesh(frame, quad, 0u, mat_pbr, &left_m);
+            lnv_r3d_frame_draw_mesh(frame, quad, 0u, mat_unlit, &right_m);
+            LNV_CHECK_OK(lnv_r3d_end(f.r3d, frame, NULL));
+            LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+        }
+        before_allocs = f.alloc.alloc_count;
+        for (fr = 0u; fr < 3u; ++fr) {
+            LnvR3dFrame *frame = NULL;
+            LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+            LNV_REQUIRE(lnv_r3d_begin(f.r3d, &tgt, &cam, &frame) == LNV_OK);
+            lnv_r3d_frame_add_light(frame, &sun);
+            lnv_r3d_frame_draw_mesh(frame, quad, 0u, mat_pbr, &left_m);
+            lnv_r3d_frame_draw_mesh(frame, quad, 0u, mat_unlit, &right_m);
+            LNV_CHECK_OK(lnv_r3d_end(f.r3d, frame, NULL));
+            LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+        }
+        LNV_CHECK(f.alloc.alloc_count == before_allocs);
+
+        r3d_readback_rgba8_(f.dev, rt, 64u, 64u, px);
+        /* Left quad (PBR green stripe): G > R and G > B; right quad (Unlit warm core): R > G. */
+        {
+            uint32_t lx = 20u, ly = 32u, rx = 44u, ry = 32u;
+            const uint8_t *lp = &px[(ly * 64u + lx) * 4u];
+            const uint8_t *rp = &px[(ry * 64u + rx) * 4u];
+            LNV_CHECK(lp[1] > 80u && lp[1] > lp[0] && lp[1] > lp[2]);
+            LNV_CHECK(rp[0] > 120u && rp[0] > rp[1]);
+        }
+
+        /* Destroying custom shader must make subsequent draw with mat_unlit fail with LNV_ERR_STALE_HANDLE. */
+        lnv_r3d_shader_destroy(f.r3d, sh_unlit);
+        {
+            LnvR3dFrame *frame = NULL;
+            LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+            LNV_REQUIRE(lnv_r3d_begin(f.r3d, &tgt, &cam, &frame) == LNV_OK);
+            lnv_r3d_frame_draw_mesh(frame, quad, 0u, mat_unlit, &right_m);
+            LNV_CHECK(lnv_r3d_frame_error(frame) == LNV_ERR_STALE_HANDLE);
+            LNV_CHECK(lnv_r3d_end(f.r3d, frame, NULL) == LNV_ERR_STALE_HANDLE);
+            LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+        }
+
+        lnv_r3d_material_destroy(f.r3d, mat_unlit);
+        lnv_r3d_material_destroy(f.r3d, mat_pbr);
+        lnv_r3d_shader_destroy(f.r3d, sh_pbr);
+        lnv_r3d_mesh_destroy(f.r3d, quad);
+        lnv_gpu_texture_destroy(f.dev, tex0);
+        lnv_gpu_texture_destroy(f.dev, rt);
+        r3d_fx_destroy_(&f);
+    }
+    LNV_CHECK(ran > 0u);
+}
+
 LNV_TEST_SUITE(render3d) = {
     {"render3d.math_and_camera", test_r3d_math_and_camera},
     {"render3d.caps_and_contracts", test_r3d_caps_and_contracts},
@@ -1939,5 +2081,6 @@ LNV_TEST_SUITE(render3d) = {
     {"render3d.skinning_and_morph_targets", test_r3d_skinning_and_morph_targets},
     {"render3d.postprocess_bloom_and_aa", test_r3d_postprocess_bloom_and_aa},
     {"render3d.particles_gpu_and_cpu", test_r3d_particles_gpu_and_cpu},
+    {"render3d.custom_shaders", test_r3d_custom_shaders},
 };
 LNV_TEST_SUITE_COUNT(render3d);

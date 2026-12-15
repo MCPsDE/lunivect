@@ -1082,7 +1082,8 @@ LNV_API LnvResult lnv_r3d_shader_create(LnvRender3D *r3d, const LnvR3dShaderDesc
 ```
 
 Create a custom 3D shader from shaderc --render3d-custom bytecode (Phase 6f / T6-R3D-02).
-@return LNV_OK or LNV_ERR_NOT_IMPLEMENTED (before T6-R3D-02).
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_UNSUPPORTED,
+        LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD.
 @ownership Caller owns `*out_shader`; destroy with lnv_r3d_shader_destroy before `r3d`.
 @thread owner thread of `device`
 @stability experimental
