@@ -497,6 +497,13 @@ static void test_vulkan_embed(void)
     img.initial_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     img.final_layout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
     img.debug_name = "host target";
+    /* G-17 (KI-168): mip_levels above max_mips(width, height) must be rejected. */
+    {
+        LnvGpuTexture bad_mip = {0};
+        img.mip_levels = 10u; /* RT_SIZE = 32 -> max mips is 6 */
+        LNV_CHECK_EQ_INT(lnv_gpu_texture_import_vulkan(f.dev, &img, &bad_mip), LNV_ERR_INVALID_ARGUMENT);
+        img.mip_levels = 0u;
+    }
     LNV_REQUIRE(lnv_gpu_texture_import_vulkan(f.dev, &img, &target) == LNV_OK);
     LNV_CHECK_OK(lnv_gpu_texture_desc(f.dev, target, &td));
     LNV_CHECK(td.width == RT_SIZE && td.usage == LNV_GPU_TEXTURE_RENDER_TARGET);

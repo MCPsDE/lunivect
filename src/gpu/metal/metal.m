@@ -2554,9 +2554,16 @@ LnvResult lnv_gpu_texture_import_metal(LnvGpuDevice *device, const LnvGpuMetalTe
         w = tex.width;
         h = tex.height;
         mips = tex.mipmapLevelCount;
-        if (w == 0 || h == 0 || mips == 0 || w > d->caps.max_texture_2d || h > d->caps.max_texture_2d) {
+        if (w == 0 || h == 0 || mips == 0 || w > d->caps.max_texture_2d || h > d->caps.max_texture_2d ||
+            mips > (NSUInteger)lnv_gpu_max_mips_((uint32_t)w, (uint32_t)h)) {
             return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: texture size %lux%lu (%lu mips) out of range", fn,
                                  (unsigned long)w, (unsigned long)h, (unsigned long)mips);
+        }
+        if (@available(macOS 11.0, iOS 10.0, *)) {
+            if (tex.storageMode == MTLStorageModeMemoryless) {
+                return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED,
+                                     "%s: MTLStorageModeMemoryless textures cannot be imported", fn);
+            }
         }
         tu = tex.usage;
         if (tex.framebufferOnly && (import->usage & ~(uint32_t)LNV_GPU_TEXTURE_RENDER_TARGET) != 0) {
