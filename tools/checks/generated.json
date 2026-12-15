@@ -2,31 +2,31 @@
   "_comment": "Checked-in generated files (shaders, schemas, ...). check_repo.py runs each command with {out} replaced by a temporary directory and requires every listed output to be byte-identical to the committed file. 'python' as the first word means the interpreter running the check. 'platforms' (values of Python's sys.platform) limits where a generator runs; the Windows CI job runs check_repo.py for the win32 ones.",
   "generators": [
     {
-      "name": "test shaders (DXBC, SPIR-V, MSL; needs fxc and tools/shaderc/fetch_toolchain.py)",
+      "name": "test shaders (DXBC, DXIL, SPIR-V, MSL; needs fxc and tools/shaderc/fetch_toolchain.py)",
       "platforms": ["win32"],
       "command": ["python", "tools/shaderc/shaderc.py", "tests/gpu/shaders/basic.shader.json", "--out", "{out}/tests/gpu/shaders/generated"],
       "outputs": ["tests/gpu/shaders/generated/basic.h"]
     },
     {
-      "name": "hello-quad shaders (DXBC, SPIR-V, MSL; needs fxc and tools/shaderc/fetch_toolchain.py)",
+      "name": "hello-quad shaders (DXBC, DXIL, SPIR-V, MSL; needs fxc and tools/shaderc/fetch_toolchain.py)",
       "platforms": ["win32"],
       "command": ["python", "tools/shaderc/shaderc.py", "examples/hello-quad/shaders/quad.shader.json", "--out", "{out}/examples/hello-quad/shaders/generated"],
       "outputs": ["examples/hello-quad/shaders/generated/quad.h"]
     },
     {
-      "name": "Render2D shaders (DXBC, SPIR-V, MSL; needs fxc and tools/shaderc/fetch_toolchain.py)",
+      "name": "Render2D shaders (DXBC, DXIL, SPIR-V, MSL; needs fxc and tools/shaderc/fetch_toolchain.py)",
       "platforms": ["win32"],
       "command": ["python", "tools/shaderc/shaderc.py", "src/render2d/shaders/render2d.shader.json", "--out", "{out}/src/render2d/shaders/generated"],
       "outputs": ["src/render2d/shaders/generated/render2d.h"]
     },
     {
-      "name": "Render2D YUV shaders (DXBC, SPIR-V, MSL; needs fxc and tools/shaderc/fetch_toolchain.py)",
+      "name": "Render2D YUV shaders (DXBC, DXIL, SPIR-V, MSL; needs fxc and tools/shaderc/fetch_toolchain.py)",
       "platforms": ["win32"],
       "command": ["python", "tools/shaderc/shaderc.py", "src/render2d/shaders/render2d_yuv.shader.json", "--out", "{out}/src/render2d/shaders/generated"],
       "outputs": ["src/render2d/shaders/generated/render2d_yuv.h"]
     },
     {
-      "name": "Render2D custom test shader (DXBC, SPIR-V, MSL; needs fxc and tools/shaderc/fetch_toolchain.py)",
+      "name": "Render2D custom test shader (DXBC, DXIL, SPIR-V, MSL; needs fxc and tools/shaderc/fetch_toolchain.py)",
       "platforms": ["win32"],
       "command": ["python", "tools/shaderc/shaderc.py", "tests/render2d/shaders/r2d_test_custom.shader.json", "--out", "{out}/tests/render2d/shaders/generated"],
       "outputs": ["tests/render2d/shaders/generated/r2d_test_custom.h"]

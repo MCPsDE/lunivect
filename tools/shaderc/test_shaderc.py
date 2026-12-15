@@ -341,16 +341,22 @@ class SpirvTest(Base):
             "entry": "vs_main",
             "decls": [],
             "dxbc": b"DXBC",
+            "dxil": b"DXBC",
             "spirv": [0x07230203],
             "msl": b"// msl",
             "msl_entry": "vs_main",
         }
         body = "\n".join(shaderc.SHADER_PRUNE_PROLOGUE + shaderc.emit_entry("t", c))
-        self.assertIn("#if defined(LNV_GPU_HAS_D3D11) || defined(LNV_GPU_HAS_VULKAN) || defined(LNV_GPU_HAS_METAL)", body)
+        self.assertIn(
+            "#if defined(LNV_GPU_HAS_D3D11) || defined(LNV_GPU_HAS_D3D12) || defined(LNV_GPU_HAS_VULKAN) || defined(LNV_GPU_HAS_METAL)",
+            body,
+        )
         self.assertIn("#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D11)", body)
+        self.assertIn("#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D12)", body)
         self.assertIn("#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_VULKAN)", body)
         self.assertIn("#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_METAL)", body)
         self.assertEqual(body.count("#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D11)"), 2)
+        self.assertEqual(body.count("#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D12)"), 2)
         self.assertEqual(body.count("#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_VULKAN)"), 2)
         self.assertEqual(body.count("#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_METAL)"), 2)
 
@@ -489,6 +495,8 @@ class EndToEndTest(Base):
         out = shaderc.generate(spec, self.d / "gen_cs", self.tools)
         text = out.read_text()
         self.assertIn("out->stage = LNV_GPU_STAGE_COMPUTE;", text)
+        self.assertIn("defined(LNV_GPU_HAS_D3D12)", text)
+        self.assertIn("case LNV_GPU_SHADER_DXIL:", text)
         self.assertIn("out->workgroup_size[0] = 8u;", text)
         self.assertIn("out->workgroup_size[1] = 4u;", text)
         self.assertIn("out->workgroup_size[2] = 2u;", text)
@@ -500,6 +508,8 @@ class EndToEndTest(Base):
         c = shaderc.compile_entry(spec, json.loads(spec.read_text()), self.d / "s.hlsl", "compute", "cs_main", self.tools, self.d)
         self.assertEqual(c["workgroup_size"], (8, 4, 2))
         self.assertTrue(c["has_storage_tex"])
+        self.assertIn("DXIL", shaderc.dxbc_chunks(c["dxil"]))
+        self.assertNotEqual(c["dxil"][4:20], bytes(16))
         # Non-colliding Metal argument slots: b0->buffer(0), in_buf->buffer(20), out_buf->buffer(21),
         # in_tex->texture(1), out_tex->texture(65), out_arr->texture(66), smp->sampler(0).
         for attr in (b"[[buffer(0)]]", b"[[buffer(20)]]", b"[[buffer(21)]]",
@@ -540,6 +550,42 @@ class EndToEndTest(Base):
         self.assertIn("out->flags = 0u;", text)
         c = shaderc.compile_entry(spec, json.loads(spec.read_text()), self.d / "s.hlsl", "vertex", "vs", self.tools, self.d)
         self.assertIn(b"[[buffer(20)]]", c["msl"])
+        self.assertIn("DXIL", shaderc.dxbc_chunks(c["dxil"]))
+        self.assertNotEqual(c["dxil"][4:20], bytes(16))
+
+
+class DxilValidationTest(unittest.TestCase):
+    """Pure-Python unit tests for DXIL container validation and pruning guards (no compilers needed)."""
+
+    def test_validate_dxil_accepts_signed_dxil_chunk(self):
+        raw = bytearray(make_dxbc({"DXIL": b"\x00\x00\x00\x00"}))
+        raw[4:20] = b"\x11" * 16
+        self.assertEqual(shaderc.validate_dxil("vs_test", bytes(raw)), bytes(raw))
+
+    def test_validate_dxil_rejects_missing_chunk_or_zero_digest(self):
+        no_dxil = bytearray(make_dxbc({"SHDR": b"\x00\x00\x00\x00"}))
+        no_dxil[4:20] = b"\x22" * 16
+        with self.assertRaisesRegex(shaderc.ShaderError, "lacks a DXIL chunk"):
+            shaderc.validate_dxil("vs_test", bytes(no_dxil))
+        unsigned = make_dxbc({"DXIL": b"\x00\x00\x00\x00"})
+        with self.assertRaisesRegex(shaderc.ShaderError, "all-zero digest"):
+            shaderc.validate_dxil("vs_test", unsigned)
+
+    def test_emit_entry_emits_d3d12_prune_guard(self):
+        entry = {
+            "stage": "vertex",
+            "entry": "vs_p",
+            "decls": [],
+            "dxbc": b"\x01\x02",
+            "dxil": b"\x03\x04",
+            "spirv": [0x07230203],
+            "msl": b"vertex void vs_p() {}",
+            "msl_entry": "vs_p",
+        }
+        code = "\n".join(shaderc.emit_entry("sample", entry))
+        self.assertIn("#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D12)", code)
+        self.assertIn("static const unsigned char lnv_shader_sample_vs_p_dxil[2]", code)
+        self.assertIn("case LNV_GPU_SHADER_DXIL:", code)
 
 
 if __name__ == "__main__":
