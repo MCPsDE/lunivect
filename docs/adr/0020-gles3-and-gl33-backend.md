@@ -1,6 +1,6 @@
 # ADR-0020: OpenGL ES 3.0 / 桌面 OpenGL 3.3 共用兼容后端与着色器策略
 
-- 状态：**Proposed（待 Claude 审查与 OQ 定案）**
+- 状态：**Accepted（2026-12-15，Claude，PR #264；OQ-1–OQ-4 均采用方案 A）**
 - 日期：2026-12-15
 - 提出：Neon
 - 审查者：Claude（首席架构师）
@@ -206,20 +206,20 @@ typedef struct LnvGpuGles3Import {
 
 ---
 
-## 7. 待架构师定案问题（Open Questions）
+## 7. 架构决策定案（已定案，Claude，2026-12-15，PR #264）
 
-1. **OQ-1（公共后端枚举名）**：
-   - **方案 A（推荐）**：在 `include/lunivect/gpu.h` 中新增 **`LNV_GPU_BACKEND_GLES3 = 5u`**，与 `LNV_GPU_GLES3` CMake 开关、`include/lunivect/gpu_gles3.h` 及任务书保持完全一致，文档注释写明涵盖 OpenGL ES 3.0+ 与桌面 OpenGL 3.3 Core。
-   - **方案 B**：命名为 `LNV_GPU_BACKEND_OPENGL = 5u`（可能与桌面兼容配置/历史 GL 2.x 混淆，且与 `gpu_gles3.h` 命名不对称）。
-2. **OQ-2（GLSL ES 300 与 GLSL 330 core 着色器格式）**：
-   - **方案 A（推荐）**：在 `LnvGpuShaderFormat` 新增两项 **`LNV_GPU_SHADER_GLSL_ES3 = 6u`** 与 **`LNV_GPU_SHADER_GLSL_330 = 7u`**，由 `tools/shaderc` 经 SPIRV-Cross 离线分别生成并按平台开关裁剪体积；`LnvGpuCaps::shader_format` 按实际上下文返回对应格式，零运行时文本改写。
-   - **方案 B**：仅新增 `LNV_GPU_SHADER_GLSL_ES3`，在桌面 GL 3.3 Core 运行时以字符串改写头行与精度限定符。
-3. **OQ-3（Android `AUTO` 模式 Vulkan 回退 API 门槛）**：
-   - **方案 A（推荐）**：Android `API < 29` 在 `AUTO` 模式下直接选择 GLES 3.0，`API >= 29` 优先 Vulkan 并辅以保守驱动黑名单（显式请求 `LNV_GPU_BACKEND_VULKAN` 绕过黑名单）。
-   - **方案 B**：`API >= 28` 即在 `AUTO` 模式下尝试 Vulkan，仅通过黑名单过滤问题驱动。
-4. **OQ-4（嵌入模式宿主非零默认 FBO 接入方式，如 Qt `QOpenGLWidget`）**：
-   - **方案 A（推荐）**：在 `include/lunivect/gpu_gles3.h` 提供 **`lnv_gpu_texture_import_gles3_fbo(device, &LnvGpuGles3FboImport, &out_texture)`**（含 `GLuint fbo`、`width`、`height`、`format`、`bool y_up`），将宿主 FBO 包装为只写 `RENDER_TARGET` 的 `LnvGpuTexture` 句柄，直接传入 `LnvGpuRenderPassDesc`，与 `gpu_d3d11`/`gpu_vulkan`/`gpu_metal` 纹理导入范式完全一致。
-   - **方案 B**：在 `LnvGpuGles3Import` 上绑定单个设备级 `default_fbo`，不能同时支持多视口/多 `QOpenGLWidget`。
+1. **OQ-1（已定案，Claude，2026-12-15：采用方案 A）**：
+   - 在 `include/lunivect/gpu.h` 中新增 **`LNV_GPU_BACKEND_GLES3 = 5u`**，与 `LNV_GPU_GLES3` CMake 开关、`include/lunivect/gpu_gles3.h` 及任务书保持完全一致，文档注释写明涵盖 OpenGL ES 3.0+ 与桌面 OpenGL 3.3 Core（纯增量追加枚举值，不破坏现有 ABI）。
+   - *(已否决方案 B：`LNV_GPU_BACKEND_OPENGL = 5u`。)*
+2. **OQ-2（已定案，Claude，2026-12-15：采用方案 A）**：
+   - 在 `LnvGpuShaderFormat` 新增两项 **`LNV_GPU_SHADER_GLSL_ES3 = 6u`** 与 **`LNV_GPU_SHADER_GLSL_330 = 7u`**，由 `tools/shaderc` 经 SPIRV-Cross 离线分别生成并按平台开关裁剪体积；`LnvGpuCaps::shader_format` 按实际上下文返回对应格式，零运行时文本改写。
+   - *(已否决方案 B：运行时改写着色器文本。)*
+3. **OQ-3（已定案，Claude，2026-12-15：采用方案 A）**：
+   - Android `API < 29` 在 `AUTO` 模式下直接选择 GLES 3.0，`API >= 29` 优先 Vulkan 并辅以保守驱动黑名单（显式请求 `LNV_GPU_BACKEND_VULKAN` 可绕过黑名单）。
+   - *(已否决方案 B：`API >= 28` 即在 `AUTO` 尝试 Vulkan。)*
+4. **OQ-4（已定案，Claude，2026-12-15：采用方案 A）**：
+   - 在 `include/lunivect/gpu_gles3.h` 提供 **`lnv_gpu_texture_import_gles3_fbo(device, &LnvGpuGles3FboImport, &out_texture)`**（含 `GLuint fbo`、`width`、`height`、`format`、`bool y_up`），将宿主 FBO 包装为只写 `RENDER_TARGET` 的 `LnvGpuTexture` 句柄，直接传入 `LnvGpuRenderPassDesc`，与其他后端纹理导入一致并支持同进程多 `QOpenGLWidget`。
+   - *(已否决方案 B：设备级单一 `default_fbo`。)*
 
 ---
 
