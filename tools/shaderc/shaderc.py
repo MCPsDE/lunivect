@@ -20,6 +20,7 @@ and re-generated in CI (tools/checks/generated.json).
 Formats (compiler versions are pinned in toolchain.json; fetch_toolchain.py installs DXC and
 SPIRV-Cross, and shaderc refuses other versions so that every machine produces the same bytes):
   - DXBC (D3D11): FXC from the Windows SDK (or LNV_FXC), shader model 5.0.
+  - DXIL (D3D12): DXC (LNV_DXC or `dxc` on PATH), shader model 6.0, HLSL 2018, stripped.
   - SPIR-V 1.3 (Vulkan 1.1): DXC with SPIR-V code generation (LNV_DXC or `dxc` on PATH), using
     HLSL 2018 rules like FXC. DXC numbers bindings by register; after checking that its registers
     equal FXC's, the descriptor set/binding are rewritten to the spec's group/binding.
@@ -129,6 +130,7 @@ BINDING_SHIFT = {
 DXC_PROFILES = {"vertex": "vs_6_0", "fragment": "ps_6_0", "compute": "cs_6_0"}
 DXC_ARGS = ["-spirv", "-HV", "2018", "-WX", "-O3", "-fspv-target-env=vulkan1.1", "-fvk-use-dx-position-w",
             "-fvk-t-shift", "100", "0", "-fvk-s-shift", "200", "0", "-fvk-u-shift", "300", "0"]
+DXC_DXIL_ARGS = ["-HV", "2018", "-WX", "-O3", "-Qstrip_debug", "-Qstrip_reflect", "-Qstrip_priv"]
 MSL_VERSION = "20100"
 SPIRV_CROSS_STAGES = {"vertex": "vert", "fragment": "frag", "compute": "comp"}
 MTL_STORAGE_BUF_BASE = 20   # 0..13 uniform, 16..19 vertex buffers, 20..27 storage buffers (<= 8 per stage)
@@ -608,6 +610,28 @@ def compile_dxc(dxc, source, entry, stage, workdir, include_dirs=()):
     return out.read_bytes()
 
 
+def validate_dxil(entry, blob):
+    """Verify a DXC SM 6.0 DXIL container: valid DXBC envelope, DXIL chunk, and non-zero digest."""
+    chunks = dxbc_chunks(blob)
+    if "DXIL" not in chunks:
+        raise ShaderError(f"{entry}: DXIL output lacks a DXIL chunk")
+    if blob[4:20] == bytes(16):
+        raise ShaderError(f"{entry}: DXIL container has an all-zero digest (unsigned DXIL)")
+    return blob
+
+
+def compile_dxil(dxc, source, entry, stage, workdir, include_dirs=()):
+    out = pathlib.Path(workdir) / f"{entry}.dxil"
+    cmd = [dxc, *DXC_DXIL_ARGS, "-T", DXC_PROFILES[stage], "-E", entry, "-Fo", str(out)]
+    for inc in include_dirs:
+        cmd += ["-I", str(inc)]
+    cmd.append(str(source))
+    res = _run(cmd)
+    if res.returncode != 0:
+        raise ShaderError(f"dxc (DXIL) failed for {entry}:\n{(res.stdout + res.stderr).strip()}")
+    return validate_dxil(entry, out.read_bytes())
+
+
 def compile_msl(spirv_cross, spirv, entry, stage, workdir):
     """Returns (MSL source bytes with LF line ends, MSL function name)."""
     src = pathlib.Path(workdir) / f"{entry}.cross.spv"
@@ -715,17 +739,18 @@ def compile_entry(spec_path, spec, source, stage, entry, tools, work, include_di
     stripped = compile_fxc(tools.fxc, source, entry, profile, True, work, include_dirs=include_dirs)
     decls = reflect(spec_path, spec, stage, entry, full)
     cbuffers = parse_rdef(dxbc_chunks(full)["RDEF"])[1]
+    dxil = compile_dxil(tools.dxc, source, entry, stage, work, include_dirs=include_dirs)
     spirv = compile_dxc(tools.dxc, source, entry, stage, work, include_dirs=include_dirs)
     vulkan, cross, io, workgroup_size, has_storage_tex = reflect_spirv(entry, stage, spirv, decls, cbuffers)
     msl, msl_entry = compile_msl(tools.spirv_cross, SpirvModule.pack(cross), entry, stage, work)
     return {"stage": stage, "entry": entry, "decls": decls, "cbuffers": cbuffers,
-            "dxbc": stripped, "spirv": vulkan, "msl": msl, "msl_entry": msl_entry, "io": io,
+            "dxbc": stripped, "dxil": dxil, "spirv": vulkan, "msl": msl, "msl_entry": msl_entry, "io": io,
             "workgroup_size": workgroup_size, "has_storage_tex": has_storage_tex}
 
 
 SHADER_PRUNE_PROLOGUE = [
     "/* Prune unused backend shader bytecodes when built against configured GPU backends. */",
-    "#if defined(LNV_GPU_HAS_D3D11) || defined(LNV_GPU_HAS_VULKAN) || defined(LNV_GPU_HAS_METAL)",
+    "#if defined(LNV_GPU_HAS_D3D11) || defined(LNV_GPU_HAS_D3D12) || defined(LNV_GPU_HAS_VULKAN) || defined(LNV_GPU_HAS_METAL)",
     "#  define LNV_SHADER_PRUNE_ 1",
     "#else",
     "#  define LNV_SHADER_PRUNE_ 0",
@@ -740,6 +765,9 @@ def emit_entry(name, c):
     parts = [f"/* {stage} shader '{entry}' */",
              "#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D11)",
              f"static const unsigned char {base}_dxbc[{len(c['dxbc'])}] = {{", bytes_literal(c["dxbc"]), "};",
+             "#endif",
+             "#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D12)",
+             f"static const unsigned char {base}_dxil[{len(c['dxil'])}] = {{", bytes_literal(c["dxil"]), "};",
              "#endif",
              "#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_VULKAN)",
              f"static const uint32_t {base}_spirv[{len(c['spirv'])}] = {{", words_literal(c["spirv"]), "};",
@@ -777,6 +805,12 @@ def emit_entry(name, c):
         "    case LNV_GPU_SHADER_DXBC:",
         f"        out->code = {base}_dxbc;",
         f"        out->code_size = sizeof({base}_dxbc);",
+        "        return true;",
+        "#endif",
+        "#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D12)",
+        "    case LNV_GPU_SHADER_DXIL:",
+        f"        out->code = {base}_dxil;",
+        f"        out->code_size = sizeof({base}_dxil);",
         "        return true;",
         "#endif",
         "#if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_VULKAN)",
@@ -843,8 +877,8 @@ def generate_render2d_custom(spec_path, spec, source, name, out_dir, tools):
     parts = [
         f"/* Generated by tools/shaderc (render2d_custom) from {spec_path.name} ({source.name}). Do not edit; re-run shaderc.",
         " * SPDX-License-Identifier: MIT",
-        f" * Formats: DXBC (fxc, shader model 5.0); SPIR-V 1.3 for Vulkan 1.1 (DXC {TOOLCHAIN['dxc']['version']});",
-        f" * MSL {int(MSL_VERSION[:-4])}.{int(MSL_VERSION[-4:-2])} (SPIRV-Cross {TOOLCHAIN['spirv_cross']['tag']}). */",
+        f" * Formats: DXBC (fxc, shader model 5.0); DXIL (DXC {TOOLCHAIN['dxc']['version']}, shader model 6.0);",
+        f" * SPIR-V 1.3 for Vulkan 1.1 (DXC {TOOLCHAIN['dxc']['version']}); MSL {int(MSL_VERSION[:-4])}.{int(MSL_VERSION[-4:-2])} (SPIRV-Cross {TOOLCHAIN['spirv_cross']['tag']}). */",
         f"#ifndef {guard}",
         f"#define {guard}",
         "",
@@ -854,11 +888,12 @@ def generate_render2d_custom(spec_path, spec, source, name, out_dir, tools):
     ]
     parts += emit_entry(name, compiled)
     parts += [
-        f"/** Fill `out_frags` (up to 3 enabled formats) and `out_desc` for lnv_render2d_shader_create (uniform_size = {uniform_size}). */",
-        f"LNV_INLINE void lnv_r2d_custom_shader_{name}(LnvGpuShaderDesc out_frags[3], LnvRender2DShaderDesc *out_desc)",
+        f"/** Fill `out_frags` (up to 4 enabled formats) and `out_desc` for lnv_render2d_shader_create (uniform_size = {uniform_size}). */",
+        f"LNV_INLINE void lnv_r2d_custom_shader_{name}(LnvGpuShaderDesc out_frags[4], LnvRender2DShaderDesc *out_desc)",
         "{",
         "    uint32_t n = 0u;",
         f"    if ({base}(LNV_GPU_SHADER_DXBC, &out_frags[n])) n++;",
+        f"    if ({base}(LNV_GPU_SHADER_DXIL, &out_frags[n])) n++;",
         f"    if ({base}(LNV_GPU_SHADER_SPIRV, &out_frags[n])) n++;",
         f"    if ({base}(LNV_GPU_SHADER_MSL, &out_frags[n])) n++;",
         "    out_desc->size = (uint32_t)sizeof(LnvRender2DShaderDesc);",
@@ -901,8 +936,8 @@ def generate(spec_path, out_dir, tools):
     parts = [
         f"/* Generated by tools/shaderc from {spec_path.name} ({spec['source']}). Do not edit; re-run shaderc.",
         " * SPDX-License-Identifier: MIT",
-        f" * Formats: DXBC (fxc, shader model 5.0); SPIR-V 1.3 for Vulkan 1.1 (DXC {TOOLCHAIN['dxc']['version']});",
-        f" * MSL {int(MSL_VERSION[:-4])}.{int(MSL_VERSION[-4:-2])} (SPIRV-Cross {TOOLCHAIN['spirv_cross']['tag']}). */",
+        f" * Formats: DXBC (fxc, shader model 5.0); DXIL (DXC {TOOLCHAIN['dxc']['version']}, shader model 6.0);",
+        f" * SPIR-V 1.3 for Vulkan 1.1 (DXC {TOOLCHAIN['dxc']['version']}); MSL {int(MSL_VERSION[:-4])}.{int(MSL_VERSION[-4:-2])} (SPIRV-Cross {TOOLCHAIN['spirv_cross']['tag']}). */",
         f"#ifndef {guard}",
         f"#define {guard}",
         "",

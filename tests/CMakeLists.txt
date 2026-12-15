@@ -164,6 +164,15 @@ if(TARGET Lunivect::GPU)
         target_link_libraries(lnv_gpu_tests PRIVATE user32 d3d12)
         list(APPEND _lnv_gpu_suites d3d11)
     endif()
+    if(WIN32)
+        # ADR-0019 §5.2 gate: verifies pinned DXC 1.9 SM 6.0 DXIL blobs (without dxil.dll) load on
+        # WARP and retail D3D12 hardware via CreateGraphicsPipelineState / CreateComputePipelineState.
+        add_executable(lnv_d3d12_dxil_smoke gpu/test_d3d12_dxil_smoke.c)
+        target_link_libraries(lnv_d3d12_dxil_smoke PRIVATE Lunivect::Core dxgi dxguid)
+        lnv_apply_defaults(lnv_d3d12_dxil_smoke)
+        add_test(NAME gpu.d3d12.dxil_smoke COMMAND lnv_d3d12_dxil_smoke)
+        set_tests_properties(gpu.d3d12.dxil_smoke PROPERTIES TIMEOUT 60 LABELS "unit")
+    endif()
     if(LNV_GPU_VULKAN)
         # Real rendering on lavapipe by default; the embed test also plays a Vulkan host (volk).
         target_sources(lnv_gpu_tests PRIVATE gpu/test_vulkan.c)
