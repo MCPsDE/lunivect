@@ -4460,7 +4460,7 @@ static LnvResult lnv_d12_open_device_(LnvD12_ *d, const LnvGpuD3D12Import *imp)
     }
 
     r = lnv_d12_query_caps_(d);
-    if (r == LNV_OK && (d->create_flags & LNV_GPU_DEVICE_REQUIRE_HARDWARE) != 0u && d->caps.software) {
+    if (r == LNV_OK && !d->imported && (d->create_flags & LNV_GPU_DEVICE_REQUIRE_HARDWARE) != 0u && d->caps.software) {
         return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "D3D12: only a software adapter is available");
     }
     return r;

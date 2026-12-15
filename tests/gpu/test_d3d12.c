@@ -1661,7 +1661,7 @@ static void test_d3d12_nv12_plane_import(void)
 
     memset(&prm, 0, sizeof(prm));
     prm.color[0] = 1.0f; prm.color[1] = 1.0f; prm.color[2] = 1.0f; prm.color[3] = 1.0f;
-    bd.byte_size = 256u;
+    bd.byte_size = sizeof(prm);
     bd.usage = LNV_GPU_BUFFER_UNIFORM;
     LNV_REQUIRE(lnv_gpu_buffer_create(dev, &bd, &prm, &ub) == LNV_OK);
 
