@@ -21,14 +21,16 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 INCLUDE = ROOT / "include" / "lunivect"
 BANNER = re.compile(r"^/\*\s*=+\s*(.*?)\s*=+\s*\*/$")
 STABILITY_RE = re.compile(r"@stability\s+(stable|experimental)\b")
-MODULE_ORDER = ["core", "gpu", "render2d", "render3d", "scene3d", "text", "animation", "audio", "media", "platform", "image", "ui", "layout", "app", "game2d"]
+MODULE_ORDER = ["core", "gpu", "render2d", "render3d", "scene3d", "ext_model_import", "text", "animation", "audio", "media", "platform", "image", "ui", "layout", "app", "game2d"]
 
 
 def module_of(rel):
-    """lunivect/core/x.h, config.h -> core; gpu.h, gpu_d3d11.h, backend/gpu.h -> gpu; app.h -> app."""
+    """lunivect/core/x.h, config.h -> core; gpu.h, gpu_d3d11.h, backend/gpu.h -> gpu; ext/x.h -> ext_x."""
     parts = rel.split("/")
     if parts[0] == "core" or rel == "config.h":
         return "core"
+    if parts[0] == "ext" and len(parts) >= 2:
+        return "ext_" + parts[1].split(".")[0]
     if parts[0] == "backend":
         return parts[1].split(".")[0].split("_")[0]
     return parts[0].split(".")[0].split("_")[0]

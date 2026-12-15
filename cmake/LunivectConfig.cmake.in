@@ -69,6 +69,7 @@ foreach(_lnv_comp IN ITEMS
         Game2D
         Render3D
         Scene3D
+        ExtModelImport
         Lunivect)
     if(TARGET Lunivect::${_lnv_comp})
         set(Lunivect_${_lnv_comp}_FOUND TRUE)
@@ -76,6 +77,9 @@ foreach(_lnv_comp IN ITEMS
         set(Lunivect_${_lnv_comp}_FOUND FALSE)
     endif()
 endforeach()
+if(TARGET Lunivect::ExtModelImport AND NOT TARGET Lunivect::Ext::ModelImport)
+    add_library(Lunivect::Ext::ModelImport ALIAS Lunivect::ExtModelImport)
+endif()
 unset(_lnv_comp)
 
 if(_lnv_missing_fontconfig)

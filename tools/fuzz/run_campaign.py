@@ -53,6 +53,8 @@ TARGETS = [
     "media_subtitle",
     "rhythm_chart",
     "osu_parser",
+    "gltf",
+    "obj",
 ]
 
 RE_INITED = re.compile(r"INITED\s+cov:\s*(\d+)\s+ft:\s*(\d+)")

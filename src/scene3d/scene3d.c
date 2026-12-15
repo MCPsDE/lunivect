@@ -1137,54 +1137,62 @@ LnvResult lnv_s3d_asset_clip_at(const LnvScene3D *scene, LnvS3dAsset asset, uint
 
 static void s3d_asset_destroy_clips_(LnvScene3D *scene, LnvS3dAsset_ *as)
 {
-    while (as->clip_count > 0u) {
-        --as->clip_count;
-        lnv_s3d_clip_destroy(scene, as->clips[as->clip_count]);
+    uint32_t i = as->clip_count;
+    while (i > 0u) {
+        --i;
+        lnv_s3d_clip_destroy(scene, as->clips[i]);
     }
 }
 
 static void s3d_asset_destroy_skins_(LnvScene3D *scene, LnvS3dAsset_ *as)
 {
-    while (as->skin_count > 0u) {
-        --as->skin_count;
-        lnv_s3d_skin_destroy(scene, as->skins[as->skin_count]);
+    uint32_t i = as->skin_count;
+    while (i > 0u) {
+        --i;
+        lnv_s3d_skin_destroy(scene, as->skins[i]);
     }
 }
 
 static void s3d_asset_destroy_nodes_(LnvScene3D *scene, LnvS3dAsset_ *as)
 {
-    while (as->node_count > 0u) {
-        --as->node_count;
-        lnv_s3d_node_destroy(scene, as->nodes[as->node_count]);
+    uint32_t i = as->node_count;
+    while (i > 0u) {
+        --i;
+        lnv_s3d_node_destroy(scene, as->nodes[i]);
     }
 }
 
 static void s3d_asset_destroy_materials_(LnvRender3D *r3d, LnvS3dAsset_ *as)
 {
-    while (as->material_count > 0u) {
-        --as->material_count;
-        lnv_r3d_material_destroy(r3d, as->materials[as->material_count]);
+    uint32_t i = as->material_count;
+    while (i > 0u) {
+        --i;
+        lnv_r3d_material_destroy(r3d, as->materials[i]);
     }
 }
 
 static void s3d_asset_destroy_meshes_(LnvRender3D *r3d, LnvS3dAsset_ *as)
 {
-    while (as->mesh_count > 0u) {
-        --as->mesh_count;
-        lnv_r3d_mesh_destroy(r3d, as->meshes[as->mesh_count]);
+    uint32_t i = as->mesh_count;
+    while (i > 0u) {
+        --i;
+        lnv_r3d_mesh_destroy(r3d, as->meshes[i]);
     }
 }
 
 static void s3d_asset_destroy_gpu_res_(LnvGpuDevice *dev, LnvS3dAsset_ *as)
 {
+    uint32_t i;
     if (dev == NULL) return;
-    while (as->sampler_count > 0u) {
-        --as->sampler_count;
-        lnv_gpu_sampler_destroy(dev, as->samplers[as->sampler_count]);
+    i = as->sampler_count;
+    while (i > 0u) {
+        --i;
+        lnv_gpu_sampler_destroy(dev, as->samplers[i]);
     }
-    while (as->texture_count > 0u) {
-        --as->texture_count;
-        lnv_gpu_texture_destroy(dev, as->textures[as->texture_count]);
+    i = as->texture_count;
+    while (i > 0u) {
+        --i;
+        lnv_gpu_texture_destroy(dev, as->textures[i]);
     }
 }
 
@@ -1211,3 +1219,86 @@ void lnv_s3d_asset_destroy(LnvScene3D *scene, LnvS3dAsset asset)
     s3d_asset_free_payload_(scene, as);
     (void)lnv_handle_table_release(&scene->assets, asset.id);
 }
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+LnvRender3D *lnv_s3d_get_r3d_(const LnvScene3D *scene)
+{
+    return scene != NULL ? scene->r3d : NULL;
+}
+
+LnvContext *lnv_s3d_get_context_(const LnvScene3D *scene)
+{
+    return scene != NULL ? scene->ctx : NULL;
+}
+
+const LnvAllocator *lnv_s3d_get_allocator_(const LnvScene3D *scene)
+{
+    return scene != NULL ? scene->allocator : NULL;
+}
+
+LnvResult lnv_s3d_asset_create_(
+    LnvScene3D *scene,
+    LnvS3dNode root_node,
+    const LnvS3dNode *nodes, uint32_t node_count,
+    const LnvS3dSkin *skins, uint32_t skin_count,
+    const LnvS3dClip *clips, uint32_t clip_count,
+    const LnvR3dMaterial *materials, uint32_t material_count,
+    const LnvR3dMesh *meshes, uint32_t mesh_count,
+    const LnvGpuTexture *textures, uint32_t texture_count,
+    const LnvGpuSampler *samplers, uint32_t sampler_count,
+    LnvS3dAsset *out_asset)
+{
+    LnvS3dAsset_ *as;
+    void *payload = NULL;
+    LnvResult r;
+    uint64_t id = 0u;
+    if (out_asset != NULL) out_asset->id = 0u;
+    if (scene == NULL || out_asset == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_s3d_check_thread_(scene);
+    if (r != LNV_OK) return r;
+
+    r = lnv_handle_table_create(&scene->assets, &id, &payload);
+    if (r != LNV_OK) return r;
+    as = (LnvS3dAsset_ *)payload;
+    memset(as, 0, sizeof(*as));
+    as->root_node = root_node;
+
+#define S3D_DUP_ARR_(dst, dst_cnt, src, cnt, T)                                                              \
+    do {                                                                                                     \
+        if ((cnt) > 0u) {                                                                                    \
+            size_t bytes_ = 0u;                                                                              \
+            if (lnv_mul_overflow_size((size_t)(cnt), sizeof(T), &bytes_)) {                                  \
+                s3d_asset_free_payload_(scene, as);                                                          \
+                (void)lnv_handle_table_release(&scene->assets, id);                                          \
+                return lnv_context_fail(scene->ctx, LNV_ERR_OUT_OF_MEMORY, "lnv_s3d_asset_create_: overflow");\
+            }                                                                                                \
+            (dst) = (T *)lnv_alloc(scene->allocator, bytes_, LNV_ALIGNOF(T));                                \
+            if ((dst) == NULL) {                                                                             \
+                s3d_asset_free_payload_(scene, as);                                                          \
+                (void)lnv_handle_table_release(&scene->assets, id);                                          \
+                return lnv_context_fail(scene->ctx, LNV_ERR_OUT_OF_MEMORY, "lnv_s3d_asset_create_: OOM");    \
+            }                                                                                                \
+            memcpy((dst), (src), bytes_);                                                                    \
+            (dst_cnt) = (cnt);                                                                               \
+        }                                                                                                    \
+    } while (0)
+
+    S3D_DUP_ARR_(as->nodes, as->node_count, nodes, node_count, LnvS3dNode);
+    S3D_DUP_ARR_(as->skins, as->skin_count, skins, skin_count, LnvS3dSkin);
+    S3D_DUP_ARR_(as->clips, as->clip_count, clips, clip_count, LnvS3dClip);
+    S3D_DUP_ARR_(as->materials, as->material_count, materials, material_count, LnvR3dMaterial);
+    S3D_DUP_ARR_(as->meshes, as->mesh_count, meshes, mesh_count, LnvR3dMesh);
+    S3D_DUP_ARR_(as->textures, as->texture_count, textures, texture_count, LnvGpuTexture);
+    S3D_DUP_ARR_(as->samplers, as->sampler_count, samplers, sampler_count, LnvGpuSampler);
+#undef S3D_DUP_ARR_
+
+    out_asset->id = id;
+    return LNV_OK;
+}
+
+#ifdef __cplusplus
+}
+#endif

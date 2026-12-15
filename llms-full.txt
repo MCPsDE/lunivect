@@ -13,6 +13,7 @@
   - [Module app](#module-app) (28 functions, 10 types)
   - [Module audio](#module-audio) (46 functions, 36 types)
   - [Module core](#module-core) (233 functions, 89 types)
+  - [Module ext_model_import](#module-ext_model_import) (5 functions, 2 types)
   - [Module game2d](#module-game2d) (81 functions, 36 types)
   - [Module gpu](#module-gpu) (102 functions, 93 types)
   - [Module image](#module-image) (5 functions, 6 types)
@@ -903,6 +904,20 @@ LNV_API void lnv_clock_map_reset(LnvClockMap *m, int64_t h_ns, double x);;
 LNV_API void lnv_clock_map_observe(LnvClockMap *m, int64_t h_ns, double x);;
 LNV_API double lnv_clock_map_from_h(const LnvClockMap *m, int64_t h_ns);;
 LNV_API int64_t lnv_clock_map_to_h(const LnvClockMap *m, double x);;
+```
+
+### Module ext_model_import
+
+Headers: `lunivect/ext/model_import.h`
+
+Types: `LnvModelImportOptions`, `LnvModelImportStats`
+
+```c
+LNV_API LnvResult lnv_model_import_gltf_memory(LnvScene3D *scene, const void *data, size_t byte_len, const LnvFileSystem *external_fs, const char *base_dir, const LnvModelImportOptions *opts, LnvS3dAsset *out_asset, LnvModelImportStats *out_stats);;
+LNV_API LnvResult lnv_model_import_gltf_fs(LnvScene3D *scene, const LnvFileSystem *fs, const char *path, const LnvModelImportOptions *opts, LnvS3dAsset *out_asset, LnvModelImportStats *out_stats);;
+LNV_API LnvResult lnv_model_import_obj_memory(LnvScene3D *scene, const void *data, size_t byte_len, const LnvFileSystem *external_fs, const char *base_dir, const LnvModelImportOptions *opts, LnvS3dAsset *out_asset, LnvModelImportStats *out_stats);;
+LNV_API LnvResult lnv_model_import_obj_fs(LnvScene3D *scene, const LnvFileSystem *fs, const char *path, const LnvModelImportOptions *opts, LnvS3dAsset *out_asset, LnvModelImportStats *out_stats);;
+LNV_API LnvResult lnv_model_import_fs(LnvScene3D *scene, const LnvFileSystem *fs, const char *path, const LnvModelImportOptions *opts, LnvS3dAsset *out_asset, LnvModelImportStats *out_stats);;
 ```
 
 ### Module game2d

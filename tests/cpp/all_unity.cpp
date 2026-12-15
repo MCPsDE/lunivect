@@ -30,6 +30,11 @@
 #  include "../../src/scene3d/scene3d.c"
 #  include "../../src/scene3d/s3d_anim.c"
 #endif
+#if defined(LNV_UNITY_MODEL_IMPORT)
+#  include "../../src/ext/model_import/mi_common.c"
+#  include "../../src/ext/model_import/mi_gltf.c"
+#  include "../../src/ext/model_import/mi_obj.c"
+#endif
 #include "../../src/platform/platform.c"
 #include "../../src/platform/backend_host.c"
 #if defined(LNV_UNITY_SDL3)
