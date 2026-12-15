@@ -2357,8 +2357,12 @@ static void test_media_qa_adts_probe_and_video_only_mp4_meta(void)
     /* 1. ADTS AAC: 2 minimal 7-byte frames, MPEG-4, AAC-LC (profile=1), sr_idx=3 (48000 Hz), ch=1. */
     {
         uint8_t adts[14];
+        LnvMediaCodecCaps caps[8];
+        uint32_t cnt = 0u, ci;
+        bool aac_supported = false;
         LnvMediaSource *src = NULL;
         LnvMediaAudioTrackInfo ti;
+        LnvResult open_r;
         /* Byte 0: 0xFF
            Byte 1: 0xF1 (sync 0xF, ID=0 MPEG-4, layer=00, protection_absent=1)
            Byte 2: (profile=1 << 6) | (sr_idx=3 << 2) | (priv=0 << 1) | (ch>>2) = 0x4C
@@ -2370,13 +2374,28 @@ static void test_media_qa_adts_probe_and_video_only_mp4_meta(void)
         memcpy(adts, k_frame, 7u);
         memcpy(adts + 7, k_frame, 7u);
 
-        LNV_REQUIRE(lnv_media_source_open_memory(ctx, adts, sizeof(adts), NULL, &src) == LNV_OK);
-        memset(&ti, 0, sizeof(ti));
-        LNV_CHECK_EQ_INT(lnv_media_source_audio_track_info(src, 0u, &ti), LNV_OK);
-        LNV_CHECK_EQ_INT(ti.codec, LNV_MEDIA_CODEC_AAC);
-        LNV_CHECK_EQ_INT(ti.native_spec.sample_rate, 48000u);
-        LNV_CHECK_EQ_INT(ti.native_spec.channels, 1u);
-        lnv_media_source_destroy(src);
+        memset(caps, 0, sizeof(caps));
+        LNV_CHECK_EQ_INT(lnv_media_audio_caps(ctx, caps, 8u, &cnt), LNV_OK);
+        for (ci = 0u; ci < cnt; ++ci) {
+            if (caps[ci].codec == LNV_MEDIA_CODEC_AAC && caps[ci].supported) {
+                aac_supported = true;
+            }
+        }
+
+        open_r = lnv_media_source_open_memory(ctx, adts, sizeof(adts), NULL, &src);
+        if (aac_supported) {
+            LNV_REQUIRE(open_r == LNV_OK);
+            memset(&ti, 0, sizeof(ti));
+            LNV_CHECK_EQ_INT(lnv_media_source_audio_track_info(src, 0u, &ti), LNV_OK);
+            LNV_CHECK_EQ_INT(ti.codec, LNV_MEDIA_CODEC_AAC);
+            LNV_CHECK_EQ_INT(ti.native_spec.sample_rate, 48000u);
+            LNV_CHECK_EQ_INT(ti.native_spec.channels, 1u);
+            lnv_media_source_destroy(src);
+        } else {
+            LNV_CHECK_EQ_INT(open_r, LNV_ERR_UNSUPPORTED);
+            LNV_CHECK(src == NULL);
+            printf("  [media.decode] platform AAC unsupported on this host: verified LNV_ERR_UNSUPPORTED and skipped ADTS probe\n");
+        }
     }
 
     /* 2. Video-only MP4 with H.264 avcC + udta/meta/ilst ©nam title. */
