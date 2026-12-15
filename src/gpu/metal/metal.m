@@ -101,6 +101,10 @@ typedef struct LnvMtlShader_ {
 
 typedef struct LnvMtlPipeline_ {
     id<MTLRenderPipelineState> pso;
+    id<MTLDepthStencilState> dss;
+    float depth_bias;
+    float depth_bias_slope_scale;
+    float depth_bias_clamp;
     MTLPrimitiveType primitive_type;
     MTLCullMode cull_mode;
     MTLWinding front_winding;
@@ -153,6 +157,7 @@ typedef struct LnvMtl_ {
     const LnvAllocator *allocator;
     id<MTLDevice> device;
     id<MTLCommandQueue> queue;
+    id<MTLDepthStencilState> default_dss;
     LnvGpuCaps caps;
     uint32_t create_flags;
     uint32_t fif;
@@ -213,7 +218,51 @@ static MTLPixelFormat lnv_mtl_format_(LnvGpuFormat f)
     case LNV_GPU_FORMAT_R32_UINT: return MTLPixelFormatR32Uint;
     case LNV_GPU_FORMAT_R16_UNORM: return MTLPixelFormatR16Unorm;
     case LNV_GPU_FORMAT_RG16_UNORM: return MTLPixelFormatRG16Unorm;
+    case LNV_GPU_FORMAT_D16_UNORM: return MTLPixelFormatDepth16Unorm;
+#if defined(TARGET_OS_OSX) && TARGET_OS_OSX
+    case LNV_GPU_FORMAT_D24_UNORM_S8_UINT: return MTLPixelFormatDepth24Unorm_Stencil8;
+#endif
+    case LNV_GPU_FORMAT_D32_FLOAT: return MTLPixelFormatDepth32Float;
+    case LNV_GPU_FORMAT_D32_FLOAT_S8_UINT: return MTLPixelFormatDepth32Float_Stencil8;
     default: return MTLPixelFormatInvalid;
+    }
+}
+
+static bool lnv_mtl_depth24_supported_(id<MTLDevice> dev)
+{
+#if defined(TARGET_OS_OSX) && TARGET_OS_OSX
+    return [dev isDepth24Stencil8PixelFormatSupported] ? true : false;
+#else
+    LNV_UNUSED(dev);
+    return false;
+#endif
+}
+
+static MTLCompareFunction lnv_mtl_compare_(LnvGpuCompareOp op)
+{
+    switch (op) {
+    case LNV_GPU_COMPARE_NEVER: return MTLCompareFunctionNever;
+    case LNV_GPU_COMPARE_LESS: return MTLCompareFunctionLess;
+    case LNV_GPU_COMPARE_EQUAL: return MTLCompareFunctionEqual;
+    case LNV_GPU_COMPARE_LESS_EQUAL: return MTLCompareFunctionLessEqual;
+    case LNV_GPU_COMPARE_GREATER: return MTLCompareFunctionGreater;
+    case LNV_GPU_COMPARE_NOT_EQUAL: return MTLCompareFunctionNotEqual;
+    case LNV_GPU_COMPARE_GREATER_EQUAL: return MTLCompareFunctionGreaterEqual;
+    default: return MTLCompareFunctionAlways;
+    }
+}
+
+static MTLStencilOperation lnv_mtl_stencil_op_(LnvGpuStencilOp op)
+{
+    switch (op) {
+    case LNV_GPU_STENCIL_ZERO: return MTLStencilOperationZero;
+    case LNV_GPU_STENCIL_REPLACE: return MTLStencilOperationReplace;
+    case LNV_GPU_STENCIL_INCR_CLAMP: return MTLStencilOperationIncrementClamp;
+    case LNV_GPU_STENCIL_DECR_CLAMP: return MTLStencilOperationDecrementClamp;
+    case LNV_GPU_STENCIL_INVERT: return MTLStencilOperationInvert;
+    case LNV_GPU_STENCIL_INCR_WRAP: return MTLStencilOperationIncrementWrap;
+    case LNV_GPU_STENCIL_DECR_WRAP: return MTLStencilOperationDecrementWrap;
+    default: return MTLStencilOperationKeep;
     }
 }
 
@@ -459,6 +508,7 @@ static void lnv_mtl_release_device_(LnvMtl_ *d)
         d->external_frame = 0;
         d->init_count = 0;
         lnv_mtl_collect_staging_(d, true);
+        LNV_MTL_RELEASE(d->default_dss);
         LNV_MTL_RELEASE(d->queue);
         LNV_MTL_RELEASE(d->device);
         d->pipeline = NULL;
@@ -503,7 +553,9 @@ static void lnv_mtl_fill_caps_(LnvMtl_ *d)
     c->external_texture_nv12 = true;   /* CVMetalTextureCacheCreateTextureFromImage -> lnv_gpu_texture_import_metal (RFC-0019 §2.3) */
     c->timestamp_queries = false;   /* KI-038: not implemented in T2-MTL-01 */
     c->features = LNV_GPU_FEATURE_INDEPENDENT_BLEND | LNV_GPU_FEATURE_DRAW_BASE_VERTEX |
-                  LNV_GPU_FEATURE_ANISOTROPY | LNV_GPU_FEATURE_DEPTH_CLIP_ZERO_TO_ONE;
+                  LNV_GPU_FEATURE_ANISOTROPY | LNV_GPU_FEATURE_DEPTH_CLIP_ZERO_TO_ONE |
+                  LNV_GPU_FEATURE_TEXTURE_CUBE_ARRAY | LNV_GPU_FEATURE_TEXTURE_2D_ARRAY_RENDER_TARGET |
+                  LNV_GPU_FEATURE_MSAA_RESOLVE | LNV_GPU_FEATURE_DEPTH_BIAS_CLAMP;
     c->max_uniform_block_size = LNV_GPU_MAX_UNIFORM_SIZE;
     c->max_uniform_blocks_per_stage = LNV_GPU_MAX_UNIFORM_SLOTS;
     c->max_sampled_textures_per_stage = LNV_GPU_MAX_TEXTURE_SLOTS;
@@ -570,6 +622,13 @@ static LnvResult lnv_mtl_open_(LnvMtl_ *d, uint32_t flags, const LnvGpuMetalImpo
             d->device = [dev retain];
             d->queue = nil;
             d->imported = true;
+            {
+                MTLDepthStencilDescriptor *dsd = [[MTLDepthStencilDescriptor alloc] init];
+                dsd.depthCompareFunction = MTLCompareFunctionAlways;
+                dsd.depthWriteEnabled = NO;
+                d->default_dss = [d->device newDepthStencilStateWithDescriptor:dsd];
+                [dsd release];
+            }
             lnv_mtl_fill_caps_(d);
             return LNV_OK;
         }
@@ -615,6 +674,13 @@ static LnvResult lnv_mtl_open_(LnvMtl_ *d, uint32_t flags, const LnvGpuMetalImpo
         }
         if (d->debug) {
             d->queue.label = @"lnv-queue";
+        }
+        {
+            MTLDepthStencilDescriptor *dsd = [[MTLDepthStencilDescriptor alloc] init];
+            dsd.depthCompareFunction = MTLCompareFunctionAlways;
+            dsd.depthWriteEnabled = NO;
+            d->default_dss = [d->device newDepthStencilStateWithDescriptor:dsd];
+            [dsd release];
         }
         lnv_mtl_fill_caps_(d);
         return LNV_OK;
@@ -667,12 +733,21 @@ static LnvGpuFormatFeatures lnv_mtl_format_features(void *self, LnvGpuFormat for
     MTLPixelFormat pf = lnv_mtl_format_(format);
     LnvGpuFormatFeatures bits = 0u;
     if (info == NULL || pf == MTLPixelFormatInvalid) return 0u;
+    if (format == LNV_GPU_FORMAT_D24_UNORM_S8_UINT && !lnv_mtl_depth24_supported_(d->device)) return 0u;
+    if (lnv_gpu_format_is_depth_(format)) {
+        bits |= LNV_GPU_FORMAT_FEATURE_DEPTH_STENCIL | LNV_GPU_FORMAT_FEATURE_SAMPLED | LNV_GPU_FORMAT_FEATURE_FILTERABLE;
+        if (d->caps.max_msaa_samples > 1u) bits |= LNV_GPU_FORMAT_FEATURE_MSAA;
+        return bits;
+    }
     bits |= LNV_GPU_FORMAT_FEATURE_SAMPLED;
     if (info->filterable) bits |= LNV_GPU_FORMAT_FEATURE_FILTERABLE;
     if (info->renderable) bits |= LNV_GPU_FORMAT_FEATURE_RENDER_TARGET;
     if (info->blendable) bits |= LNV_GPU_FORMAT_FEATURE_BLENDABLE;
     if (!d->imported && lnv_mtl_swapchain_format_ok_(format)) bits |= LNV_GPU_FORMAT_FEATURE_SWAPCHAIN;
-    if (info->renderable && d->caps.max_msaa_samples > 1u) bits |= LNV_GPU_FORMAT_FEATURE_MSAA;
+    if (info->renderable && d->caps.max_msaa_samples > 1u) {
+        bits |= LNV_GPU_FORMAT_FEATURE_MSAA;
+        if (!lnv_gpu_format_is_integer_(format)) bits |= LNV_GPU_FORMAT_FEATURE_MSAA_RESOLVE;
+    }
     return bits;
 }
 
@@ -810,9 +885,15 @@ static LnvResult lnv_mtl_texture_create(void *self, const LnvGpuTextureDesc *des
         MTLTextureDescriptor *td;
         MTLTextureUsage usage = 0;
         LnvMtlTexture_ *t;
-        if (pf == MTLPixelFormatInvalid) {
+        uint32_t sc = desc->sample_count != 0u ? desc->sample_count : 1u;
+        if (pf == MTLPixelFormatInvalid ||
+            (desc->format == LNV_GPU_FORMAT_D24_UNORM_S8_UINT && !lnv_mtl_depth24_supported_(d->device))) {
             return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Metal: unsupported pixel format %u",
                                     (unsigned)desc->format);
+        }
+        if (sc > 1u && ![d->device supportsTextureSampleCount:(NSUInteger)sc]) {
+            return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Metal: device does not support %u MSAA samples",
+                                    (unsigned)sc);
         }
         t = lnv_mtl_texture_alloc_(d);
         if (t == NULL) return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Metal: out of memory");
@@ -827,13 +908,27 @@ static LnvResult lnv_mtl_texture_create(void *self, const LnvGpuTextureDesc *des
                                                                width:(NSUInteger)desc->width
                                                               height:(NSUInteger)desc->height
                                                            mipmapped:NO];
-        td.textureType = (desc->dimension == LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY) ? MTLTextureType2DArray : MTLTextureType2D;
         td.mipmapLevelCount = (NSUInteger)desc->mip_levels;
-        td.arrayLength = (desc->dimension == LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY) ? (NSUInteger)desc->array_layers : 1u;
-        td.sampleCount = 1u;
+        td.sampleCount = (NSUInteger)sc;
+        if (sc > 1u) {
+            td.textureType = MTLTextureType2DMultisample;
+            td.arrayLength = 1u;
+        } else if (desc->dimension == LNV_GPU_TEXTURE_DIMENSION_CUBE) {
+            td.textureType = MTLTextureTypeCube;
+            td.arrayLength = 1u;
+        } else if (desc->dimension == LNV_GPU_TEXTURE_DIMENSION_CUBE_ARRAY) {
+            td.textureType = MTLTextureTypeCubeArray;
+            td.arrayLength = (NSUInteger)(desc->array_layers / 6u);
+        } else if (desc->dimension == LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY) {
+            td.textureType = MTLTextureType2DArray;
+            td.arrayLength = (NSUInteger)desc->array_layers;
+        } else {
+            td.textureType = MTLTextureType2D;
+            td.arrayLength = 1u;
+        }
         td.storageMode = MTLStorageModePrivate;
         if (desc->usage & LNV_GPU_TEXTURE_SAMPLED) usage |= MTLTextureUsageShaderRead;
-        if (desc->usage & LNV_GPU_TEXTURE_RENDER_TARGET) usage |= MTLTextureUsageRenderTarget;
+        if (desc->usage & (LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_DEPTH_STENCIL)) usage |= MTLTextureUsageRenderTarget;
         if (usage == 0) usage = MTLTextureUsageShaderRead;
         td.usage = usage;
         t->texture = [d->device newTextureWithDescriptor:td];
@@ -912,6 +1007,8 @@ static LnvResult lnv_mtl_sampler_create(void *self, const LnvGpuSamplerDesc *des
         sd.maxAnisotropy = desc->max_anisotropy > 1u ? (NSUInteger)desc->max_anisotropy : 1u;
         sd.lodMinClamp = desc->min_lod;
         sd.lodMaxClamp = (desc->min_lod == 0.0f && desc->max_lod == 0.0f) ? FLT_MAX : desc->max_lod;
+        sd.compareFunction = (desc->compare != LNV_GPU_COMPARE_NONE) ? lnv_mtl_compare_(desc->compare)
+                                                                     : MTLCompareFunctionNever;
         sd.normalizedCoordinates = YES;
         if (desc->debug_name != NULL && desc->debug_name[0] != '\0') {
             sd.label = [NSString stringWithUTF8String:desc->debug_name];
@@ -1018,18 +1115,20 @@ static LnvResult lnv_mtl_pipeline_create(void *self, const LnvGpuPipelineDesc *d
 {
     LnvMtl_ *d = lnv_mtl_(self);
     const LnvMtlShader_ *vs = LNV_MTL_PTR(const LnvMtlShader_, vsn);
-    const LnvMtlShader_ *fs = LNV_MTL_PTR(const LnvMtlShader_, fsn);
+    const LnvMtlShader_ *fs = fsn != 0 ? LNV_MTL_PTR(const LnvMtlShader_, fsn) : NULL;
     if (d->device_lost) return lnv_mtl_check_lost_(d, "pipeline_create");
     @autoreleasepool {
         MTLRenderPipelineDescriptor *rpd = [[MTLRenderPipelineDescriptor alloc] init];
         NSError *err = nil;
         id<MTLRenderPipelineState> pso;
+        id<MTLDepthStencilState> dss = nil;
         LnvMtlPipeline_ *p;
         uint32_t i;
+        uint32_t sc = desc->sample_count != 0u ? desc->sample_count : 1u;
 
         rpd.vertexFunction = vs->function;
-        rpd.fragmentFunction = fs->function;
-        rpd.rasterSampleCount = 1u;
+        rpd.fragmentFunction = (fs != NULL) ? fs->function : nil;
+        rpd.rasterSampleCount = (NSUInteger)sc;
         if (desc->debug_name != NULL && desc->debug_name[0] != '\0') {
             rpd.label = [NSString stringWithUTF8String:desc->debug_name];
         }
@@ -1066,20 +1165,70 @@ static LnvResult lnv_mtl_pipeline_create(void *self, const LnvGpuPipelineDesc *d
                 ca.alphaBlendOperation = lnv_mtl_blend_op_(ct->blend.alpha_op);
             }
         }
+        if (desc->depth_stencil != NULL && desc->depth_stencil->format != LNV_GPU_FORMAT_UNDEFINED) {
+            const LnvGpuDepthStencilState *dsv = desc->depth_stencil;
+            MTLPixelFormat dpf = lnv_mtl_format_(dsv->format);
+            MTLDepthStencilDescriptor *dsd;
+            if (dpf == MTLPixelFormatInvalid ||
+                (dsv->format == LNV_GPU_FORMAT_D24_UNORM_S8_UINT && !lnv_mtl_depth24_supported_(d->device))) {
+                [rpd release];
+                return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Metal: unsupported depth/stencil format %u",
+                                        (unsigned)dsv->format);
+            }
+            rpd.depthAttachmentPixelFormat = dpf;
+            if (lnv_gpu_format_has_stencil_(dsv->format)) rpd.stencilAttachmentPixelFormat = dpf;
+            dsd = [[MTLDepthStencilDescriptor alloc] init];
+            dsd.depthCompareFunction = dsv->depth_test ? lnv_mtl_compare_(dsv->depth_compare) : MTLCompareFunctionAlways;
+            dsd.depthWriteEnabled = dsv->depth_write ? YES : NO;
+            if (dsv->stencil_test) {
+                MTLStencilDescriptor *front = [[MTLStencilDescriptor alloc] init];
+                MTLStencilDescriptor *back = [[MTLStencilDescriptor alloc] init];
+                front.stencilCompareFunction = lnv_mtl_compare_(dsv->stencil_front.compare);
+                front.stencilFailureOperation = lnv_mtl_stencil_op_(dsv->stencil_front.fail_op);
+                front.depthFailureOperation = lnv_mtl_stencil_op_(dsv->stencil_front.depth_fail_op);
+                front.depthStencilPassOperation = lnv_mtl_stencil_op_(dsv->stencil_front.pass_op);
+                front.readMask = dsv->stencil_read_mask;
+                front.writeMask = dsv->stencil_write_mask;
+                back.stencilCompareFunction = lnv_mtl_compare_(dsv->stencil_back.compare);
+                back.stencilFailureOperation = lnv_mtl_stencil_op_(dsv->stencil_back.fail_op);
+                back.depthFailureOperation = lnv_mtl_stencil_op_(dsv->stencil_back.depth_fail_op);
+                back.depthStencilPassOperation = lnv_mtl_stencil_op_(dsv->stencil_back.pass_op);
+                back.readMask = dsv->stencil_read_mask;
+                back.writeMask = dsv->stencil_write_mask;
+                dsd.frontFaceStencil = front;
+                dsd.backFaceStencil = back;
+                [front release];
+                [back release];
+            }
+            dss = [d->device newDepthStencilStateWithDescriptor:dsd];
+            [dsd release];
+            if (dss == nil) {
+                [rpd release];
+                return lnv_context_fail(d->ctx, LNV_ERR_IO, "Metal: newDepthStencilStateWithDescriptor failed");
+            }
+        }
         pso = [d->device newRenderPipelineStateWithDescriptor:rpd error:&err];
         [rpd release];
         if (pso == nil) {
             const char *msg = err != nil ? [[err localizedDescription] UTF8String] : "unknown error";
+            LNV_MTL_RELEASE(dss);
             return lnv_context_fail(d->ctx, LNV_ERR_IO, "Metal: newRenderPipelineStateWithDescriptor failed: %s",
                                     msg != NULL ? msg : "unknown error");
         }
         p = (LnvMtlPipeline_ *)lnv_alloc(d->allocator, sizeof(LnvMtlPipeline_), LNV_ALIGNOF(LnvMtlPipeline_));
         if (p == NULL) {
+            LNV_MTL_RELEASE(dss);
             LNV_MTL_RELEASE(pso);
             return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Metal: out of memory");
         }
         memset(p, 0, sizeof(*p));
         p->pso = pso;
+        p->dss = dss;
+        if (desc->depth_stencil != NULL && desc->depth_stencil->format != LNV_GPU_FORMAT_UNDEFINED) {
+            p->depth_bias = (float)desc->depth_stencil->depth_bias;
+            p->depth_bias_slope_scale = desc->depth_stencil->depth_bias_slope_scale;
+            p->depth_bias_clamp = desc->depth_stencil->depth_bias_clamp;
+        }
         p->primitive_type = lnv_mtl_topology_(desc->topology);
         p->cull_mode = lnv_mtl_cull_(desc->cull_mode);
         p->front_winding = (desc->front_face == LNV_GPU_FRONT_CW) ? MTLWindingClockwise : MTLWindingCounterClockwise;
@@ -1087,9 +1236,11 @@ static LnvResult lnv_mtl_pipeline_create(void *self, const LnvGpuPipelineDesc *d
         if (vs->binding_count != 0) {
             memcpy(p->vs_bindings, vs->bindings, vs->binding_count * sizeof(LnvGpuBindingDecl));
         }
-        p->ps_binding_count = fs->binding_count;
-        if (fs->binding_count != 0) {
-            memcpy(p->ps_bindings, fs->bindings, fs->binding_count * sizeof(LnvGpuBindingDecl));
+        if (fs != NULL) {
+            p->ps_binding_count = fs->binding_count;
+            if (fs->binding_count != 0) {
+                memcpy(p->ps_bindings, fs->bindings, fs->binding_count * sizeof(LnvGpuBindingDecl));
+            }
         }
         *out = LNV_MTL_NATIVE(p);
         return LNV_OK;
@@ -1100,6 +1251,7 @@ static void lnv_mtl_pipeline_destroy(void *self, LnvGpuNative n)
 {
     LnvMtl_ *d = lnv_mtl_(self);
     LnvMtlPipeline_ *p = LNV_MTL_PTR(LnvMtlPipeline_, n);
+    LNV_MTL_RELEASE(p->dss);
     LNV_MTL_RELEASE(p->pso);
     lnv_free(d->allocator, p, sizeof(LnvMtlPipeline_), LNV_ALIGNOF(LnvMtlPipeline_));
 }
@@ -1144,7 +1296,8 @@ static void lnv_mtl_apply_bindings_(const LnvMtl_ *d, id<MTLRenderCommandEncoder
             NSUInteger off = (NSUInteger)g->offset[b->binding];
             if (is_vertex) [ren setVertexBuffer:buf->buffer offset:off atIndex:slot];
             else [ren setFragmentBuffer:buf->buffer offset:off atIndex:slot];
-        } else if (b->kind == LNV_GPU_BINDING_TEXTURE || b->kind == LNV_GPU_BINDING_TEXTURE_ARRAY) {
+        } else if (b->kind == LNV_GPU_BINDING_TEXTURE || b->kind == LNV_GPU_BINDING_TEXTURE_ARRAY ||
+                   b->kind == LNV_GPU_BINDING_TEXTURE_CUBE || b->kind == LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY) {
             const LnvMtlTexture_ *tex = LNV_MTL_PTR(const LnvMtlTexture_, obj);
             if (is_vertex) [ren setVertexTexture:tex->texture atIndex:slot];
             else [ren setFragmentTexture:tex->texture atIndex:slot];
@@ -1246,14 +1399,48 @@ static LnvResult lnv_mtl_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
                     const LnvMtlTexture_ *tex = LNV_MTL_PTR(const LnvMtlTexture_, a->texture);
                     MTLRenderPassColorAttachmentDescriptor *ca = rpd.colorAttachments[k];
                     ca.texture = tex->texture;
-                    ca.level = 0u;
-                    ca.slice = 0u;
+                    ca.level = (NSUInteger)a->mip_level;
+                    ca.slice = (NSUInteger)a->array_layer;
                     ca.loadAction = (a->load == LNV_GPU_LOAD_CLEAR) ? MTLLoadActionClear
                                   : (a->load == LNV_GPU_LOAD_LOAD)  ? MTLLoadActionLoad
                                                                     : MTLLoadActionDontCare;
-                    ca.storeAction = (a->store == LNV_GPU_STORE_DONT_CARE) ? MTLStoreActionDontCare : MTLStoreActionStore;
+                    if (a->resolve_texture != 0) {
+                        const LnvMtlTexture_ *rtex = LNV_MTL_PTR(const LnvMtlTexture_, a->resolve_texture);
+                        ca.resolveTexture = rtex->texture;
+                        ca.resolveLevel = (NSUInteger)a->resolve_mip;
+                        ca.resolveSlice = (NSUInteger)a->resolve_layer;
+                        ca.storeAction = (a->store == LNV_GPU_STORE_STORE) ? MTLStoreActionStoreAndMultisampleResolve
+                                                                           : MTLStoreActionMultisampleResolve;
+                    } else {
+                        ca.storeAction = (a->store == LNV_GPU_STORE_DONT_CARE) ? MTLStoreActionDontCare : MTLStoreActionStore;
+                    }
                     ca.clearColor = MTLClearColorMake((double)a->clear[0], (double)a->clear[1],
                                                       (double)a->clear[2], (double)a->clear[3]);
+                }
+                if (c->u.begin_pass.has_depth) {
+                    const LnvGpuPassDepthAttachment *dp = &c->u.begin_pass.depth;
+                    const LnvMtlTexture_ *dtex = LNV_MTL_PTR(const LnvMtlTexture_, dp->texture);
+                    MTLRenderPassDepthAttachmentDescriptor *da = rpd.depthAttachment;
+                    da.texture = dtex->texture;
+                    da.level = (NSUInteger)dp->mip_level;
+                    da.slice = (NSUInteger)dp->array_layer;
+                    da.loadAction = (dp->depth_load == LNV_GPU_LOAD_CLEAR) ? MTLLoadActionClear
+                                  : (dp->depth_load == LNV_GPU_LOAD_LOAD)  ? MTLLoadActionLoad
+                                                                           : MTLLoadActionDontCare;
+                    da.storeAction = (dp->depth_store == LNV_GPU_STORE_DONT_CARE) ? MTLStoreActionDontCare : MTLStoreActionStore;
+                    da.clearDepth = (double)dp->clear_depth;
+                    if (lnv_gpu_format_has_stencil_(dtex->format)) {
+                        MTLRenderPassStencilAttachmentDescriptor *sa = rpd.stencilAttachment;
+                        sa.texture = dtex->texture;
+                        sa.level = (NSUInteger)dp->mip_level;
+                        sa.slice = (NSUInteger)dp->array_layer;
+                        sa.loadAction = (dp->stencil_load == LNV_GPU_LOAD_CLEAR) ? MTLLoadActionClear
+                                      : (dp->stencil_load == LNV_GPU_LOAD_LOAD)  ? MTLLoadActionLoad
+                                                                                 : MTLLoadActionDontCare;
+                        sa.storeAction = (dp->stencil_store == LNV_GPU_STORE_DONT_CARE) ? MTLStoreActionDontCare
+                                                                                        : MTLStoreActionStore;
+                        sa.clearStencil = (uint32_t)dp->clear_stencil;
+                    }
                 }
                 ren = [cb renderCommandEncoderWithDescriptor:rpd];
                 d->pass_width = c->u.begin_pass.width;
@@ -1270,6 +1457,8 @@ static LnvResult lnv_mtl_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
                 sc.width = (NSUInteger)d->pass_width;
                 sc.height = (NSUInteger)d->pass_height;
                 [ren setScissorRect:sc];
+                [ren setStencilReferenceValue:0u];
+                if (d->default_dss != nil) [ren setDepthStencilState:d->default_dss];
                 d->pipeline = NULL;
                 d->ib = NULL;
                 d->ib_offset = 0;
@@ -1284,8 +1473,11 @@ static LnvResult lnv_mtl_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
                 break;
             case LNV_GPU_CMD_SET_PIPELINE: {
                 const LnvMtlPipeline_ *p = LNV_MTL_PTR(const LnvMtlPipeline_, c->u.set_pipeline.pipeline);
+                id<MTLDepthStencilState> dss = (p->dss != nil) ? p->dss : d->default_dss;
                 d->pipeline = p;
                 [ren setRenderPipelineState:p->pso];
+                if (dss != nil) [ren setDepthStencilState:dss];
+                [ren setDepthBias:p->depth_bias slopeScale:p->depth_bias_slope_scale clamp:p->depth_bias_clamp];
                 [ren setCullMode:p->cull_mode];
                 [ren setFrontFacingWinding:p->front_winding];
                 break;
@@ -1318,6 +1510,9 @@ static LnvResult lnv_mtl_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
                 [ren setScissorRect:sc];
                 break;
             }
+            case LNV_GPU_CMD_SET_STENCIL_REF:
+                [ren setStencilReferenceValue:c->u.stencil_ref.reference];
+                break;
             case LNV_GPU_CMD_SET_VERTEX_BUFFER: {
                 const LnvMtlBuffer_ *b = LNV_MTL_PTR(const LnvMtlBuffer_, c->u.vertex_buffer.buffer);
                 [ren setVertexBuffer:b->buffer
@@ -1411,6 +1606,23 @@ static LnvResult lnv_mtl_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
                     destinationOffset:(NSUInteger)c->u.copy_texture.buffer_offset
                destinationBytesPerRow:(NSUInteger)c->u.copy_texture.row_pitch
              destinationBytesPerImage:0u];
+                break;
+            }
+            case LNV_GPU_CMD_COPY_TEXTURE: {
+                const LnvMtlTexture_ *src = LNV_MTL_PTR(const LnvMtlTexture_, c->u.copy_tex_to_tex.src);
+                const LnvMtlTexture_ *dst = LNV_MTL_PTR(const LnvMtlTexture_, c->u.copy_tex_to_tex.dst);
+                const LnvGpuTextureRegion *sr = &c->u.copy_tex_to_tex.src_region;
+                const LnvGpuTextureRegion *dr = &c->u.copy_tex_to_tex.dst_region;
+                if (blit == nil) blit = [cb blitCommandEncoder];
+                [blit copyFromTexture:src->texture
+                          sourceSlice:(NSUInteger)sr->layer
+                          sourceLevel:(NSUInteger)sr->mip
+                         sourceOrigin:MTLOriginMake((NSUInteger)sr->x, (NSUInteger)sr->y, 0u)
+                           sourceSize:MTLSizeMake((NSUInteger)sr->width, (NSUInteger)sr->height, 1u)
+                            toTexture:dst->texture
+                     destinationSlice:(NSUInteger)dr->layer
+                     destinationLevel:(NSUInteger)dr->mip
+                    destinationOrigin:MTLOriginMake((NSUInteger)dr->x, (NSUInteger)dr->y, 0u)];
                 break;
             }
             default:

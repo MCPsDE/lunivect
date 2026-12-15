@@ -22,7 +22,27 @@ static const LnvGpuFormatInfo lnv_gpu_formats_[LNV_GPU_FORMAT_COUNT_] = {
     {"R32_UINT", 4, 1, false, true, false, false},
     {"R16_UNORM", 2, 1, false, true, true, true},
     {"RG16_UNORM", 4, 2, false, true, true, true},
+    {"D16_UNORM", 2, 1, false, false, false, false},
+    {"D24_UNORM_S8_UINT", 4, 2, false, false, false, false},
+    {"D32_FLOAT", 4, 1, false, false, false, false},
+    {"D32_FLOAT_S8_UINT", 8, 2, false, false, false, false},
 };
+
+bool lnv_gpu_format_is_depth_(LnvGpuFormat f)
+{
+    return f == LNV_GPU_FORMAT_D16_UNORM || f == LNV_GPU_FORMAT_D24_UNORM_S8_UINT || f == LNV_GPU_FORMAT_D32_FLOAT ||
+           f == LNV_GPU_FORMAT_D32_FLOAT_S8_UINT;
+}
+
+bool lnv_gpu_format_has_stencil_(LnvGpuFormat f)
+{
+    return f == LNV_GPU_FORMAT_D24_UNORM_S8_UINT || f == LNV_GPU_FORMAT_D32_FLOAT_S8_UINT;
+}
+
+bool lnv_gpu_format_is_integer_(LnvGpuFormat f)
+{
+    return f == LNV_GPU_FORMAT_R32_UINT;
+}
 
 const LnvGpuFormatInfo *lnv_gpu_format_info(LnvGpuFormat format)
 {

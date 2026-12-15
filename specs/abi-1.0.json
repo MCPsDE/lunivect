@@ -759,6 +759,10 @@
       "header": "lunivect/gpu.h",
       "signature": "LNV_API void lnv_gpu_cmd_copy_buffer(LnvGpuCommandBuffer *cmd, LnvGpuBuffer src, uint64_t src_offset, LnvGpuBuffer dst, uint64_t dst_offset, uint64_t size);"
     },
+    "lnv_gpu_cmd_copy_texture": {
+      "header": "lunivect/gpu.h",
+      "signature": "LNV_API void lnv_gpu_cmd_copy_texture(LnvGpuCommandBuffer *cmd, LnvGpuTexture src, const LnvGpuTextureRegion *src_region, LnvGpuTexture dst, const LnvGpuTextureRegion *dst_region);"
+    },
     "lnv_gpu_cmd_copy_texture_to_buffer": {
       "header": "lunivect/gpu.h",
       "signature": "LNV_API void lnv_gpu_cmd_copy_texture_to_buffer(LnvGpuCommandBuffer *cmd, LnvGpuTexture src, const LnvGpuTextureRegion *region, LnvGpuBuffer dst, uint64_t dst_offset, uint32_t row_pitch);"
@@ -802,6 +806,10 @@
     "lnv_gpu_cmd_set_scissor": {
       "header": "lunivect/gpu.h",
       "signature": "LNV_API void lnv_gpu_cmd_set_scissor(LnvGpuCommandBuffer *cmd, uint32_t x, uint32_t y, uint32_t width, uint32_t height);"
+    },
+    "lnv_gpu_cmd_set_stencil_reference": {
+      "header": "lunivect/gpu.h",
+      "signature": "LNV_API void lnv_gpu_cmd_set_stencil_reference(LnvGpuCommandBuffer *cmd, uint32_t reference);"
     },
     "lnv_gpu_cmd_set_vertex_buffer": {
       "header": "lunivect/gpu.h",
@@ -3797,6 +3805,14 @@
       "header": "lunivect/gpu.h",
       "value": "4u"
     },
+    "LNV_GPU_BINDING_TEXTURE_CUBE": {
+      "header": "lunivect/gpu.h",
+      "value": "5u"
+    },
+    "LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY": {
+      "header": "lunivect/gpu.h",
+      "value": "6u"
+    },
     "LNV_GPU_BINDING_UNIFORM_BUFFER": {
       "header": "lunivect/gpu.h",
       "value": "1u"
@@ -3889,6 +3905,42 @@
       "header": "lunivect/gpu.h",
       "value": "0x01u"
     },
+    "LNV_GPU_COMPARE_ALWAYS": {
+      "header": "lunivect/gpu.h",
+      "value": "8u"
+    },
+    "LNV_GPU_COMPARE_EQUAL": {
+      "header": "lunivect/gpu.h",
+      "value": "3u"
+    },
+    "LNV_GPU_COMPARE_GREATER": {
+      "header": "lunivect/gpu.h",
+      "value": "5u"
+    },
+    "LNV_GPU_COMPARE_GREATER_EQUAL": {
+      "header": "lunivect/gpu.h",
+      "value": "7u"
+    },
+    "LNV_GPU_COMPARE_LESS": {
+      "header": "lunivect/gpu.h",
+      "value": "2u"
+    },
+    "LNV_GPU_COMPARE_LESS_EQUAL": {
+      "header": "lunivect/gpu.h",
+      "value": "4u"
+    },
+    "LNV_GPU_COMPARE_NEVER": {
+      "header": "lunivect/gpu.h",
+      "value": "1u"
+    },
+    "LNV_GPU_COMPARE_NONE": {
+      "header": "lunivect/gpu.h",
+      "value": "0u"
+    },
+    "LNV_GPU_COMPARE_NOT_EQUAL": {
+      "header": "lunivect/gpu.h",
+      "value": "6u"
+    },
     "LNV_GPU_COPY_OFFSET_ALIGNMENT": {
       "header": "lunivect/gpu.h",
       "value": "512u"
@@ -3936,6 +3988,10 @@
     "LNV_GPU_FEATURE_COMPUTE": {
       "header": "lunivect/gpu.h",
       "value": "(1ULL << 4)"
+    },
+    "LNV_GPU_FEATURE_DEPTH_BIAS_CLAMP": {
+      "header": "lunivect/gpu.h",
+      "value": "(1ULL << 12)"
     },
     "LNV_GPU_FEATURE_DEPTH_CLIP_ZERO_TO_ONE": {
       "header": "lunivect/gpu.h",
@@ -3993,6 +4049,22 @@
       "header": "lunivect/gpu.h",
       "value": "6u"
     },
+    "LNV_GPU_FORMAT_D16_UNORM": {
+      "header": "lunivect/gpu.h",
+      "value": "16u"
+    },
+    "LNV_GPU_FORMAT_D24_UNORM_S8_UINT": {
+      "header": "lunivect/gpu.h",
+      "value": "17u"
+    },
+    "LNV_GPU_FORMAT_D32_FLOAT": {
+      "header": "lunivect/gpu.h",
+      "value": "18u"
+    },
+    "LNV_GPU_FORMAT_D32_FLOAT_S8_UINT": {
+      "header": "lunivect/gpu.h",
+      "value": "19u"
+    },
     "LNV_GPU_FORMAT_FEATURE_BLENDABLE": {
       "header": "lunivect/gpu.h",
       "value": "0x08u"
@@ -4008,6 +4080,10 @@
     "LNV_GPU_FORMAT_FEATURE_MSAA": {
       "header": "lunivect/gpu.h",
       "value": "0x80u"
+    },
+    "LNV_GPU_FORMAT_FEATURE_MSAA_RESOLVE": {
+      "header": "lunivect/gpu.h",
+      "value": "0x100u"
     },
     "LNV_GPU_FORMAT_FEATURE_RENDER_TARGET": {
       "header": "lunivect/gpu.h",
@@ -4225,6 +4301,38 @@
       "header": "lunivect/gpu.h",
       "value": "0x1u"
     },
+    "LNV_GPU_STENCIL_DECR_CLAMP": {
+      "header": "lunivect/gpu.h",
+      "value": "4u"
+    },
+    "LNV_GPU_STENCIL_DECR_WRAP": {
+      "header": "lunivect/gpu.h",
+      "value": "7u"
+    },
+    "LNV_GPU_STENCIL_INCR_CLAMP": {
+      "header": "lunivect/gpu.h",
+      "value": "3u"
+    },
+    "LNV_GPU_STENCIL_INCR_WRAP": {
+      "header": "lunivect/gpu.h",
+      "value": "6u"
+    },
+    "LNV_GPU_STENCIL_INVERT": {
+      "header": "lunivect/gpu.h",
+      "value": "5u"
+    },
+    "LNV_GPU_STENCIL_KEEP": {
+      "header": "lunivect/gpu.h",
+      "value": "0u"
+    },
+    "LNV_GPU_STENCIL_REPLACE": {
+      "header": "lunivect/gpu.h",
+      "value": "2u"
+    },
+    "LNV_GPU_STENCIL_ZERO": {
+      "header": "lunivect/gpu.h",
+      "value": "1u"
+    },
     "LNV_GPU_STEP_INSTANCE": {
       "header": "lunivect/gpu.h",
       "value": "1u"
@@ -4260,6 +4368,14 @@
     "LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY": {
       "header": "lunivect/gpu.h",
       "value": "1u"
+    },
+    "LNV_GPU_TEXTURE_DIMENSION_CUBE": {
+      "header": "lunivect/gpu.h",
+      "value": "2u"
+    },
+    "LNV_GPU_TEXTURE_DIMENSION_CUBE_ARRAY": {
+      "header": "lunivect/gpu.h",
+      "value": "3u"
     },
     "LNV_GPU_TEXTURE_RENDER_TARGET": {
       "header": "lunivect/gpu.h",
@@ -6783,6 +6899,7 @@
     "LnvGpuNative",
     "LnvGpuObjectType",
     "LnvGpuPassAttachment",
+    "LnvGpuPassDepthAttachment",
     "LnvGpuResolvedBinding",
     "LnvGpuVulkanAhbPlaneImport",
     "LnvGpuYuvFrame",

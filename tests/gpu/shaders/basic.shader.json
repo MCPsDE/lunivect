@@ -6,12 +6,19 @@
     { "stage": "fragment", "entry": "ps_tex" },
     { "stage": "fragment", "entry": "ps_tex_tint" },
     { "stage": "vertex", "entry": "vs_array" },
-    { "stage": "fragment", "entry": "ps_tex_array" }
+    { "stage": "fragment", "entry": "ps_tex_array" },
+    { "stage": "vertex", "entry": "vs_depth" },
+    { "stage": "fragment", "entry": "ps_depth_cmp" },
+    { "stage": "fragment", "entry": "ps_tex_cube" },
+    { "stage": "fragment", "entry": "ps_tex_cube_array" }
   ],
   "bindings": {
     "Params": { "group": 0, "binding": 0 },
     "tex": { "group": 1, "binding": 0 },
     "smp": { "group": 1, "binding": 1 },
-    "tex_array": { "group": 1, "binding": 2 }
+    "tex_array": { "group": 1, "binding": 2 },
+    "cmp_smp": { "group": 1, "binding": 3 },
+    "tex_cube": { "group": 1, "binding": 4 },
+    "tex_cube_array": { "group": 1, "binding": 5 }
   }
 }

@@ -172,6 +172,7 @@ static LnvResult tb_simple_create_(TestBackend *tb, LnvGpuObjectType type, LnvGp
 static LnvResult tb_sampler_create(void *self, const LnvGpuSamplerDesc *desc, LnvGpuNative *out)
 {
     tb_(self)->last_sampler_max_anisotropy = desc->max_anisotropy;
+    tb_(self)->last_sampler_compare = desc->compare;
     return tb_simple_create_(tb_(self), LNV_GPU_OBJECT_SAMPLER, out);
 }
 static void tb_sampler_destroy(void *self, LnvGpuNative n) { tb_destroy_(tb_(self), n, LNV_GPU_OBJECT_SAMPLER); }
@@ -185,9 +186,9 @@ static LnvResult tb_pipeline_create(void *self, const LnvGpuPipelineDesc *desc, 
                                     LnvGpuNative *out)
 {
     TestBackend *tb = tb_(self);
-    const TbObject *v = tb_obj(tb, vs), *f = tb_obj(tb, fs);
+    const TbObject *v = tb_obj(tb, vs), *f = fs != 0 ? tb_obj(tb, fs) : NULL;
     (void)desc;
-    if (v == NULL || f == NULL || !v->alive || !f->alive) tb->use_after_free++;
+    if (v == NULL || !v->alive || (fs != 0 && (f == NULL || !f->alive))) tb->use_after_free++;
     return tb_simple_create_(tb, LNV_GPU_OBJECT_PIPELINE, out);
 }
 static void tb_pipeline_destroy(void *self, LnvGpuNative n) { tb_destroy_(tb_(self), n, LNV_GPU_OBJECT_PIPELINE); }
@@ -276,6 +277,19 @@ static void tb_run_(TestBackend *tb, TbPendingOp *op)
         }
         break;
     }
+    case LNV_GPU_CMD_COPY_TEXTURE: {
+        TbObject *s = tb_use_(tb, c->u.copy_tex_to_tex.src, op->frame);
+        TbObject *d = tb_use_(tb, c->u.copy_tex_to_tex.dst, op->frame);
+        const LnvGpuTextureRegion *sr = &c->u.copy_tex_to_tex.src_region;
+        const LnvGpuTextureRegion *dr = &c->u.copy_tex_to_tex.dst_region;
+        if (s == NULL || d == NULL || s->data == NULL || d->data == NULL || sr->mip != 0 || dr->mip != 0) break;
+        for (y = 0; y < sr->height; ++y) {
+            const unsigned char *sp = s->data + ((size_t)(sr->y + y) * s->width + sr->x) * s->bpp;
+            unsigned char *dp = d->data + ((size_t)(dr->y + y) * d->width + dr->x) * d->bpp;
+            memmove(dp, sp, (size_t)sr->width * s->bpp);
+        }
+        break;
+    }
     default: break;
     }
 }
@@ -307,8 +321,17 @@ static LnvResult tb_execute(void *self, uint64_t frame, const LnvGpuCmd *cmds, s
         if (i < TB_MAX_STREAM) tb->last_stream[i] = c->type;
         switch (c->type) {
         case LNV_GPU_CMD_BEGIN_PASS:
-            for (k = 0; k < c->u.begin_pass.count; ++k) (void)tb_use_(tb, c->u.begin_pass.attachments[k].texture, frame);
+            for (k = 0; k < c->u.begin_pass.count; ++k) {
+                (void)tb_use_(tb, c->u.begin_pass.attachments[k].texture, frame);
+                if (c->u.begin_pass.attachments[k].resolve_texture != 0) {
+                    (void)tb_use_(tb, c->u.begin_pass.attachments[k].resolve_texture, frame);
+                }
+            }
+            if (c->u.begin_pass.has_depth) (void)tb_use_(tb, c->u.begin_pass.depth.texture, frame);
             tb_queue_(tb, frame, c);
+            break;
+        case LNV_GPU_CMD_SET_STENCIL_REF:
+            tb->last_stencil_ref = c->u.stencil_ref.reference;
             break;
         case LNV_GPU_CMD_SET_PIPELINE: (void)tb_use_(tb, c->u.set_pipeline.pipeline, frame); break;
         case LNV_GPU_CMD_SET_VERTEX_BUFFER: (void)tb_use_(tb, c->u.vertex_buffer.buffer, frame); break;
@@ -344,6 +367,12 @@ static LnvResult tb_execute(void *self, uint64_t frame, const LnvGpuCmd *cmds, s
         case LNV_GPU_CMD_COPY_TEXTURE_TO_BUFFER:
             (void)tb_use_(tb, c->u.copy_texture.buffer, frame);
             (void)tb_use_(tb, c->u.copy_texture.texture, frame);
+            tb_queue_(tb, frame, c);
+            break;
+        case LNV_GPU_CMD_COPY_TEXTURE:
+            (void)tb_use_(tb, c->u.copy_tex_to_tex.src, frame);
+            (void)tb_use_(tb, c->u.copy_tex_to_tex.dst, frame);
+            tb->copy_textures++;
             tb_queue_(tb, frame, c);
             break;
         default: break;
@@ -565,10 +594,15 @@ static LnvGpuFormatFeatures tb_format_features(void *self, LnvGpuFormat format)
     TestBackend *tb = tb_(self);
     const LnvGpuFormatInfo *info;
     LnvGpuFormatFeatures bits = 0u;
-    if (format == LNV_GPU_FORMAT_UNDEFINED || format >= 16u) return 0u;
+    if (format == LNV_GPU_FORMAT_UNDEFINED || format >= 20u) return 0u;
     if (tb->has_format_features_override) return tb->format_features_table[format];
     info = lnv_gpu_format_info(format);
     if (info == NULL) return 0u;
+    if (format >= LNV_GPU_FORMAT_D16_UNORM && format <= LNV_GPU_FORMAT_D32_FLOAT_S8_UINT) {
+        bits |= LNV_GPU_FORMAT_FEATURE_DEPTH_STENCIL | LNV_GPU_FORMAT_FEATURE_SAMPLED | LNV_GPU_FORMAT_FEATURE_FILTERABLE;
+        if (tb->caps.max_msaa_samples > 1u) bits |= LNV_GPU_FORMAT_FEATURE_MSAA;
+        return bits;
+    }
     bits |= LNV_GPU_FORMAT_FEATURE_SAMPLED;
     if (info->filterable) bits |= LNV_GPU_FORMAT_FEATURE_FILTERABLE;
     if (info->renderable) bits |= LNV_GPU_FORMAT_FEATURE_RENDER_TARGET;
@@ -579,7 +613,10 @@ static LnvGpuFormatFeatures tb_format_features(void *self, LnvGpuFormat format)
          format == LNV_GPU_FORMAT_RGBA16_FLOAT)) {
         bits |= LNV_GPU_FORMAT_FEATURE_SWAPCHAIN;
     }
-    if (info->renderable && tb->caps.max_msaa_samples > 1u) bits |= LNV_GPU_FORMAT_FEATURE_MSAA;
+    if (info->renderable && tb->caps.max_msaa_samples > 1u) {
+        bits |= LNV_GPU_FORMAT_FEATURE_MSAA;
+        if (format != LNV_GPU_FORMAT_R32_UINT) bits |= LNV_GPU_FORMAT_FEATURE_MSAA_RESOLVE;
+    }
     return bits;
 }
 
@@ -638,7 +675,9 @@ void tb_init(TestBackend *tb, bool host_completion)
     tb->caps.timestamp_queries = true;
     tb->caps.software = true;
     tb->caps.features = LNV_GPU_FEATURE_INDEPENDENT_BLEND | LNV_GPU_FEATURE_DRAW_BASE_VERTEX |
-                        LNV_GPU_FEATURE_ANISOTROPY | LNV_GPU_FEATURE_DEPTH_CLIP_ZERO_TO_ONE;
+                        LNV_GPU_FEATURE_ANISOTROPY | LNV_GPU_FEATURE_DEPTH_CLIP_ZERO_TO_ONE |
+                        LNV_GPU_FEATURE_TEXTURE_CUBE_ARRAY | LNV_GPU_FEATURE_TEXTURE_2D_ARRAY_RENDER_TARGET |
+                        LNV_GPU_FEATURE_MSAA_RESOLVE | LNV_GPU_FEATURE_DEPTH_BIAS_CLAMP;
     tb->caps.max_uniform_block_size = LNV_GPU_MAX_UNIFORM_SIZE;
     tb->caps.max_uniform_blocks_per_stage = LNV_GPU_MAX_UNIFORM_SLOTS;
     tb->caps.max_sampled_textures_per_stage = LNV_GPU_MAX_TEXTURE_SLOTS;

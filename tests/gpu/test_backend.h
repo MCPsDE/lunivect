@@ -68,9 +68,12 @@ typedef struct TestBackend {
     LnvResult next_wait_result;         /* returned once by the next swapchain_wait */
     /* RFC-0022 test hooks */
     bool has_format_features_override;
-    LnvGpuFormatFeatures format_features_table[16];
+    LnvGpuFormatFeatures format_features_table[20];
     LnvGpuFormat preferred_swapchain_format; /* 0 = BGRA8_UNORM */
     uint32_t last_sampler_max_anisotropy;
+    LnvGpuCompareOp last_sampler_compare;
+    uint32_t last_stencil_ref;
+    uint32_t copy_textures;
     /* GPU timing (RFC-0005) */
     bool timing_allocated;
     uint32_t timing_count;

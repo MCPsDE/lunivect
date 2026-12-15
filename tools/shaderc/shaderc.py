@@ -68,13 +68,16 @@ TOOLCHAIN = json.loads((HERE / "toolchain.json").read_text(encoding="utf-8"))
 STAGES = {"vertex": ("vs_5_0", "LNV_GPU_STAGE_VERTEX"), "fragment": ("ps_5_0", "LNV_GPU_STAGE_FRAGMENT")}
 KIND_BY_SIT = {0: "LNV_GPU_BINDING_UNIFORM_BUFFER", 2: "LNV_GPU_BINDING_TEXTURE", 3: "LNV_GPU_BINDING_SAMPLER"}
 SRV_DIM_TEXTURE2D, SRV_DIM_TEXTURE2DARRAY = 4, 5
+SRV_DIM_TEXTURECUBE, SRV_DIM_TEXTURECUBEARRAY = 9, 10
 SRV_DIM_NAMES = {0: "unknown", 1: "buffer", 2: "Texture1D", 3: "Texture1DArray", 4: "Texture2D",
                  5: "Texture2DArray", 6: "Texture2DMS", 7: "Texture2DMSArray", 8: "Texture3D",
                  9: "TextureCube", 10: "TextureCubeArray"}
 SLOT_LIMITS = {"LNV_GPU_BINDING_UNIFORM_BUFFER": 14, "LNV_GPU_BINDING_TEXTURE": 64,
-               "LNV_GPU_BINDING_TEXTURE_ARRAY": 64, "LNV_GPU_BINDING_SAMPLER": 16}
+               "LNV_GPU_BINDING_TEXTURE_ARRAY": 64, "LNV_GPU_BINDING_TEXTURE_CUBE": 64,
+               "LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY": 64, "LNV_GPU_BINDING_SAMPLER": 16}
 REGISTER_LETTER = {"LNV_GPU_BINDING_UNIFORM_BUFFER": "b", "LNV_GPU_BINDING_TEXTURE": "t",
-                   "LNV_GPU_BINDING_TEXTURE_ARRAY": "t", "LNV_GPU_BINDING_SAMPLER": "s"}
+                   "LNV_GPU_BINDING_TEXTURE_ARRAY": "t", "LNV_GPU_BINDING_TEXTURE_CUBE": "t",
+                   "LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY": "t", "LNV_GPU_BINDING_SAMPLER": "s"}
 SIT_NAMES = {0: "cbuffer", 1: "tbuffer", 2: "texture", 3: "sampler", 4: "RW texture", 5: "structured buffer",
              6: "RW structured buffer", 7: "byte-address buffer", 8: "RW byte-address buffer",
              9: "append buffer", 10: "consume buffer", 11: "RW structured buffer with counter"}
@@ -82,7 +85,8 @@ SIT_NAMES = {0: "cbuffer", 1: "tbuffer", 2: "texture", 3: "sampler", 4: "RW text
 # DXC: b# registers keep their number as binding, t# and s# are shifted so the three kinds never
 # collide (and the kind can be read back from the binding). shaderc rewrites them afterwards.
 BINDING_SHIFT = {"LNV_GPU_BINDING_UNIFORM_BUFFER": 0, "LNV_GPU_BINDING_TEXTURE": 100,
-                 "LNV_GPU_BINDING_TEXTURE_ARRAY": 100, "LNV_GPU_BINDING_SAMPLER": 200}
+                 "LNV_GPU_BINDING_TEXTURE_ARRAY": 100, "LNV_GPU_BINDING_TEXTURE_CUBE": 100,
+                 "LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY": 100, "LNV_GPU_BINDING_SAMPLER": 200}
 DXC_PROFILES = {"vertex": "vs_6_0", "fragment": "ps_6_0"}
 DXC_ARGS = ["-spirv", "-HV", "2018", "-WX", "-O3", "-fspv-target-env=vulkan1.1", "-fvk-use-dx-position-w",
             "-fvk-t-shift", "100", "0", "-fvk-s-shift", "200", "0"]
@@ -180,6 +184,7 @@ SPV_MAGIC = 0x07230203
 OP_NAME, OP_MEMBER_NAME, OP_ENTRY_POINT, OP_TYPE_IMAGE, OP_TYPE_POINTER = 5, 6, 15, 25, 32
 OP_VARIABLE, OP_DECORATE, OP_MEMBER_DECORATE = 59, 71, 72
 SPV_DIM_2D = 1
+SPV_DIM_CUBE = 3
 DEC_BUILTIN, DEC_LOCATION, DEC_BINDING, DEC_DESCRIPTOR_SET, DEC_OFFSET = 11, 30, 33, 34, 35
 SC_UNIFORM_CONSTANT, SC_INPUT, SC_UNIFORM, SC_OUTPUT, SC_PRIVATE, SC_FUNCTION = 0, 1, 2, 3, 6, 7
 EXECUTION_MODEL = {"vertex": 0, "fragment": 4}
@@ -285,9 +290,12 @@ def reflect_spirv(entry, stage, blob, decls, cbuffers):
             img = module.images.get(module.pointers.get(pointer_type))
             if img is not None:
                 spv_dim, arrayed = img
-                if spv_dim != SPV_DIM_2D:
+                if spv_dim == SPV_DIM_2D:
+                    kind = "LNV_GPU_BINDING_TEXTURE_ARRAY" if arrayed else "LNV_GPU_BINDING_TEXTURE"
+                elif spv_dim == SPV_DIM_CUBE:
+                    kind = "LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY" if arrayed else "LNV_GPU_BINDING_TEXTURE_CUBE"
+                else:
                     raise ShaderError(f"{entry}: '{name}' has unsupported SPIR-V image Dim {spv_dim}")
-                kind = "LNV_GPU_BINDING_TEXTURE_ARRAY" if arrayed else "LNV_GPU_BINDING_TEXTURE"
             else:
                 kind = "LNV_GPU_BINDING_TEXTURE"
         register = binding - BINDING_SHIFT[kind]
@@ -469,6 +477,10 @@ def reflect(spec_path, spec, stage, entry, full_blob):
         if kind == "LNV_GPU_BINDING_TEXTURE":
             if r["dim"] == SRV_DIM_TEXTURE2DARRAY:
                 kind = "LNV_GPU_BINDING_TEXTURE_ARRAY"
+            elif r["dim"] == SRV_DIM_TEXTURECUBE:
+                kind = "LNV_GPU_BINDING_TEXTURE_CUBE"
+            elif r["dim"] == SRV_DIM_TEXTURECUBEARRAY:
+                kind = "LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY"
             elif r["dim"] != SRV_DIM_TEXTURE2D:
                 dname = SRV_DIM_NAMES.get(r["dim"], f"dim {r['dim']}")
                 raise ShaderError(f"{entry}: '{r['name']}' is a {dname}, which is not supported")

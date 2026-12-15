@@ -100,9 +100,10 @@ typedef struct LnvD3DTexture_ {
     ID3D11Texture2D *texture;
     ID3D11ShaderResourceView *srv;
     ID3D11RenderTargetView *rtv;
+    ID3D11DepthStencilView *dsv;
     LnvGpuFormat format;
     LnvGpuTextureDimension dimension;
-    uint32_t width, height, mips, layers;
+    uint32_t width, height, mips, layers, sample_count;
 } LnvD3DTexture_;
 
 typedef struct LnvD3DShader_ {
@@ -121,6 +122,7 @@ typedef struct LnvD3DPipeline_ {
     ID3D11PixelShader *ps;
     ID3D11RasterizerState *rasterizer;
     ID3D11BlendState *blend;
+    ID3D11DepthStencilState *depth_stencil;
     D3D11_PRIMITIVE_TOPOLOGY topology;
     uint32_t vb_count;
     UINT strides[LNV_GPU_MAX_VERTEX_BUFFERS];
@@ -229,6 +231,11 @@ typedef struct LnvD3D11_ {
     bool vb_dirty;
     LnvD3DGroup_ groups[LNV_GPU_MAX_BIND_GROUPS];
     UINT pass_rt_count;
+    UINT pass_stencil_ref;
+    ID3D11RenderTargetView *pass_rtvs[LNV_GPU_MAX_COLOR_TARGETS];
+    bool pass_rtv_temp[LNV_GPU_MAX_COLOR_TARGETS];
+    ID3D11DepthStencilView *pass_dsv;
+    bool pass_dsv_temp;
     LnvD3DStageCache_ vs_cache, ps_cache;
     LnvD3DSavedState_ saved;
 } LnvD3D11_;
@@ -292,7 +299,62 @@ static DXGI_FORMAT lnv_d3d_format_(LnvGpuFormat f)
     case LNV_GPU_FORMAT_R32_UINT: return DXGI_FORMAT_R32_UINT;
     case LNV_GPU_FORMAT_R16_UNORM: return DXGI_FORMAT_R16_UNORM;
     case LNV_GPU_FORMAT_RG16_UNORM: return DXGI_FORMAT_R16G16_UNORM;
+    case LNV_GPU_FORMAT_D16_UNORM: return DXGI_FORMAT_D16_UNORM;
+    case LNV_GPU_FORMAT_D24_UNORM_S8_UINT: return DXGI_FORMAT_D24_UNORM_S8_UINT;
+    case LNV_GPU_FORMAT_D32_FLOAT: return DXGI_FORMAT_D32_FLOAT;
+    case LNV_GPU_FORMAT_D32_FLOAT_S8_UINT: return DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
     default: return DXGI_FORMAT_UNKNOWN;
+    }
+}
+
+static DXGI_FORMAT lnv_d3d_depth_typeless_(LnvGpuFormat f)
+{
+    switch (f) {
+    case LNV_GPU_FORMAT_D16_UNORM: return DXGI_FORMAT_R16_TYPELESS;
+    case LNV_GPU_FORMAT_D24_UNORM_S8_UINT: return DXGI_FORMAT_R24G8_TYPELESS;
+    case LNV_GPU_FORMAT_D32_FLOAT: return DXGI_FORMAT_R32_TYPELESS;
+    case LNV_GPU_FORMAT_D32_FLOAT_S8_UINT: return DXGI_FORMAT_R32G8X24_TYPELESS;
+    default: return DXGI_FORMAT_UNKNOWN;
+    }
+}
+
+static DXGI_FORMAT lnv_d3d_depth_srv_(LnvGpuFormat f)
+{
+    switch (f) {
+    case LNV_GPU_FORMAT_D16_UNORM: return DXGI_FORMAT_R16_UNORM;
+    case LNV_GPU_FORMAT_D24_UNORM_S8_UINT: return DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
+    case LNV_GPU_FORMAT_D32_FLOAT: return DXGI_FORMAT_R32_FLOAT;
+    case LNV_GPU_FORMAT_D32_FLOAT_S8_UINT: return DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
+    default: return DXGI_FORMAT_UNKNOWN;
+    }
+}
+
+static D3D11_COMPARISON_FUNC lnv_d3d_compare_(LnvGpuCompareOp op)
+{
+    switch (op) {
+    case LNV_GPU_COMPARE_NEVER: return D3D11_COMPARISON_NEVER;
+    case LNV_GPU_COMPARE_LESS: return D3D11_COMPARISON_LESS;
+    case LNV_GPU_COMPARE_EQUAL: return D3D11_COMPARISON_EQUAL;
+    case LNV_GPU_COMPARE_LESS_EQUAL: return D3D11_COMPARISON_LESS_EQUAL;
+    case LNV_GPU_COMPARE_GREATER: return D3D11_COMPARISON_GREATER;
+    case LNV_GPU_COMPARE_NOT_EQUAL: return D3D11_COMPARISON_NOT_EQUAL;
+    case LNV_GPU_COMPARE_GREATER_EQUAL: return D3D11_COMPARISON_GREATER_EQUAL;
+    case LNV_GPU_COMPARE_ALWAYS: return D3D11_COMPARISON_ALWAYS;
+    default: return D3D11_COMPARISON_NEVER;
+    }
+}
+
+static D3D11_STENCIL_OP lnv_d3d_stencil_op_(LnvGpuStencilOp op)
+{
+    switch (op) {
+    case LNV_GPU_STENCIL_ZERO: return D3D11_STENCIL_OP_ZERO;
+    case LNV_GPU_STENCIL_REPLACE: return D3D11_STENCIL_OP_REPLACE;
+    case LNV_GPU_STENCIL_INCR_CLAMP: return D3D11_STENCIL_OP_INCR_SAT;
+    case LNV_GPU_STENCIL_DECR_CLAMP: return D3D11_STENCIL_OP_DECR_SAT;
+    case LNV_GPU_STENCIL_INVERT: return D3D11_STENCIL_OP_INVERT;
+    case LNV_GPU_STENCIL_INCR_WRAP: return D3D11_STENCIL_OP_INCR;
+    case LNV_GPU_STENCIL_DECR_WRAP: return D3D11_STENCIL_OP_DECR;
+    default: return D3D11_STENCIL_OP_KEEP;
     }
 }
 
@@ -384,6 +446,29 @@ static LnvGpuFormatFeatures lnv_d3d_format_features(void *self, LnvGpuFormat for
     UINT sup = 0u;
     LnvGpuFormatFeatures bits = 0u;
     if (info == NULL || dxgi == DXGI_FORMAT_UNKNOWN) return 0u;
+    if (lnv_gpu_format_is_depth_(format)) {
+        DXGI_FORMAT srv_fmt = lnv_d3d_depth_srv_(format);
+        UINT srv_sup = 0u;
+        if (SUCCEEDED(LNV_COM(d->device, CheckFormatSupport, dxgi, &sup))) {
+            if ((sup & D3D11_FORMAT_SUPPORT_DEPTH_STENCIL) != 0u) bits |= LNV_GPU_FORMAT_FEATURE_DEPTH_STENCIL;
+            if ((sup & D3D11_FORMAT_SUPPORT_MULTISAMPLE_RENDERTARGET) != 0u && d->caps.max_msaa_samples > 1u) {
+                bits |= LNV_GPU_FORMAT_FEATURE_MSAA;
+            }
+        }
+        if (srv_fmt != DXGI_FORMAT_UNKNOWN && SUCCEEDED(LNV_COM(d->device, CheckFormatSupport, srv_fmt, &srv_sup))) {
+            if ((srv_sup & D3D11_FORMAT_SUPPORT_TEXTURE2D) != 0u &&
+                ((srv_sup & D3D11_FORMAT_SUPPORT_SHADER_SAMPLE) != 0u ||
+                 (srv_sup & D3D11_FORMAT_SUPPORT_SHADER_SAMPLE_COMPARISON) != 0u ||
+                 (srv_sup & D3D11_FORMAT_SUPPORT_SHADER_LOAD) != 0u)) {
+                bits |= LNV_GPU_FORMAT_FEATURE_SAMPLED;
+            }
+            if ((srv_sup & D3D11_FORMAT_SUPPORT_SHADER_SAMPLE) != 0u ||
+                (srv_sup & D3D11_FORMAT_SUPPORT_SHADER_SAMPLE_COMPARISON) != 0u) {
+                bits |= LNV_GPU_FORMAT_FEATURE_FILTERABLE;
+            }
+        }
+        return bits;
+    }
     if (FAILED(LNV_COM(d->device, CheckFormatSupport, dxgi, &sup))) return 0u;
     if ((sup & D3D11_FORMAT_SUPPORT_TEXTURE2D) != 0u &&
         ((sup & D3D11_FORMAT_SUPPORT_SHADER_SAMPLE) != 0u || (sup & D3D11_FORMAT_SUPPORT_SHADER_LOAD) != 0u)) {
@@ -404,6 +489,9 @@ static LnvGpuFormatFeatures lnv_d3d_format_features(void *self, LnvGpuFormat for
     }
     if ((sup & D3D11_FORMAT_SUPPORT_MULTISAMPLE_RENDERTARGET) != 0u && d->caps.max_msaa_samples > 1u) {
         bits |= LNV_GPU_FORMAT_FEATURE_MSAA;
+        if ((sup & D3D11_FORMAT_SUPPORT_MULTISAMPLE_RESOLVE) != 0u && !lnv_gpu_format_is_integer_(format)) {
+            bits |= LNV_GPU_FORMAT_FEATURE_MSAA_RESOLVE;
+        }
     }
     return bits;
 }
@@ -431,7 +519,9 @@ static LnvResult lnv_d3d_query_adapter_(LnvD3D11_ *d)
     c->timestamp_queries = true;
     c->bc_compression = true;
     c->features = LNV_GPU_FEATURE_INDEPENDENT_BLEND | LNV_GPU_FEATURE_DRAW_BASE_VERTEX |
-                  LNV_GPU_FEATURE_ANISOTROPY | LNV_GPU_FEATURE_DEPTH_CLIP_ZERO_TO_ONE;
+                  LNV_GPU_FEATURE_ANISOTROPY | LNV_GPU_FEATURE_DEPTH_CLIP_ZERO_TO_ONE |
+                  LNV_GPU_FEATURE_TEXTURE_CUBE_ARRAY | LNV_GPU_FEATURE_TEXTURE_2D_ARRAY_RENDER_TARGET |
+                  LNV_GPU_FEATURE_MSAA_RESOLVE | LNV_GPU_FEATURE_DEPTH_BIAS_CLAMP;
     c->max_uniform_block_size = LNV_GPU_MAX_UNIFORM_SIZE;
     c->max_uniform_blocks_per_stage = LNV_GPU_MAX_UNIFORM_SLOTS;
     c->max_sampled_textures_per_stage = LNV_GPU_MAX_TEXTURE_SLOTS;
@@ -825,20 +915,74 @@ static LnvResult lnv_d3d_add_pending_(LnvD3D11_ *d, LnvD3DBuffer_ *b, const LnvD
 
 /* ==== Textures, samplers, shaders ============================================================== */
 
-/* Views of t->texture for the bind flags it has (SRV over all mips/layers, RTV of mip 0). */
+static HRESULT lnv_d3d_create_rtv_slice_(LnvD3D11_ *d, const LnvD3DTexture_ *t, DXGI_FORMAT fmt, uint32_t mip, uint32_t layer,
+                                         ID3D11RenderTargetView **out)
+{
+    D3D11_RENDER_TARGET_VIEW_DESC rd;
+    memset(&rd, 0, sizeof(rd));
+    rd.Format = fmt;
+    if (t->sample_count > 1u) {
+        rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DMS;
+    } else if (t->layers > 1u || t->dimension != LNV_GPU_TEXTURE_DIMENSION_2D) {
+        rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DARRAY;
+        rd.Texture2DArray.MipSlice = mip;
+        rd.Texture2DArray.FirstArraySlice = layer;
+        rd.Texture2DArray.ArraySize = 1;
+    } else {
+        rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+        rd.Texture2D.MipSlice = mip;
+    }
+    return LNV_COM(d->device, CreateRenderTargetView, (ID3D11Resource *)t->texture, &rd, out);
+}
+
+static HRESULT lnv_d3d_create_dsv_slice_(LnvD3D11_ *d, const LnvD3DTexture_ *t, uint32_t mip, uint32_t layer, bool read_only,
+                                         ID3D11DepthStencilView **out)
+{
+    D3D11_DEPTH_STENCIL_VIEW_DESC dd;
+    memset(&dd, 0, sizeof(dd));
+    dd.Format = lnv_d3d_format_(t->format);
+    if (read_only) {
+        dd.Flags = D3D11_DSV_READ_ONLY_DEPTH;
+        if (lnv_gpu_format_has_stencil_(t->format)) dd.Flags |= D3D11_DSV_READ_ONLY_STENCIL;
+    }
+    if (t->sample_count > 1u) {
+        dd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DMS;
+    } else if (t->layers > 1u || t->dimension != LNV_GPU_TEXTURE_DIMENSION_2D) {
+        dd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DARRAY;
+        dd.Texture2DArray.MipSlice = mip;
+        dd.Texture2DArray.FirstArraySlice = layer;
+        dd.Texture2DArray.ArraySize = 1;
+    } else {
+        dd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+        dd.Texture2D.MipSlice = mip;
+    }
+    return LNV_COM(d->device, CreateDepthStencilView, (ID3D11Resource *)t->texture, &dd, out);
+}
+
+/* Views of t->texture for the bind flags it has (SRV over all mips/layers, default mip 0 layer 0 RTV/DSV). */
 static HRESULT lnv_d3d_texture_views_(LnvD3D11_ *d, LnvD3DTexture_ *t, UINT bind_flags, DXGI_FORMAT format)
 {
     HRESULT hr = S_OK;
     if (bind_flags & D3D11_BIND_SHADER_RESOURCE) {
         D3D11_SHADER_RESOURCE_VIEW_DESC sd;
         memset(&sd, 0, sizeof(sd));
-        sd.Format = format;
+        sd.Format = lnv_gpu_format_is_depth_(t->format) ? lnv_d3d_depth_srv_(t->format) : format;
         if (t->dimension == LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY) {
             sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
             sd.Texture2DArray.MostDetailedMip = 0;
             sd.Texture2DArray.MipLevels = t->mips;
             sd.Texture2DArray.FirstArraySlice = 0;
             sd.Texture2DArray.ArraySize = t->layers;
+        } else if (t->dimension == LNV_GPU_TEXTURE_DIMENSION_CUBE) {
+            sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBE;
+            sd.TextureCube.MostDetailedMip = 0;
+            sd.TextureCube.MipLevels = t->mips;
+        } else if (t->dimension == LNV_GPU_TEXTURE_DIMENSION_CUBE_ARRAY) {
+            sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURECUBEARRAY;
+            sd.TextureCubeArray.MostDetailedMip = 0;
+            sd.TextureCubeArray.MipLevels = t->mips;
+            sd.TextureCubeArray.First2DArrayFace = 0;
+            sd.TextureCubeArray.NumCubes = t->layers / 6u;
         } else {
             sd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
             sd.Texture2D.MostDetailedMip = 0;
@@ -847,12 +991,10 @@ static HRESULT lnv_d3d_texture_views_(LnvD3D11_ *d, LnvD3DTexture_ *t, UINT bind
         hr = LNV_COM(d->device, CreateShaderResourceView, (ID3D11Resource *)t->texture, &sd, &t->srv);
     }
     if (SUCCEEDED(hr) && (bind_flags & D3D11_BIND_RENDER_TARGET)) {
-        D3D11_RENDER_TARGET_VIEW_DESC rd;
-        memset(&rd, 0, sizeof(rd));
-        rd.Format = format;
-        rd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
-        rd.Texture2D.MipSlice = 0;
-        hr = LNV_COM(d->device, CreateRenderTargetView, (ID3D11Resource *)t->texture, &rd, &t->rtv);
+        hr = lnv_d3d_create_rtv_slice_(d, t, format, 0u, 0u, &t->rtv);
+    }
+    if (SUCCEEDED(hr) && (bind_flags & D3D11_BIND_DEPTH_STENCIL)) {
+        hr = lnv_d3d_create_dsv_slice_(d, t, 0u, 0u, false, &t->dsv);
     }
     return hr;
 }
@@ -863,6 +1005,8 @@ static LnvResult lnv_d3d_texture_create(void *self, const LnvGpuTextureDesc *des
     LnvD3D11_ *d = lnv_d3d_(self);
     LnvD3DTexture_ *t;
     D3D11_TEXTURE2D_DESC td;
+    DXGI_FORMAT view_fmt = lnv_d3d_format_(desc->format);
+    bool is_depth = lnv_gpu_format_is_depth_(desc->format);
     uint32_t layer;
     HRESULT hr;
     t = (LnvD3DTexture_ *)lnv_alloc(d->allocator, sizeof(LnvD3DTexture_), LNV_ALIGNOF(LnvD3DTexture_));
@@ -874,22 +1018,28 @@ static LnvResult lnv_d3d_texture_create(void *self, const LnvGpuTextureDesc *des
     t->height = desc->height;
     t->mips = desc->mip_levels;
     t->layers = desc->array_layers;
+    t->sample_count = desc->sample_count != 0 ? desc->sample_count : 1u;
     memset(&td, 0, sizeof(td));
     td.Width = desc->width;
     td.Height = desc->height;
     td.MipLevels = desc->mip_levels;
     td.ArraySize = desc->array_layers;
-    td.Format = lnv_d3d_format_(desc->format);
-    td.SampleDesc.Count = 1;
+    td.Format = (is_depth && (desc->usage & LNV_GPU_TEXTURE_SAMPLED)) ? lnv_d3d_depth_typeless_(desc->format) : view_fmt;
+    td.SampleDesc.Count = t->sample_count;
     td.Usage = D3D11_USAGE_DEFAULT;
+    if (desc->dimension == LNV_GPU_TEXTURE_DIMENSION_CUBE || desc->dimension == LNV_GPU_TEXTURE_DIMENSION_CUBE_ARRAY) {
+        td.MiscFlags |= D3D11_RESOURCE_MISC_TEXTURECUBE;
+    }
     if (desc->usage & LNV_GPU_TEXTURE_SAMPLED) td.BindFlags |= D3D11_BIND_SHADER_RESOURCE;
     if (desc->usage & LNV_GPU_TEXTURE_RENDER_TARGET) td.BindFlags |= D3D11_BIND_RENDER_TARGET;
+    if (desc->usage & LNV_GPU_TEXTURE_DEPTH_STENCIL) td.BindFlags |= D3D11_BIND_DEPTH_STENCIL;
     if (td.BindFlags == 0) td.BindFlags = D3D11_BIND_SHADER_RESOURCE;   /* copy-only textures */
     hr = LNV_COM(d->device, CreateTexture2D, &td, NULL, &t->texture);
-    if (SUCCEEDED(hr)) hr = lnv_d3d_texture_views_(d, t, td.BindFlags, td.Format);
+    if (SUCCEEDED(hr)) hr = lnv_d3d_texture_views_(d, t, td.BindFlags, view_fmt);
     if (FAILED(hr)) {
         LNV_D3D_RELEASE(t->srv);
         LNV_D3D_RELEASE(t->rtv);
+        LNV_D3D_RELEASE(t->dsv);
         LNV_D3D_RELEASE(t->texture);
         lnv_free(d->allocator, t, sizeof(LnvD3DTexture_), LNV_ALIGNOF(LnvD3DTexture_));
         return lnv_d3d_result_(d, hr, "CreateTexture2D");
@@ -909,6 +1059,7 @@ static void lnv_d3d_texture_free_(LnvD3D11_ *d, LnvD3DTexture_ *t)
 {
     LNV_D3D_RELEASE(t->srv);
     LNV_D3D_RELEASE(t->rtv);
+    LNV_D3D_RELEASE(t->dsv);
     LNV_D3D_RELEASE(t->texture);
     lnv_free(d->allocator, t, sizeof(LnvD3DTexture_), LNV_ALIGNOF(LnvD3DTexture_));
 }
@@ -932,19 +1083,23 @@ static LnvResult lnv_d3d_sampler_create(void *self, const LnvGpuSamplerDesc *des
     D3D11_SAMPLER_DESC sd;
     HRESULT hr;
     memset(&sd, 0, sizeof(sd));
-    if (desc->max_anisotropy > 1u) {
-        sd.Filter = D3D11_FILTER_ANISOTROPIC;
-    } else {
-        sd.Filter = D3D11_ENCODE_BASIC_FILTER(desc->min_filter == LNV_GPU_FILTER_LINEAR ? D3D11_FILTER_TYPE_LINEAR : D3D11_FILTER_TYPE_POINT,
-                                              desc->mag_filter == LNV_GPU_FILTER_LINEAR ? D3D11_FILTER_TYPE_LINEAR : D3D11_FILTER_TYPE_POINT,
-                                              desc->mip_filter == LNV_GPU_FILTER_LINEAR ? D3D11_FILTER_TYPE_LINEAR : D3D11_FILTER_TYPE_POINT,
-                                              D3D11_FILTER_REDUCTION_TYPE_STANDARD);
+    {
+        bool cmp = desc->compare != LNV_GPU_COMPARE_NONE;
+        if (desc->max_anisotropy > 1u) {
+            sd.Filter = cmp ? D3D11_FILTER_COMPARISON_ANISOTROPIC : D3D11_FILTER_ANISOTROPIC;
+        } else {
+            sd.Filter = D3D11_ENCODE_BASIC_FILTER(
+                desc->min_filter == LNV_GPU_FILTER_LINEAR ? D3D11_FILTER_TYPE_LINEAR : D3D11_FILTER_TYPE_POINT,
+                desc->mag_filter == LNV_GPU_FILTER_LINEAR ? D3D11_FILTER_TYPE_LINEAR : D3D11_FILTER_TYPE_POINT,
+                desc->mip_filter == LNV_GPU_FILTER_LINEAR ? D3D11_FILTER_TYPE_LINEAR : D3D11_FILTER_TYPE_POINT,
+                cmp ? D3D11_FILTER_REDUCTION_TYPE_COMPARISON : D3D11_FILTER_REDUCTION_TYPE_STANDARD);
+        }
+        sd.ComparisonFunc = cmp ? lnv_d3d_compare_(desc->compare) : D3D11_COMPARISON_NEVER;
     }
     sd.AddressU = lnv_d3d_address_(desc->address_u);
     sd.AddressV = lnv_d3d_address_(desc->address_v);
     sd.AddressW = lnv_d3d_address_(desc->address_w);
     sd.MaxAnisotropy = desc->max_anisotropy;
-    sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
     sd.MinLOD = desc->min_lod;
     sd.MaxLOD = desc->max_lod;
     hr = LNV_COM(d->device, CreateSamplerState, &sd, &s);
@@ -1053,6 +1208,7 @@ static void lnv_d3d_pipeline_free_(LnvD3D11_ *d, LnvD3DPipeline_ *p)
     LNV_D3D_RELEASE(p->ps);
     LNV_D3D_RELEASE(p->rasterizer);
     LNV_D3D_RELEASE(p->blend);
+    LNV_D3D_RELEASE(p->depth_stencil);
     lnv_free(d->allocator, p, sizeof(LnvD3DPipeline_), LNV_ALIGNOF(LnvD3DPipeline_));
 }
 
@@ -1060,7 +1216,8 @@ static LnvResult lnv_d3d_pipeline_create(void *self, const LnvGpuPipelineDesc *d
                                          LnvGpuNative *out)
 {
     LnvD3D11_ *d = lnv_d3d_(self);
-    const LnvD3DShader_ *vs = LNV_D3D_PTR(const LnvD3DShader_, vsn), *fs = LNV_D3D_PTR(const LnvD3DShader_, fsn);
+    const LnvD3DShader_ *vs = LNV_D3D_PTR(const LnvD3DShader_, vsn);
+    const LnvD3DShader_ *fs = fsn != 0 ? LNV_D3D_PTR(const LnvD3DShader_, fsn) : NULL;
     LnvD3DPipeline_ *p;
     D3D11_INPUT_ELEMENT_DESC elems[LNV_GPU_MAX_VERTEX_ATTRIBUTES];
     D3D11_RASTERIZER_DESC rd;
@@ -1071,16 +1228,18 @@ static LnvResult lnv_d3d_pipeline_create(void *self, const LnvGpuPipelineDesc *d
     if (p == NULL) return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "D3D11: out of memory");
     memset(p, 0, sizeof(*p));
     p->vs = vs->vs;
-    p->ps = fs->ps;
+    p->ps = fs != NULL ? fs->ps : NULL;
     (void)LNV_COM0(p->vs, AddRef);   /* the shaders may be destroyed while the pipeline lives */
-    (void)LNV_COM0(p->ps, AddRef);
+    if (p->ps != NULL) (void)LNV_COM0(p->ps, AddRef);
     p->topology = lnv_d3d_topology_(desc->topology);
     p->vb_count = desc->vertex_buffer_count;
     for (i = 0; i < desc->vertex_buffer_count; ++i) p->strides[i] = desc->vertex_buffers[i].stride;
     p->vs_binding_count = vs->binding_count;
     memcpy(p->vs_bindings, vs->bindings, vs->binding_count * sizeof(LnvGpuBindingDecl));
-    p->ps_binding_count = fs->binding_count;
-    memcpy(p->ps_bindings, fs->bindings, fs->binding_count * sizeof(LnvGpuBindingDecl));
+    if (fs != NULL) {
+        p->ps_binding_count = fs->binding_count;
+        memcpy(p->ps_bindings, fs->bindings, fs->binding_count * sizeof(LnvGpuBindingDecl));
+    }
 
     if (desc->attribute_count != 0) {
         for (i = 0; i < desc->attribute_count; ++i) {
@@ -1110,6 +1269,12 @@ static LnvResult lnv_d3d_pipeline_create(void *self, const LnvGpuPipelineDesc *d
     rd.FrontCounterClockwise = desc->front_face == LNV_GPU_FRONT_CCW ? TRUE : FALSE;
     rd.DepthClipEnable = TRUE;
     rd.ScissorEnable = TRUE;
+    rd.MultisampleEnable = desc->sample_count > 1u ? TRUE : FALSE;
+    if (desc->depth_stencil != NULL) {
+        rd.DepthBias = desc->depth_stencil->depth_bias;
+        rd.SlopeScaledDepthBias = desc->depth_stencil->depth_bias_slope_scale;
+        rd.DepthBiasClamp = desc->depth_stencil->depth_bias_clamp;
+    }
     hr = LNV_COM(d->device, CreateRasterizerState, &rd, &p->rasterizer);
     if (SUCCEEDED(hr)) {
         memset(&bd, 0, sizeof(bd));
@@ -1130,9 +1295,29 @@ static LnvResult lnv_d3d_pipeline_create(void *self, const LnvGpuPipelineDesc *d
         }
         hr = LNV_COM(d->device, CreateBlendState, &bd, &p->blend);
     }
+    if (SUCCEEDED(hr) && desc->depth_stencil != NULL) {
+        const LnvGpuDepthStencilState *ds_in = desc->depth_stencil;
+        D3D11_DEPTH_STENCIL_DESC dsd;
+        memset(&dsd, 0, sizeof(dsd));
+        dsd.DepthEnable = (ds_in->depth_test || ds_in->depth_write) ? TRUE : FALSE;
+        dsd.DepthWriteMask = ds_in->depth_write ? D3D11_DEPTH_WRITE_MASK_ALL : D3D11_DEPTH_WRITE_MASK_ZERO;
+        dsd.DepthFunc = ds_in->depth_test ? lnv_d3d_compare_(ds_in->depth_compare) : D3D11_COMPARISON_ALWAYS;
+        dsd.StencilEnable = ds_in->stencil_test ? TRUE : FALSE;
+        dsd.StencilReadMask = ds_in->stencil_read_mask;
+        dsd.StencilWriteMask = ds_in->stencil_write_mask;
+        dsd.FrontFace.StencilFunc = lnv_d3d_compare_(ds_in->stencil_front.compare);
+        dsd.FrontFace.StencilFailOp = lnv_d3d_stencil_op_(ds_in->stencil_front.fail_op);
+        dsd.FrontFace.StencilDepthFailOp = lnv_d3d_stencil_op_(ds_in->stencil_front.depth_fail_op);
+        dsd.FrontFace.StencilPassOp = lnv_d3d_stencil_op_(ds_in->stencil_front.pass_op);
+        dsd.BackFace.StencilFunc = lnv_d3d_compare_(ds_in->stencil_back.compare);
+        dsd.BackFace.StencilFailOp = lnv_d3d_stencil_op_(ds_in->stencil_back.fail_op);
+        dsd.BackFace.StencilDepthFailOp = lnv_d3d_stencil_op_(ds_in->stencil_back.depth_fail_op);
+        dsd.BackFace.StencilPassOp = lnv_d3d_stencil_op_(ds_in->stencil_back.pass_op);
+        hr = LNV_COM(d->device, CreateDepthStencilState, &dsd, &p->depth_stencil);
+    }
     if (FAILED(hr)) {
         lnv_d3d_pipeline_free_(d, p);
-        return lnv_d3d_result_(d, hr, "CreateRasterizerState/CreateBlendState");
+        return lnv_d3d_result_(d, hr, "CreateRasterizerState/CreateBlendState/CreateDepthStencilState");
     }
     *out = LNV_D3D_NATIVE(p);
     return LNV_OK;
@@ -1315,7 +1500,8 @@ static LnvResult lnv_d3d_apply_bindings_(LnvD3D11_ *d, const LnvGpuBindingDecl *
                 cache->cb_first[slot] = first;
                 cache->cb_count[slot] = num;
             }
-        } else if (b->kind == LNV_GPU_BINDING_TEXTURE || b->kind == LNV_GPU_BINDING_TEXTURE_ARRAY) {
+        } else if (b->kind == LNV_GPU_BINDING_TEXTURE || b->kind == LNV_GPU_BINDING_TEXTURE_ARRAY ||
+                   b->kind == LNV_GPU_BINDING_TEXTURE_CUBE || b->kind == LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY) {
             ID3D11ShaderResourceView *srv = LNV_D3D_PTR(LnvD3DTexture_, obj)->srv;
             if (cache->srv[slot] != srv) {
                 if (vertex_stage) LNV_COM(d->context, VSSetShaderResources, slot, 1, &srv);
@@ -1367,20 +1553,77 @@ static LnvResult lnv_d3d_before_draw_(LnvD3D11_ *d)
     return lnv_d3d_apply_bindings_(d, p->ps_bindings, p->ps_binding_count, false);
 }
 
-static void lnv_d3d_begin_pass_(LnvD3D11_ *d, const LnvGpuCmd *c)
+static void lnv_d3d_release_pass_views_(LnvD3D11_ *d)
 {
-    ID3D11RenderTargetView *rtv[LNV_GPU_MAX_COLOR_TARGETS];
+    uint32_t i;
+    for (i = 0; i < LNV_GPU_MAX_COLOR_TARGETS; ++i) {
+        if (d->pass_rtv_temp[i]) LNV_D3D_RELEASE(d->pass_rtvs[i]);
+        d->pass_rtvs[i] = NULL;
+        d->pass_rtv_temp[i] = false;
+    }
+    if (d->pass_dsv_temp) LNV_D3D_RELEASE(d->pass_dsv);
+    d->pass_dsv = NULL;
+    d->pass_dsv_temp = false;
+}
+
+static LnvResult lnv_d3d_begin_pass_(LnvD3D11_ *d, const LnvGpuCmd *c)
+{
     D3D11_VIEWPORT vp;
     D3D11_RECT sc;
     uint32_t i, n = c->u.begin_pass.count;
+    HRESULT hr = S_OK;
     lnv_d3d_unbind_srvs_(d);
-    for (i = 0; i < n; ++i) rtv[i] = LNV_D3D_PTR(LnvD3DTexture_, c->u.begin_pass.attachments[i].texture)->rtv;
-    LNV_COM(d->context, OMSetRenderTargets, n, rtv, NULL);
-    d->pass_rt_count = n;
+    lnv_d3d_release_pass_views_(d);
     for (i = 0; i < n; ++i) {
         const LnvGpuPassAttachment *a = &c->u.begin_pass.attachments[i];
-        if (a->load == LNV_GPU_LOAD_CLEAR) LNV_COM(d->context, ClearRenderTargetView, rtv[i], a->clear);
-        else if (a->load == LNV_GPU_LOAD_DONT_CARE) LNV_COM(d->context1, DiscardView, (ID3D11View *)rtv[i]);
+        const LnvD3DTexture_ *t = LNV_D3D_PTR(const LnvD3DTexture_, a->texture);
+        if (a->mip_level == 0 && a->array_layer == 0 && t->rtv != NULL) {
+            d->pass_rtvs[i] = t->rtv;
+            d->pass_rtv_temp[i] = false;
+        } else {
+            hr = lnv_d3d_create_rtv_slice_(d, t, lnv_d3d_format_(t->format), a->mip_level, a->array_layer, &d->pass_rtvs[i]);
+            if (FAILED(hr)) {
+                lnv_d3d_release_pass_views_(d);
+                return lnv_d3d_result_(d, hr, "CreateRenderTargetView (slice)");
+            }
+            d->pass_rtv_temp[i] = true;
+        }
+    }
+    if (c->u.begin_pass.has_depth) {
+        const LnvGpuPassDepthAttachment *da = &c->u.begin_pass.depth;
+        const LnvD3DTexture_ *dt = LNV_D3D_PTR(const LnvD3DTexture_, da->texture);
+        if (da->mip_level == 0 && da->array_layer == 0 && !da->depth_read_only && dt->dsv != NULL) {
+            d->pass_dsv = dt->dsv;
+            d->pass_dsv_temp = false;
+        } else {
+            hr = lnv_d3d_create_dsv_slice_(d, dt, da->mip_level, da->array_layer, da->depth_read_only, &d->pass_dsv);
+            if (FAILED(hr)) {
+                lnv_d3d_release_pass_views_(d);
+                return lnv_d3d_result_(d, hr, "CreateDepthStencilView (slice)");
+            }
+            d->pass_dsv_temp = true;
+        }
+    }
+    LNV_COM(d->context, OMSetRenderTargets, n, n != 0 ? d->pass_rtvs : NULL, d->pass_dsv);
+    d->pass_rt_count = n;
+    d->pass_stencil_ref = 0u;
+    for (i = 0; i < n; ++i) {
+        const LnvGpuPassAttachment *a = &c->u.begin_pass.attachments[i];
+        if (a->load == LNV_GPU_LOAD_CLEAR) LNV_COM(d->context, ClearRenderTargetView, d->pass_rtvs[i], a->clear);
+        else if (a->load == LNV_GPU_LOAD_DONT_CARE) LNV_COM(d->context1, DiscardView, (ID3D11View *)d->pass_rtvs[i]);
+    }
+    if (c->u.begin_pass.has_depth) {
+        const LnvGpuPassDepthAttachment *da = &c->u.begin_pass.depth;
+        UINT clear_flags = 0u;
+        bool has_stencil = lnv_gpu_format_has_stencil_(da->format);
+        if (da->depth_load == LNV_GPU_LOAD_CLEAR) clear_flags |= D3D11_CLEAR_DEPTH;
+        if (has_stencil && da->stencil_load == LNV_GPU_LOAD_CLEAR) clear_flags |= D3D11_CLEAR_STENCIL;
+        if (clear_flags != 0u) {
+            LNV_COM(d->context, ClearDepthStencilView, d->pass_dsv, clear_flags, da->clear_depth, (UINT8)da->clear_stencil);
+        } else if (da->depth_load == LNV_GPU_LOAD_DONT_CARE &&
+                   (!has_stencil || da->stencil_load == LNV_GPU_LOAD_DONT_CARE) && !da->depth_read_only) {
+            LNV_COM(d->context1, DiscardView, (ID3D11View *)d->pass_dsv);
+        }
     }
     vp.TopLeftX = 0.0f;
     vp.TopLeftY = 0.0f;
@@ -1398,20 +1641,36 @@ static void lnv_d3d_begin_pass_(LnvD3D11_ *d, const LnvGpuCmd *c)
     memset(d->vb, 0, sizeof(d->vb));
     d->vb_dirty = true;
     memset(d->groups, 0, sizeof(d->groups));
+    return LNV_OK;
 }
 
 static void lnv_d3d_end_pass_(LnvD3D11_ *d, const LnvGpuCmd *begin)
 {
     uint32_t i;
+    LNV_COM(d->context, OMSetRenderTargets, 0, NULL, NULL);
     if (begin != NULL) {
         for (i = 0; i < begin->u.begin_pass.count; ++i) {
             const LnvGpuPassAttachment *a = &begin->u.begin_pass.attachments[i];
-            if (a->store == LNV_GPU_STORE_DONT_CARE) {
-                LNV_COM(d->context1, DiscardView, (ID3D11View *)LNV_D3D_PTR(LnvD3DTexture_, a->texture)->rtv);
+            if (a->resolve_texture != 0) {
+                const LnvD3DTexture_ *src = LNV_D3D_PTR(const LnvD3DTexture_, a->texture);
+                const LnvD3DTexture_ *res = LNV_D3D_PTR(const LnvD3DTexture_, a->resolve_texture);
+                UINT src_sub = a->mip_level + a->array_layer * src->mips;
+                UINT dst_sub = a->resolve_mip + a->resolve_layer * res->mips;
+                LNV_COM(d->context, ResolveSubresource, (ID3D11Resource *)res->texture, dst_sub,
+                        (ID3D11Resource *)src->texture, src_sub, lnv_d3d_format_(a->format));
+            }
+            if (a->store == LNV_GPU_STORE_DONT_CARE && d->pass_rtvs[i] != NULL) {
+                LNV_COM(d->context1, DiscardView, (ID3D11View *)d->pass_rtvs[i]);
             }
         }
+        if (begin->u.begin_pass.has_depth && d->pass_dsv != NULL && !begin->u.begin_pass.depth.depth_read_only &&
+            begin->u.begin_pass.depth.depth_store == LNV_GPU_STORE_DONT_CARE &&
+            (!lnv_gpu_format_has_stencil_(begin->u.begin_pass.depth.format) ||
+             begin->u.begin_pass.depth.stencil_store == LNV_GPU_STORE_DONT_CARE)) {
+            LNV_COM(d->context1, DiscardView, (ID3D11View *)d->pass_dsv);
+        }
     }
-    LNV_COM(d->context, OMSetRenderTargets, 0, NULL, NULL);
+    lnv_d3d_release_pass_views_(d);
     d->pass_rt_count = 0;
 }
 
@@ -1530,8 +1789,8 @@ static LnvResult lnv_d3d_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
         const LnvGpuCmd *c = &cmds[i];
         switch (c->type) {
         case LNV_GPU_CMD_BEGIN_PASS:
-            lnv_d3d_begin_pass_(d, c);
-            pass = c;
+            r = lnv_d3d_begin_pass_(d, c);
+            if (r == LNV_OK) pass = c;
             break;
         case LNV_GPU_CMD_END_PASS:
             lnv_d3d_end_pass_(d, pass);
@@ -1546,11 +1805,19 @@ static LnvResult lnv_d3d_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
             LNV_COM(d->context, PSSetShader, p->ps, NULL, 0);
             LNV_COM(d->context, RSSetState, p->rasterizer);
             LNV_COM(d->context, OMSetBlendState, p->blend, factor, 0xFFFFFFFFu);
-            LNV_COM(d->context, OMSetDepthStencilState, d->no_depth, 0);
+            LNV_COM(d->context, OMSetDepthStencilState, p->depth_stencil != NULL ? p->depth_stencil : d->no_depth,
+                    d->pass_stencil_ref);
             d->pipeline = p;
             d->vb_dirty = true;   /* strides come from the pipeline */
             break;
         }
+        case LNV_GPU_CMD_SET_STENCIL_REF:
+            d->pass_stencil_ref = c->u.stencil_ref.reference & 0xFFu;
+            if (d->pipeline != NULL) {
+                LNV_COM(d->context, OMSetDepthStencilState,
+                        d->pipeline->depth_stencil != NULL ? d->pipeline->depth_stencil : d->no_depth, d->pass_stencil_ref);
+            }
+            break;
         case LNV_GPU_CMD_SET_VIEWPORT: {
             D3D11_VIEWPORT vp;
             vp.TopLeftX = c->u.viewport.x;
@@ -1674,6 +1941,22 @@ static LnvResult lnv_d3d_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
             break;
         }
         case LNV_GPU_CMD_COPY_TEXTURE_TO_BUFFER: r = lnv_d3d_copy_to_readback_(d, frame, c); break;
+        case LNV_GPU_CMD_COPY_TEXTURE: {
+            const LnvD3DTexture_ *src = LNV_D3D_PTR(const LnvD3DTexture_, c->u.copy_tex_to_tex.src);
+            const LnvD3DTexture_ *dst = LNV_D3D_PTR(const LnvD3DTexture_, c->u.copy_tex_to_tex.dst);
+            const LnvGpuTextureRegion *sr = &c->u.copy_tex_to_tex.src_region;
+            const LnvGpuTextureRegion *dr = &c->u.copy_tex_to_tex.dst_region;
+            D3D11_BOX box;
+            box.left = sr->x;
+            box.right = sr->x + sr->width;
+            box.top = sr->y;
+            box.bottom = sr->y + sr->height;
+            box.front = 0;
+            box.back = 1;
+            LNV_COM(d->context, CopySubresourceRegion, (ID3D11Resource *)dst->texture, dr->mip + dr->layer * dst->mips, dr->x,
+                    dr->y, 0, (ID3D11Resource *)src->texture, sr->mip + sr->layer * src->mips, &box);
+            break;
+        }
         case LNV_GPU_CMD_TIMESTAMP: {
             LnvD3DTimingSlot_ *slot = &d->timing[frame % LNV_GPU_MAX_FRAMES_IN_FLIGHT];
             if (slot->ts != NULL && c->u.timestamp.index < d->timing_count && slot->ts[c->u.timestamp.index] != NULL) {

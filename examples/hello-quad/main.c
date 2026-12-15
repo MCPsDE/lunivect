@@ -84,6 +84,7 @@ static bool hq_frame(void *user, LnvApp *app, const LnvAppFrame *fr)
     att.clear[1] = 0.08f;
     att.clear[2] = 0.12f;
     att.clear[3] = 1.0f;
+    rp = lnv_gpu_render_pass_desc_default();
     rp.color = &att;
     rp.color_count = 1;
     lnv_gpu_cmd_begin_render_pass(fr->cmd, &rp);

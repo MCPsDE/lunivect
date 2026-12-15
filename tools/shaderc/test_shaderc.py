@@ -19,10 +19,12 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import shaderc  # noqa: E402
 
 SIT_CBUFFER, SIT_TEXTURE, SIT_SAMPLER, SIT_UAV = 0, 2, 3, 4
-UB, TEX, TEX_ARR, SMP = (
+UB, TEX, TEX_ARR, TEX_CUBE, TEX_CUBE_ARR, SMP = (
     "LNV_GPU_BINDING_UNIFORM_BUFFER",
     "LNV_GPU_BINDING_TEXTURE",
     "LNV_GPU_BINDING_TEXTURE_ARRAY",
+    "LNV_GPU_BINDING_TEXTURE_CUBE",
+    "LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY",
     "LNV_GPU_BINDING_SAMPLER",
 )
 
@@ -186,6 +188,15 @@ class ReflectTest(Base):
         self.assertRaisesMsg("is a Texture3D, which is not supported", self.reflect,
                              [("tex", SIT_TEXTURE, 0, 1, 8)], spec=spec)
 
+    def test_texture_cube_reflection(self):
+        spec = {"bindings": {"cube": {"group": 1, "binding": 0}, "carr": {"group": 1, "binding": 2},
+                             "smp": {"group": 1, "binding": 1}}}
+        decls = self.reflect([("cube", SIT_TEXTURE, 0, 1, shaderc.SRV_DIM_TEXTURECUBE),
+                              ("carr", SIT_TEXTURE, 1, 1, shaderc.SRV_DIM_TEXTURECUBEARRAY),
+                              ("smp", SIT_SAMPLER, 0, 1)], spec=spec)
+        self.assertEqual(decls, [(1, 0, TEX_CUBE, 0, 0, "cube"), (1, 1, SMP, 0, 0, "smp"),
+                                 (1, 2, TEX_CUBE_ARR, 0, 1, "carr")])
+
     def test_bindings_and_slots(self):
         decls = self.reflect([("Params", SIT_CBUFFER, 3, 1), ("tex", SIT_TEXTURE, 5, 1), ("smp", SIT_SAMPLER, 2, 1)],
                              [("Params", 48)])
@@ -263,6 +274,18 @@ class SpirvTest(Base):
         # Mismatch: SPIR-V is Texture2DArray but DXBC declared Texture2D
         self.assertRaisesMsg("'tex' is LNV_GPU_BINDING_TEXTURE_ARRAY (t3) for DXC but LNV_GPU_BINDING_TEXTURE (t3) for FXC",
                              shaderc.reflect_spirv, "ps", "fragment", fragment_module(extra=extra), FRAG_DECLS, FRAG_CBUFFERS)
+
+    def test_texture_cube_spirv(self):
+        extra_cube = [inst(S.OP_TYPE_IMAGE, 20, 99, S.SPV_DIM_CUBE, 0, 0, 0, 1, 0)]
+        cube_decls = [(0, 0, UB, 32, 0, "Params"), (1, 0, TEX_CUBE, 0, 3, "tex"), (1, 1, SMP, 0, 2, "smp")]
+        vulkan, cross, _ = shaderc.reflect_spirv("ps", "fragment", fragment_module(extra=extra_cube), cube_decls, FRAG_CBUFFERS)
+        vk = shaderc.SpirvModule(S.SpirvModule.pack(vulkan))
+        self.assertEqual((vk.decoration(3, SET)[1], vk.decoration(3, BIND)[1]), (1, 0))
+        extra_carr = [inst(S.OP_TYPE_IMAGE, 20, 99, S.SPV_DIM_CUBE, 0, 1, 0, 1, 0)]
+        carr_decls = [(0, 0, UB, 32, 0, "Params"), (1, 0, TEX_CUBE_ARR, 0, 3, "tex"), (1, 1, SMP, 0, 2, "smp")]
+        shaderc.reflect_spirv("ps", "fragment", fragment_module(extra=extra_carr), carr_decls, FRAG_CBUFFERS)
+        self.assertRaisesMsg("'tex' is LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY (t3) for DXC but LNV_GPU_BINDING_TEXTURE_CUBE (t3) for FXC",
+                             shaderc.reflect_spirv, "ps", "fragment", fragment_module(extra=extra_carr), cube_decls, FRAG_CBUFFERS)
 
     def test_resource_fxc_removed(self):
         self.assertRaisesMsg("DXC keeps resource 'smp'", shaderc.reflect_spirv, "ps", "fragment", fragment_module(),
@@ -401,6 +424,28 @@ class EndToEndTest(Base):
         c = shaderc.compile_entry(spec, json.loads(spec.read_text()), self.d / "s.hlsl", "fragment", "ps", self.tools, self.d)
         self.assertIn(b"texture2d_array<float>", c["msl"])
         self.assertIn(b"[[texture(2)]]", c["msl"])
+
+    def test_compile_texture_cube_and_cmp_sampler(self):
+        spec = self.spec("Texture2D shadow : register(t0); TextureCube cube : register(t1); "
+                         "TextureCubeArray carr : register(t2);\n"
+                         "SamplerState s : register(s0); SamplerComparisonState cs : register(s1);\n"
+                         "float4 ps(float4 p : SV_Position) : SV_Target {\n"
+                         "  float sh = shadow.SampleCmpLevelZero(cs, p.xy, 0.5);\n"
+                         "  return cube.Sample(s, p.xyz) + carr.Sample(s, p) * sh;\n"
+                         "}\n",
+                         [{"stage": "fragment", "entry": "ps"}],
+                         {"shadow": {"group": 1, "binding": 0}, "cube": {"group": 1, "binding": 1},
+                          "carr": {"group": 1, "binding": 2}, "s": {"group": 1, "binding": 3},
+                          "cs": {"group": 1, "binding": 4}})
+        out = shaderc.generate(spec, self.d / "gen_cube", self.tools)
+        text = out.read_text()
+        self.assertIn("{1, 1, LNV_GPU_BINDING_TEXTURE_CUBE, 0, 1}, /* cube */", text)
+        self.assertIn("{1, 2, LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY, 0, 2}, /* carr */", text)
+        self.assertIn("{1, 4, LNV_GPU_BINDING_SAMPLER, 0, 1}, /* cs */", text)
+        c = shaderc.compile_entry(spec, json.loads(spec.read_text()), self.d / "s.hlsl", "fragment", "ps", self.tools, self.d)
+        self.assertIn(b"texturecube<float>", c["msl"])
+        self.assertIn(b"texturecube_array<float>", c["msl"])
+        self.assertIn(b".sample_compare(", c["msl"])
 
     def test_vertex_input_order(self):
         spec = self.spec("float4 vs(float2 a : TEXCOORD1, float2 b : TEXCOORD0) : SV_Position { return float4(a + b, 0, 1); }\n",

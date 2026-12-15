@@ -103,7 +103,7 @@ typedef struct LnvVkTexture_ {
     VkFormat vk_format;
     LnvGpuFormat format;
     LnvGpuTextureDimension dimension;
-    uint32_t width, height, mips, layers;
+    uint32_t width, height, mips, layers, sample_count;
     VkImageLayout layout[LNV_VK_MAX_MIPS];
     VkImageLayout import_initial, import_final;
     uint64_t import_exec;          /* imported: execute in which the layout was last reset to import_initial */
@@ -163,6 +163,8 @@ typedef struct LnvVkFrame_ {
     uint32_t cb_count, cb_cap, cb_used;
     VkDescriptorPool *pools;
     uint32_t pool_count, pool_cap, pool_used;
+    VkImageView *temp_views;
+    uint32_t temp_view_count, temp_view_cap;
     VkQueryPool query_pool;
     bool timing_need_begin;
     bool timing_began;
@@ -203,7 +205,7 @@ typedef struct LnvVk_ {
     struct VolkDeviceTable dt;
     VkDebugUtilsMessengerEXT messenger;
     VmaAllocator vma;
-    bool swapchain_ext, present_wait, debug_names, anisotropy, independent_blend;
+    bool swapchain_ext, present_wait, debug_names, anisotropy, independent_blend, depth_bias_clamp, cube_array;
 #if LNV_VK_HAS_ANDROID_AHB
     bool ahb_ext;
     bool foreign_ext;
@@ -228,6 +230,7 @@ typedef struct LnvVk_ {
     VkCommandBuffer cb;
     uint64_t exec_serial;
     const LnvVkPipeline_ *pipeline;
+    const LnvVkTexture_ *pass_ro_depth;
     LnvGpuResolvedBinding bound[LNV_GPU_MAX_BIND_GROUPS][LNV_GPU_MAX_BINDINGS_PER_GROUP];
     bool group_dirty[LNV_GPU_MAX_BIND_GROUPS];
     uint32_t pass_w, pass_h;
@@ -343,7 +346,63 @@ static VkFormat lnv_vk_format_(LnvGpuFormat f)
     case LNV_GPU_FORMAT_R32_UINT: return VK_FORMAT_R32_UINT;
     case LNV_GPU_FORMAT_R16_UNORM: return VK_FORMAT_R16_UNORM;
     case LNV_GPU_FORMAT_RG16_UNORM: return VK_FORMAT_R16G16_UNORM;
+    case LNV_GPU_FORMAT_D16_UNORM: return VK_FORMAT_D16_UNORM;
+    case LNV_GPU_FORMAT_D24_UNORM_S8_UINT: return VK_FORMAT_D24_UNORM_S8_UINT;
+    case LNV_GPU_FORMAT_D32_FLOAT: return VK_FORMAT_D32_SFLOAT;
+    case LNV_GPU_FORMAT_D32_FLOAT_S8_UINT: return VK_FORMAT_D32_SFLOAT_S8_UINT;
     default: return VK_FORMAT_UNDEFINED;
+    }
+}
+
+static VkImageAspectFlags lnv_vk_aspect_(LnvGpuFormat f)
+{
+    if (lnv_gpu_format_is_depth_(f)) {
+        return VK_IMAGE_ASPECT_DEPTH_BIT |
+               (lnv_gpu_format_has_stencil_(f) ? VK_IMAGE_ASPECT_STENCIL_BIT : (VkImageAspectFlags)0);
+    }
+    return VK_IMAGE_ASPECT_COLOR_BIT;
+}
+
+static VkImageAspectFlags lnv_vk_sample_aspect_(LnvGpuFormat f)
+{
+    return lnv_gpu_format_is_depth_(f) ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
+}
+
+static VkSampleCountFlagBits lnv_vk_samples_(uint32_t sample_count)
+{
+    switch (sample_count) {
+    case 8u: return VK_SAMPLE_COUNT_8_BIT;
+    case 4u: return VK_SAMPLE_COUNT_4_BIT;
+    case 2u: return VK_SAMPLE_COUNT_2_BIT;
+    default: return VK_SAMPLE_COUNT_1_BIT;
+    }
+}
+
+static VkCompareOp lnv_vk_compare_(LnvGpuCompareOp op)
+{
+    switch (op) {
+    case LNV_GPU_COMPARE_NEVER: return VK_COMPARE_OP_NEVER;
+    case LNV_GPU_COMPARE_LESS: return VK_COMPARE_OP_LESS;
+    case LNV_GPU_COMPARE_EQUAL: return VK_COMPARE_OP_EQUAL;
+    case LNV_GPU_COMPARE_LESS_EQUAL: return VK_COMPARE_OP_LESS_OR_EQUAL;
+    case LNV_GPU_COMPARE_GREATER: return VK_COMPARE_OP_GREATER;
+    case LNV_GPU_COMPARE_NOT_EQUAL: return VK_COMPARE_OP_NOT_EQUAL;
+    case LNV_GPU_COMPARE_GREATER_EQUAL: return VK_COMPARE_OP_GREATER_OR_EQUAL;
+    default: return VK_COMPARE_OP_ALWAYS;
+    }
+}
+
+static VkStencilOp lnv_vk_stencil_op_(LnvGpuStencilOp op)
+{
+    switch (op) {
+    case LNV_GPU_STENCIL_ZERO: return VK_STENCIL_OP_ZERO;
+    case LNV_GPU_STENCIL_REPLACE: return VK_STENCIL_OP_REPLACE;
+    case LNV_GPU_STENCIL_INCR_CLAMP: return VK_STENCIL_OP_INCREMENT_AND_CLAMP;
+    case LNV_GPU_STENCIL_DECR_CLAMP: return VK_STENCIL_OP_DECREMENT_AND_CLAMP;
+    case LNV_GPU_STENCIL_INVERT: return VK_STENCIL_OP_INVERT;
+    case LNV_GPU_STENCIL_INCR_WRAP: return VK_STENCIL_OP_INCREMENT_AND_WRAP;
+    case LNV_GPU_STENCIL_DECR_WRAP: return VK_STENCIL_OP_DECREMENT_AND_WRAP;
+    default: return VK_STENCIL_OP_KEEP;
     }
 }
 
@@ -384,6 +443,7 @@ static const char *lnv_vk_missing_feature_(const LnvVk_ *d, VkFormat f, LnvGpuTe
     have = fp.optimalTilingFeatures;
     if ((usage & LNV_GPU_TEXTURE_SAMPLED) && !(have & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) return "sampling";
     if ((usage & LNV_GPU_TEXTURE_RENDER_TARGET) && !(have & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) return "rendering";
+    if ((usage & LNV_GPU_TEXTURE_DEPTH_STENCIL) && !(have & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) return "depth/stencil";
     if ((usage & LNV_GPU_TEXTURE_COPY_SRC) && !(have & VK_FORMAT_FEATURE_TRANSFER_SRC_BIT)) return "copying from";
     if ((usage & LNV_GPU_TEXTURE_COPY_DST) && !(have & VK_FORMAT_FEATURE_TRANSFER_DST_BIT)) return "copying to";
     return "";
@@ -397,6 +457,15 @@ static void lnv_vk_layout_dst_(VkImageLayout l, VkPipelineStageFlags *stage, VkA
     case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
         *stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
         *access = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+        break;
+    case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:
+        *stage = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+        *access = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+        break;
+    case VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL:
+        *stage = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
+                 VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+        *access = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_SHADER_READ_BIT;
         break;
     case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
         *stage = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
@@ -519,7 +588,7 @@ static void lnv_vk_transition_(LnvVk_ *d, LnvVkTexture_ *t, uint32_t base, uint3
         b->srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         b->dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
         b->image = t->image;
-        b->subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        b->subresourceRange.aspectMask = lnv_vk_aspect_(t->format);
         b->subresourceRange.baseMipLevel = m;
         b->subresourceRange.levelCount = run;
         b->subresourceRange.baseArrayLayer = 0;
@@ -631,6 +700,8 @@ static LnvResult lnv_vk_frame_enter_(LnvVk_ *d, uint64_t frame)
             if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkResetCommandPool");
         }
         for (i = 0; i < f->pool_used && i < f->pool_count; ++i) (void)d->dt.vkResetDescriptorPool(d->device, f->pools[i], 0);
+        for (i = 0; i < f->temp_view_count; ++i) d->dt.vkDestroyImageView(d->device, f->temp_views[i], NULL);
+        f->temp_view_count = 0;
     }
     f->cb_used = 0;
     f->pool_used = 0;
@@ -748,11 +819,13 @@ static void lnv_vk_frames_destroy_(LnvVk_ *d)
     for (i = 0; i < LNV_GPU_MAX_FRAMES_IN_FLIGHT; ++i) {
         LnvVkFrame_ *f = &d->frames[i];
         if (f->query_pool != VK_NULL_HANDLE) d->dt.vkDestroyQueryPool(d->device, f->query_pool, NULL);
+        for (k = 0; k < f->temp_view_count; ++k) d->dt.vkDestroyImageView(d->device, f->temp_views[k], NULL);
         for (k = 0; k < f->pool_count; ++k) d->dt.vkDestroyDescriptorPool(d->device, f->pools[k], NULL);
         if (f->cmd_pool != VK_NULL_HANDLE) d->dt.vkDestroyCommandPool(d->device, f->cmd_pool, NULL);
         if (f->fence != VK_NULL_HANDLE) d->dt.vkDestroyFence(d->device, f->fence, NULL);
         lnv_vk_free_(d, f->cbs, (size_t)f->cb_cap * sizeof(VkCommandBuffer));
         lnv_vk_free_(d, f->pools, (size_t)f->pool_cap * sizeof(VkDescriptorPool));
+        lnv_vk_free_(d, f->temp_views, (size_t)f->temp_view_cap * sizeof(VkImageView));
         LNV_VK_ZERO(*f);
     }
 }
@@ -788,6 +861,8 @@ static void lnv_vk_release_device_(LnvVk_ *d)
     d->present_wait = false;
     d->anisotropy = false;
     d->independent_blend = false;
+    d->depth_bias_clamp = false;
+    d->cube_array = false;
 #if LNV_VK_HAS_ANDROID_AHB
     d->ahb_ext = false;
     d->foreign_ext = false;
@@ -803,6 +878,7 @@ static void lnv_vk_release_device_(LnvVk_ *d)
     d->external_frame = 0;
     d->cb = VK_NULL_HANDLE;
     d->pipeline = NULL;
+    d->pass_ro_depth = NULL;
     d->wait_count = 0;
     d->imported_count = 0;
     d->exec_error = LNV_OK;
@@ -864,8 +940,17 @@ static LnvGpuFormatFeatures lnv_vk_format_features(void *self, LnvGpuFormat form
         (opt & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) != 0u) {
         bits |= LNV_GPU_FORMAT_FEATURE_SWAPCHAIN;
     }
+    if (lnv_gpu_format_is_depth_(format) && (opt & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0u) {
+        bits |= LNV_GPU_FORMAT_FEATURE_DEPTH_STENCIL;
+        if (d->caps.max_msaa_samples > 1u) {
+            bits |= LNV_GPU_FORMAT_FEATURE_MSAA;
+        }
+    }
     if ((opt & VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT) != 0u && d->caps.max_msaa_samples > 1u) {
         bits |= LNV_GPU_FORMAT_FEATURE_MSAA;
+        if (!lnv_gpu_format_is_integer_(format)) {
+            bits |= LNV_GPU_FORMAT_FEATURE_MSAA_RESOLVE;
+        }
     }
     return bits;
 }
@@ -1032,7 +1117,8 @@ static LnvResult lnv_vk_buffer_read(void *self, LnvGpuNative n, uint64_t offset,
 
 /* ==== Textures ================================================================================================ */
 
-static VkResult lnv_vk_view_(const LnvVk_ *d, VkImage image, VkFormat format, VkImageViewType view_type, uint32_t mips,
+static VkResult lnv_vk_view_(const LnvVk_ *d, VkImage image, VkFormat format, VkImageViewType view_type,
+                             VkImageAspectFlags aspect, uint32_t base_mip, uint32_t mips, uint32_t base_layer,
                              uint32_t layers, VkImageView *out)
 {
     VkImageViewCreateInfo vi;
@@ -1045,10 +1131,10 @@ static VkResult lnv_vk_view_(const LnvVk_ *d, VkImage image, VkFormat format, Vk
     vi.components.g = VK_COMPONENT_SWIZZLE_IDENTITY;
     vi.components.b = VK_COMPONENT_SWIZZLE_IDENTITY;
     vi.components.a = VK_COMPONENT_SWIZZLE_IDENTITY;
-    vi.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-    vi.subresourceRange.baseMipLevel = 0;
+    vi.subresourceRange.aspectMask = aspect;
+    vi.subresourceRange.baseMipLevel = base_mip;
     vi.subresourceRange.levelCount = mips;
-    vi.subresourceRange.baseArrayLayer = 0;
+    vi.subresourceRange.baseArrayLayer = base_layer;
     vi.subresourceRange.layerCount = layers;
     return d->dt.vkCreateImageView(d->device, &vi, NULL, out);
 }
@@ -1058,16 +1144,42 @@ static LnvResult lnv_vk_texture_views_(LnvVk_ *d, LnvVkTexture_ *t, LnvGpuTextur
 {
     VkResult vr;
     if (usage & LNV_GPU_TEXTURE_SAMPLED) {
-        VkImageViewType vt = t->dimension == LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY ? VK_IMAGE_VIEW_TYPE_2D_ARRAY
-                                                                                : VK_IMAGE_VIEW_TYPE_2D;
-        vr = lnv_vk_view_(d, t->image, t->vk_format, vt, t->mips, t->layers, &t->view);
+        VkImageViewType vt = VK_IMAGE_VIEW_TYPE_2D;
+        if (t->dimension == LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY) vt = VK_IMAGE_VIEW_TYPE_2D_ARRAY;
+        else if (t->dimension == LNV_GPU_TEXTURE_DIMENSION_CUBE) vt = VK_IMAGE_VIEW_TYPE_CUBE;
+        else if (t->dimension == LNV_GPU_TEXTURE_DIMENSION_CUBE_ARRAY) vt = VK_IMAGE_VIEW_TYPE_CUBE_ARRAY;
+        vr = lnv_vk_view_(d, t->image, t->vk_format, vt, lnv_vk_sample_aspect_(t->format), 0u, t->mips, 0u, t->layers,
+                          &t->view);
         if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkCreateImageView");
     }
-    if (usage & LNV_GPU_TEXTURE_RENDER_TARGET) {
-        vr = lnv_vk_view_(d, t->image, t->vk_format, VK_IMAGE_VIEW_TYPE_2D, 1, 1, &t->rt_view);
+    if (usage & (LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_DEPTH_STENCIL)) {
+        vr = lnv_vk_view_(d, t->image, t->vk_format, VK_IMAGE_VIEW_TYPE_2D, lnv_vk_aspect_(t->format), 0u, 1u, 0u, 1u,
+                          &t->rt_view);
         if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkCreateImageView");
     }
     return LNV_OK;
+}
+
+static VkImageView lnv_vk_slice_view_(LnvVk_ *d, LnvVkTexture_ *t, uint32_t mip, uint32_t layer)
+{
+    LnvVkFrame_ *f;
+    VkImageView v = VK_NULL_HANDLE;
+    VkResult vr;
+    if (mip == 0u && layer == 0u && t->rt_view != VK_NULL_HANDLE) return t->rt_view;
+    f = &d->frames[d->recording_frame % d->fif];
+    if (!lnv_vk_grow_(d, (void **)&f->temp_views, &f->temp_view_cap, f->temp_view_count + 1u, sizeof(VkImageView))) {
+        if (d->exec_error == LNV_OK) {
+            d->exec_error = lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory allocating slice view");
+        }
+        return VK_NULL_HANDLE;
+    }
+    vr = lnv_vk_view_(d, t->image, t->vk_format, VK_IMAGE_VIEW_TYPE_2D, lnv_vk_aspect_(t->format), mip, 1u, layer, 1u, &v);
+    if (vr != VK_SUCCESS) {
+        if (d->exec_error == LNV_OK) d->exec_error = lnv_vk_fail_(d, vr, "vkCreateImageView");
+        return VK_NULL_HANDLE;
+    }
+    f->temp_views[f->temp_view_count++] = v;
+    return v;
 }
 
 static void lnv_vk_texture_free_(LnvVk_ *d, LnvVkTexture_ *t)
@@ -1117,9 +1229,13 @@ static LnvResult lnv_vk_texture_create(void *self, const LnvGpuTextureDesc *desc
     t->height = desc->height;
     t->mips = desc->mip_levels;
     t->layers = desc->array_layers;
+    t->sample_count = desc->sample_count != 0u ? desc->sample_count : 1u;
     for (m = 0; m < LNV_VK_MAX_MIPS; ++m) t->layout[m] = VK_IMAGE_LAYOUT_UNDEFINED;
     LNV_VK_ZERO(ii);
     ii.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
+    if (desc->dimension == LNV_GPU_TEXTURE_DIMENSION_CUBE || desc->dimension == LNV_GPU_TEXTURE_DIMENSION_CUBE_ARRAY) {
+        ii.flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
+    }
     ii.imageType = VK_IMAGE_TYPE_2D;
     ii.format = vf;
     ii.extent.width = desc->width;
@@ -1127,12 +1243,25 @@ static LnvResult lnv_vk_texture_create(void *self, const LnvGpuTextureDesc *desc
     ii.extent.depth = 1;
     ii.mipLevels = desc->mip_levels;
     ii.arrayLayers = desc->array_layers;
-    ii.samples = VK_SAMPLE_COUNT_1_BIT;
+    ii.samples = lnv_vk_samples_(t->sample_count);
     ii.tiling = VK_IMAGE_TILING_OPTIMAL;
     if (desc->usage & LNV_GPU_TEXTURE_SAMPLED) ii.usage |= VK_IMAGE_USAGE_SAMPLED_BIT;
     if (desc->usage & LNV_GPU_TEXTURE_RENDER_TARGET) ii.usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    if (desc->usage & LNV_GPU_TEXTURE_DEPTH_STENCIL) ii.usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
     if (desc->usage & LNV_GPU_TEXTURE_COPY_SRC) ii.usage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
     if ((desc->usage & LNV_GPU_TEXTURE_COPY_DST) || initial != NULL) ii.usage |= VK_IMAGE_USAGE_TRANSFER_DST_BIT;
+    if (t->sample_count > 1u && d->it.vkGetPhysicalDeviceImageFormatProperties != NULL) {
+        VkImageFormatProperties ifp;
+        LNV_VK_ZERO(ifp);
+        vr = d->it.vkGetPhysicalDeviceImageFormatProperties(d->phys, ii.format, ii.imageType, ii.tiling, ii.usage,
+                                                            ii.flags, &ifp);
+        if (vr != VK_SUCCESS || (ifp.sampleCounts & ii.samples) == 0u) {
+            lnv_vk_free_(d, t, sizeof(LnvVkTexture_));
+            return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
+                                    "Vulkan: format %s does not support %u MSAA samples with this usage",
+                                    lnv_vk_format_name_(desc->format), (unsigned)t->sample_count);
+        }
+    }
     ii.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     ii.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     LNV_VK_ZERO(ai);
@@ -1220,7 +1349,13 @@ static LnvResult lnv_vk_sampler_create(void *self, const LnvGpuSamplerDesc *desc
         si.maxAnisotropy = (float)desc->max_anisotropy;
         if (si.maxAnisotropy > d->props.limits.maxSamplerAnisotropy) si.maxAnisotropy = d->props.limits.maxSamplerAnisotropy;
     }
-    si.compareOp = VK_COMPARE_OP_NEVER;
+    if (desc->compare != LNV_GPU_COMPARE_NONE) {
+        si.compareEnable = VK_TRUE;
+        si.compareOp = lnv_vk_compare_(desc->compare);
+    } else {
+        si.compareEnable = VK_FALSE;
+        si.compareOp = VK_COMPARE_OP_NEVER;
+    }
     si.minLod = desc->min_lod;
     si.maxLod = (desc->min_lod == 0.0f && desc->max_lod == 0.0f) ? VK_LOD_CLAMP_NONE : desc->max_lod;
     si.borderColor = VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK;
@@ -1362,7 +1497,10 @@ static VkColorComponentFlags lnv_vk_write_mask_(uint32_t m)
 static VkDescriptorType lnv_vk_descriptor_type_(LnvGpuBindingKind k)
 {
     if (k == LNV_GPU_BINDING_UNIFORM_BUFFER) return VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-    if (k == LNV_GPU_BINDING_TEXTURE || k == LNV_GPU_BINDING_TEXTURE_ARRAY) return VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    if (k == LNV_GPU_BINDING_TEXTURE || k == LNV_GPU_BINDING_TEXTURE_ARRAY ||
+        k == LNV_GPU_BINDING_TEXTURE_CUBE || k == LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY) {
+        return VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
+    }
     return VK_DESCRIPTOR_TYPE_SAMPLER;
 }
 
@@ -1400,19 +1538,21 @@ static LnvResult lnv_vk_pipeline_create(void *self, const LnvGpuPipelineDesc *de
     VkPipelineViewportStateCreateInfo vp;
     VkPipelineRasterizationStateCreateInfo rs;
     VkPipelineMultisampleStateCreateInfo ms;
+    VkPipelineDepthStencilStateCreateInfo ds;
     VkPipelineColorBlendAttachmentState blend[LNV_GPU_MAX_COLOR_TARGETS];
     VkPipelineColorBlendStateCreateInfo cb;
-    VkDynamicState dyn_states[2];
+    VkDynamicState dyn_states[3];
     VkPipelineDynamicStateCreateInfo dyn;
     VkFormat color_formats[LNV_GPU_MAX_COLOR_TARGETS];
     VkPipelineRenderingCreateInfo ri;
     VkPipelineLayoutCreateInfo li;
     VkGraphicsPipelineCreateInfo gi;
     LnvVkPipeline_ *p;
-    uint32_t i, g, s;
+    uint32_t i, g, s, stage_count;
     VkResult vr;
     shaders[0] = LNV_VK_PTR(const LnvVkShader_, vsn);
-    shaders[1] = LNV_VK_PTR(const LnvVkShader_, fsn);
+    shaders[1] = fsn != 0 ? LNV_VK_PTR(const LnvVkShader_, fsn) : NULL;
+    stage_count = shaders[1] != NULL ? 2u : 1u;
     for (i = 1; i < desc->color_target_count; ++i) {
         if (!d->independent_blend && !lnv_vk_same_target_(&desc->color_targets[0], &desc->color_targets[i])) {
             return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED,
@@ -1428,13 +1568,21 @@ static LnvResult lnv_vk_pipeline_create(void *self, const LnvGpuPipelineDesc *de
                                     lnv_vk_format_name_(desc->color_targets[i].format));
         }
     }
+    if (desc->depth_stencil != NULL && desc->depth_stencil->format != LNV_GPU_FORMAT_UNDEFINED) {
+        VkFormatProperties fp;
+        d->it.vkGetPhysicalDeviceFormatProperties(d->phys, lnv_vk_format_(desc->depth_stencil->format), &fp);
+        if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT)) {
+            return lnv_context_fail(d->ctx, LNV_ERR_UNSUPPORTED, "Vulkan: this device does not support depth/stencil format %s",
+                                    lnv_vk_format_name_(desc->depth_stencil->format));
+        }
+    }
     p = (LnvVkPipeline_ *)lnv_vk_alloc_(d, sizeof(LnvVkPipeline_));
     if (p == NULL) return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory");
     memset(p, 0, sizeof(*p));
     memset(stage_flags, 0, sizeof(stage_flags));
 
-    /* layout: merge both stages' bindings */
-    for (s = 0; s < 2; ++s) {
+    /* layout: merge active stages' bindings */
+    for (s = 0; s < stage_count; ++s) {
         VkShaderStageFlags sf = s == 0 ? VK_SHADER_STAGE_VERTEX_BIT : VK_SHADER_STAGE_FRAGMENT_BIT;
         for (i = 0; i < shaders[s]->binding_count; ++i) {
             const LnvGpuBindingDecl *b = &shaders[s]->bindings[i];
@@ -1477,7 +1625,7 @@ static LnvResult lnv_vk_pipeline_create(void *self, const LnvGpuPipelineDesc *de
         return lnv_vk_fail_(d, vr, "vkCreatePipelineLayout");
     }
 
-    for (s = 0; s < 2; ++s) {
+    for (s = 0; s < stage_count; ++s) {
         LNV_VK_ZERO(stages[s]);
         stages[s].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
         stages[s].stage = s == 0 ? VK_SHADER_STAGE_VERTEX_BIT : VK_SHADER_STAGE_FRAGMENT_BIT;
@@ -1523,9 +1671,46 @@ static LnvResult lnv_vk_pipeline_create(void *self, const LnvGpuPipelineDesc *de
      * image the same way up as D3D, so the API's convention maps directly. */
     rs.frontFace = desc->front_face == LNV_GPU_FRONT_CW ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE;
     rs.lineWidth = 1.0f;
+    LNV_VK_ZERO(ds);
+    ds.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO;
+    ds.depthCompareOp = VK_COMPARE_OP_ALWAYS;
+    LNV_VK_ZERO(ri);
+    ri.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
+    ri.colorAttachmentCount = desc->color_target_count;
+    ri.pColorAttachmentFormats = color_formats;
+    if (desc->depth_stencil != NULL && desc->depth_stencil->format != LNV_GPU_FORMAT_UNDEFINED) {
+        const LnvGpuDepthStencilState *dsv = desc->depth_stencil;
+        VkFormat df = lnv_vk_format_(dsv->format);
+        ri.depthAttachmentFormat = df;
+        if (lnv_gpu_format_has_stencil_(dsv->format)) ri.stencilAttachmentFormat = df;
+        ds.depthTestEnable = dsv->depth_test ? VK_TRUE : VK_FALSE;
+        ds.depthWriteEnable = dsv->depth_write ? VK_TRUE : VK_FALSE;
+        ds.depthCompareOp = dsv->depth_test ? lnv_vk_compare_(dsv->depth_compare) : VK_COMPARE_OP_ALWAYS;
+        ds.stencilTestEnable = dsv->stencil_test ? VK_TRUE : VK_FALSE;
+        ds.front.failOp = lnv_vk_stencil_op_(dsv->stencil_front.fail_op);
+        ds.front.passOp = lnv_vk_stencil_op_(dsv->stencil_front.pass_op);
+        ds.front.depthFailOp = lnv_vk_stencil_op_(dsv->stencil_front.depth_fail_op);
+        ds.front.compareOp = lnv_vk_compare_(dsv->stencil_front.compare);
+        ds.front.compareMask = dsv->stencil_read_mask;
+        ds.front.writeMask = dsv->stencil_write_mask;
+        ds.front.reference = 0u;
+        ds.back.failOp = lnv_vk_stencil_op_(dsv->stencil_back.fail_op);
+        ds.back.passOp = lnv_vk_stencil_op_(dsv->stencil_back.pass_op);
+        ds.back.depthFailOp = lnv_vk_stencil_op_(dsv->stencil_back.depth_fail_op);
+        ds.back.compareOp = lnv_vk_compare_(dsv->stencil_back.compare);
+        ds.back.compareMask = dsv->stencil_read_mask;
+        ds.back.writeMask = dsv->stencil_write_mask;
+        ds.back.reference = 0u;
+        if (dsv->depth_bias != 0 || dsv->depth_bias_slope_scale != 0.0f) {
+            rs.depthBiasEnable = VK_TRUE;
+            rs.depthBiasConstantFactor = (float)dsv->depth_bias;
+            rs.depthBiasSlopeFactor = dsv->depth_bias_slope_scale;
+            rs.depthBiasClamp = d->depth_bias_clamp ? dsv->depth_bias_clamp : 0.0f;
+        }
+    }
     LNV_VK_ZERO(ms);
     ms.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO;
-    ms.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
+    ms.rasterizationSamples = lnv_vk_samples_(desc->sample_count != 0u ? desc->sample_count : 1u);
     for (i = 0; i < desc->color_target_count; ++i) {
         const LnvGpuColorTarget *t = &desc->color_targets[i];
         LNV_VK_ZERO(blend[i]);
@@ -1545,24 +1730,22 @@ static LnvResult lnv_vk_pipeline_create(void *self, const LnvGpuPipelineDesc *de
     cb.pAttachments = blend;
     dyn_states[0] = VK_DYNAMIC_STATE_VIEWPORT;
     dyn_states[1] = VK_DYNAMIC_STATE_SCISSOR;
+    dyn_states[2] = VK_DYNAMIC_STATE_STENCIL_REFERENCE;
     LNV_VK_ZERO(dyn);
     dyn.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO;
-    dyn.dynamicStateCount = 2;
+    dyn.dynamicStateCount = 3;
     dyn.pDynamicStates = dyn_states;
-    LNV_VK_ZERO(ri);
-    ri.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
-    ri.colorAttachmentCount = desc->color_target_count;
-    ri.pColorAttachmentFormats = color_formats;
     LNV_VK_ZERO(gi);
     gi.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
     gi.pNext = &ri;
-    gi.stageCount = 2;
+    gi.stageCount = stage_count;
     gi.pStages = stages;
     gi.pVertexInputState = &vi;
     gi.pInputAssemblyState = &ia;
     gi.pViewportState = &vp;
     gi.pRasterizationState = &rs;
     gi.pMultisampleState = &ms;
+    gi.pDepthStencilState = &ds;
     gi.pColorBlendState = &cb;
     gi.pDynamicState = &dyn;
     gi.layout = p->layout;
@@ -1693,7 +1876,8 @@ static void lnv_vk_rollback_inits_(LnvVk_ *d)
 
 static bool lnv_vk_is_copy_(LnvGpuCmdType t)
 {
-    return t == LNV_GPU_CMD_COPY_BUFFER || t == LNV_GPU_CMD_COPY_BUFFER_TO_TEXTURE || t == LNV_GPU_CMD_COPY_TEXTURE_TO_BUFFER;
+    return t == LNV_GPU_CMD_COPY_BUFFER || t == LNV_GPU_CMD_COPY_BUFFER_TO_TEXTURE ||
+           t == LNV_GPU_CMD_COPY_TEXTURE_TO_BUFFER || t == LNV_GPU_CMD_COPY_TEXTURE;
 }
 
 static void lnv_vk_record_copy_(LnvVk_ *d, const LnvGpuCmd *c)
@@ -1705,6 +1889,30 @@ static void lnv_vk_record_copy_(LnvVk_ *d, const LnvGpuCmd *c)
         bc.size = c->u.copy_buffer.size;
         d->dt.vkCmdCopyBuffer(d->cb, LNV_VK_PTR(LnvVkBuffer_, c->u.copy_buffer.src)->buffer,
                               LNV_VK_PTR(LnvVkBuffer_, c->u.copy_buffer.dst)->buffer, 1, &bc);
+    } else if (c->type == LNV_GPU_CMD_COPY_TEXTURE) {
+        LnvVkTexture_ *src = LNV_VK_PTR(LnvVkTexture_, c->u.copy_tex_to_tex.src);
+        LnvVkTexture_ *dst = LNV_VK_PTR(LnvVkTexture_, c->u.copy_tex_to_tex.dst);
+        bool same_mip = (src == dst && c->u.copy_tex_to_tex.src_region.mip == c->u.copy_tex_to_tex.dst_region.mip);
+        VkImageLayout sl = same_mip ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+        VkImageLayout dl = same_mip ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        VkImageCopy ic;
+        LNV_VK_ZERO(ic);
+        ic.srcSubresource.aspectMask = lnv_vk_aspect_(src->format);
+        ic.srcSubresource.mipLevel = c->u.copy_tex_to_tex.src_region.mip;
+        ic.srcSubresource.baseArrayLayer = c->u.copy_tex_to_tex.src_region.layer;
+        ic.srcSubresource.layerCount = 1u;
+        ic.srcOffset.x = (int32_t)c->u.copy_tex_to_tex.src_region.x;
+        ic.srcOffset.y = (int32_t)c->u.copy_tex_to_tex.src_region.y;
+        ic.dstSubresource.aspectMask = lnv_vk_aspect_(dst->format);
+        ic.dstSubresource.mipLevel = c->u.copy_tex_to_tex.dst_region.mip;
+        ic.dstSubresource.baseArrayLayer = c->u.copy_tex_to_tex.dst_region.layer;
+        ic.dstSubresource.layerCount = 1u;
+        ic.dstOffset.x = (int32_t)c->u.copy_tex_to_tex.dst_region.x;
+        ic.dstOffset.y = (int32_t)c->u.copy_tex_to_tex.dst_region.y;
+        ic.extent.width = c->u.copy_tex_to_tex.src_region.width;
+        ic.extent.height = c->u.copy_tex_to_tex.src_region.height;
+        ic.extent.depth = 1u;
+        d->dt.vkCmdCopyImage(d->cb, src->image, sl, dst->image, dl, 1u, &ic);
     } else {
         LnvVkTexture_ *t = LNV_VK_PTR(LnvVkTexture_, c->u.copy_texture.texture);
         VkBufferImageCopy ic;
@@ -1776,6 +1984,11 @@ static void lnv_vk_copies_(LnvVk_ *d, const LnvGpuCmd *cmds, size_t count)
             src = LNV_VK_PTR(const LnvVkBuffer_, c->u.copy_texture.buffer);
             dst = LNV_VK_PTR(const LnvVkTexture_, c->u.copy_texture.texture);
             dst_mip = c->u.copy_texture.region.mip;
+        } else if (c->type == LNV_GPU_CMD_COPY_TEXTURE) {
+            src = LNV_VK_PTR(const LnvVkTexture_, c->u.copy_tex_to_tex.src);
+            src_mip = c->u.copy_tex_to_tex.src_region.mip;
+            dst = LNV_VK_PTR(const LnvVkTexture_, c->u.copy_tex_to_tex.dst);
+            dst_mip = c->u.copy_tex_to_tex.dst_region.mip;
         } else {
             src = LNV_VK_PTR(const LnvVkTexture_, c->u.copy_texture.texture);
             src_mip = c->u.copy_texture.region.mip;
@@ -1798,6 +2011,15 @@ static void lnv_vk_copies_(LnvVk_ *d, const LnvGpuCmd *cmds, size_t count)
         } else if (c->type == LNV_GPU_CMD_COPY_TEXTURE_TO_BUFFER) {
             lnv_vk_transition_(d, LNV_VK_PTR(LnvVkTexture_, c->u.copy_texture.texture), src_mip, 1,
                                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, false);
+        } else if (c->type == LNV_GPU_CMD_COPY_TEXTURE) {
+            LnvVkTexture_ *st = LNV_VK_PTR(LnvVkTexture_, c->u.copy_tex_to_tex.src);
+            LnvVkTexture_ *dt = LNV_VK_PTR(LnvVkTexture_, c->u.copy_tex_to_tex.dst);
+            if (st == dt && src_mip == dst_mip) {
+                lnv_vk_transition_(d, st, src_mip, 1, VK_IMAGE_LAYOUT_GENERAL, false);
+            } else {
+                lnv_vk_transition_(d, st, src_mip, 1, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, false);
+                lnv_vk_transition_(d, dt, dst_mip, 1, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, false);
+            }
         }
         if (c->type == LNV_GPU_CMD_COPY_TEXTURE_TO_BUFFER ||
             (c->type == LNV_GPU_CMD_COPY_BUFFER && LNV_VK_PTR(LnvVkBuffer_, c->u.copy_buffer.dst)->memory == LNV_GPU_MEMORY_READBACK)) {
@@ -1831,6 +2053,9 @@ static void lnv_vk_add_wait_(LnvVk_ *d, LnvVkTexture_ *t)
 static size_t lnv_vk_prepare_pass_(LnvVk_ *d, const LnvGpuCmd *cmds, size_t begin, size_t count)
 {
     const LnvGpuCmd *bp = &cmds[begin];
+    const LnvVkTexture_ *ro_depth = (bp->u.begin_pass.has_depth && bp->u.begin_pass.depth.depth_read_only)
+                                        ? LNV_VK_PTR(const LnvVkTexture_, bp->u.begin_pass.depth.texture)
+                                        : NULL;
     size_t i;
     uint32_t a;
     lnv_vk_want_(d, VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
@@ -1842,9 +2067,12 @@ static size_t lnv_vk_prepare_pass_(LnvVk_ *d, const LnvGpuCmd *cmds, size_t begi
         if (c->type != LNV_GPU_CMD_SET_BIND_GROUP) continue;
         for (k = 0; k < c->u.bind_group.count; ++k) {
             LnvGpuBindingKind bk = c->u.bind_group.bindings[k].kind;
-            if (bk == LNV_GPU_BINDING_TEXTURE || bk == LNV_GPU_BINDING_TEXTURE_ARRAY) {
+            if (bk == LNV_GPU_BINDING_TEXTURE || bk == LNV_GPU_BINDING_TEXTURE_ARRAY ||
+                bk == LNV_GPU_BINDING_TEXTURE_CUBE || bk == LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY) {
                 LnvVkTexture_ *t = LNV_VK_PTR(LnvVkTexture_, c->u.bind_group.bindings[k].object);
-                lnv_vk_transition_(d, t, 0, t->mips, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, false);
+                VkImageLayout to = (t == ro_depth) ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+                                                   : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                lnv_vk_transition_(d, t, 0, t->mips, to, false);
             }
         }
     }
@@ -1852,7 +2080,23 @@ static size_t lnv_vk_prepare_pass_(LnvVk_ *d, const LnvGpuCmd *cmds, size_t begi
         const LnvGpuPassAttachment *att = &bp->u.begin_pass.attachments[a];
         LnvVkTexture_ *t = LNV_VK_PTR(LnvVkTexture_, att->texture);
         lnv_vk_add_wait_(d, t);
-        lnv_vk_transition_(d, t, 0, 1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, att->load != LNV_GPU_LOAD_LOAD);
+        lnv_vk_transition_(d, t, att->mip_level, 1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                           att->load != LNV_GPU_LOAD_LOAD && t->layers <= 1u);
+        if (att->resolve_texture != 0) {
+            LnvVkTexture_ *rt = LNV_VK_PTR(LnvVkTexture_, att->resolve_texture);
+            lnv_vk_add_wait_(d, rt);
+            lnv_vk_transition_(d, rt, att->resolve_mip, 1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, rt->layers <= 1u);
+        }
+    }
+    if (bp->u.begin_pass.has_depth) {
+        const LnvGpuPassDepthAttachment *dp = &bp->u.begin_pass.depth;
+        LnvVkTexture_ *dt = LNV_VK_PTR(LnvVkTexture_, dp->texture);
+        VkImageLayout dlayout = dp->depth_read_only ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+                                                    : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        bool ddiscard = !dp->depth_read_only && dp->depth_load != LNV_GPU_LOAD_LOAD &&
+                        (!lnv_gpu_format_has_stencil_(dt->format) || dp->stencil_load != LNV_GPU_LOAD_LOAD) &&
+                        dt->layers <= 1u;
+        lnv_vk_transition_(d, dt, dp->mip_level, 1, dlayout, ddiscard);
     }
     lnv_vk_flush_barriers_(d);
     return i;
@@ -1873,17 +2117,26 @@ static void lnv_vk_viewport_(LnvVk_ *d, float x, float y, float w, float h, floa
 static void lnv_vk_begin_pass_(LnvVk_ *d, const LnvGpuCmd *c)
 {
     VkRenderingAttachmentInfo att[LNV_GPU_MAX_COLOR_TARGETS];
+    VkRenderingAttachmentInfo depth_att;
+    VkRenderingAttachmentInfo stencil_att;
     VkRenderingInfo ri;
     VkRect2D sc;
     uint32_t a;
+    d->pass_ro_depth = NULL;
     for (a = 0; a < c->u.begin_pass.count; ++a) {
         const LnvGpuPassAttachment *p = &c->u.begin_pass.attachments[a];
         LnvVkTexture_ *t = LNV_VK_PTR(LnvVkTexture_, p->texture);
         LNV_VK_ZERO(att[a]);
         att[a].sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
-        att[a].imageView = t->rt_view;
+        att[a].imageView = lnv_vk_slice_view_(d, t, p->mip_level, p->array_layer);
         att[a].imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
         att[a].resolveMode = VK_RESOLVE_MODE_NONE;
+        if (p->resolve_texture != 0) {
+            LnvVkTexture_ *rt = LNV_VK_PTR(LnvVkTexture_, p->resolve_texture);
+            att[a].resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
+            att[a].resolveImageView = lnv_vk_slice_view_(d, rt, p->resolve_mip, p->resolve_layer);
+            att[a].resolveImageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+        }
         att[a].loadOp = p->load == LNV_GPU_LOAD_LOAD    ? VK_ATTACHMENT_LOAD_OP_LOAD
                       : p->load == LNV_GPU_LOAD_CLEAR ? VK_ATTACHMENT_LOAD_OP_CLEAR
                                                       : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
@@ -1903,17 +2156,55 @@ static void lnv_vk_begin_pass_(LnvVk_ *d, const LnvGpuCmd *c)
     ri.renderArea.extent.height = c->u.begin_pass.height;
     ri.layerCount = 1;
     ri.colorAttachmentCount = c->u.begin_pass.count;
-    ri.pColorAttachments = att;
+    ri.pColorAttachments = c->u.begin_pass.count != 0u ? att : NULL;
+    if (c->u.begin_pass.has_depth) {
+        const LnvGpuPassDepthAttachment *dp = &c->u.begin_pass.depth;
+        LnvVkTexture_ *dt = LNV_VK_PTR(LnvVkTexture_, dp->texture);
+        VkImageView dview = lnv_vk_slice_view_(d, dt, dp->mip_level, dp->array_layer);
+        VkImageLayout dlayout = dp->depth_read_only ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+                                                    : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+        if (dp->depth_read_only) d->pass_ro_depth = dt;
+        LNV_VK_ZERO(depth_att);
+        depth_att.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+        depth_att.imageView = dview;
+        depth_att.imageLayout = dlayout;
+        depth_att.resolveMode = VK_RESOLVE_MODE_NONE;
+        depth_att.loadOp = dp->depth_load == LNV_GPU_LOAD_LOAD    ? VK_ATTACHMENT_LOAD_OP_LOAD
+                         : dp->depth_load == LNV_GPU_LOAD_CLEAR   ? VK_ATTACHMENT_LOAD_OP_CLEAR
+                                                                  : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        depth_att.storeOp = dp->depth_store == LNV_GPU_STORE_STORE ? VK_ATTACHMENT_STORE_OP_STORE
+                                                                   : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        depth_att.clearValue.depthStencil.depth = dp->clear_depth;
+        depth_att.clearValue.depthStencil.stencil = dp->clear_stencil;
+        ri.pDepthAttachment = &depth_att;
+        if (lnv_gpu_format_has_stencil_(dt->format)) {
+            LNV_VK_ZERO(stencil_att);
+            stencil_att.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
+            stencil_att.imageView = dview;
+            stencil_att.imageLayout = dlayout;
+            stencil_att.resolveMode = VK_RESOLVE_MODE_NONE;
+            stencil_att.loadOp = dp->stencil_load == LNV_GPU_LOAD_LOAD    ? VK_ATTACHMENT_LOAD_OP_LOAD
+                               : dp->stencil_load == LNV_GPU_LOAD_CLEAR   ? VK_ATTACHMENT_LOAD_OP_CLEAR
+                                                                          : VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+            stencil_att.storeOp = dp->stencil_store == LNV_GPU_STORE_STORE ? VK_ATTACHMENT_STORE_OP_STORE
+                                                                           : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+            stencil_att.clearValue.depthStencil.depth = dp->clear_depth;
+            stencil_att.clearValue.depthStencil.stencil = dp->clear_stencil;
+            ri.pStencilAttachment = &stencil_att;
+        }
+    }
+    if (d->exec_error != LNV_OK) return;
     d->begin_rendering(d->cb, &ri);
     d->pass_w = c->u.begin_pass.width;
     d->pass_h = c->u.begin_pass.height;
-    /* BEGIN_PASS resets viewport, scissor, pipeline and bindings (SPI contract) */
+    /* BEGIN_PASS resets viewport, scissor, stencil reference, pipeline and bindings (SPI contract) */
     lnv_vk_viewport_(d, 0.0f, 0.0f, (float)d->pass_w, (float)d->pass_h, 0.0f, 1.0f);
     sc.offset.x = 0;
     sc.offset.y = 0;
     sc.extent.width = d->pass_w;
     sc.extent.height = d->pass_h;
     d->dt.vkCmdSetScissor(d->cb, 0, 1, &sc);
+    d->dt.vkCmdSetStencilReference(d->cb, VK_STENCIL_FACE_FRONT_AND_BACK, 0u);
     d->pipeline = NULL;
     memset(d->group_dirty, 0, sizeof(d->group_dirty));
 }
@@ -1947,10 +2238,14 @@ static LnvResult lnv_vk_bind_sets_(LnvVk_ *d)
                 bi[n].offset = rb->offset;
                 bi[n].range = rb->range;
                 w[n].pBufferInfo = &bi[n];
-            } else if (p->kind[g][b] == LNV_GPU_BINDING_TEXTURE || p->kind[g][b] == LNV_GPU_BINDING_TEXTURE_ARRAY) {
+            } else if (p->kind[g][b] == LNV_GPU_BINDING_TEXTURE || p->kind[g][b] == LNV_GPU_BINDING_TEXTURE_ARRAY ||
+                       p->kind[g][b] == LNV_GPU_BINDING_TEXTURE_CUBE ||
+                       p->kind[g][b] == LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY) {
+                const LnvVkTexture_ *tex = LNV_VK_PTR(const LnvVkTexture_, rb->object);
                 ii[n].sampler = VK_NULL_HANDLE;
-                ii[n].imageView = LNV_VK_PTR(LnvVkTexture_, rb->object)->view;
-                ii[n].imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+                ii[n].imageView = tex->view;
+                ii[n].imageLayout = (tex == d->pass_ro_depth) ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+                                                              : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
                 w[n].pImageInfo = &ii[n];
             } else {
                 ii[n].sampler = LNV_VK_SAMPLER(rb->object);
@@ -2032,10 +2327,15 @@ static LnvResult lnv_vk_execute(void *self, uint64_t frame, const LnvGpuCmd *cmd
                     break;
                 }
                 lnv_vk_begin_pass_(d, c);
+                if (d->exec_error != LNV_OK) {
+                    r = d->exec_error;
+                    break;
+                }
                 in_pass = true;
                 break;
             case LNV_GPU_CMD_END_PASS:
                 d->end_rendering(d->cb);
+                d->pass_ro_depth = NULL;
                 in_pass = false;
                 break;
             case LNV_GPU_CMD_SET_PIPELINE: {
@@ -2058,6 +2358,9 @@ static LnvResult lnv_vk_execute(void *self, uint64_t frame, const LnvGpuCmd *cmd
                 d->dt.vkCmdSetScissor(d->cb, 0, 1, &sc);
                 break;
             }
+            case LNV_GPU_CMD_SET_STENCIL_REF:
+                d->dt.vkCmdSetStencilReference(d->cb, VK_STENCIL_FACE_FRONT_AND_BACK, c->u.stencil_ref.reference);
+                break;
             case LNV_GPU_CMD_SET_VERTEX_BUFFER: {
                 VkBuffer b = LNV_VK_PTR(LnvVkBuffer_, c->u.vertex_buffer.buffer)->buffer;
                 VkDeviceSize off = c->u.vertex_buffer.offset;
@@ -2330,9 +2633,11 @@ static LnvResult lnv_vk_swapchain_build_(LnvVk_ *d, LnvVkSwapchain_ *s)
         t->height = ci.imageExtent.height;
         t->mips = 1;
         t->layers = 1;
+        t->sample_count = 1u;
         t->swapchain = s;
         for (m = 0; m < LNV_VK_MAX_MIPS; ++m) t->layout[m] = VK_IMAGE_LAYOUT_UNDEFINED;
-        vr = lnv_vk_view_(d, t->image, t->vk_format, VK_IMAGE_VIEW_TYPE_2D, 1, 1, &t->rt_view);
+        vr = lnv_vk_view_(d, t->image, t->vk_format, VK_IMAGE_VIEW_TYPE_2D, VK_IMAGE_ASPECT_COLOR_BIT, 0u, 1u, 0u, 1u,
+                          &t->rt_view);
         s->image_count = i + 1u;
         if (vr != VK_SUCCESS) {
             lnv_vk_free_(d, vk_images, (size_t)actual_count * sizeof(VkImage));
@@ -3162,11 +3467,15 @@ static LnvResult lnv_vk_create_device_(LnvVk_ *d, const LnvVkCandidate_ *c)
 #endif
     d->anisotropy = have.features.samplerAnisotropy == VK_TRUE;
     d->independent_blend = have.features.independentBlend == VK_TRUE;
+    d->depth_bias_clamp = have.features.depthBiasClamp == VK_TRUE;
+    d->cube_array = have.features.imageCubeArray == VK_TRUE;
 
     LNV_VK_ZERO(want);
     want.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
     want.features.samplerAnisotropy = have.features.samplerAnisotropy;
     want.features.independentBlend = have.features.independentBlend;
+    want.features.depthBiasClamp = have.features.depthBiasClamp;
+    want.features.imageCubeArray = have.features.imageCubeArray;
     tail = &want.pNext;
     if (core13) {
         LNV_VK_ZERO(f13);
@@ -3289,7 +3598,7 @@ static LnvResult lnv_vk_finish_init_(LnvVk_ *d)
     c->max_texture_2d = d->props.limits.maxImageDimension2D < LNV_GPU_TEXTURE_SIZE_LIMIT ? d->props.limits.maxImageDimension2D
                                                                                          : LNV_GPU_TEXTURE_SIZE_LIMIT;
     c->max_texture_array_layers = d->props.limits.maxImageArrayLayers;
-    samples = d->props.limits.framebufferColorSampleCounts;
+    samples = d->props.limits.framebufferColorSampleCounts & d->props.limits.framebufferDepthSampleCounts;
     c->max_msaa_samples = 1;
     for (i = 1; i <= 64u; i <<= 1) {
         if (samples & i) c->max_msaa_samples = i;
@@ -3315,8 +3624,11 @@ static LnvResult lnv_vk_finish_init_(LnvVk_ *d)
         d->it.vkGetPhysicalDeviceFeatures(d->phys, &f);
         c->bc_compression = f.textureCompressionBC == VK_TRUE;
         c->astc_compression = f.textureCompressionASTC_LDR == VK_TRUE;
-        c->features = LNV_GPU_FEATURE_DRAW_BASE_VERTEX | LNV_GPU_FEATURE_DEPTH_CLIP_ZERO_TO_ONE;
+        c->features = LNV_GPU_FEATURE_DRAW_BASE_VERTEX | LNV_GPU_FEATURE_DEPTH_CLIP_ZERO_TO_ONE |
+                      LNV_GPU_FEATURE_TEXTURE_2D_ARRAY_RENDER_TARGET | LNV_GPU_FEATURE_MSAA_RESOLVE;
         if (f.independentBlend == VK_TRUE) c->features |= LNV_GPU_FEATURE_INDEPENDENT_BLEND;
+        if (d->cube_array) c->features |= LNV_GPU_FEATURE_TEXTURE_CUBE_ARRAY;
+        if (d->depth_bias_clamp) c->features |= LNV_GPU_FEATURE_DEPTH_BIAS_CLAMP;
         if (f.samplerAnisotropy == VK_TRUE && d->props.limits.maxSamplerAnisotropy >= 2.0f) {
             uint32_t ma = (uint32_t)d->props.limits.maxSamplerAnisotropy;
             if (ma > 16u) ma = 16u;
@@ -3621,6 +3933,7 @@ LnvResult lnv_gpu_texture_import_vulkan(LnvGpuDevice *device, const LnvGpuVulkan
     t->height = import->height;
     t->mips = mips;
     t->layers = 1;
+    t->sample_count = 1u;
     t->import_initial = import->initial_layout;
     t->import_final = import->final_layout;
     for (m = 0; m < LNV_VK_MAX_MIPS; ++m) t->layout[m] = import->initial_layout;

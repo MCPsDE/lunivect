@@ -131,6 +131,7 @@ static void mtl_draw_present_frame(LnvGpuDevice *dev, LnvGpuSwapchain *sc, float
     att.clear[1] = g;
     att.clear[2] = b;
     att.clear[3] = 1.0f;
+    rp = lnv_gpu_render_pass_desc_default();
     rp.color = &att;
     rp.color_count = 1;
     lnv_gpu_cmd_begin_render_pass(cmd, &rp);
@@ -580,6 +581,7 @@ static void test_metal_embed(void)
         att.clear[1] = 0.0f;
         att.clear[2] = 0.0f;
         att.clear[3] = 1.0f;
+        rp = lnv_gpu_render_pass_desc_default();
         rp.color = &att;
         rp.color_count = 1;
         lnv_gpu_cmd_begin_render_pass(cmd, &rp);
@@ -863,6 +865,7 @@ static void test_metal_embed_zero_alloc(void)
             att.store = LNV_GPU_STORE_STORE;
             att.clear[0] = 0.25f;
             att.clear[3] = 1.0f;
+            rp = lnv_gpu_render_pass_desc_default();
             rp.color = &att;
             rp.color_count = 1;
             lnv_gpu_cmd_begin_render_pass(cmd, &rp);

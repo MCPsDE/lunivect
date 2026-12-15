@@ -93,6 +93,10 @@ typedef uint32_t LnvGpuFormat;
 #define LNV_GPU_FORMAT_R32_UINT 13u
 #define LNV_GPU_FORMAT_R16_UNORM 14u   /* 2 BPP, 1 channel, filterable, non-sRGB (RFC-0019) */
 #define LNV_GPU_FORMAT_RG16_UNORM 15u  /* 4 BPP, 2 channels, filterable, non-sRGB (RFC-0019) */
+#define LNV_GPU_FORMAT_D16_UNORM 16u          /* 2 BPP depth-only; query lnv_gpu_device_format_features (RFC-0022) */
+#define LNV_GPU_FORMAT_D24_UNORM_S8_UINT 17u  /* 4 BPP depth+stencil; query lnv_gpu_device_format_features (RFC-0022) */
+#define LNV_GPU_FORMAT_D32_FLOAT 18u          /* 4 BPP float depth (preferred for reverse-Z); query format_features (RFC-0022) */
+#define LNV_GPU_FORMAT_D32_FLOAT_S8_UINT 19u  /* 8 BPP logical float depth+stencil; query format_features (RFC-0022) */
 
 /* Format properties follow WebGPU's core desktop baseline (R-22): 32-bit float formats are
  * renderable but neither blendable nor filterable. Actual per-device support (e.g. mobile Vulkan,
@@ -114,8 +118,9 @@ typedef uint32_t LnvGpuFormatFeatures;
 #define LNV_GPU_FORMAT_FEATURE_BLENDABLE     0x08u /* supports LnvGpuBlendState::enabled on a render target */
 #define LNV_GPU_FORMAT_FEATURE_SWAPCHAIN     0x10u /* supported by this device's default swapchain path */
 #define LNV_GPU_FORMAT_FEATURE_DEPTH_STENCIL 0x20u /* usable with LNV_GPU_TEXTURE_DEPTH_STENCIL */
-#define LNV_GPU_FORMAT_FEATURE_STORAGE       0x40u /* usable with LNV_GPU_TEXTURE_STORAGE */
-#define LNV_GPU_FORMAT_FEATURE_MSAA          0x80u /* supports sample_count > 1 (up to max_msaa_samples) */
+#define LNV_GPU_FORMAT_FEATURE_STORAGE       0x40u  /* usable with LNV_GPU_TEXTURE_STORAGE (write-only UAV in 1.0) */
+#define LNV_GPU_FORMAT_FEATURE_MSAA          0x80u  /* supports sample_count > 1 (up to max_msaa_samples) */
+#define LNV_GPU_FORMAT_FEATURE_MSAA_RESOLVE  0x100u /* supports average MSAA resolve_texture (never set on integer formats) */
 
 /** Properties of a format; NULL for UNDEFINED or unknown values. @thread any-thread */
 LNV_API const LnvGpuFormatInfo *lnv_gpu_format_info(LnvGpuFormat format);
@@ -185,6 +190,7 @@ typedef uint64_t LnvGpuFeatureFlags;
 #define LNV_GPU_FEATURE_TEXTURE_2D_ARRAY_RENDER_TARGET (1ULL << 9)  /* 2D_ARRAY / CUBE color or depth-stencil attachment */
 #define LNV_GPU_FEATURE_MSAA_RESOLVE                   (1ULL << 10) /* LnvGpuColorAttachment::resolve_texture */
 #define LNV_GPU_FEATURE_VERTEX_STORAGE_BUFFERS         (1ULL << 11) /* STORAGE_BUFFER_RO bound in vertex stage */
+#define LNV_GPU_FEATURE_DEPTH_BIAS_CLAMP               (1ULL << 12) /* non-zero LnvGpuDepthStencilState::depth_bias_clamp */
 
 typedef struct LnvGpuCaps {
     uint32_t size;                      /* = sizeof(LnvGpuCaps); caller MUST set before calling lnv_gpu_device_caps */
@@ -453,12 +459,14 @@ typedef uint32_t LnvGpuTextureUsage;
 #define LNV_GPU_TEXTURE_RENDER_TARGET 0x02u
 #define LNV_GPU_TEXTURE_COPY_SRC 0x04u
 #define LNV_GPU_TEXTURE_COPY_DST 0x08u
-#define LNV_GPU_TEXTURE_STORAGE 0x10u        /* Phase 6: LNV_ERR_NOT_IMPLEMENTED */
-#define LNV_GPU_TEXTURE_DEPTH_STENCIL 0x20u  /* Phase 6: LNV_ERR_NOT_IMPLEMENTED */
+#define LNV_GPU_TEXTURE_STORAGE 0x10u        /* Phase 6 compute: LNV_ERR_NOT_IMPLEMENTED */
+#define LNV_GPU_TEXTURE_DEPTH_STENCIL 0x20u  /* depth/stencil attachment (RFC-0022); may combine with SAMPLED */
 
 typedef uint32_t LnvGpuTextureDimension;
 #define LNV_GPU_TEXTURE_DIMENSION_2D 0u
 #define LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY 1u
+#define LNV_GPU_TEXTURE_DIMENSION_CUBE 2u       /* width == height; array_layers 0 or 6 (+X,-X,+Y,-Y,+Z,-Z) (RFC-0022) */
+#define LNV_GPU_TEXTURE_DIMENSION_CUBE_ARRAY 3u /* width == height; array_layers = 6*N; needs TEXTURE_CUBE_ARRAY (RFC-0022) */
 
 typedef struct LnvGpuTextureDesc {
     uint32_t size;                /* = sizeof(LnvGpuTextureDesc) */
@@ -466,12 +474,12 @@ typedef struct LnvGpuTextureDesc {
     uint32_t width;
     uint32_t height;
     uint32_t mip_levels;          /* 0 = 1 */
-    uint32_t sample_count;        /* 0 = 1; MSAA is Phase 2 */
+    uint32_t sample_count;        /* 0 or 1 = non-MSAA; 2/4/8 up to LnvGpuCaps::max_msaa_samples (RFC-0022) */
     LnvGpuTextureUsage usage;
     const char *debug_name;       /* optional, copied */
-    /* RFC-0005 (read only when `size` covers them) */
+    /* RFC-0005 / RFC-0022 (read only when `size` covers them) */
     LnvGpuTextureDimension dimension;   /* 0 = 2D */
-    uint32_t array_layers;        /* 2D_ARRAY: 1..LnvGpuCaps::max_texture_array_layers (0 = 1); 2D: 0 or 1 */
+    uint32_t array_layers;        /* 2D: 0/1; 2D_ARRAY: 1..max; CUBE: 0/6; CUBE_ARRAY: 6*N */
 } LnvGpuTextureDesc;
 
 /**
@@ -570,6 +578,17 @@ typedef uint32_t LnvGpuAddressMode;
 #define LNV_GPU_ADDRESS_REPEAT 1u
 #define LNV_GPU_ADDRESS_MIRROR_REPEAT 2u
 
+typedef uint32_t LnvGpuCompareOp;
+#define LNV_GPU_COMPARE_NONE          0u /* sampler: comparison disabled; depth_test: defaults to LESS */
+#define LNV_GPU_COMPARE_NEVER         1u
+#define LNV_GPU_COMPARE_LESS          2u
+#define LNV_GPU_COMPARE_EQUAL         3u
+#define LNV_GPU_COMPARE_LESS_EQUAL    4u
+#define LNV_GPU_COMPARE_GREATER       5u
+#define LNV_GPU_COMPARE_NOT_EQUAL     6u
+#define LNV_GPU_COMPARE_GREATER_EQUAL 7u
+#define LNV_GPU_COMPARE_ALWAYS        8u
+
 typedef struct LnvGpuSamplerDesc {
     uint32_t size;                 /* = sizeof(LnvGpuSamplerDesc) */
     LnvGpuFilter min_filter;
@@ -582,6 +601,8 @@ typedef struct LnvGpuSamplerDesc {
     float max_lod;                 /* 0 together with min_lod 0 = no limit */
     uint32_t max_anisotropy;       /* 0 or 1 = off; up to 16, needs LINEAR filters; silently clamped to LnvGpuCaps::max_anisotropy (RFC-0022 B-09) */
     const char *debug_name;
+    /* RFC-0022 (read only when `size` covers it): 0 = NONE (regular sampler); non-zero = hardware comparison sampler (PCF) */
+    LnvGpuCompareOp compare;
 } LnvGpuSamplerDesc;
 
 LNV_API LnvResult lnv_gpu_sampler_create(LnvGpuDevice *device, const LnvGpuSamplerDesc *desc, LnvGpuSampler *out_sampler);
@@ -597,7 +618,9 @@ typedef uint32_t LnvGpuBindingKind;
 #define LNV_GPU_BINDING_UNIFORM_BUFFER 1u
 #define LNV_GPU_BINDING_TEXTURE 2u
 #define LNV_GPU_BINDING_SAMPLER 3u
-#define LNV_GPU_BINDING_TEXTURE_ARRAY 4u   /* RFC-0005: HLSL Texture2DArray (shares LNV_GPU_MAX_TEXTURE_SLOTS) */
+#define LNV_GPU_BINDING_TEXTURE_ARRAY 4u      /* RFC-0005: HLSL Texture2DArray (shares LNV_GPU_MAX_TEXTURE_SLOTS) */
+#define LNV_GPU_BINDING_TEXTURE_CUBE 5u       /* RFC-0022: HLSL TextureCube (shares LNV_GPU_MAX_TEXTURE_SLOTS) */
+#define LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY 6u /* RFC-0022: HLSL TextureCubeArray (shares LNV_GPU_MAX_TEXTURE_SLOTS) */
 
 /* Flat per-kind API declaration ceilings (runtime limits are bounded by LnvGpuCaps, RFC-0022 B-05). */
 #define LNV_GPU_MAX_UNIFORM_SLOTS 14u    /* API ceiling (D3D11 b0..b13); runtime limit is LnvGpuCaps::max_uniform_blocks_per_stage */
@@ -721,10 +744,42 @@ typedef struct LnvGpuColorTarget {
     uint32_t write_mask;
 } LnvGpuColorTarget;
 
+typedef uint32_t LnvGpuStencilOp;
+#define LNV_GPU_STENCIL_KEEP       0u
+#define LNV_GPU_STENCIL_ZERO       1u
+#define LNV_GPU_STENCIL_REPLACE    2u
+#define LNV_GPU_STENCIL_INCR_CLAMP 3u
+#define LNV_GPU_STENCIL_DECR_CLAMP 4u
+#define LNV_GPU_STENCIL_INVERT     5u
+#define LNV_GPU_STENCIL_INCR_WRAP  6u
+#define LNV_GPU_STENCIL_DECR_WRAP  7u
+
+typedef struct LnvGpuStencilFaceState {
+    LnvGpuCompareOp compare;      /* 0 = ALWAYS */
+    LnvGpuStencilOp fail_op;
+    LnvGpuStencilOp depth_fail_op;
+    LnvGpuStencilOp pass_op;
+} LnvGpuStencilFaceState;
+
+typedef struct LnvGpuDepthStencilState {
+    LnvGpuFormat format;          /* UNDEFINED = no depth/stencil attachment */
+    bool depth_test;
+    bool depth_write;
+    LnvGpuCompareOp depth_compare;/* 0 = LNV_GPU_COMPARE_LESS (for reverse-Z set GREATER or GREATER_EQUAL) */
+    bool stencil_test;
+    uint8_t stencil_read_mask;    /* 0xFF recommended when stencil_test is true */
+    uint8_t stencil_write_mask;
+    LnvGpuStencilFaceState stencil_front;
+    LnvGpuStencilFaceState stencil_back;
+    int32_t depth_bias;           /* constant depth bias units */
+    float depth_bias_slope_scale; /* slope-scaled depth bias (shadow mapping) */
+    float depth_bias_clamp;       /* 0 = unclamped; treated as 0 when LNV_GPU_FEATURE_DEPTH_BIAS_CLAMP is 0 */
+} LnvGpuDepthStencilState;
+
 typedef struct LnvGpuPipelineDesc {
     uint32_t size;                /* = sizeof(LnvGpuPipelineDesc) */
     LnvGpuShader vertex_shader;
-    LnvGpuShader fragment_shader;
+    LnvGpuShader fragment_shader; /* may be {0} iff color_target_count == 0 and depth_stencil != NULL (depth-only pass) */
     const LnvGpuVertexBufferLayout *vertex_buffers;
     uint32_t vertex_buffer_count;
     const LnvGpuVertexAttribute *attributes;
@@ -733,9 +788,11 @@ typedef struct LnvGpuPipelineDesc {
     LnvGpuCullMode cull_mode;
     LnvGpuFrontFace front_face;
     const LnvGpuColorTarget *color_targets;
-    uint32_t color_target_count;  /* 1..LNV_GPU_MAX_COLOR_TARGETS */
-    uint32_t sample_count;        /* 0 = 1 */
+    uint32_t color_target_count;  /* 1..LNV_GPU_MAX_COLOR_TARGETS (or 0 iff depth_stencil != NULL) */
+    uint32_t sample_count;        /* 0 or 1 = non-MSAA; 2/4/8 matching render pass attachments */
     const char *debug_name;
+    /* RFC-0022 (read only when `size` covers it): NULL or format == UNDEFINED means no depth/stencil */
+    const LnvGpuDepthStencilState *depth_stencil;
 } LnvGpuPipelineDesc;
 
 /**
@@ -805,16 +862,53 @@ typedef uint32_t LnvGpuStoreOp;
 #define LNV_GPU_STORE_DONT_CARE 1u
 
 typedef struct LnvGpuColorAttachment {
-    LnvGpuTexture texture;        /* RENDER_TARGET usage, mip 0 */
+    LnvGpuTexture texture;        /* RENDER_TARGET usage */
     LnvGpuLoadOp load;
     LnvGpuStoreOp store;
     float clear[4];               /* used with LNV_GPU_LOAD_CLEAR; in the attachment's color space */
+    /* RFC-0022 (zero-initialized defaults match Phase 1-4 behavior): */
+    uint32_t mip_level;           /* 0 = mip 0 */
+    uint32_t array_layer;         /* 0 = layer 0 (2D_ARRAY layer / CUBE face 0..5) */
+    LnvGpuTexture resolve_texture;/* {0} = no MSAA resolve */
+    uint32_t resolve_mip;         /* 0 = mip 0 */
+    uint32_t resolve_layer;       /* 0 = layer 0 */
 } LnvGpuColorAttachment;
 
+typedef struct LnvGpuDepthStencilAttachment {
+    LnvGpuTexture texture;        /* DEPTH_STENCIL usage */
+    uint32_t mip_level;           /* 0 = mip 0 */
+    uint32_t array_layer;         /* 0 = layer 0 (CSM cascade / cubemap face) */
+    LnvGpuLoadOp depth_load;
+    LnvGpuStoreOp depth_store;
+    float clear_depth;            /* [0.0, 1.0]; 0.0 for reverse-Z, 1.0 for standard-Z */
+    LnvGpuLoadOp stencil_load;    /* ignored on depth-only formats */
+    LnvGpuStoreOp stencil_store;
+    uint32_t clear_stencil;       /* low 8 bits used */
+    bool depth_read_only;         /* read-only depth attachment (forbids depth_write == true and depth_load == CLEAR) */
+} LnvGpuDepthStencilAttachment;
+
 typedef struct LnvGpuRenderPassDesc {
-    const LnvGpuColorAttachment *color;
-    uint32_t color_count;         /* 1..LNV_GPU_MAX_COLOR_TARGETS; all attachments the same size */
+    uint32_t size;                                    /* = sizeof(LnvGpuRenderPassDesc) (RFC-0022 OQ-2) */
+    const LnvGpuColorAttachment *color;               /* may be NULL iff color_count == 0 && depth_stencil != NULL */
+    uint32_t color_count;                             /* 0..LNV_GPU_MAX_COLOR_TARGETS; all attachments same mip size & sample_count */
+    const LnvGpuDepthStencilAttachment *depth_stencil;/* NULL = no depth/stencil attachment */
 } LnvGpuRenderPassDesc;
+
+/** Frozen 1.0 minimum byte size of LnvGpuRenderPassDesc (RFC-0022 OQ-2). Never update when appending 1.1+ fields. */
+#if !defined(LNV_TEST_ALLOW_SIZE_1_0_OVERRIDE_) || !defined(LNV_GPU_RENDER_PASS_DESC_SIZE_1_0)
+#  define LNV_GPU_RENDER_PASS_DESC_SIZE_1_0 ((uint32_t)LNV_SIZE_THROUGH(LnvGpuRenderPassDesc, depth_stencil))
+#endif
+
+LNV_INLINE LnvGpuRenderPassDesc lnv_gpu_render_pass_desc_default(void)
+{
+#ifdef __cplusplus
+    LnvGpuRenderPassDesc d = {};
+#else
+    LnvGpuRenderPassDesc d = {0};
+#endif
+    d.size = (uint32_t)sizeof(LnvGpuRenderPassDesc);
+    return d;
+}
 
 typedef uint32_t LnvGpuIndexFormat;
 #define LNV_GPU_INDEX_U16 0u
@@ -860,6 +954,15 @@ LNV_API void lnv_gpu_cmd_set_pipeline(LnvGpuCommandBuffer *cmd, LnvGpuPipeline p
 LNV_API void lnv_gpu_cmd_set_viewport(LnvGpuCommandBuffer *cmd, float x, float y, float width, float height,
                                       float min_depth, float max_depth);
 LNV_API void lnv_gpu_cmd_set_scissor(LnvGpuCommandBuffer *cmd, uint32_t x, uint32_t y, uint32_t width, uint32_t height);
+/**
+ * Set the dynamic stencil reference value (low 8 bits used) inside an open render pass (RFC-0022).
+ * Resets to 0 at the start of every render pass. Calling outside a render pass records LNV_ERR_PRECONDITION.
+ * @return void (errors recorded on `cmd`).
+ * @ownership Borrows `cmd`.
+ * @thread owner thread
+ * @stability stable
+ */
+LNV_API void lnv_gpu_cmd_set_stencil_reference(LnvGpuCommandBuffer *cmd, uint32_t reference);
 LNV_API void lnv_gpu_cmd_set_vertex_buffer(LnvGpuCommandBuffer *cmd, uint32_t slot, LnvGpuBuffer buffer, uint64_t offset);
 LNV_API void lnv_gpu_cmd_set_index_buffer(LnvGpuCommandBuffer *cmd, LnvGpuBuffer buffer, uint64_t offset,
                                           LnvGpuIndexFormat format);
@@ -883,6 +986,20 @@ LNV_API void lnv_gpu_cmd_copy_buffer(LnvGpuCommandBuffer *cmd, LnvGpuBuffer src,
 LNV_API void lnv_gpu_cmd_copy_texture_to_buffer(LnvGpuCommandBuffer *cmd, LnvGpuTexture src,
                                                 const LnvGpuTextureRegion *region, LnvGpuBuffer dst,
                                                 uint64_t dst_offset, uint32_t row_pitch);
+/**
+ * Outside any render or compute pass: copy a rectangular region from `src` (COPY_SRC) to `dst`
+ * (COPY_DST) (RFC-0022 OQ-4). Both regions must be non-NULL with equal positive width and height
+ * within their mip dimensions; `src` and `dst` must have identical format and sample_count == 1.
+ * Overlapping source and destination rectangles on the same (texture, mip, layer) subresource
+ * record LNV_ERR_INVALID_ARGUMENT.
+ * @return void (errors recorded on `cmd`).
+ * @ownership Borrows `cmd`, `src_region` and `dst_region` for the call.
+ * @thread owner thread
+ * @stability stable
+ */
+LNV_API void lnv_gpu_cmd_copy_texture(LnvGpuCommandBuffer *cmd, LnvGpuTexture src,
+                                      const LnvGpuTextureRegion *src_region, LnvGpuTexture dst,
+                                      const LnvGpuTextureRegion *dst_region);
 
 /* ==== GPU timing (RFC-0005) ==================================================================== */
 
