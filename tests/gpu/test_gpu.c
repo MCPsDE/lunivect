@@ -216,7 +216,7 @@ static LnvGpuColorAttachment attachment(LnvGpuTexture t, float r, float g, float
 
 static void begin_pass(LnvGpuCommandBuffer *cmd, const LnvGpuColorAttachment *att)
 {
-    LnvGpuRenderPassDesc rp;
+    LnvGpuRenderPassDesc rp = lnv_gpu_render_pass_desc_default();
     rp.color = att;
     rp.color_count = 1;
     lnv_gpu_cmd_begin_render_pass(cmd, &rp);
@@ -410,12 +410,12 @@ static void test_texture_validation(void)
     EXPECT_FAIL(&f, lnv_gpu_texture_create(f.dev, &d, NULL, &t), LNV_ERR_INVALID_ARGUMENT, "mip levels");
     d.mip_levels = 3;
     d.sample_count = 4;
-    EXPECT_FAIL(&f, lnv_gpu_texture_create(f.dev, &d, NULL, &t), LNV_ERR_NOT_IMPLEMENTED, "not implemented in 1.0");
+    EXPECT_FAIL(&f, lnv_gpu_texture_create(f.dev, &d, NULL, &t), LNV_ERR_UNSUPPORTED, "exceeds device max_msaa_samples");
     d.sample_count = 0;
     d.usage = 0;
     EXPECT_FAIL(&f, lnv_gpu_texture_create(f.dev, &d, NULL, &t), LNV_ERR_INVALID_ARGUMENT, "usage is empty");
     d.usage = LNV_GPU_TEXTURE_DEPTH_STENCIL;
-    EXPECT_FAIL(&f, lnv_gpu_texture_create(f.dev, &d, NULL, &t), LNV_ERR_NOT_IMPLEMENTED, "Phase 6");
+    EXPECT_FAIL(&f, lnv_gpu_texture_create(f.dev, &d, NULL, &t), LNV_ERR_INVALID_ARGUMENT, "requires a depth/stencil format");
     d.usage = 0x40;
     EXPECT_FAIL(&f, lnv_gpu_texture_create(f.dev, &d, NULL, &t), LNV_ERR_INVALID_ARGUMENT, "unknown usage");
     d.usage = LNV_GPU_TEXTURE_SAMPLED;
@@ -478,7 +478,7 @@ static void test_texture_validation(void)
         d.width = 4;
         d.height = 4;
         d.usage = LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_DST | LNV_GPU_TEXTURE_COPY_SRC;
-        d.dimension = 2u;
+        d.dimension = 99u;
         EXPECT_FAIL(&f, lnv_gpu_texture_create(f.dev, &d, NULL, &t), LNV_ERR_INVALID_ARGUMENT, "unknown texture dimension");
         d.dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
         d.array_layers = 2;
@@ -488,7 +488,8 @@ static void test_texture_validation(void)
         EXPECT_FAIL(&f, lnv_gpu_texture_create(f.dev, &d, NULL, &t), LNV_ERR_LIMIT_EXCEEDED, "exceeds the limit 256");
         d.array_layers = 2;
         d.usage = LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_RENDER_TARGET;
-        EXPECT_FAIL(&f, lnv_gpu_texture_create(f.dev, &d, NULL, &t), LNV_ERR_NOT_IMPLEMENTED, "2D_ARRAY render targets");
+        LNV_CHECK_OK(lnv_gpu_texture_create(f.dev, &d, NULL, &t));
+        lnv_gpu_texture_destroy(f.dev, t);
         d.usage = LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_DST | LNV_GPU_TEXTURE_COPY_SRC;
         arr_init[0].data = pixels;
         arr_init[0].row_pitch = 16;
@@ -761,7 +762,7 @@ static void test_pipeline_validation(void)
     EXPECT_FAIL(&f, lnv_gpu_pipeline_create(f.dev, &d, &p), LNV_ERR_INVALID_ARGUMENT, "unknown topology");
     d = pipeline_desc(vs, fs, &target);
     d.sample_count = 4;
-    EXPECT_FAIL(&f, lnv_gpu_pipeline_create(f.dev, &d, &p), LNV_ERR_NOT_IMPLEMENTED, "not implemented in 1.0");
+    EXPECT_FAIL(&f, lnv_gpu_pipeline_create(f.dev, &d, &p), LNV_ERR_UNSUPPORTED, "exceeds device max_msaa_samples");
     d = pipeline_desc(vs, fs, &target);
     lnv_gpu_shader_destroy(f.dev, fs);
     EXPECT_FAIL(&f, lnv_gpu_pipeline_create(f.dev, &d, &p), LNV_ERR_STALE_HANDLE, "fragment shader handle is invalid");
@@ -823,6 +824,7 @@ static void test_recording_validation(void)
     cmd = frame_cmd(&f);
     atts[0] = attachment(s.rt, 0, 0, 0, 1);
     atts[1] = attachment(other, 0, 0, 0, 1);
+    rp = lnv_gpu_render_pass_desc_default();
     rp.color = atts;
     rp.color_count = 2;
     lnv_gpu_cmd_begin_render_pass(cmd, &rp);
@@ -909,7 +911,7 @@ static void test_recording_validation(void)
     e[0].texture = sampled_rt;
     g.entry_count = 1;
     lnv_gpu_cmd_set_bind_group(cmd, 1, &g);
-    expect_submit_fail(&f, cmd, LNV_ERR_INVALID_ARGUMENT, "render target of this pass and cannot be sampled", __LINE__);
+    expect_submit_fail(&f, cmd, LNV_ERR_INVALID_ARGUMENT, "writable attachment of this pass and cannot be sampled", __LINE__);
 
     cmd = frame_cmd(&f);
     att = attachment(s.rt, 0, 0, 0, 1);
@@ -2296,6 +2298,7 @@ static void test_rfc0022_feature_gates_and_limits(void)
     LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
     LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
     att = attachment(rt, 0.0f, 0.0f, 0.0f, 1.0f);
+    rp = lnv_gpu_render_pass_desc_default();
     rp.color = &att;
     rp.color_count = 1u;
     lnv_gpu_cmd_begin_render_pass(cmd, &rp);
@@ -2701,6 +2704,381 @@ static void test_qa_audit_regressions(void)
     }
 }
 
+/* RFC-0022 Part 2: validation of RenderPassDesc::size, depth/stencil, MSAA + resolve,
+ * CUBE / CUBE_ARRAY / 2D_ARRAY RT, comparison samplers, stencil reference, and copy_texture. */
+static void test_rfc0022_part2_validation(void)
+{
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    TestBackend tb;
+    LnvGpuDevice *dev = NULL;
+    LnvGpuShader vs = {0}, fs = {0}, fs_cube = {0};
+    LnvGpuShaderDesc sd;
+    LnvGpuTextureDesc td;
+    LnvGpuTexture color = {0}, color_msaa = {0}, color_u32_msaa = {0}, color_u32_1x = {0};
+    LnvGpuTexture depth_only = {0}, depth_stencil = {0}, depth_msaa = {0};
+    LnvGpuTexture cube = {0}, cube_arr = {0}, tex_copy_a = {0}, tex_copy_b = {0};
+    LnvGpuSampler smp = {0};
+    LnvGpuSamplerDesc smpd;
+    LnvGpuPipeline pipe_depth_only = {0}, pipe_ro_ok = {0}, pipe_ro_write = {0}, pipe_msaa = {0}, pipe_cube = {0};
+    LnvGpuPipelineDesc pd;
+    LnvGpuColorTarget ct;
+    LnvGpuDepthStencilState dss;
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuColorAttachment ca;
+    LnvGpuDepthStencilAttachment da;
+    LnvGpuRenderPassDesc rp;
+    LnvGpuTextureRegion r1, r2;
+    LnvGpuBindGroupEntry bge[2];
+    LnvGpuBindGroupDesc bgd;
+    LnvGpuBindingDecl fs_b[2] = {{1, 0, LNV_GPU_BINDING_TEXTURE, 0, 0}, {1, 1, LNV_GPU_BINDING_SAMPLER, 0, 0}};
+    LnvGpuBindingDecl cube_b[2] = {{1, 0, LNV_GPU_BINDING_TEXTURE_CUBE, 0, 0}, {1, 1, LNV_GPU_BINDING_SAMPLER, 0, 0}};
+    unsigned char px[16 * 4];
+
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    tb_init(&tb, false);
+    tb.caps.max_msaa_samples = 4u;
+    LNV_REQUIRE(lnv_gpu_device_create_custom(ctx, NULL, &tb.iface, &tb, &dev) == LNV_OK);
+
+    /* Sampler comparison op + backward-compatible size before `compare`. */
+    memset(&smpd, 0, sizeof(smpd));
+    smpd.size = (uint32_t)offsetof(LnvGpuSamplerDesc, compare);
+    smpd.compare = 99u; /* outside size: must not be read */
+    LNV_CHECK_OK(lnv_gpu_sampler_create(dev, &smpd, &smp));
+    LNV_CHECK_EQ_U64(tb.last_sampler_compare, LNV_GPU_COMPARE_NONE);
+    lnv_gpu_sampler_destroy(dev, smp);
+
+    smpd.size = (uint32_t)sizeof(smpd);
+    smpd.compare = 99u;
+    LNV_CHECK_EQ_INT(lnv_gpu_sampler_create(dev, &smpd, &smp), LNV_ERR_INVALID_ARGUMENT);
+    smpd.compare = LNV_GPU_COMPARE_LESS_EQUAL;
+    LNV_CHECK_OK(lnv_gpu_sampler_create(dev, &smpd, &smp));
+    LNV_CHECK_EQ_U64(tb.last_sampler_compare, LNV_GPU_COMPARE_LESS_EQUAL);
+
+    /* Shaders */
+    memset(&sd, 0, sizeof(sd));
+    sd.size = (uint32_t)sizeof(sd);
+    sd.stage = LNV_GPU_STAGE_VERTEX;
+    sd.format = LNV_GPU_SHADER_SPIRV;
+    sd.code = tb_spirv_stub;
+    sd.code_size = sizeof(tb_spirv_stub);
+    LNV_REQUIRE(lnv_gpu_shader_create(dev, &sd, &vs) == LNV_OK);
+    sd.stage = LNV_GPU_STAGE_FRAGMENT;
+    sd.bindings = fs_b;
+    sd.binding_count = 2u;
+    LNV_REQUIRE(lnv_gpu_shader_create(dev, &sd, &fs) == LNV_OK);
+    sd.bindings = cube_b;
+    sd.binding_count = 2u;
+    LNV_REQUIRE(lnv_gpu_shader_create(dev, &sd, &fs_cube) == LNV_OK);
+
+    /* Depth, MSAA, CUBE, CUBE_ARRAY texture validation */
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.width = 16u;
+    td.height = 16u;
+    td.format = LNV_GPU_FORMAT_D32_FLOAT;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET;
+    LNV_CHECK_EQ_INT(lnv_gpu_texture_create(dev, &td, NULL, &depth_only), LNV_ERR_INVALID_ARGUMENT);
+    td.usage = LNV_GPU_TEXTURE_DEPTH_STENCIL | LNV_GPU_TEXTURE_SAMPLED;
+    {
+        LnvGpuTextureData init_d = {px, 64u};
+        LNV_CHECK_EQ_INT(lnv_gpu_texture_create(dev, &td, &init_d, &depth_only), LNV_ERR_INVALID_ARGUMENT);
+    }
+    LNV_CHECK_OK(lnv_gpu_texture_create(dev, &td, NULL, &depth_only));
+
+    td.format = LNV_GPU_FORMAT_D24_UNORM_S8_UINT;
+    LNV_CHECK_OK(lnv_gpu_texture_create(dev, &td, NULL, &depth_stencil));
+
+    td.format = LNV_GPU_FORMAT_D32_FLOAT;
+    td.usage = LNV_GPU_TEXTURE_DEPTH_STENCIL;
+    td.sample_count = 4u;
+    LNV_CHECK_OK(lnv_gpu_texture_create(dev, &td, NULL, &depth_msaa));
+
+    /* Invalid MSAA combinations */
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET;
+    td.sample_count = 3u;
+    LNV_CHECK_EQ_INT(lnv_gpu_texture_create(dev, &td, NULL, &color_msaa), LNV_ERR_INVALID_ARGUMENT);
+    td.sample_count = 8u; /* exceeds max_msaa_samples = 4 */
+    LNV_CHECK_EQ_INT(lnv_gpu_texture_create(dev, &td, NULL, &color_msaa), LNV_ERR_UNSUPPORTED);
+    td.sample_count = 4u;
+    td.mip_levels = 2u;
+    LNV_CHECK_EQ_INT(lnv_gpu_texture_create(dev, &td, NULL, &color_msaa), LNV_ERR_INVALID_ARGUMENT);
+    td.mip_levels = 1u;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_SAMPLED;
+    LNV_CHECK_EQ_INT(lnv_gpu_texture_create(dev, &td, NULL, &color_msaa), LNV_ERR_INVALID_ARGUMENT);
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET;
+    LNV_CHECK_OK(lnv_gpu_texture_create(dev, &td, NULL, &color_msaa));
+
+    td.format = LNV_GPU_FORMAT_R32_UINT;
+    LNV_CHECK_OK(lnv_gpu_texture_create(dev, &td, NULL, &color_u32_msaa));
+    td.sample_count = 1u;
+    LNV_CHECK_OK(lnv_gpu_texture_create(dev, &td, NULL, &color_u32_1x));
+
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_SRC | LNV_GPU_TEXTURE_COPY_DST;
+    LNV_CHECK_OK(lnv_gpu_texture_create(dev, &td, NULL, &color));
+
+    /* CUBE & CUBE_ARRAY */
+    td.dimension = LNV_GPU_TEXTURE_DIMENSION_CUBE;
+    td.width = 16u;
+    td.height = 8u; /* non-square */
+    td.array_layers = 6u;
+    LNV_CHECK_EQ_INT(lnv_gpu_texture_create(dev, &td, NULL, &cube), LNV_ERR_INVALID_ARGUMENT);
+    td.height = 16u;
+    td.array_layers = 4u; /* must be 0 or 6 */
+    LNV_CHECK_EQ_INT(lnv_gpu_texture_create(dev, &td, NULL, &cube), LNV_ERR_INVALID_ARGUMENT);
+    td.array_layers = 0u; /* normalizes to 6 */
+    LNV_CHECK_OK(lnv_gpu_texture_create(dev, &td, NULL, &cube));
+    {
+        LnvGpuTextureDesc got;
+        LNV_CHECK_OK(lnv_gpu_texture_desc(dev, cube, &got));
+        LNV_CHECK_EQ_U64(got.array_layers, 6u);
+    }
+    td.dimension = LNV_GPU_TEXTURE_DIMENSION_CUBE_ARRAY;
+    td.array_layers = 7u; /* not multiple of 6 */
+    LNV_CHECK_EQ_INT(lnv_gpu_texture_create(dev, &td, NULL, &cube_arr), LNV_ERR_INVALID_ARGUMENT);
+    td.array_layers = 12u;
+    LNV_CHECK_OK(lnv_gpu_texture_create(dev, &td, NULL, &cube_arr));
+
+    /* Copy textures (4x4 RGBA8) */
+    memset(px, 0x5Au, sizeof(px));
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.width = 4u;
+    td.height = 4u;
+    td.usage = LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_SRC | LNV_GPU_TEXTURE_COPY_DST;
+    {
+        LnvGpuTextureData init_d = {px, 16u};
+        LNV_CHECK_OK(lnv_gpu_texture_create(dev, &td, &init_d, &tex_copy_a));
+    }
+    LNV_CHECK_OK(lnv_gpu_texture_create(dev, &td, NULL, &tex_copy_b));
+
+    /* Pipelines: depth-only, stencil-on-depth-only rejection, read-only depth, MSAA, cube */
+    memset(&ct, 0, sizeof(ct));
+    ct.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    memset(&dss, 0, sizeof(dss));
+    dss.format = LNV_GPU_FORMAT_D32_FLOAT;
+    dss.depth_test = true;
+    dss.depth_write = true;
+    dss.stencil_test = true; /* illegal on depth-only D32_FLOAT */
+    memset(&pd, 0, sizeof(pd));
+    pd.size = (uint32_t)sizeof(pd);
+    pd.vertex_shader = vs;
+    pd.color_target_count = 0u;
+    pd.depth_stencil = &dss;
+    LNV_CHECK_EQ_INT(lnv_gpu_pipeline_create(dev, &pd, &pipe_depth_only), LNV_ERR_INVALID_ARGUMENT);
+
+    dss.stencil_test = false;
+    LNV_CHECK_OK(lnv_gpu_pipeline_create(dev, &pd, &pipe_depth_only));
+
+    /* Null fragment_shader with color targets is rejected */
+    pd.color_targets = &ct;
+    pd.color_target_count = 1u;
+    LNV_CHECK_EQ_INT(lnv_gpu_pipeline_create(dev, &pd, &pipe_ro_write), LNV_ERR_INVALID_ARGUMENT);
+
+    pd.fragment_shader = fs;
+    LNV_CHECK_OK(lnv_gpu_pipeline_create(dev, &pd, &pipe_ro_write));
+    dss.depth_write = false;
+    LNV_CHECK_OK(lnv_gpu_pipeline_create(dev, &pd, &pipe_ro_ok));
+
+    pd.sample_count = 4u;
+    LNV_CHECK_OK(lnv_gpu_pipeline_create(dev, &pd, &pipe_msaa));
+
+    pd.sample_count = 1u;
+    pd.depth_stencil = NULL;
+    pd.fragment_shader = fs_cube;
+    LNV_CHECK_OK(lnv_gpu_pipeline_create(dev, &pd, &pipe_cube));
+
+    LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+
+    /* RenderPassDesc::size checks (0, too small, forward-compat larger) */
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+    memset(&ca, 0, sizeof(ca));
+    ca.texture = color;
+    memset(&rp, 0, sizeof(rp));
+    rp.color = &ca;
+    rp.color_count = 1u;
+    lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+    LNV_CHECK_EQ_INT(lnv_gpu_submit(dev, cmd), LNV_ERR_INVALID_ARGUMENT);
+
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+    rp.size = LNV_GPU_RENDER_PASS_DESC_SIZE_1_0 - 4u;
+    lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+    LNV_CHECK_EQ_INT(lnv_gpu_submit(dev, cmd), LNV_ERR_INVALID_ARGUMENT);
+
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+    rp = lnv_gpu_render_pass_desc_default();
+    rp.size = (uint32_t)sizeof(rp) + 16u; /* forward-compat larger size accepted */
+    rp.color = &ca;
+    rp.color_count = 1u;
+    lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+    lnv_gpu_cmd_set_stencil_reference(cmd, 0x3Cu);
+    lnv_gpu_cmd_end_render_pass(cmd);
+    LNV_CHECK_OK(lnv_gpu_submit(dev, cmd));
+    LNV_CHECK_EQ_U64(tb.last_stencil_ref, 0x3Cu);
+
+    /* set_stencil_reference outside pass -> PRECONDITION */
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+    lnv_gpu_cmd_set_stencil_reference(cmd, 1u);
+    LNV_CHECK_EQ_INT(lnv_gpu_submit(dev, cmd), LNV_ERR_PRECONDITION);
+
+    /* Depth-only pass + depth-only pipeline succeeds */
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+    memset(&da, 0, sizeof(da));
+    da.texture = depth_only;
+    da.depth_load = LNV_GPU_LOAD_CLEAR;
+    da.clear_depth = 1.0f;
+    rp = lnv_gpu_render_pass_desc_default();
+    rp.depth_stencil = &da;
+    lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+    lnv_gpu_cmd_set_pipeline(cmd, pipe_depth_only);
+    lnv_gpu_cmd_draw(cmd, 3u, 1u, 0u, 0u);
+    lnv_gpu_cmd_end_render_pass(cmd);
+    LNV_CHECK_OK(lnv_gpu_submit(dev, cmd));
+
+    /* depth_read_only + LOAD_CLEAR -> INVALID_ARGUMENT */
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+    da.depth_read_only = true;
+    da.depth_load = LNV_GPU_LOAD_CLEAR;
+    lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+    LNV_CHECK_EQ_INT(lnv_gpu_submit(dev, cmd), LNV_ERR_INVALID_ARGUMENT);
+
+    /* depth_read_only + depth_write pipeline -> INVALID_ARGUMENT */
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+    da.depth_load = LNV_GPU_LOAD_LOAD;
+    rp.color = &ca;
+    rp.color_count = 1u;
+    lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+    lnv_gpu_cmd_set_pipeline(cmd, pipe_ro_write);
+    lnv_gpu_cmd_end_render_pass(cmd);
+    LNV_CHECK_EQ_INT(lnv_gpu_submit(dev, cmd), LNV_ERR_INVALID_ARGUMENT);
+
+    /* depth_read_only + depth_write==false + sampling same depth texture -> OK! */
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+    lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+    lnv_gpu_cmd_set_pipeline(cmd, pipe_ro_ok);
+    memset(bge, 0, sizeof(bge));
+    bge[0].binding = 0u;
+    bge[0].texture = depth_only;
+    bge[1].binding = 1u;
+    bge[1].sampler = smp;
+    bgd.entries = bge;
+    bgd.entry_count = 2u;
+    lnv_gpu_cmd_set_bind_group(cmd, 1u, &bgd);
+    lnv_gpu_cmd_draw(cmd, 3u, 1u, 0u, 0u);
+    lnv_gpu_cmd_end_render_pass(cmd);
+    LNV_CHECK_OK(lnv_gpu_submit(dev, cmd));
+
+    /* Writable depth attachment sampled in same pass -> INVALID_ARGUMENT */
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+    da.depth_read_only = false;
+    lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+    lnv_gpu_cmd_set_bind_group(cmd, 1u, &bgd);
+    lnv_gpu_cmd_end_render_pass(cmd);
+    LNV_CHECK_EQ_INT(lnv_gpu_submit(dev, cmd), LNV_ERR_INVALID_ARGUMENT);
+
+    /* MSAA resolve: valid RGBA8 succeeds, integer R32_UINT rejected UNSUPPORTED */
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+    memset(&ca, 0, sizeof(ca));
+    ca.texture = color_msaa;
+    ca.resolve_texture = color;
+    memset(&da, 0, sizeof(da));
+    da.texture = depth_msaa;
+    rp = lnv_gpu_render_pass_desc_default();
+    rp.color = &ca;
+    rp.color_count = 1u;
+    rp.depth_stencil = &da;
+    lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+    lnv_gpu_cmd_set_pipeline(cmd, pipe_msaa);
+    lnv_gpu_cmd_end_render_pass(cmd);
+    LNV_CHECK_OK(lnv_gpu_submit(dev, cmd));
+
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+    ca.texture = color_u32_msaa;
+    ca.resolve_texture = color_u32_1x;
+    rp.depth_stencil = NULL;
+    lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+    LNV_CHECK_EQ_INT(lnv_gpu_submit(dev, cmd), LNV_ERR_UNSUPPORTED);
+
+    /* Dimension binding check: binding 2D texture to TEXTURE_CUBE fails, binding CUBE succeeds */
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+    memset(&ca, 0, sizeof(ca));
+    ca.texture = color;
+    rp = lnv_gpu_render_pass_desc_default();
+    rp.color = &ca;
+    rp.color_count = 1u;
+    lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+    lnv_gpu_cmd_set_pipeline(cmd, pipe_cube);
+    bge[0].texture = tex_copy_a; /* 2D != CUBE */
+    lnv_gpu_cmd_set_bind_group(cmd, 1u, &bgd);
+    lnv_gpu_cmd_draw(cmd, 3u, 1u, 0u, 0u);
+    lnv_gpu_cmd_end_render_pass(cmd);
+    LNV_CHECK_EQ_INT(lnv_gpu_submit(dev, cmd), LNV_ERR_INVALID_ARGUMENT);
+
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+    lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+    lnv_gpu_cmd_set_pipeline(cmd, pipe_cube);
+    bge[0].texture = cube;
+    lnv_gpu_cmd_set_bind_group(cmd, 1u, &bgd);
+    lnv_gpu_cmd_draw(cmd, 3u, 1u, 0u, 0u);
+    lnv_gpu_cmd_end_render_pass(cmd);
+    LNV_CHECK_OK(lnv_gpu_submit(dev, cmd));
+
+    /* cmd_copy_texture: overlapping self-copy rejected; non-overlapping self-copy & cross-texture copy succeed */
+    memset(&r1, 0, sizeof(r1));
+    r1.width = 2u;
+    r1.height = 2u;
+    memset(&r2, 0, sizeof(r2));
+    r2.x = 1u;
+    r2.y = 1u;
+    r2.width = 2u;
+    r2.height = 2u;
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+    lnv_gpu_cmd_copy_texture(cmd, tex_copy_a, &r1, tex_copy_a, &r2);
+    LNV_CHECK_EQ_INT(lnv_gpu_submit(dev, cmd), LNV_ERR_INVALID_ARGUMENT);
+
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+    lnv_gpu_cmd_copy_texture(cmd, tex_copy_a, NULL, tex_copy_b, NULL);
+    LNV_CHECK_EQ_INT(lnv_gpu_submit(dev, cmd), LNV_ERR_INVALID_ARGUMENT);
+
+    r2.x = 2u;
+    r2.y = 2u;
+    LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+    lnv_gpu_cmd_copy_texture(cmd, tex_copy_a, &r1, tex_copy_a, &r2);
+    lnv_gpu_cmd_copy_texture(cmd, tex_copy_a, &r1, tex_copy_b, &r1);
+    LNV_CHECK_OK(lnv_gpu_submit(dev, cmd));
+    LNV_CHECK_EQ_U64(tb.copy_textures, 2u);
+
+    LNV_REQUIRE(lnv_gpu_end_frame(dev) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_wait_idle(dev) == LNV_OK);
+
+    lnv_gpu_pipeline_destroy(dev, pipe_cube);
+    lnv_gpu_pipeline_destroy(dev, pipe_msaa);
+    lnv_gpu_pipeline_destroy(dev, pipe_ro_ok);
+    lnv_gpu_pipeline_destroy(dev, pipe_ro_write);
+    lnv_gpu_pipeline_destroy(dev, pipe_depth_only);
+    lnv_gpu_texture_destroy(dev, tex_copy_b);
+    lnv_gpu_texture_destroy(dev, tex_copy_a);
+    lnv_gpu_texture_destroy(dev, cube_arr);
+    lnv_gpu_texture_destroy(dev, cube);
+    lnv_gpu_texture_destroy(dev, color);
+    lnv_gpu_texture_destroy(dev, color_u32_1x);
+    lnv_gpu_texture_destroy(dev, color_u32_msaa);
+    lnv_gpu_texture_destroy(dev, color_msaa);
+    lnv_gpu_texture_destroy(dev, depth_msaa);
+    lnv_gpu_texture_destroy(dev, depth_stencil);
+    lnv_gpu_texture_destroy(dev, depth_only);
+    lnv_gpu_shader_destroy(dev, fs_cube);
+    lnv_gpu_shader_destroy(dev, fs);
+    lnv_gpu_shader_destroy(dev, vs);
+    lnv_gpu_sampler_destroy(dev, smp);
+    lnv_gpu_device_destroy(dev);
+    tb_free(&tb);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(gpu_frames) = {
     {"gpu.frames.deferred_destruction", test_deferred_destruction},
     {"gpu.frames.host_completion", test_host_completion},
@@ -2720,6 +3098,7 @@ LNV_TEST_SUITE(gpu_frames) = {
     {"gpu.common.format_features_and_swapchain_format", test_rfc0022_format_features_and_swapchain_format},
     {"gpu.common.feature_gates_and_limits", test_rfc0022_feature_gates_and_limits},
     {"gpu.common.caps_recovery_concurrent", test_rfc0022_caps_recovery_concurrent},
+    {"gpu.common.rfc0022_part2_validation", test_rfc0022_part2_validation},
     {"gpu.frames.qa_audit_regressions", test_qa_audit_regressions},
 };
 LNV_TEST_SUITE_COUNT(gpu_frames);

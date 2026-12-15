@@ -115,6 +115,7 @@ static void test_d3d11_swapchain(void)
         att.texture = back;
         att.clear[1] = 0.5f;
         att.clear[3] = 1.0f;
+        rp = lnv_gpu_render_pass_desc_default();
         rp.color = &att;
         rp.color_count = 1;
         lnv_gpu_cmd_begin_render_pass(cmd, &rp);
@@ -443,6 +444,7 @@ static LnvResult draw_quad_frame(RenderFx *f, float r, float g, float b)
         memset(&att, 0, sizeof(att));
         att.texture = f->rt;
         att.clear[3] = 1.0f;
+        rp = lnv_gpu_render_pass_desc_default();
         rp.color = &att;
         rp.color_count = 1;
         lnv_gpu_cmd_begin_render_pass(cmd, &rp);
@@ -753,6 +755,7 @@ static void test_d3d11_texture_import(void)
     att.texture = t_rt;
     att.clear[0] = 1.0f;
     att.clear[3] = 1.0f;
+    rp = lnv_gpu_render_pass_desc_default();
     rp.color = &att;
     rp.color_count = 1;
     lnv_gpu_cmd_begin_render_pass(cmd, &rp);
@@ -1065,6 +1068,7 @@ static void test_d3d11_frame_wait_latency(void)
         att.store = LNV_GPU_STORE_STORE;
         att.clear[0] = (float)(i & 15) / 15.0f;
         att.clear[3] = 1.0f;
+        rp = lnv_gpu_render_pass_desc_default();
         rp.color = &att;
         rp.color_count = 1u;
         lnv_gpu_cmd_begin_render_pass(cmd, &rp);
@@ -1098,6 +1102,7 @@ static void test_d3d11_frame_wait_latency(void)
         att.texture = rt;
         att.load = LNV_GPU_LOAD_CLEAR;
         att.store = LNV_GPU_STORE_STORE;
+        rp = lnv_gpu_render_pass_desc_default();
         rp.color = &att;
         rp.color_count = 1u;
         lnv_gpu_cmd_begin_render_pass(cmd, &rp);
@@ -1173,6 +1178,7 @@ static void test_d3d11_low_power_adapter(void)
     att.clear[1] = 128.0f / 255.0f;
     att.clear[2] = 192.0f / 255.0f;
     att.clear[3] = 1.0f;
+    rp = lnv_gpu_render_pass_desc_default();
     rp.color = &att;
     rp.color_count = 1u;
     lnv_gpu_cmd_begin_render_pass(cmd, &rp);
@@ -1245,6 +1251,7 @@ static void run_d3d11_present_mode_frames_(RenderFx *f, HWND hwnd, LnvGpuPresent
         att.store = LNV_GPU_STORE_STORE;
         att.clear[0] = (mode == LNV_GPU_PRESENT_FIFO) ? 0.2f : 0.8f;
         att.clear[3] = 1.0f;
+        rp = lnv_gpu_render_pass_desc_default();
         rp.color = &att;
         rp.color_count = 1u;
         lnv_gpu_cmd_begin_render_pass(cmd, &rp);

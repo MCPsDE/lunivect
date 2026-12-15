@@ -226,6 +226,7 @@ static void g_pass(LnvGpuCommandBuffer *cmd, LnvGpuTexture target, float r, floa
     att.clear[1] = gr;
     att.clear[2] = b;
     att.clear[3] = a;
+    rp = lnv_gpu_render_pass_desc_default();
     rp.color = &att;
     rp.color_count = 1;
     lnv_gpu_cmd_begin_render_pass(cmd, &rp);

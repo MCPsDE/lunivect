@@ -1762,6 +1762,7 @@ LnvResult lnv_render2d_end(LnvRender2D *r, LnvCanvas *canvas, LnvGpuCommandBuffe
             att.clear[2] = 0.0f;
             att.clear[3] = 0.0f;
         }
+        rp = lnv_gpu_render_pass_desc_default();
         rp.color = &att;
         rp.color_count = 1u;
 

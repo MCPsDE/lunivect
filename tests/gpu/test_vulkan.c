@@ -181,6 +181,7 @@ static void test_vulkan_swapchain(void)
         att.texture = back;
         att.clear[1] = 0.5f;
         att.clear[3] = 1.0f;
+        rp = lnv_gpu_render_pass_desc_default();
         rp.color = &att;
         rp.color_count = 1;
         lnv_gpu_cmd_begin_render_pass(cmd, &rp);
@@ -538,6 +539,7 @@ static void test_vulkan_embed(void)
         att.texture = target;
         att.load = LNV_GPU_LOAD_CLEAR;
         att.clear[3] = 1.0f;
+        rp = lnv_gpu_render_pass_desc_default();
         rp.color = &att;
         rp.color_count = 1;
         lnv_gpu_cmd_begin_render_pass(cmd, &rp);
@@ -658,6 +660,7 @@ static void test_vulkan_embed(void)
         att.texture = target;
         att.load = LNV_GPU_LOAD_CLEAR;
         att.clear[3] = 1.0f;
+        rp = lnv_gpu_render_pass_desc_default();
         rp.color = &att;
         rp.color_count = 1;
         lnv_gpu_cmd_begin_render_pass(cmd, &rp);
@@ -716,6 +719,7 @@ static LnvResult vk_draw_quad_frame(RenderFx *f, float r, float g, float b)
         memset(&att, 0, sizeof(att));
         att.texture = f->rt;
         att.clear[3] = 1.0f;
+        rp = lnv_gpu_render_pass_desc_default();
         rp.color = &att;
         rp.color_count = 1;
         lnv_gpu_cmd_begin_render_pass(cmd, &rp);
@@ -928,7 +932,7 @@ static void test_vulkan_qa_audit_regressions(void)
             att.texture = f.rt;
             att.load = LNV_GPU_LOAD_CLEAR;
             att.store = LNV_GPU_STORE_STORE;
-            memset(&rp, 0, sizeof(rp));
+            rp = lnv_gpu_render_pass_desc_default();
             rp.color = &att;
             rp.color_count = 1u;
             lnv_gpu_cmd_begin_render_pass(cmd, &rp);
@@ -961,7 +965,7 @@ static void test_vulkan_qa_audit_regressions(void)
         att.texture = f.rt;
         att.load = LNV_GPU_LOAD_CLEAR;
         att.store = LNV_GPU_STORE_STORE;
-        memset(&rp, 0, sizeof(rp));
+        rp = lnv_gpu_render_pass_desc_default();
         rp.color = &att;
         rp.color_count = 1u;
         lnv_gpu_cmd_begin_render_pass(cmd, &rp);

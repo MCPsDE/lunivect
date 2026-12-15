@@ -49,6 +49,8 @@ typedef uint32_t LnvGpuCmdType;
 #define LNV_GPU_CMD_COPY_BUFFER_TO_TEXTURE 12u   /* uploads from per-frame memory */
 #define LNV_GPU_CMD_COPY_TEXTURE_TO_BUFFER 13u
 #define LNV_GPU_CMD_TIMESTAMP 14u                /* RFC-0005: write a GPU timestamp outside a pass */
+#define LNV_GPU_CMD_SET_STENCIL_REF 15u          /* RFC-0022: dynamic stencil reference inside a render pass */
+#define LNV_GPU_CMD_COPY_TEXTURE 23u             /* RFC-0022 OQ-4: texture-to-texture copy outside a pass */
 
 typedef struct LnvGpuPassAttachment {
     LnvGpuNative texture;
@@ -56,7 +58,34 @@ typedef struct LnvGpuPassAttachment {
     LnvGpuLoadOp load;
     LnvGpuStoreOp store;
     float clear[4];
+    uint32_t mip_level;
+    uint32_t array_layer;
+    LnvGpuNative resolve_texture;  /* 0 = no MSAA resolve */
+    uint32_t resolve_mip;
+    uint32_t resolve_layer;
 } LnvGpuPassAttachment;
+
+typedef struct LnvGpuPassDepthAttachment {
+    LnvGpuNative texture;
+    LnvGpuFormat format;
+    uint32_t mip_level;
+    uint32_t array_layer;
+    LnvGpuLoadOp depth_load;
+    LnvGpuStoreOp depth_store;
+    float clear_depth;
+    LnvGpuLoadOp stencil_load;
+    LnvGpuStoreOp stencil_store;
+    uint32_t clear_stencil;
+    bool depth_read_only;
+} LnvGpuPassDepthAttachment;
+
+typedef struct LnvGpuCopyTexture {
+    LnvGpuNative src;
+    LnvGpuTextureRegion src_region;
+    LnvGpuNative dst;
+    LnvGpuTextureRegion dst_region;
+    LnvGpuFormat format;
+} LnvGpuCopyTexture;
 
 typedef struct LnvGpuResolvedBinding {
     uint32_t binding;
@@ -79,10 +108,17 @@ typedef struct LnvGpuResolvedBinding {
 typedef struct LnvGpuCmd {
     LnvGpuCmdType type;
     union {
-        struct { const LnvGpuPassAttachment *attachments; uint32_t count; uint32_t width, height; } begin_pass;
+        struct {
+            const LnvGpuPassAttachment *attachments;
+            const LnvGpuPassDepthAttachment *depth;   /* NULL when no depth/stencil attachment */
+            uint32_t count;
+            uint32_t width, height;
+            uint32_t sample_count;
+        } begin_pass;
         struct { LnvGpuNative pipeline; } set_pipeline;
         struct { float x, y, width, height, min_depth, max_depth; } viewport;
         struct { uint32_t x, y, width, height; } scissor;
+        struct { uint32_t reference; } stencil_ref;
         struct { uint32_t slot; LnvGpuNative buffer; uint64_t offset; } vertex_buffer;
         struct { LnvGpuNative buffer; uint64_t offset; LnvGpuIndexFormat format; } index_buffer;
         struct { uint32_t group; uint32_t count; const LnvGpuResolvedBinding *bindings; } bind_group;
@@ -94,6 +130,7 @@ typedef struct LnvGpuCmd {
             LnvGpuNative buffer; uint64_t buffer_offset; LnvGpuNative texture;
             uint32_t row_pitch; LnvGpuFormat format; LnvGpuTextureRegion region;
         } copy_texture;
+        const LnvGpuCopyTexture *copy_tex_to_tex;
         struct { uint32_t index; } timestamp;
     } u;
 } LnvGpuCmd;

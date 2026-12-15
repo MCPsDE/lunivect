@@ -526,6 +526,7 @@ static void test_gpu_swapchain_on_window(void)
                 att.texture = back;
                 att.clear[1] = 0.5f;
                 att.clear[3] = 1.0f;
+                rp = lnv_gpu_render_pass_desc_default();
                 rp.color = &att;
                 rp.color_count = 1;
                 lnv_gpu_cmd_begin_render_pass(cmd, &rp);

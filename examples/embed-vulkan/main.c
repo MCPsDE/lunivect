@@ -363,6 +363,7 @@ static bool lnv_draw(Lnv *l, Host *h, uint32_t frame_index, uint64_t *out_frame)
     att.texture = l->target;
     att.load = LNV_GPU_LOAD_LOAD;   /* keep what the host drew */
     att.store = LNV_GPU_STORE_STORE;
+    rp = lnv_gpu_render_pass_desc_default();
     rp.color = &att;
     rp.color_count = 1;
     lnv_gpu_cmd_begin_render_pass(cmd, &rp);

@@ -12,7 +12,10 @@ cbuffer Params : register(b0)
 
 Texture2D tex : register(t0);
 Texture2DArray tex_array : register(t1);
+TextureCube tex_cube : register(t2);
+TextureCubeArray tex_cube_array : register(t3);
 SamplerState smp : register(s0);
+SamplerComparisonState cmp_smp : register(s1);
 
 struct VSIn {
     float2 pos : TEXCOORD0;
@@ -72,4 +75,28 @@ VSArrayOut vs_array(VSArrayIn i)
 float4 ps_tex_array(VSArrayOut i) : SV_Target
 {
     return tex_array.Sample(smp, float3(i.uv, i.layer));
+}
+
+VSOut vs_depth(VSIn i)
+{
+    VSOut o;
+    o.pos = float4(i.pos + offset.xy, offset.z, 1.0);
+    o.uv = i.uv;
+    return o;
+}
+
+float4 ps_depth_cmp(VSOut i) : SV_Target
+{
+    float v = tex.SampleCmpLevelZero(cmp_smp, i.uv, offset.z);
+    return float4(v, v, v, 1.0);
+}
+
+float4 ps_tex_cube(VSOut i) : SV_Target
+{
+    return tex_cube.Sample(smp, color.xyz);
+}
+
+float4 ps_tex_cube_array(VSOut i) : SV_Target
+{
+    return tex_cube_array.Sample(smp, color);
 }

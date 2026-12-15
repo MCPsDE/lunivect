@@ -289,6 +289,17 @@ static uint32_t lnv_gpu_max_mips_(uint32_t w, uint32_t h)
     return levels;
 }
 
+static bool lnv_gpu_sample_count_ok_(uint32_t s)
+{
+    return s == 1u || s == 2u || s == 4u || s == 8u;
+}
+
+static bool lnv_gpu_is_texture_binding_(LnvGpuBindingKind k)
+{
+    return k == LNV_GPU_BINDING_TEXTURE || k == LNV_GPU_BINDING_TEXTURE_ARRAY || k == LNV_GPU_BINDING_TEXTURE_CUBE ||
+           k == LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY;
+}
+
 LnvResult lnv_gpu_texture_create(LnvGpuDevice *device, const LnvGpuTextureDesc *desc, const LnvGpuTextureData *initial,
                                  LnvGpuTexture *out_texture)
 {
@@ -299,6 +310,7 @@ LnvResult lnv_gpu_texture_create(LnvGpuDevice *device, const LnvGpuTextureDesc *
     LnvGpuNative native = 0;
     void *payload = NULL;
     uint64_t id = 0;
+    bool is_depth;
     LnvResult r;
     LNV_VERIFY_ARG(out_texture != NULL);
     out_texture->id = 0;
@@ -321,23 +333,7 @@ LnvResult lnv_gpu_texture_create(LnvGpuDevice *device, const LnvGpuTextureDesc *
     if (LNV_DESC_HAS(desc, LnvGpuTextureDesc, array_layers)) d.array_layers = desc->array_layers;
     info = lnv_gpu_format_info(d.format);
     if (info == NULL) return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: unknown format %u", fn, (unsigned)d.format);
-    if (d.dimension != LNV_GPU_TEXTURE_DIMENSION_2D && d.dimension != LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY) {
-        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: unknown texture dimension %u", fn, (unsigned)d.dimension);
-    }
-    if (d.dimension == LNV_GPU_TEXTURE_DIMENSION_2D) {
-        if (d.array_layers > 1u) {
-            return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT,
-                                 "%s: 2D textures must have array_layers 0 or 1 (got %u; use 2D_ARRAY)", fn,
-                                 (unsigned)d.array_layers);
-        }
-        d.array_layers = 1u;
-    } else {
-        if (d.array_layers == 0) d.array_layers = 1u;
-        if (d.array_layers > device->caps.max_texture_array_layers) {
-            return lnv_gpu_fail_(device, LNV_ERR_LIMIT_EXCEEDED, "%s: array_layers %u exceeds the limit %u", fn,
-                                 (unsigned)d.array_layers, (unsigned)device->caps.max_texture_array_layers);
-        }
-    }
+    is_depth = lnv_gpu_format_is_depth_(d.format);
     if (d.width == 0 || d.height == 0) {
         return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: size %ux%u has a zero dimension", fn, (unsigned)d.width,
                              (unsigned)d.height);
@@ -346,24 +342,104 @@ LnvResult lnv_gpu_texture_create(LnvGpuDevice *device, const LnvGpuTextureDesc *
         return lnv_gpu_fail_(device, LNV_ERR_LIMIT_EXCEEDED, "%s: size %ux%u exceeds the limit %u", fn, (unsigned)d.width,
                              (unsigned)d.height, (unsigned)device->caps.max_texture_2d);
     }
+    switch (d.dimension) {
+    case LNV_GPU_TEXTURE_DIMENSION_2D:
+        if (d.array_layers > 1u) {
+            return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT,
+                                 "%s: 2D textures must have array_layers 0 or 1 (got %u; use 2D_ARRAY)", fn,
+                                 (unsigned)d.array_layers);
+        }
+        d.array_layers = 1u;
+        break;
+    case LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY:
+        if (d.array_layers == 0) d.array_layers = 1u;
+        if (d.array_layers > device->caps.max_texture_array_layers) {
+            return lnv_gpu_fail_(device, LNV_ERR_LIMIT_EXCEEDED, "%s: array_layers %u exceeds the limit %u", fn,
+                                 (unsigned)d.array_layers, (unsigned)device->caps.max_texture_array_layers);
+        }
+        break;
+    case LNV_GPU_TEXTURE_DIMENSION_CUBE:
+        if (d.width != d.height) {
+            return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: CUBE texture must be square (got %ux%u)", fn,
+                                 (unsigned)d.width, (unsigned)d.height);
+        }
+        if (d.array_layers == 0) d.array_layers = 6u;
+        if (d.array_layers != 6u) {
+            return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: CUBE texture must have array_layers 0 or 6 (got %u)", fn,
+                                 (unsigned)d.array_layers);
+        }
+        break;
+    case LNV_GPU_TEXTURE_DIMENSION_CUBE_ARRAY:
+        if (!(device->caps.features & LNV_GPU_FEATURE_TEXTURE_CUBE_ARRAY)) {
+            return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: CUBE_ARRAY textures are not supported on this device", fn);
+        }
+        if (d.width != d.height) {
+            return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: CUBE_ARRAY texture must be square (got %ux%u)", fn,
+                                 (unsigned)d.width, (unsigned)d.height);
+        }
+        if (d.array_layers < 6u || (d.array_layers % 6u) != 0u) {
+            return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT,
+                                 "%s: CUBE_ARRAY array_layers must be a non-zero multiple of 6 (got %u)", fn,
+                                 (unsigned)d.array_layers);
+        }
+        if (d.array_layers > device->caps.max_texture_array_layers) {
+            return lnv_gpu_fail_(device, LNV_ERR_LIMIT_EXCEEDED, "%s: array_layers %u exceeds the limit %u", fn,
+                                 (unsigned)d.array_layers, (unsigned)device->caps.max_texture_array_layers);
+        }
+        break;
+    default:
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: unknown texture dimension %u", fn, (unsigned)d.dimension);
+    }
     if (d.mip_levels == 0) d.mip_levels = 1;
     if (d.mip_levels > lnv_gpu_max_mips_(d.width, d.height)) {
         return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: %u mip levels is more than a %ux%u texture has", fn,
                              (unsigned)d.mip_levels, (unsigned)d.width, (unsigned)d.height);
     }
     if (d.sample_count == 0) d.sample_count = 1;
-    if (d.sample_count != 1) {
-        return lnv_gpu_fail_(device, LNV_ERR_NOT_IMPLEMENTED, "%s: multisampled textures are not implemented in 1.0", fn);
+    if (!lnv_gpu_sample_count_ok_(d.sample_count)) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: sample_count %u must be 1, 2, 4, or 8", fn,
+                             (unsigned)d.sample_count);
     }
     if (d.usage == 0) return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: usage is empty", fn);
     if (d.usage & ~(uint32_t)0x3Fu) {
         return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: unknown usage bits 0x%x", fn, (unsigned)d.usage);
     }
-    if (d.usage & (LNV_GPU_TEXTURE_STORAGE | LNV_GPU_TEXTURE_DEPTH_STENCIL)) {
-        return lnv_gpu_fail_(device, LNV_ERR_NOT_IMPLEMENTED, "%s: STORAGE and DEPTH_STENCIL textures are Phase 6", fn);
+    if (d.usage & LNV_GPU_TEXTURE_STORAGE) {
+        return lnv_gpu_fail_(device, LNV_ERR_NOT_IMPLEMENTED, "%s: STORAGE textures are implemented in T6-GPU-01 Part 3", fn);
     }
-    if (d.dimension == LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY && (d.usage & LNV_GPU_TEXTURE_RENDER_TARGET)) {
-        return lnv_gpu_fail_(device, LNV_ERR_NOT_IMPLEMENTED, "%s: 2D_ARRAY render targets are not implemented (RFC-0005)", fn);
+    if (is_depth && !(d.usage & LNV_GPU_TEXTURE_DEPTH_STENCIL)) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: depth/stencil format %s requires DEPTH_STENCIL usage", fn,
+                             info->name);
+    }
+    if (!is_depth && (d.usage & LNV_GPU_TEXTURE_DEPTH_STENCIL)) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: DEPTH_STENCIL usage requires a depth/stencil format, not %s",
+                             fn, info->name);
+    }
+    if ((d.usage & LNV_GPU_TEXTURE_DEPTH_STENCIL) && (d.usage & LNV_GPU_TEXTURE_RENDER_TARGET)) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: DEPTH_STENCIL cannot be combined with RENDER_TARGET", fn);
+    }
+    if (is_depth && initial != NULL) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: depth/stencil textures do not accept initial CPU data", fn);
+    }
+    if (d.sample_count > 1u) {
+        if (d.sample_count > device->caps.max_msaa_samples) {
+            return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: sample_count %u exceeds device max_msaa_samples %u", fn,
+                                 (unsigned)d.sample_count, (unsigned)device->caps.max_msaa_samples);
+        }
+        if (d.dimension != LNV_GPU_TEXTURE_DIMENSION_2D || d.mip_levels != 1u || initial != NULL) {
+            return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT,
+                                 "%s: multisampled textures must be 2D with mip_levels == 1 and no initial data", fn);
+        }
+        if ((d.usage & ~(LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_DEPTH_STENCIL)) != 0u) {
+            return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT,
+                                 "%s: multisampled textures only allow RENDER_TARGET or DEPTH_STENCIL usage", fn);
+        }
+    }
+    if (d.dimension != LNV_GPU_TEXTURE_DIMENSION_2D &&
+        (d.usage & (LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_DEPTH_STENCIL)) != 0u &&
+        !(device->caps.features & LNV_GPU_FEATURE_TEXTURE_2D_ARRAY_RENDER_TARGET)) {
+        return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED,
+                             "%s: arrayed/cube render targets require TEXTURE_2D_ARRAY_RENDER_TARGET", fn);
     }
     if ((d.usage & LNV_GPU_TEXTURE_RENDER_TARGET) && !info->renderable) {
         return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: %s cannot be a render target", fn, info->name);
@@ -375,6 +451,13 @@ LnvResult lnv_gpu_texture_create(LnvGpuDevice *device, const LnvGpuTextureDesc *
         }
         if ((d.usage & LNV_GPU_TEXTURE_RENDER_TARGET) && !(ff & LNV_GPU_FORMAT_FEATURE_RENDER_TARGET)) {
             return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: %s cannot be a render target on this device", fn, info->name);
+        }
+        if ((d.usage & LNV_GPU_TEXTURE_DEPTH_STENCIL) && !(ff & LNV_GPU_FORMAT_FEATURE_DEPTH_STENCIL)) {
+            return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: %s cannot be a depth/stencil attachment on this device", fn,
+                                 info->name);
+        }
+        if (d.sample_count > 1u && !(ff & LNV_GPU_FORMAT_FEATURE_MSAA)) {
+            return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: %s does not support MSAA on this device", fn, info->name);
         }
     }
     if (lnv_gpu_texture_bytes_overflow_(d.width, d.height, d.mip_levels, d.array_layers, info->bytes_per_pixel)) {
@@ -471,6 +554,10 @@ LnvResult lnv_gpu_texture_update(LnvGpuDevice *device, LnvGpuTexture texture, co
     rec = lnv_gpu_texture_rec_(device, texture);
     if (rec == NULL) return lnv_gpu_fail_(device, LNV_ERR_STALE_HANDLE, "%s: invalid texture handle", fn);
     if (!device->in_frame) return lnv_gpu_fail_(device, LNV_ERR_PRECONDITION, "%s: no open frame", fn);
+    if (rec->desc.sample_count > 1u || lnv_gpu_format_is_depth_(rec->desc.format)) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT,
+                             "%s: depth/stencil and multisampled textures do not support CPU texture_update", fn);
+    }
     if (!(rec->desc.usage & LNV_GPU_TEXTURE_COPY_DST)) {
         return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: texture '%s' lacks COPY_DST usage", fn, rec->name);
     }
@@ -537,7 +624,22 @@ LnvResult lnv_gpu_sampler_create(LnvGpuDevice *device, const LnvGpuSamplerDesc *
     if (!LNV_DESC_HAS(desc, LnvGpuSamplerDesc, debug_name)) {
         return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: desc->size %u is too small", fn, (unsigned)desc->size);
     }
-    d = *desc;
+    memset(&d, 0, sizeof(d));
+    d.size = desc->size;
+    d.min_filter = desc->min_filter;
+    d.mag_filter = desc->mag_filter;
+    d.mip_filter = desc->mip_filter;
+    d.address_u = desc->address_u;
+    d.address_v = desc->address_v;
+    d.address_w = desc->address_w;
+    d.min_lod = desc->min_lod;
+    d.max_lod = desc->max_lod;
+    d.max_anisotropy = desc->max_anisotropy;
+    d.debug_name = desc->debug_name;
+    if (LNV_DESC_HAS(desc, LnvGpuSamplerDesc, compare)) d.compare = desc->compare;
+    if (d.compare > LNV_GPU_COMPARE_ALWAYS) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: unknown compare op %u", fn, (unsigned)d.compare);
+    }
     if (d.min_filter > LNV_GPU_FILTER_LINEAR || d.mag_filter > LNV_GPU_FILTER_LINEAR || d.mip_filter > LNV_GPU_FILTER_LINEAR) {
         return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: unknown filter", fn);
     }
@@ -643,13 +745,15 @@ static const char *lnv_gpu_binding_kind_text_(uint32_t kind)
     case LNV_GPU_BINDING_TEXTURE: return "texture";
     case LNV_GPU_BINDING_SAMPLER: return "sampler";
     case LNV_GPU_BINDING_TEXTURE_ARRAY: return "texture array";
+    case LNV_GPU_BINDING_TEXTURE_CUBE: return "cube texture";
+    case LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY: return "cube texture array";
     default: return "nothing";
     }
 }
 
 static uint32_t lnv_gpu_slot_class_(LnvGpuBindingKind kind)
 {
-    if (kind == LNV_GPU_BINDING_TEXTURE || kind == LNV_GPU_BINDING_TEXTURE_ARRAY) return LNV_GPU_BINDING_TEXTURE;
+    if (lnv_gpu_is_texture_binding_(kind)) return LNV_GPU_BINDING_TEXTURE;
     return kind;
 }
 
@@ -724,7 +828,7 @@ LnvResult lnv_gpu_shader_create(LnvGpuDevice *device, const LnvGpuShaderDesc *de
                                      (unsigned)b->group, (unsigned)b->binding, (unsigned)LNV_GPU_MAX_BIND_GROUPS,
                                      (unsigned)LNV_GPU_MAX_BINDINGS_PER_GROUP);
             }
-            if (b->kind < LNV_GPU_BINDING_UNIFORM_BUFFER || b->kind > LNV_GPU_BINDING_TEXTURE_ARRAY) {
+            if (b->kind < LNV_GPU_BINDING_UNIFORM_BUFFER || b->kind > LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY) {
                 return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: binding (%u, %u) has an unknown kind", fn,
                                      (unsigned)b->group, (unsigned)b->binding);
             }
@@ -740,9 +844,8 @@ LnvResult lnv_gpu_shader_create(LnvGpuDevice *device, const LnvGpuShaderDesc *de
             }
             {
                 uint32_t limit = b->kind == LNV_GPU_BINDING_UNIFORM_BUFFER ? LNV_GPU_MAX_UNIFORM_SLOTS
-                               : (b->kind == LNV_GPU_BINDING_TEXTURE || b->kind == LNV_GPU_BINDING_TEXTURE_ARRAY)
-                                   ? LNV_GPU_MAX_TEXTURE_SLOTS
-                                   : LNV_GPU_MAX_SAMPLER_SLOTS;
+                               : lnv_gpu_is_texture_binding_(b->kind)      ? LNV_GPU_MAX_TEXTURE_SLOTS
+                                                                           : LNV_GPU_MAX_SAMPLER_SLOTS;
                 if (b->slot >= limit) {
                     return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: binding (%u, %u) uses slot %u; %ss have %u slots", fn,
                                          (unsigned)b->group, (unsigned)b->binding, (unsigned)b->slot,
@@ -750,7 +853,7 @@ LnvResult lnv_gpu_shader_create(LnvGpuDevice *device, const LnvGpuShaderDesc *de
                 }
             }
             if (b->kind == LNV_GPU_BINDING_UNIFORM_BUFFER) n_ubo++;
-            else if (b->kind == LNV_GPU_BINDING_TEXTURE || b->kind == LNV_GPU_BINDING_TEXTURE_ARRAY) n_tex++;
+            else if (lnv_gpu_is_texture_binding_(b->kind)) n_tex++;
             else if (b->kind == LNV_GPU_BINDING_SAMPLER) n_smp++;
             for (j = 0; j < i; ++j) {
                 if (d.bindings[j].group == b->group && d.bindings[j].binding == b->binding) {
@@ -898,13 +1001,25 @@ static LnvResult lnv_gpu_check_blend_(LnvGpuDevice *dev, uint32_t i, const LnvGp
     return LNV_OK;
 }
 
+static LnvResult lnv_gpu_check_stencil_face_(LnvGpuDevice *dev, LnvGpuStencilFaceState *f)
+{
+    if (f->compare == LNV_GPU_COMPARE_NONE) f->compare = LNV_GPU_COMPARE_ALWAYS;
+    if (f->compare > LNV_GPU_COMPARE_ALWAYS || f->fail_op > LNV_GPU_STENCIL_DECR_WRAP ||
+        f->depth_fail_op > LNV_GPU_STENCIL_DECR_WRAP || f->pass_op > LNV_GPU_STENCIL_DECR_WRAP) {
+        return lnv_gpu_fail_(dev, LNV_ERR_INVALID_ARGUMENT, "lnv_gpu_pipeline_create: unknown stencil compare or op");
+    }
+    return LNV_OK;
+}
+
 LnvResult lnv_gpu_pipeline_create(LnvGpuDevice *device, const LnvGpuPipelineDesc *desc, LnvGpuPipeline *out_pipeline)
 {
     static const char fn[] = "lnv_gpu_pipeline_create";
-    const LnvGpuShaderRec_ *vs, *fs;
+    const LnvGpuShaderRec_ *vs, *fs = NULL;
     LnvGpuPipelineRec_ *rec;
     LnvGpuLayout_ layout;
     LnvGpuPipelineDesc d;
+    LnvGpuDepthStencilState ds_norm;
+    bool has_depth = false;
     LnvGpuNative native = 0;
     void *payload = NULL;
     uint64_t id = 0;
@@ -918,14 +1033,80 @@ LnvResult lnv_gpu_pipeline_create(LnvGpuDevice *device, const LnvGpuPipelineDesc
     if (!LNV_DESC_HAS(desc, LnvGpuPipelineDesc, debug_name)) {
         return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: desc->size %u is too small", fn, (unsigned)desc->size);
     }
-    d = *desc;
-    vs = lnv_gpu_shader_rec_(device, d.vertex_shader);
-    fs = lnv_gpu_shader_rec_(device, d.fragment_shader);
-    if (vs == NULL || fs == NULL) {
-        return lnv_gpu_fail_(device, LNV_ERR_STALE_HANDLE, "%s: the %s shader handle is invalid", fn, vs == NULL ? "vertex" : "fragment");
+    memset(&d, 0, sizeof(d));
+    d.size = desc->size;
+    d.vertex_shader = desc->vertex_shader;
+    d.fragment_shader = desc->fragment_shader;
+    d.vertex_buffers = desc->vertex_buffers;
+    d.vertex_buffer_count = desc->vertex_buffer_count;
+    d.attributes = desc->attributes;
+    d.attribute_count = desc->attribute_count;
+    d.topology = desc->topology;
+    d.cull_mode = desc->cull_mode;
+    d.front_face = desc->front_face;
+    d.color_targets = desc->color_targets;
+    d.color_target_count = desc->color_target_count;
+    d.sample_count = desc->sample_count;
+    d.debug_name = desc->debug_name;
+    if (LNV_DESC_HAS(desc, LnvGpuPipelineDesc, depth_stencil)) d.depth_stencil = desc->depth_stencil;
+    memset(&ds_norm, 0, sizeof(ds_norm));
+    if (d.depth_stencil != NULL && d.depth_stencil->format != LNV_GPU_FORMAT_UNDEFINED) {
+        LnvGpuFormatFeatures dff;
+        ds_norm = *d.depth_stencil;
+        has_depth = true;
+        if (!lnv_gpu_format_is_depth_(ds_norm.format)) {
+            return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: depth_stencil format %s is not a depth/stencil format",
+                                 fn, lnv_gpu_format_name_(ds_norm.format));
+        }
+        dff = lnv_gpu_device_format_features(device, ds_norm.format);
+        if (!(dff & LNV_GPU_FORMAT_FEATURE_DEPTH_STENCIL)) {
+            return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: depth_stencil format %s is not supported on this device", fn,
+                                 lnv_gpu_format_name_(ds_norm.format));
+        }
+        if (ds_norm.depth_compare == LNV_GPU_COMPARE_NONE) ds_norm.depth_compare = LNV_GPU_COMPARE_LESS;
+        if (ds_norm.depth_compare > LNV_GPU_COMPARE_ALWAYS) {
+            return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: unknown depth_compare %u", fn,
+                                 (unsigned)ds_norm.depth_compare);
+        }
+        if (ds_norm.stencil_test) {
+            if (!lnv_gpu_format_has_stencil_(ds_norm.format)) {
+                return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT,
+                                     "%s: stencil_test is not valid with depth-only format %s", fn,
+                                     lnv_gpu_format_name_(ds_norm.format));
+            }
+            r = lnv_gpu_check_stencil_face_(device, &ds_norm.stencil_front);
+            if (r == LNV_OK) r = lnv_gpu_check_stencil_face_(device, &ds_norm.stencil_back);
+            if (r != LNV_OK) return r;
+        }
+        if (!lnv_gpu_finite_(ds_norm.depth_bias_slope_scale) || !lnv_gpu_finite_(ds_norm.depth_bias_clamp)) {
+            return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: depth_bias_slope_scale/clamp must be finite", fn);
+        }
+        if (!(device->caps.features & LNV_GPU_FEATURE_DEPTH_BIAS_CLAMP)) {
+            ds_norm.depth_bias_clamp = 0.0f; /* RFC-0022 Rev-OQ-2 */
+        }
+        d.depth_stencil = &ds_norm;
+    } else {
+        d.depth_stencil = NULL;
     }
-    if (vs->stage != LNV_GPU_STAGE_VERTEX || fs->stage != LNV_GPU_STAGE_FRAGMENT) {
-        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: vertex_shader/fragment_shader have the wrong stage", fn);
+
+    vs = lnv_gpu_shader_rec_(device, d.vertex_shader);
+    if (vs == NULL) {
+        return lnv_gpu_fail_(device, LNV_ERR_STALE_HANDLE, "%s: the vertex shader handle is invalid", fn);
+    }
+    if (vs->stage != LNV_GPU_STAGE_VERTEX) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: vertex_shader has the wrong stage", fn);
+    }
+    if (d.fragment_shader.id != 0) {
+        fs = lnv_gpu_shader_rec_(device, d.fragment_shader);
+        if (fs == NULL) {
+            return lnv_gpu_fail_(device, LNV_ERR_STALE_HANDLE, "%s: the fragment shader handle is invalid", fn);
+        }
+        if (fs->stage != LNV_GPU_STAGE_FRAGMENT) {
+            return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: fragment_shader has the wrong stage", fn);
+        }
+    } else if (!(d.color_target_count == 0u && has_depth)) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT,
+                             "%s: fragment_shader may be omitted only for depth-only pipelines (color_target_count == 0)", fn);
     }
     if (d.vertex_buffer_count > LNV_GPU_MAX_VERTEX_BUFFERS || (d.vertex_buffer_count != 0 && d.vertex_buffers == NULL)) {
         return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: vertex_buffer_count %u (max %u) without array", fn,
@@ -967,8 +1148,10 @@ LnvResult lnv_gpu_pipeline_create(LnvGpuDevice *device, const LnvGpuPipelineDesc
     if (d.topology > LNV_GPU_TOPOLOGY_POINT_LIST || d.cull_mode > LNV_GPU_CULL_BACK || d.front_face > LNV_GPU_FRONT_CW) {
         return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: unknown topology, cull mode or front face", fn);
     }
-    if (d.color_target_count == 0 || d.color_target_count > LNV_GPU_MAX_COLOR_TARGETS || d.color_targets == NULL) {
-        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: color_target_count must be 1..%u with an array", fn,
+    if (d.color_target_count > LNV_GPU_MAX_COLOR_TARGETS || (d.color_target_count == 0 && !has_depth) ||
+        (d.color_target_count != 0 && d.color_targets == NULL)) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT,
+                             "%s: color_target_count must be 1..%u (or 0 with depth_stencil)", fn,
                              (unsigned)LNV_GPU_MAX_COLOR_TARGETS);
     }
     for (i = 0; i < d.color_target_count; ++i) {
@@ -985,10 +1168,29 @@ LnvResult lnv_gpu_pipeline_create(LnvGpuDevice *device, const LnvGpuPipelineDesc
         }
     }
     if (d.sample_count == 0) d.sample_count = 1;
-    if (d.sample_count != 1) return lnv_gpu_fail_(device, LNV_ERR_NOT_IMPLEMENTED, "%s: multisampling is not implemented in 1.0", fn);
+    if (!lnv_gpu_sample_count_ok_(d.sample_count)) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: sample_count %u must be 1, 2, 4, or 8", fn,
+                             (unsigned)d.sample_count);
+    }
+    if (d.sample_count > 1u) {
+        if (d.sample_count > device->caps.max_msaa_samples) {
+            return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: sample_count %u exceeds device max_msaa_samples %u", fn,
+                                 (unsigned)d.sample_count, (unsigned)device->caps.max_msaa_samples);
+        }
+        for (i = 0; i < d.color_target_count; ++i) {
+            if (!(lnv_gpu_device_format_features(device, d.color_targets[i].format) & LNV_GPU_FORMAT_FEATURE_MSAA)) {
+                return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: color target %u format %s does not support MSAA", fn,
+                                     (unsigned)i, lnv_gpu_format_name_(d.color_targets[i].format));
+            }
+        }
+        if (has_depth && !(lnv_gpu_device_format_features(device, ds_norm.format) & LNV_GPU_FORMAT_FEATURE_MSAA)) {
+            return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: depth_stencil format %s does not support MSAA", fn,
+                                 lnv_gpu_format_name_(ds_norm.format));
+        }
+    }
     memset(&layout, 0, sizeof(layout));
     r = lnv_gpu_merge_layout_(device, &layout, vs, "vertex");
-    if (r == LNV_OK) r = lnv_gpu_merge_layout_(device, &layout, fs, "fragment");
+    if (r == LNV_OK && fs != NULL) r = lnv_gpu_merge_layout_(device, &layout, fs, "fragment");
     if (r != LNV_OK) return r;
 
     r = lnv_handle_table_create(&device->pipelines, &id, &payload);
@@ -999,7 +1201,7 @@ LnvResult lnv_gpu_pipeline_create(LnvGpuDevice *device, const LnvGpuPipelineDesc
     d.size = (uint32_t)sizeof(LnvGpuPipelineDesc);
     d.debug_name = rec->name;
     lnv_gpu_backend_begin_(device);
-    r = device->be->pipeline_create(device->be_self, &d, vs->native, fs->native, &native);
+    r = device->be->pipeline_create(device->be_self, &d, vs->native, fs != NULL ? fs->native : 0, &native);
     if (r == LNV_OK && native == 0) r = LNV_ERR_INVALID_DATA;
     if (r != LNV_OK) {
         (void)lnv_handle_table_release(&device->pipelines, id);
@@ -1018,12 +1220,15 @@ LnvResult lnv_gpu_pipeline_create(LnvGpuDevice *device, const LnvGpuPipelineDesc
     rec->topology = d.topology;
     rec->cull_mode = d.cull_mode;
     rec->front_face = d.front_face;
+    rec->sample_count = d.sample_count;
+    rec->has_depth = has_depth;
+    if (has_depth) rec->depth_stencil = ds_norm;
     rec->layout = layout;
     /* The shaders may be destroyed before the pipeline: keep their code to recreate it. */
     rec->vs_code = vs->code;
-    rec->fs_code = fs->code;
+    rec->fs_code = fs != NULL ? fs->code : NULL;
     vs->code->refs++;
-    fs->code->refs++;
+    if (fs != NULL) fs->code->refs++;
     lnv_gpu_name_object_(device, LNV_GPU_OBJECT_PIPELINE, native, rec->name);
     out_pipeline->id = id;
     return LNV_OK;

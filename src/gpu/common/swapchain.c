@@ -130,10 +130,15 @@ static bool lnv_gpu_cmd_refs_swapchain_img_(const LnvGpuCommandBuffer *cmd, uint
         const LnvGpuCmd *c = LNV_VEC_AT(&cmd->cmds, LnvGpuCmd, i);
         if (c->type == LNV_GPU_CMD_BEGIN_PASS) {
             for (k = 0; k < c->u.begin_pass.count; ++k) {
-                if (c->u.begin_pass.attachments[k].texture == img_native) return true;
+                if (c->u.begin_pass.attachments[k].texture == img_native ||
+                    c->u.begin_pass.attachments[k].resolve_texture == img_native) {
+                    return true;
+                }
             }
         } else if (c->type == LNV_GPU_CMD_COPY_BUFFER_TO_TEXTURE || c->type == LNV_GPU_CMD_COPY_TEXTURE_TO_BUFFER) {
             if (c->u.copy_texture.texture == img_native) return true;
+        } else if (c->type == LNV_GPU_CMD_COPY_TEXTURE) {
+            if (c->u.copy_tex_to_tex->src == img_native || c->u.copy_tex_to_tex->dst == img_native) return true;
         }
     }
     return false;

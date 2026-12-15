@@ -17,7 +17,7 @@
 #define LNV_GPU_MAX_TIMESTAMPS (2u + 2u * LNV_GPU_MAX_TIMING_SCOPES)
 
 /* Internal enum sentinel counts (removed from public gpu.h in RFC-0022 B-03). */
-#define LNV_GPU_FORMAT_COUNT_ 16u
+#define LNV_GPU_FORMAT_COUNT_ 20u
 #define LNV_GPU_SHADER_FORMAT_COUNT_ 6u
 #define LNV_GPU_PRESENT_MODE_COUNT_ 3u
 #define LNV_GPU_VERTEX_FORMAT_COUNT_ 9u
@@ -97,6 +97,9 @@ typedef struct LnvGpuPipelineRec_ {
     LnvGpuTopology topology;
     LnvGpuCullMode cull_mode;
     LnvGpuFrontFace front_face;
+    uint32_t sample_count;
+    bool has_depth;
+    LnvGpuDepthStencilState depth_stencil;
     char name[LNV_GPU_DEBUG_NAME_MAX];
 } LnvGpuPipelineRec_;
 
@@ -163,8 +166,14 @@ struct LnvGpuCommandBuffer {
     bool in_pass;
     uint32_t pass_count;
     uint32_t pass_width, pass_height;
+    uint32_t pass_sample_count;
     LnvGpuFormat pass_formats[LNV_GPU_MAX_COLOR_TARGETS];
     uint64_t pass_textures[LNV_GPU_MAX_COLOR_TARGETS];
+    uint64_t pass_resolve_textures[LNV_GPU_MAX_COLOR_TARGETS];
+    bool pass_has_depth;
+    bool pass_depth_read_only;
+    LnvGpuFormat pass_depth_format;
+    uint64_t pass_depth_texture;
     uint64_t pipeline;            /* handle id, 0 = none */
     uint64_t vb_id[LNV_GPU_MAX_VERTEX_BUFFERS];
     uint64_t vb_offset[LNV_GPU_MAX_VERTEX_BUFFERS];
@@ -302,6 +311,9 @@ void lnv_gpu_cmd_reset_(LnvGpuCommandBuffer *cmd);
 void lnv_gpu_finalize_caps_(const LnvGpuBackendInterface *be, LnvGpuCaps *caps);
 LnvResult lnv_gpu_publish_caps_snapshot_(LnvGpuDevice *dev, const LnvGpuCaps *caps);
 bool lnv_gpu_swapchain_format_ok_(LnvGpuFormat f);
+bool lnv_gpu_format_is_depth_(LnvGpuFormat f);
+bool lnv_gpu_format_has_stencil_(LnvGpuFormat f);
+bool lnv_gpu_format_is_integer_(LnvGpuFormat f);
 
 /* ---- Built-in backends ------------------------------------------------------------------------ */
 /* Backend state of `dev` if it runs on backend `kind`, else NULL. */

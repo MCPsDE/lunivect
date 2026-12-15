@@ -20,8 +20,14 @@ void lnv_gpu_cmd_reset_(LnvGpuCommandBuffer *cmd)
     cmd->in_pass = false;
     cmd->pass_count = 0;
     cmd->pass_width = cmd->pass_height = 0;
+    cmd->pass_sample_count = 1u;
     memset(cmd->pass_formats, 0, sizeof(cmd->pass_formats));
     memset(cmd->pass_textures, 0, sizeof(cmd->pass_textures));
+    memset(cmd->pass_resolve_textures, 0, sizeof(cmd->pass_resolve_textures));
+    cmd->pass_has_depth = false;
+    cmd->pass_depth_read_only = false;
+    cmd->pass_depth_format = LNV_GPU_FORMAT_UNDEFINED;
+    cmd->pass_depth_texture = 0;
     cmd->pipeline = 0;
     memset(cmd->vb_id, 0, sizeof(cmd->vb_id));
     memset(cmd->vb_offset, 0, sizeof(cmd->vb_offset));
@@ -131,38 +137,68 @@ static const char *lnv_gpu_binding_kind_name_(uint32_t kind)
     case LNV_GPU_BINDING_TEXTURE: return "texture";
     case LNV_GPU_BINDING_SAMPLER: return "sampler";
     case LNV_GPU_BINDING_TEXTURE_ARRAY: return "texture array";
+    case LNV_GPU_BINDING_TEXTURE_CUBE: return "cube texture";
+    case LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY: return "cube texture array";
     default: return "nothing";
     }
 }
 
+static void lnv_gpu_mip_dims_(const LnvGpuTextureDesc *desc, uint32_t mip, uint32_t *out_w, uint32_t *out_h)
+{
+    uint32_t mw = desc->width >> mip;
+    uint32_t mh = desc->height >> mip;
+    *out_w = mw != 0 ? mw : 1u;
+    *out_h = mh != 0 ? mh : 1u;
+}
+
 /* ==== Render passes ============================================================================================ */
+
+LNV_STATIC_ASSERT(LNV_GPU_RENDER_PASS_DESC_SIZE_1_0 <= sizeof(LnvGpuRenderPassDesc),
+                  "LNV_GPU_RENDER_PASS_DESC_SIZE_1_0 must never exceed sizeof(LnvGpuRenderPassDesc)");
+LNV_STATIC_ASSERT(sizeof(LnvGpuCmd) <= 64u, "LnvGpuCmd must stay within the 64-byte command budget");
 
 void lnv_gpu_cmd_begin_render_pass(LnvGpuCommandBuffer *cmd, const LnvGpuRenderPassDesc *desc)
 {
     static const char fn[] = "lnv_gpu_cmd_begin_render_pass";
     LnvGpuDevice *dev;
-    LnvGpuPassAttachment *atts;
+    LnvGpuPassAttachment *atts = NULL;
+    LnvGpuPassDepthAttachment *depth_att = NULL;
+    bool have_size = false;
     LnvGpuCmd *c;
-    uint32_t i, j, w = 0, h = 0;
+    uint32_t i, j, w = 0, h = 0, samples = 1u;
     if (!lnv_gpu_cmd_usable_(cmd)) return;
     dev = cmd->device;
     if (cmd->in_pass) {
         lnv_gpu_cmd_fail_(cmd, LNV_ERR_PRECONDITION, "%s: a render pass is already open", fn);
         return;
     }
-    if (desc == NULL || desc->color == NULL || desc->color_count == 0 || desc->color_count > LNV_GPU_MAX_COLOR_TARGETS) {
-        lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: need 1..%u color attachments", fn, (unsigned)LNV_GPU_MAX_COLOR_TARGETS);
+    if (desc == NULL || desc->size < LNV_GPU_RENDER_PASS_DESC_SIZE_1_0) {
+        lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT,
+                          "%s: desc must be non-NULL with size >= LNV_GPU_RENDER_PASS_DESC_SIZE_1_0 (%u)", fn,
+                          (unsigned)LNV_GPU_RENDER_PASS_DESC_SIZE_1_0);
         return;
     }
-    atts = (LnvGpuPassAttachment *)lnv_arena_alloc_zero(&dev->frame_arena, desc->color_count * sizeof(LnvGpuPassAttachment),
-                                                        LNV_ALIGNOF(LnvGpuPassAttachment));
-    if (atts == NULL) {
-        lnv_gpu_cmd_fail_(cmd, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
+    if (desc->color_count > LNV_GPU_MAX_COLOR_TARGETS || (desc->color_count != 0 && desc->color == NULL) ||
+        (desc->color_count == 0 && desc->depth_stencil == NULL)) {
+        lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT,
+                          "%s: need 1..%u color attachments (or 0 with depth_stencil)", fn,
+                          (unsigned)LNV_GPU_MAX_COLOR_TARGETS);
         return;
     }
+    if (desc->color_count != 0) {
+        atts = (LnvGpuPassAttachment *)lnv_arena_alloc_zero(&dev->frame_arena, desc->color_count * sizeof(LnvGpuPassAttachment),
+                                                            LNV_ALIGNOF(LnvGpuPassAttachment));
+        if (atts == NULL) {
+            lnv_gpu_cmd_fail_(cmd, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
+            return;
+        }
+    }
+    memset(cmd->pass_textures, 0, sizeof(cmd->pass_textures));
+    memset(cmd->pass_resolve_textures, 0, sizeof(cmd->pass_resolve_textures));
     for (i = 0; i < desc->color_count; ++i) {
         const LnvGpuColorAttachment *a = &desc->color[i];
         const LnvGpuTextureRec_ *rec = lnv_gpu_texture_rec_(dev, a->texture);
+        uint32_t layers, mw = 0, mh = 0, sc;
         if (rec == NULL) {
             lnv_gpu_cmd_fail_(cmd, LNV_ERR_STALE_HANDLE, "%s: attachment %u is not a valid texture", fn, (unsigned)i);
             return;
@@ -176,6 +212,14 @@ void lnv_gpu_cmd_begin_render_pass(LnvGpuCommandBuffer *cmd, const LnvGpuRenderP
             lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: texture '%s' lacks RENDER_TARGET usage", fn, rec->name);
             return;
         }
+        layers = rec->desc.array_layers != 0 ? rec->desc.array_layers : 1u;
+        if (a->mip_level >= rec->desc.mip_levels || a->array_layer >= layers) {
+            lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT,
+                              "%s: attachment %u mip %u / layer %u is out of bounds (%u mips, %u layers)", fn, (unsigned)i,
+                              (unsigned)a->mip_level, (unsigned)a->array_layer, (unsigned)rec->desc.mip_levels,
+                              (unsigned)layers);
+            return;
+        }
         if (a->load > LNV_GPU_LOAD_DONT_CARE || a->store > LNV_GPU_STORE_DONT_CARE) {
             lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: attachment %u has an unknown load or store op", fn, (unsigned)i);
             return;
@@ -184,16 +228,25 @@ void lnv_gpu_cmd_begin_render_pass(LnvGpuCommandBuffer *cmd, const LnvGpuRenderP
             lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: attachment %u has a non-finite clear color", fn, (unsigned)i);
             return;
         }
-        if (i == 0) {
-            w = rec->desc.width;
-            h = rec->desc.height;
-        } else if (rec->desc.width != w || rec->desc.height != h) {
+        lnv_gpu_mip_dims_(&rec->desc, a->mip_level, &mw, &mh);
+        sc = rec->desc.sample_count != 0 ? rec->desc.sample_count : 1u;
+        if (!have_size) {
+            w = mw;
+            h = mh;
+            samples = sc;
+            have_size = true;
+        } else if (mw != w || mh != h) {
             lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: attachment %u is %ux%u but attachment 0 is %ux%u", fn,
-                              (unsigned)i, (unsigned)rec->desc.width, (unsigned)rec->desc.height, (unsigned)w, (unsigned)h);
+                              (unsigned)i, (unsigned)mw, (unsigned)mh, (unsigned)w, (unsigned)h);
+            return;
+        } else if (sc != samples) {
+            lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT,
+                              "%s: attachment %u sample_count %u differs from attachment 0 (%u)", fn, (unsigned)i, (unsigned)sc,
+                              (unsigned)samples);
             return;
         }
         for (j = 0; j < i; ++j) {
-            if (cmd->pass_textures[j] == a->texture.id) {
+            if (cmd->pass_textures[j] == a->texture.id || cmd->pass_resolve_textures[j] == a->texture.id) {
                 lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: texture '%s' is attached twice", fn, rec->name);
                 return;
             }
@@ -203,19 +256,166 @@ void lnv_gpu_cmd_begin_render_pass(LnvGpuCommandBuffer *cmd, const LnvGpuRenderP
         atts[i].load = a->load;
         atts[i].store = a->store;
         memcpy(atts[i].clear, a->clear, sizeof(atts[i].clear));
+        atts[i].mip_level = a->mip_level;
+        atts[i].array_layer = a->array_layer;
+        if (a->resolve_texture.id != 0) {
+            const LnvGpuTextureRec_ *rrec = lnv_gpu_texture_rec_(dev, a->resolve_texture);
+            LnvGpuFormatFeatures rff;
+            uint32_t rlayers, rw = 0, rh = 0;
+            if (rrec == NULL) {
+                lnv_gpu_cmd_fail_(cmd, LNV_ERR_STALE_HANDLE, "%s: attachment %u resolve_texture is invalid", fn, (unsigned)i);
+                return;
+            }
+            if (rrec->native == 0) {
+                lnv_gpu_cmd_fail_(cmd, LNV_ERR_PRECONDITION, "%s: attachment %u resolve_texture is not acquired", fn, (unsigned)i);
+                return;
+            }
+            if (!(dev->caps.features & LNV_GPU_FEATURE_MSAA_RESOLVE)) {
+                lnv_gpu_cmd_fail_(cmd, LNV_ERR_UNSUPPORTED, "%s: MSAA resolve is not supported on this device", fn);
+                return;
+            }
+            rff = lnv_gpu_device_format_features(dev, rec->desc.format);
+            if (!(rff & LNV_GPU_FORMAT_FEATURE_MSAA_RESOLVE)) {
+                lnv_gpu_cmd_fail_(cmd, LNV_ERR_UNSUPPORTED, "%s: format %s does not support MSAA resolve", fn,
+                                  lnv_gpu_fmt_name_(rec->desc.format));
+                return;
+            }
+            if (sc <= 1u || (rrec->desc.sample_count != 0 && rrec->desc.sample_count != 1u)) {
+                lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT,
+                                  "%s: MSAA resolve requires source sample_count > 1 and resolve sample_count == 1", fn);
+                return;
+            }
+            if (!(rrec->desc.usage & LNV_GPU_TEXTURE_RENDER_TARGET)) {
+                lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: resolve_texture '%s' lacks RENDER_TARGET usage", fn,
+                                  rrec->name);
+                return;
+            }
+            if (rrec->desc.format != rec->desc.format) {
+                lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT,
+                                  "%s: resolve_texture format %s differs from attachment format %s", fn,
+                                  lnv_gpu_fmt_name_(rrec->desc.format), lnv_gpu_fmt_name_(rec->desc.format));
+                return;
+            }
+            rlayers = rrec->desc.array_layers != 0 ? rrec->desc.array_layers : 1u;
+            if (a->resolve_mip >= rrec->desc.mip_levels || a->resolve_layer >= rlayers) {
+                lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: resolve mip/layer out of bounds", fn);
+                return;
+            }
+            lnv_gpu_mip_dims_(&rrec->desc, a->resolve_mip, &rw, &rh);
+            if (rw != mw || rh != mh) {
+                lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT,
+                                  "%s: resolve_texture mip size %ux%u differs from attachment size %ux%u", fn, (unsigned)rw,
+                                  (unsigned)rh, (unsigned)mw, (unsigned)mh);
+                return;
+            }
+            if (a->resolve_texture.id == a->texture.id) {
+                lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: resolve_texture cannot equal attachment texture", fn);
+                return;
+            }
+            for (j = 0; j < i; ++j) {
+                if (cmd->pass_textures[j] == a->resolve_texture.id || cmd->pass_resolve_textures[j] == a->resolve_texture.id) {
+                    lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: resolve_texture '%s' is attached twice", fn,
+                                      rrec->name);
+                    return;
+                }
+            }
+            atts[i].resolve_texture = rrec->native;
+            atts[i].resolve_mip = a->resolve_mip;
+            atts[i].resolve_layer = a->resolve_layer;
+            cmd->pass_resolve_textures[i] = a->resolve_texture.id;
+        }
         cmd->pass_formats[i] = rec->desc.format;
         cmd->pass_textures[i] = a->texture.id;
     }
+
+    if (desc->depth_stencil != NULL) {
+        const LnvGpuDepthStencilAttachment *da = desc->depth_stencil;
+        const LnvGpuTextureRec_ *drec = lnv_gpu_texture_rec_(dev, da->texture);
+        uint32_t dlayers, dw = 0, dh = 0, dsc;
+        if (drec == NULL) {
+            lnv_gpu_cmd_fail_(cmd, LNV_ERR_STALE_HANDLE, "%s: depth_stencil texture handle is invalid", fn);
+            return;
+        }
+        if (!(drec->desc.usage & LNV_GPU_TEXTURE_DEPTH_STENCIL)) {
+            lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: depth_stencil texture '%s' lacks DEPTH_STENCIL usage", fn,
+                              drec->name);
+            return;
+        }
+        dlayers = drec->desc.array_layers != 0 ? drec->desc.array_layers : 1u;
+        if (da->mip_level >= drec->desc.mip_levels || da->array_layer >= dlayers) {
+            lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: depth_stencil mip/layer out of bounds", fn);
+            return;
+        }
+        if (da->depth_load > LNV_GPU_LOAD_DONT_CARE || da->depth_store > LNV_GPU_STORE_DONT_CARE ||
+            da->stencil_load > LNV_GPU_LOAD_DONT_CARE || da->stencil_store > LNV_GPU_STORE_DONT_CARE) {
+            lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: depth_stencil has an unknown load or store op", fn);
+            return;
+        }
+        if (da->depth_read_only && da->depth_load == LNV_GPU_LOAD_CLEAR) {
+            lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT,
+                              "%s: depth_read_only attachment cannot use LNV_GPU_LOAD_CLEAR", fn);
+            return;
+        }
+        if (da->depth_load == LNV_GPU_LOAD_CLEAR &&
+            (!lnv_gpu_finite4_(da->clear_depth, 0.0f, 0.0f, 0.0f) || da->clear_depth < 0.0f || da->clear_depth > 1.0f)) {
+            lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: clear_depth %g must be finite in [0, 1]", fn,
+                              (double)da->clear_depth);
+            return;
+        }
+        lnv_gpu_mip_dims_(&drec->desc, da->mip_level, &dw, &dh);
+        dsc = drec->desc.sample_count != 0 ? drec->desc.sample_count : 1u;
+        if (!have_size) {
+            w = dw;
+            h = dh;
+            samples = dsc;
+            have_size = true;
+        } else if (dw != w || dh != h) {
+            lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT,
+                              "%s: depth_stencil is %ux%u but color attachment is %ux%u", fn, (unsigned)dw, (unsigned)dh,
+                              (unsigned)w, (unsigned)h);
+            return;
+        } else if (dsc != samples) {
+            lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT,
+                              "%s: depth_stencil sample_count %u differs from color attachment (%u)", fn, (unsigned)dsc,
+                              (unsigned)samples);
+            return;
+        }
+        depth_att = (LnvGpuPassDepthAttachment *)lnv_arena_alloc_zero(
+            &dev->frame_arena, sizeof(LnvGpuPassDepthAttachment), LNV_ALIGNOF(LnvGpuPassDepthAttachment));
+        if (depth_att == NULL) {
+            lnv_gpu_cmd_fail_(cmd, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
+            return;
+        }
+        depth_att->texture = drec->native;
+        depth_att->format = drec->desc.format;
+        depth_att->mip_level = da->mip_level;
+        depth_att->array_layer = da->array_layer;
+        depth_att->depth_load = da->depth_load;
+        depth_att->depth_store = da->depth_store;
+        depth_att->clear_depth = da->clear_depth;
+        depth_att->stencil_load = da->stencil_load;
+        depth_att->stencil_store = da->stencil_store;
+        depth_att->clear_stencil = da->clear_stencil & 0xFFu;
+        depth_att->depth_read_only = da->depth_read_only;
+    }
+
     c = lnv_gpu_cmd_push_(cmd, LNV_GPU_CMD_BEGIN_PASS);
     if (c == NULL) return;
     c->u.begin_pass.attachments = atts;
+    c->u.begin_pass.depth = depth_att;
     c->u.begin_pass.count = desc->color_count;
     c->u.begin_pass.width = w;
     c->u.begin_pass.height = h;
+    c->u.begin_pass.sample_count = samples;
     cmd->in_pass = true;
     cmd->pass_count = desc->color_count;
     cmd->pass_width = w;
     cmd->pass_height = h;
+    cmd->pass_sample_count = samples;
+    cmd->pass_has_depth = depth_att != NULL;
+    cmd->pass_depth_read_only = depth_att != NULL ? depth_att->depth_read_only : false;
+    cmd->pass_depth_format = depth_att != NULL ? depth_att->format : LNV_GPU_FORMAT_UNDEFINED;
+    cmd->pass_depth_texture = depth_att != NULL ? desc->depth_stencil->texture.id : 0;
     cmd->pipeline = 0;
     memset(cmd->vb_id, 0, sizeof(cmd->vb_id));
     cmd->ib_id = 0;
@@ -227,7 +427,12 @@ void lnv_gpu_cmd_end_render_pass(LnvGpuCommandBuffer *cmd)
     if (!lnv_gpu_cmd_usable_(cmd) || !lnv_gpu_cmd_in_pass_(cmd, "lnv_gpu_cmd_end_render_pass")) return;
     if (lnv_gpu_cmd_push_(cmd, LNV_GPU_CMD_END_PASS) == NULL) return;
     cmd->in_pass = false;
+    cmd->pass_has_depth = false;
+    cmd->pass_depth_read_only = false;
+    cmd->pass_depth_format = LNV_GPU_FORMAT_UNDEFINED;
+    cmd->pass_depth_texture = 0;
     memset(cmd->pass_textures, 0, sizeof(cmd->pass_textures));
+    memset(cmd->pass_resolve_textures, 0, sizeof(cmd->pass_resolve_textures));
 }
 
 void lnv_gpu_cmd_set_pipeline(LnvGpuCommandBuffer *cmd, LnvGpuPipeline pipeline)
@@ -254,6 +459,25 @@ void lnv_gpu_cmd_set_pipeline(LnvGpuCommandBuffer *cmd, LnvGpuPipeline pipeline)
                               lnv_gpu_fmt_name_(cmd->pass_formats[i]));
             return;
         }
+    }
+    if (rec->sample_count != cmd->pass_sample_count) {
+        lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT,
+                          "%s: pipeline '%s' sample_count %u does not match pass sample_count %u", fn, rec->name,
+                          (unsigned)rec->sample_count, (unsigned)cmd->pass_sample_count);
+        return;
+    }
+    if (rec->has_depth != cmd->pass_has_depth ||
+        (rec->has_depth && rec->depth_stencil.format != cmd->pass_depth_format)) {
+        lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT,
+                          "%s: pipeline '%s' depth_stencil format %s does not match pass depth format %s", fn, rec->name,
+                          rec->has_depth ? lnv_gpu_fmt_name_(rec->depth_stencil.format) : "NONE",
+                          cmd->pass_has_depth ? lnv_gpu_fmt_name_(cmd->pass_depth_format) : "NONE");
+        return;
+    }
+    if (cmd->pass_depth_read_only && rec->has_depth && rec->depth_stencil.depth_write) {
+        lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT,
+                          "%s: pipeline '%s' has depth_write == true in a depth_read_only render pass", fn, rec->name);
+        return;
     }
     c = lnv_gpu_cmd_push_(cmd, LNV_GPU_CMD_SET_PIPELINE);
     if (c == NULL) return;
@@ -303,6 +527,16 @@ void lnv_gpu_cmd_set_scissor(LnvGpuCommandBuffer *cmd, uint32_t x, uint32_t y, u
     c->u.scissor.y = y;
     c->u.scissor.width = width;
     c->u.scissor.height = height;
+}
+
+void lnv_gpu_cmd_set_stencil_reference(LnvGpuCommandBuffer *cmd, uint32_t reference)
+{
+    static const char fn[] = "lnv_gpu_cmd_set_stencil_reference";
+    LnvGpuCmd *c;
+    if (!lnv_gpu_cmd_usable_(cmd) || !lnv_gpu_cmd_in_pass_(cmd, fn)) return;
+    c = lnv_gpu_cmd_push_(cmd, LNV_GPU_CMD_SET_STENCIL_REF);
+    if (c == NULL) return;
+    c->u.stencil_ref.reference = reference & 0xFFu;
 }
 
 void lnv_gpu_cmd_set_vertex_buffer(LnvGpuCommandBuffer *cmd, uint32_t slot, LnvGpuBuffer buffer, uint64_t offset)
@@ -409,12 +643,13 @@ static void lnv_gpu_emit_bind_group_(LnvGpuCommandBuffer *cmd, uint32_t group)
     c->u.bind_group.bindings = out;
 }
 
-static bool lnv_gpu_texture_is_attachment_(const LnvGpuCommandBuffer *cmd, uint64_t id)
+static bool lnv_gpu_texture_is_writable_attachment_(const LnvGpuCommandBuffer *cmd, uint64_t id)
 {
     uint32_t i;
     for (i = 0; i < cmd->pass_count; ++i) {
-        if (cmd->pass_textures[i] == id) return true;
+        if (cmd->pass_textures[i] == id || cmd->pass_resolve_textures[i] == id) return true;
     }
+    if (cmd->pass_has_depth && !cmd->pass_depth_read_only && cmd->pass_depth_texture == id) return true;
     return false;
 }
 
@@ -497,15 +732,16 @@ void lnv_gpu_cmd_set_bind_group(LnvGpuCommandBuffer *cmd, uint32_t group, const 
                                   (unsigned)i, rec->name);
                 return;
             }
-            if (lnv_gpu_texture_is_attachment_(cmd, e->texture.id)) {
+            if (lnv_gpu_texture_is_writable_attachment_(cmd, e->texture.id)) {
                 lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT,
-                                  "%s: entry %u: texture '%s' is a render target of this pass and cannot be sampled in it", fn,
-                                  (unsigned)i, rec->name);
+                                  "%s: entry %u: texture '%s' is a writable attachment of this pass and cannot be sampled in it",
+                                  fn, (unsigned)i, rec->name);
                 return;
             }
-            st.kind[b] = rec->desc.dimension == LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY
-                       ? LNV_GPU_BINDING_TEXTURE_ARRAY
-                       : LNV_GPU_BINDING_TEXTURE;
+            st.kind[b] = rec->desc.dimension == LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY  ? LNV_GPU_BINDING_TEXTURE_ARRAY
+                       : rec->desc.dimension == LNV_GPU_TEXTURE_DIMENSION_CUBE      ? LNV_GPU_BINDING_TEXTURE_CUBE
+                       : rec->desc.dimension == LNV_GPU_TEXTURE_DIMENSION_CUBE_ARRAY ? LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY
+                                                                                     : LNV_GPU_BINDING_TEXTURE;
             st.id[b] = e->texture.id;
             st.native[b] = rec->native;
         } else {
@@ -660,7 +896,8 @@ static bool lnv_gpu_validate_draw_(LnvGpuCommandBuffer *cmd, const char *fn, boo
                                       (unsigned)pipe->layout.min_size[g][b]);
                     return false;
                 }
-            } else if (kind == LNV_GPU_BINDING_TEXTURE || kind == LNV_GPU_BINDING_TEXTURE_ARRAY) {
+            } else if (kind == LNV_GPU_BINDING_TEXTURE || kind == LNV_GPU_BINDING_TEXTURE_ARRAY ||
+                       kind == LNV_GPU_BINDING_TEXTURE_CUBE || kind == LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY) {
                 LnvGpuTexture h;
                 h.id = st->id[b];
                 alive = lnv_gpu_texture_rec_(dev, h) != NULL;
@@ -778,6 +1015,11 @@ void lnv_gpu_cmd_copy_texture_to_buffer(LnvGpuCommandBuffer *cmd, LnvGpuTexture 
         lnv_gpu_cmd_fail_(cmd, LNV_ERR_STALE_HANDLE, "%s: invalid %s handle", fn, t == NULL ? "texture" : "buffer");
         return;
     }
+    if (t->desc.sample_count > 1u || lnv_gpu_format_is_depth_(t->desc.format)) {
+        lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT,
+                          "%s: depth/stencil and multisampled textures cannot be copied to a readback buffer", fn);
+        return;
+    }
     if (!(t->desc.usage & LNV_GPU_TEXTURE_COPY_SRC) || t->native == 0) {
         lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: texture '%s' lacks COPY_SRC usage", fn, t->name);
         return;
@@ -820,6 +1062,76 @@ void lnv_gpu_cmd_copy_texture_to_buffer(LnvGpuCommandBuffer *cmd, LnvGpuTexture 
     c->u.copy_texture.format = t->desc.format;
     c->u.copy_texture.region = reg;
     d->last_write_frame = dev->frame;
+}
+
+void lnv_gpu_cmd_copy_texture(LnvGpuCommandBuffer *cmd, LnvGpuTexture src, const LnvGpuTextureRegion *src_region,
+                              LnvGpuTexture dst, const LnvGpuTextureRegion *dst_region)
+{
+    static const char fn[] = "lnv_gpu_cmd_copy_texture";
+    LnvGpuDevice *dev;
+    const LnvGpuTextureRec_ *s, *d;
+    LnvGpuTextureRegion sr, dr;
+    LnvGpuCmd *c;
+    if (!lnv_gpu_cmd_usable_(cmd) || !lnv_gpu_cmd_outside_pass_(cmd, fn)) return;
+    dev = cmd->device;
+    if (src_region == NULL || dst_region == NULL) {
+        lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: src_region and dst_region must be non-NULL", fn);
+        return;
+    }
+    s = lnv_gpu_texture_rec_(dev, src);
+    d = lnv_gpu_texture_rec_(dev, dst);
+    if (s == NULL || d == NULL) {
+        lnv_gpu_cmd_fail_(cmd, LNV_ERR_STALE_HANDLE, "%s: invalid %s texture handle", fn, s == NULL ? "source" : "destination");
+        return;
+    }
+    if (!(s->desc.usage & LNV_GPU_TEXTURE_COPY_SRC) || s->native == 0 || !(d->desc.usage & LNV_GPU_TEXTURE_COPY_DST) ||
+        d->native == 0) {
+        lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT,
+                          "%s: source needs COPY_SRC ('%s') and destination needs COPY_DST ('%s')", fn, s->name, d->name);
+        return;
+    }
+    if (s->desc.format != d->desc.format) {
+        lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: format mismatch (%s vs %s)", fn,
+                          lnv_gpu_fmt_name_(s->desc.format), lnv_gpu_fmt_name_(d->desc.format));
+        return;
+    }
+    if (s->desc.sample_count > 1u || d->desc.sample_count > 1u) {
+        lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: sample_count must be 1 for both textures", fn);
+        return;
+    }
+    if (lnv_gpu_resolve_region_(&s->desc, src_region, &sr) != LNV_OK ||
+        lnv_gpu_resolve_region_(&d->desc, dst_region, &dr) != LNV_OK) {
+        lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: region is outside texture bounds", fn);
+        return;
+    }
+    if (sr.width != dr.width || sr.height != dr.height) {
+        lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT,
+                          "%s: source region %ux%u differs from destination region %ux%u", fn, (unsigned)sr.width,
+                          (unsigned)sr.height, (unsigned)dr.width, (unsigned)dr.height);
+        return;
+    }
+    if (src.id == dst.id && sr.mip == dr.mip && sr.layer == dr.layer &&
+        sr.x < dr.x + dr.width && dr.x < sr.x + sr.width && sr.y < dr.y + dr.height && dr.y < sr.y + sr.height) {
+        lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT,
+                          "%s: source and destination rectangles overlap on the same subresource", fn);
+        return;
+    }
+    {
+        LnvGpuCopyTexture *ct = (LnvGpuCopyTexture *)lnv_arena_alloc_zero(
+            &dev->frame_arena, sizeof(LnvGpuCopyTexture), LNV_ALIGNOF(LnvGpuCopyTexture));
+        if (ct == NULL) {
+            lnv_gpu_cmd_fail_(cmd, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
+            return;
+        }
+        c = lnv_gpu_cmd_push_(cmd, LNV_GPU_CMD_COPY_TEXTURE);
+        if (c == NULL) return;
+        ct->src = s->native;
+        ct->src_region = sr;
+        ct->dst = d->native;
+        ct->dst_region = dr;
+        ct->format = s->desc.format;
+        c->u.copy_tex_to_tex = ct;
+    }
 }
 
 /* ==== GPU timing scopes (RFC-0005) ============================================================================ */

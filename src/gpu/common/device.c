@@ -661,15 +661,23 @@ LnvResult lnv_gpu_publish_caps_snapshot_(LnvGpuDevice *dev, const LnvGpuCaps *ca
             const LnvGpuFormatInfo *info = lnv_gpu_format_info(f);
             LnvGpuFormatFeatures bits = 0u;
             if (info != NULL) {
-                bits |= LNV_GPU_FORMAT_FEATURE_SAMPLED;
-                if (info->filterable) bits |= LNV_GPU_FORMAT_FEATURE_FILTERABLE;
-                if (info->renderable) bits |= LNV_GPU_FORMAT_FEATURE_RENDER_TARGET;
-                if (info->blendable) bits |= LNV_GPU_FORMAT_FEATURE_BLENDABLE;
-                if (dev->be->swapchain_create != NULL && lnv_gpu_swapchain_format_ok_(f)) {
-                    bits |= LNV_GPU_FORMAT_FEATURE_SWAPCHAIN;
-                }
-                if (info->renderable && snap->caps.max_msaa_samples > 1u) {
-                    bits |= LNV_GPU_FORMAT_FEATURE_MSAA;
+                if (lnv_gpu_format_is_depth_(f)) {
+                    bits |= LNV_GPU_FORMAT_FEATURE_DEPTH_STENCIL | LNV_GPU_FORMAT_FEATURE_SAMPLED;
+                    if (snap->caps.max_msaa_samples > 1u) bits |= LNV_GPU_FORMAT_FEATURE_MSAA;
+                } else {
+                    bits |= LNV_GPU_FORMAT_FEATURE_SAMPLED;
+                    if (info->filterable) bits |= LNV_GPU_FORMAT_FEATURE_FILTERABLE;
+                    if (info->renderable) bits |= LNV_GPU_FORMAT_FEATURE_RENDER_TARGET;
+                    if (info->blendable) bits |= LNV_GPU_FORMAT_FEATURE_BLENDABLE;
+                    if (dev->be->swapchain_create != NULL && lnv_gpu_swapchain_format_ok_(f)) {
+                        bits |= LNV_GPU_FORMAT_FEATURE_SWAPCHAIN;
+                    }
+                    if (info->renderable && snap->caps.max_msaa_samples > 1u) {
+                        bits |= LNV_GPU_FORMAT_FEATURE_MSAA;
+                        if (!lnv_gpu_format_is_integer_(f) && (snap->caps.features & LNV_GPU_FEATURE_MSAA_RESOLVE)) {
+                            bits |= LNV_GPU_FORMAT_FEATURE_MSAA_RESOLVE;
+                        }
+                    }
                 }
             }
             snap->format_features[f] = bits;

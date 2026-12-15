@@ -110,7 +110,7 @@ static LnvResult lnv_gpu_recreate_pipeline_(LnvGpuDevice *dev, LnvGpuPipelineRec
     LnvResult r;
     lnv_gpu_shader_desc_from_code_(rec->vs_code, "", &sd);
     r = be->shader_create(dev->be_self, &sd, &vs);
-    if (r == LNV_OK) {
+    if (r == LNV_OK && rec->fs_code != NULL) {
         lnv_gpu_shader_desc_from_code_(rec->fs_code, "", &sd);
         r = be->shader_create(dev->be_self, &sd, &fs);
     }
@@ -124,10 +124,11 @@ static LnvResult lnv_gpu_recreate_pipeline_(LnvGpuDevice *dev, LnvGpuPipelineRec
         d.topology = rec->topology;
         d.cull_mode = rec->cull_mode;
         d.front_face = rec->front_face;
-        d.color_targets = rec->color_targets;
+        d.color_targets = rec->color_count != 0 ? rec->color_targets : NULL;
         d.color_target_count = rec->color_count;
-        d.sample_count = 1;
+        d.sample_count = rec->sample_count != 0 ? rec->sample_count : 1u;
         d.debug_name = rec->name;
+        d.depth_stencil = rec->has_depth ? &rec->depth_stencil : NULL;
         r = be->pipeline_create(dev->be_self, &d, vs, fs, &native);
         if (r == LNV_OK && native == 0) r = LNV_ERR_INVALID_DATA;
     }
