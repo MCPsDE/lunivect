@@ -582,6 +582,7 @@ static LnvResult r3d_material_fill_(LnvRender3D *r3d, const LnvR3dMaterialDesc *
     m->ubo.uv_select0[2] = (float)slots[2]->uv_set;
     m->ubo.uv_select0[3] = (float)slots[3]->uv_set;
     m->ubo.uv_select1[0] = (float)slots[4]->uv_set;
+    m->ubo.uv_select1[1] = desc->receive_shadows ? 1.0f : 0.0f;
     return LNV_OK;
 }
 

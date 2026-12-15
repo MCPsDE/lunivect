@@ -24,6 +24,10 @@
 #define LNV_R3D_INST_BATCH_MAX        128u /* 128 * 80 B = 10,240 B <= 16,384 B GLES3 UBO ceiling */
 #define LNV_R3D_STANDARD_Z_FAR_CLAMP  10000.0f
 #define LNV_R3D_PI_F                  3.14159265358979323846f
+#define LNV_R3D_IBL_PREFILTER_MIPS    5u
+#define LNV_R3D_IBL_IRRADIANCE_SIZE   32u
+#define LNV_R3D_BRDF_LUT_SIZE         128u
+#define LNV_R3D_DEFAULT_SHADOW_SIZE   2048u
 
 /* Packed interleaved vertex layout (60 bytes, 5 attributes: locations 0..4). */
 typedef struct LnvR3dVertex_ {
@@ -47,6 +51,32 @@ typedef struct LnvR3dFrameUbo_ {
 typedef struct LnvR3dLightUbo_ {
     float lights[256 * 4]; /* 64 lights * 4 float4s = 4,096 B */
 } LnvR3dLightUbo_;
+
+typedef struct LnvR3dShadowUbo_ {
+    float csm_vp_col[16 * 4];
+    float csm_splits[4];
+    float csm_params0[4];
+    float csm_params1[4];
+    float csm_cam_fwd[4];
+} LnvR3dShadowUbo_;
+
+typedef struct LnvR3dShadowPassUbo_ {
+    float shadow_vp_col[16];
+} LnvR3dShadowPassUbo_;
+
+typedef struct LnvR3dIblParamsUbo_ {
+    float ibl_p0[4];
+    float ibl_sun[4];
+    float ibl_zenith[4];
+    float ibl_horizon[4];
+    float ibl_ground[4];
+} LnvR3dIblParamsUbo_;
+
+typedef struct LnvR3dSkyboxUbo_ {
+    float sky_fwd[4];
+    float sky_right[4];
+    float sky_up[4];
+} LnvR3dSkyboxUbo_;
 
 typedef struct LnvR3dMaterialUbo_ {
     float base_color[4];
@@ -112,6 +142,42 @@ typedef struct LnvR3dMaterial_ {
     LnvR3dMaterialUbo_ ubo;
     char debug_name[LNV_GPU_DEBUG_NAME_MAX];
 } LnvR3dMaterial_;
+
+/* Environment IBL payload in LnvHandleTable (tag 0x93). */
+typedef struct LnvR3dEnv_ {
+    LnvGpuTexture radiance_cube;   /* 6-face HDR/SDR skybox + source radiance */
+    LnvGpuTexture irradiance_cube; /* 32x32 6-face diffuse irradiance */
+    LnvGpuTexture prefilter_cube;  /* mipmapped GGX specular prefilter */
+    uint32_t cubemap_size;
+    uint32_t prefilter_size;
+    uint32_t prefilter_mips;
+    bool is_procedural_sky;
+    LnvR3dProceduralSkyDesc sky_desc;
+    char debug_name[LNV_GPU_DEBUG_NAME_MAX];
+} LnvR3dEnv_;
+
+typedef struct LnvR3dShadowPipeKey_ {
+    LnvGpuTopology topology;
+    uint32_t double_sided;
+    LnvGpuFormat depth_format;
+} LnvR3dShadowPipeKey_;
+
+typedef struct LnvR3dShadowPipeEntry_ {
+    LnvR3dShadowPipeKey_ key;
+    LnvGpuPipeline pipe;
+} LnvR3dShadowPipeEntry_;
+
+typedef struct LnvR3dSkyboxPipeKey_ {
+    LnvGpuFormat color_format;
+    LnvGpuFormat depth_format;
+    uint32_t sample_count;
+    uint32_t reverse_z;
+} LnvR3dSkyboxPipeKey_;
+
+typedef struct LnvR3dSkyboxPipeEntry_ {
+    LnvR3dSkyboxPipeKey_ key;
+    LnvGpuPipeline pipe;
+} LnvR3dSkyboxPipeEntry_;
 
 /* Cached graphics pipeline entry. */
 typedef struct LnvR3dPipeKey_ {
@@ -192,17 +258,51 @@ struct LnvRender3D {
     /* Handle tables */
     LnvHandleTable meshes;    /* LnvR3dMesh_, tag 0x91 */
     LnvHandleTable materials; /* LnvR3dMaterial_, tag 0x92 */
+    LnvHandleTable envs;      /* LnvR3dEnv_, tag 0x93 */
 
     /* Built-in shaders & defaults */
     LnvGpuShader vs_main;
     LnvGpuShader ps_pbr;
+    LnvGpuShader vs_shadow;
     LnvGpuShader vs_fullscreen;
     LnvGpuShader ps_tonemap;
+    LnvGpuShader vs_ibl_quad;
+    LnvGpuShader ps_brdf_lut;
+    LnvGpuShader ps_equirect_to_cube;
+    LnvGpuShader ps_cube_copy;
+    LnvGpuShader ps_procedural_sky;
+    LnvGpuShader ps_irradiance;
+    LnvGpuShader ps_prefilter;
+    LnvGpuShader vs_skybox;
+    LnvGpuShader ps_skybox;
+
     LnvGpuTexture default_white;
     LnvGpuTexture default_normal;
     LnvGpuTexture default_black;
+    LnvGpuTexture default_cube_black;
+    LnvGpuTexture brdf_lut;
+    LnvGpuFormat brdf_lut_format;
+    bool brdf_lut_dirty;
     LnvGpuSampler default_sampler;
     LnvGpuSampler clamp_sampler;
+    LnvGpuSampler ibl_sampler;
+    LnvGpuSampler csm_cmp_sampler;
+
+    /* Shadow map resources */
+    LnvGpuFormat shadow_depth_format;
+    uint32_t shadow_map_size;
+    LnvGpuTexture csm_dummy; /* 4x4x1 depth array bound when no shadow caster active */
+    bool csm_dummy_dirty;
+    LnvGpuTexture csm_depth; /* shadow_map_size x shadow_map_size x csm_cascades */
+    uint32_t csm_cascades;
+
+    /* Cached IBL baking pipelines */
+    LnvGpuPipeline pipe_brdf_lut;
+    LnvGpuPipeline pipe_equirect_to_cube;
+    LnvGpuPipeline pipe_cube_copy;
+    LnvGpuPipeline pipe_procedural_sky;
+    LnvGpuPipeline pipe_irradiance;
+    LnvGpuPipeline pipe_prefilter;
 
     /* Cached offscreen scene targets (rebuilt only on size / MSAA / format change) */
     uint32_t rt_w;
@@ -213,8 +313,10 @@ struct LnvRender3D {
     LnvGpuTexture depth_tex;      /* depth attachment matching rt_msaa */
 
     /* Pipeline caches */
-    LnvVec pbr_pipes;  /* LnvR3dPipeEntry_ */
-    LnvVec post_pipes; /* LnvR3dPostPipeEntry_ */
+    LnvVec pbr_pipes;    /* LnvR3dPipeEntry_ */
+    LnvVec post_pipes;   /* LnvR3dPostPipeEntry_ */
+    LnvVec shadow_pipes; /* LnvR3dShadowPipeEntry_ */
+    LnvVec skybox_pipes; /* LnvR3dSkyboxPipeEntry_ */
 
     /* Single embedded reusable frame (steady-state zero heap allocation) */
     struct LnvR3dFrame frame;
@@ -240,5 +342,20 @@ LnvResult lnv_r3d_recover_if_needed_(LnvRender3D *r3d);
 /* ---- Internal mesh/material helpers (r3d_mesh_mat.c) ----------------------------------------- */
 void lnv_r3d_mesh_free_payload_(LnvRender3D *r3d, LnvR3dMesh_ *m);
 LnvResult lnv_r3d_mesh_reupload_retained_(LnvRender3D *r3d, uint64_t new_gen);
+
+/* ---- Internal IBL & CSM helpers (r3d_ibl_csm.c) ---------------------------------------------- */
+LnvResult lnv_r3d_ibl_init_(LnvRender3D *r3d);
+void lnv_r3d_ibl_shutdown_(LnvRender3D *r3d);
+void lnv_r3d_ibl_mark_dirty_(LnvRender3D *r3d);
+LnvResult lnv_r3d_ibl_ensure_ready_(LnvRender3D *r3d, LnvGpuCommandBuffer *cmd);
+LnvResult lnv_r3d_csm_ensure_target_(LnvRender3D *r3d, uint32_t cascades);
+LnvResult lnv_r3d_get_shadow_pipeline_(LnvRender3D *r3d, const LnvR3dShadowPipeKey_ *key, LnvGpuPipeline *out_pipe);
+LnvResult lnv_r3d_get_skybox_pipeline_(LnvRender3D *r3d, const LnvR3dSkyboxPipeKey_ *key, LnvGpuPipeline *out_pipe);
+void lnv_r3d_compute_csm_(const LnvR3dCamera *cam, float aspect, LnvVec3 light_dir,
+                          const LnvR3dShadowConfig *cfg, uint32_t shadow_map_size,
+                          LnvMat4 out_vp[LNV_R3D_MAX_CSM_CASCADES], float out_splits[LNV_R3D_MAX_CSM_CASCADES],
+                          uint32_t *out_cascade_count);
+void lnv_r3d_record_skybox_(LnvRender3D *r3d, LnvGpuCommandBuffer *cmd, const LnvR3dEnv_ *env,
+                            const LnvR3dCamera *cam, float aspect, float env_intensity, uint32_t msaa);
 
 #endif /* LUNIVECT_RENDER3D_INTERNAL_H */

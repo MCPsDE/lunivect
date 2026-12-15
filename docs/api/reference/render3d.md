@@ -650,8 +650,8 @@ LNV_API LnvResult lnv_r3d_env_create_from_equirect(LnvRender3D *r3d, LnvGpuTextu
 ```
 
 Create an IBL environment from an equirectangular 2D texture.
-@return LNV_OK, LNV_ERR_NOT_IMPLEMENTED (T6-R3D-01 Part 2), LNV_ERR_INVALID_ARGUMENT,
-        LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST, LNV_ERR_WRONG_THREAD.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE,
+        LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST, LNV_ERR_WRONG_THREAD.
 @ownership Caller owns `*out_env`; destroy with lnv_r3d_env_destroy before `r3d`.
 @thread owner thread of `device`
 @stability experimental
@@ -664,8 +664,8 @@ LNV_API LnvResult lnv_r3d_env_create_from_cubemap(LnvRender3D *r3d, LnvGpuTextur
 ```
 
 Create an IBL environment from an existing 6-face cubemap texture.
-@return LNV_OK, LNV_ERR_NOT_IMPLEMENTED (T6-R3D-01 Part 2), LNV_ERR_INVALID_ARGUMENT,
-        LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST, LNV_ERR_WRONG_THREAD.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE,
+        LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST, LNV_ERR_WRONG_THREAD.
 @ownership Caller owns `*out_env`; destroy with lnv_r3d_env_destroy before `r3d`.
 @thread owner thread of `device`
 @stability experimental
@@ -678,7 +678,7 @@ LNV_API LnvResult lnv_r3d_env_create_procedural_sky(LnvRender3D *r3d, const LnvR
 ```
 
 Create a procedural sky IBL environment.
-@return LNV_OK, LNV_ERR_NOT_IMPLEMENTED (T6-R3D-01 Part 2), LNV_ERR_INVALID_ARGUMENT,
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION,
         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_DEVICE_LOST, LNV_ERR_WRONG_THREAD.
 @ownership Caller owns `*out_env`; destroy with lnv_r3d_env_destroy before `r3d`.
 @thread owner thread of `device`

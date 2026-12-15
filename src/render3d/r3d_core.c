@@ -165,6 +165,12 @@ static LnvResult r3d_create_shaders_and_samplers_(LnvRender3D *r3d)
     r = lnv_gpu_shader_create(r3d->device, &sd, &r3d->ps_pbr);
     if (r != LNV_OK) return r;
 
+    if (!lnv_shader_r3d_core_vs_shadow(r3d->gpu_caps.shader_format, &sd)) {
+        return lnv_context_fail(r3d->ctx, LNV_ERR_UNSUPPORTED, "lnv_r3d_create: missing vs_shadow bytecode");
+    }
+    r = lnv_gpu_shader_create(r3d->device, &sd, &r3d->vs_shadow);
+    if (r != LNV_OK) return r;
+
     if (!lnv_shader_r3d_core_vs_fullscreen(r3d->gpu_caps.shader_format, &sd)) {
         return lnv_context_fail(r3d->ctx, LNV_ERR_UNSUPPORTED, "lnv_r3d_create: missing vs_fullscreen bytecode");
     }
@@ -408,6 +414,20 @@ LnvResult lnv_r3d_recover_if_needed_(LnvRender3D *r3d)
     if (r != LNV_OK) return r;
     r = lnv_r3d_mesh_reupload_retained_(r3d, gen);
     if (r != LNV_OK) return r;
+    {
+        static const uint8_t k_black4[4] = {0u, 0u, 0u, 255u};
+        uint32_t face;
+        for (face = 0u; face < 6u; ++face) {
+            LnvGpuTextureRegion reg;
+            memset(&reg, 0, sizeof(reg));
+            reg.width = 1u;
+            reg.height = 1u;
+            reg.layer = face;
+            r = lnv_gpu_texture_update(r3d->device, r3d->default_cube_black, &reg, k_black4, 4u);
+            if (r != LNV_OK) return r;
+        }
+    }
+    lnv_r3d_ibl_mark_dirty_(r3d);
     r3d->gpu_generation = gen;
     return LNV_OK;
 }
@@ -505,6 +525,8 @@ LnvResult lnv_r3d_create(LnvGpuDevice *device, const LnvR3dDesc *desc, LnvRender
     if (r != LNV_OK) goto fail;
     r = r3d_upload_defaults_(r3d, true);
     if (r != LNV_OK) goto fail;
+    r = lnv_r3d_ibl_init_(r3d);
+    if (r != LNV_OK) goto fail;
 
     *out_r3d = r3d;
     return LNV_OK;
@@ -553,6 +575,7 @@ void lnv_r3d_destroy(LnvRender3D *r3d)
     lnv_vec_destroy(&r3d->frame.order);
 
     r3d_destroy_targets_(r3d);
+    lnv_r3d_ibl_shutdown_(r3d);
     lnv_gpu_texture_destroy(r3d->device, r3d->default_white);
     lnv_gpu_texture_destroy(r3d->device, r3d->default_normal);
     lnv_gpu_texture_destroy(r3d->device, r3d->default_black);
@@ -560,6 +583,7 @@ void lnv_r3d_destroy(LnvRender3D *r3d)
     lnv_gpu_sampler_destroy(r3d->device, r3d->clamp_sampler);
     lnv_gpu_shader_destroy(r3d->device, r3d->vs_main);
     lnv_gpu_shader_destroy(r3d->device, r3d->ps_pbr);
+    lnv_gpu_shader_destroy(r3d->device, r3d->vs_shadow);
     lnv_gpu_shader_destroy(r3d->device, r3d->vs_fullscreen);
     lnv_gpu_shader_destroy(r3d->device, r3d->ps_tonemap);
 
@@ -594,45 +618,7 @@ LnvResult lnv_r3d_stats(const LnvRender3D *r3d, LnvR3dStats *out_stats)
     return LNV_OK;
 }
 
-/* ---- Planned Part 2 (IBL) & T6-R3D-02 (Particles / Custom Shaders) honest stubs -------------- */
-
-LnvResult lnv_r3d_env_create_from_equirect(LnvRender3D *r3d, LnvGpuTexture equirect_2d,
-                                           const LnvR3dEnvDesc *desc, LnvR3dEnv *out_env)
-{
-    (void)equirect_2d;
-    (void)desc;
-    if (out_env != NULL) out_env->id = 0u;
-    if (r3d == NULL || out_env == NULL) return LNV_ERR_INVALID_ARGUMENT;
-    return lnv_context_fail(r3d->ctx, LNV_ERR_NOT_IMPLEMENTED,
-                            "lnv_r3d_env_create_from_equirect: implemented in T6-R3D-01 Part 2 (IBL)");
-}
-
-LnvResult lnv_r3d_env_create_from_cubemap(LnvRender3D *r3d, LnvGpuTexture cubemap,
-                                          const LnvR3dEnvDesc *desc, LnvR3dEnv *out_env)
-{
-    (void)cubemap;
-    (void)desc;
-    if (out_env != NULL) out_env->id = 0u;
-    if (r3d == NULL || out_env == NULL) return LNV_ERR_INVALID_ARGUMENT;
-    return lnv_context_fail(r3d->ctx, LNV_ERR_NOT_IMPLEMENTED,
-                            "lnv_r3d_env_create_from_cubemap: implemented in T6-R3D-01 Part 2 (IBL)");
-}
-
-LnvResult lnv_r3d_env_create_procedural_sky(LnvRender3D *r3d, const LnvR3dProceduralSkyDesc *desc,
-                                            LnvR3dEnv *out_env)
-{
-    (void)desc;
-    if (out_env != NULL) out_env->id = 0u;
-    if (r3d == NULL || out_env == NULL) return LNV_ERR_INVALID_ARGUMENT;
-    return lnv_context_fail(r3d->ctx, LNV_ERR_NOT_IMPLEMENTED,
-                            "lnv_r3d_env_create_procedural_sky: implemented in T6-R3D-01 Part 2 (IBL)");
-}
-
-void lnv_r3d_env_destroy(LnvRender3D *r3d, LnvR3dEnv env)
-{
-    (void)r3d;
-    (void)env;
-}
+/* ---- Planned T6-R3D-02 (Particles / Custom Shaders) honest stubs ----------------------------- */
 
 LnvResult lnv_r3d_particles_create(LnvRender3D *r3d, const LnvR3dParticleDesc *desc, LnvR3dParticleSystem *out_ps)
 {

@@ -1,6 +1,7 @@
-// Lunivect Render3D core shaders: 3D instanced vertex transform, glTF 2.0 Metallic-Roughness PBR
-// (multi-light Forward, normal mapping, KHR_texture_transform, alpha modes, unlit, distance fog),
-// and full-screen HDR tone mapping (None / Khronos PBR Neutral / ACES / AgX + color grading).
+// Lunivect Render3D core shaders: 3D instanced vertex transform, depth-only shadow pass,
+// glTF 2.0 Metallic-Roughness PBR (multi-light Forward, split-sum IBL, CSM + 9-tap hardware PCF,
+// normal mapping, KHR_texture_transform, alpha modes, unlit, distance fog), and full-screen HDR
+// tone mapping (None / Khronos PBR Neutral / ACES / AgX + color grading).
 // SPDX-License-Identifier: MIT
 //
 // All constant buffers use float4 members exclusively for guaranteed D3D / Vulkan / Metal / GLES3
@@ -9,7 +10,7 @@
 static const float R3D_PI = 3.14159265358979323846;
 static const float R3D_INV_PI = 0.31830988618379067154;
 
-// ---- Group 0: Per-frame uniforms & dynamic lights ----------------------------------------------
+// ---- Group 0: Per-frame uniforms, dynamic lights, CSM shadows & IBL ----------------------------
 cbuffer R3dFrameUBO : register(b0)
 {
     float4 view_proj_col[4]; // column-major P * V
@@ -22,13 +23,25 @@ cbuffer R3dFrameUBO : register(b0)
 
 cbuffer R3dLightUBO : register(b1)
 {
-    // Up to 64 lights * 4 float4s = 4,096 B:
-    //   [i*4 + 0]: xyz = position, w = kind (0=dir, 1=point, 2=spot)
-    //   [i*4 + 1]: xyz = direction (light shines toward), w = range (0 = unbounded)
-    //   [i*4 + 2]: xyz = color * intensity (linear), w = cos_inner
-    //   [i*4 + 3]: x = cos_outer, y = cast_shadows, z = 0, w = 0
+    // Up to 64 lights * 4 float4s = 4,096 B
     float4 lights[256];
 };
+
+cbuffer R3dShadowUBO : register(b5)
+{
+    float4 csm_vp_col[16];  // 4 cascades * 4 column-major float4s (256 B)
+    float4 csm_splits;      // linear view-space split far distances (x=c0, y=c1, z=c2, w=c3)
+    float4 csm_params0;     // x = cascade_count (0=off), y = depth_bias, z = normal_bias, w = pcf_step
+    float4 csm_params1;     // x = shadow_light_idx (-1=none), y = has_ibl (0/1), z = prefilter_max_mip, w = 0
+    float4 csm_cam_fwd;     // xyz = camera world forward, w = 0
+};
+
+Texture2DArray tex_csm         : register(t6);
+SamplerComparisonState smp_csm : register(s6);
+TextureCube tex_ibl_irr        : register(t7);
+TextureCube tex_ibl_pref       : register(t8);
+Texture2D tex_brdf_lut         : register(t9);
+SamplerState smp_ibl           : register(s7);
 
 // ---- Group 1: Per-material uniforms, 5 PBR textures & 5 samplers -------------------------------
 cbuffer R3dMaterialUBO : register(b2)
@@ -38,7 +51,7 @@ cbuffer R3dMaterialUBO : register(b2)
     float4 mat_emissive_alpha; // xyz = linear HDR emissive, w = alpha_cutoff
     float4 mat_flags;          // x = kind (0=PBR, 1=UNLIT), y = alpha_mode (0=OPQ, 1=MASK, 2=BLEND), z = has_normal_tex, w = double_sided
     float4 mat_uv_select0;     // x = base_uv, y = mr_uv, z = normal_uv, w = occ_uv
-    float4 mat_uv_select1;     // x = emissive_uv, yzw = 0
+    float4 mat_uv_select1;     // x = emissive_uv, y = receive_shadows (0/1), zw = 0
     float4 mat_uv_xform[10];   // 5 slots * 2 float4s: [s*2+0]=(m00,m01,m10,m11), [s*2+1]=(ox,oy,0,0)
 };
 
@@ -57,31 +70,35 @@ SamplerState smp_emissive : register(s4);
 // ---- Group 2: Per-batch instanced transforms (VS only, 128 instances * 80 B = 10,240 B) --------
 cbuffer R3dInstanceUBO : register(b3)
 {
-    // [inst*5 + 0..3]: column-major world matrix columns c0..c3
-    // [inst*5 + 4]:    linear RGBA instance tint
     float4 inst_data[640];
+};
+
+// ---- Shadow-pass-only matrix UBO (referenced only by vs_shadow) --------------------------------
+cbuffer R3dShadowPassUBO : register(b6)
+{
+    float4 shadow_vp_col[4]; // light cascade P * V
 };
 
 // ---- Post-process / ToneMap resources (only referenced by vs_fullscreen / ps_tonemap) ----------
 cbuffer R3dPostUBO : register(b4)
 {
-    float4 post0;   // x = tone_map (0..3), y = exposure, z = encode_srgb (0 or 1), w = saturation
-    float4 post1;   // x = contrast, yzw = 0
+    float4 post0;     // x = tone_map (0..3), y = exposure, z = encode_srgb (0 or 1), w = saturation
+    float4 post1;     // x = contrast, yzw = 0
     float4 post_tint; // xyz = linear tint multiplier, w = 0
-    float4 post_uv; // xy = uv_min, zw = uv_size
+    float4 post_uv;   // xy = uv_min, zw = uv_size
 };
 
 Texture2D tex_hdr    : register(t5);
 SamplerState smp_hdr : register(s5);
 
-// ---- Vertex Shader (3D Instanced Mesh) ---------------------------------------------------------
+// ---- Vertex Shaders ----------------------------------------------------------------------------
 struct VSIn
 {
     float3 pos     : TEXCOORD0;
     float3 normal  : TEXCOORD1;
     float4 tangent : TEXCOORD2;
-    float4 uv01    : TEXCOORD3; // xy = uv0, zw = uv1
-    float4 color   : TEXCOORD4; // RGBA8 UNORM -> [0,1]
+    float4 uv01    : TEXCOORD3;
+    float4 color   : TEXCOORD4;
 };
 
 struct VSOut
@@ -126,7 +143,6 @@ VSOut vs_main(VSIn i, uint inst_id : SV_InstanceID)
                + view_proj_col[3] * wp.w;
     o.world_pos = wp.xyz;
 
-    // Exact cofactor normal matrix (handles uniform, non-uniform, and mirrored scales)
     float3 m0 = c0.xyz;
     float3 m1 = c1.xyz;
     float3 m2 = c2.xyz;
@@ -145,12 +161,30 @@ VSOut vs_main(VSIn i, uint inst_id : SV_InstanceID)
                              i.tangent.w * det_sign);
 
     o.uv01 = i.uv01;
-    // Vertex color is RGBA8 sRGB-encoded in LnvColor8; convert RGB to linear and multiply instance tint
     o.vert_color = float4(r3d_srgb_to_linear(i.color.rgb), i.color.a) * tint;
     return o;
 }
 
-// ---- Fragment Shader (glTF 2.0 PBR & Unlit) ----------------------------------------------------
+struct ShadowVSIn
+{
+    float3 pos : TEXCOORD0;
+};
+
+float4 vs_shadow(ShadowVSIn i, uint inst_id : SV_InstanceID) : SV_Position
+{
+    uint base = inst_id * 5u;
+    float4 c0 = inst_data[base + 0u];
+    float4 c1 = inst_data[base + 1u];
+    float4 c2 = inst_data[base + 2u];
+    float4 c3 = inst_data[base + 3u];
+    float4 wp = c0 * i.pos.x + c1 * i.pos.y + c2 * i.pos.z + c3;
+    return shadow_vp_col[0] * wp.x
+         + shadow_vp_col[1] * wp.y
+         + shadow_vp_col[2] * wp.z
+         + shadow_vp_col[3] * wp.w;
+}
+
+// ---- Fragment Shader (glTF 2.0 PBR, Split-Sum IBL, CSM + 9-tap PCF & Unlit) --------------------
 float2 r3d_xform_uv(float4 uv01, float uv_set, uint slot)
 {
     float2 uv = (uv_set > 0.5) ? uv01.zw : uv01.xy;
@@ -202,6 +236,49 @@ float3 r3d_eval_brdf(float3 N, float3 V, float3 L, float3 albedo, float metallic
     return (diffuse + specular) * NoL;
 }
 
+float r3d_eval_csm_shadow(float3 world_pos, float3 N)
+{
+    int count = (int)(csm_params0.x + 0.5);
+    if (count <= 0) return 1.0;
+
+    float view_depth = dot(world_pos - camera_pos_time.xyz, csm_cam_fwd.xyz);
+    int ci = count - 1;
+    if (view_depth <= csm_splits.x) ci = 0;
+    else if (count > 1 && view_depth <= csm_splits.y) ci = 1;
+    else if (count > 2 && view_depth <= csm_splits.z) ci = 2;
+    else if (count > 3 && view_depth <= csm_splits.w) ci = 3;
+    else if (view_depth > csm_splits.w && count == 4) return 1.0;
+
+    float3 biased_pos = world_pos + N * csm_params0.z;
+    int base = ci * 4;
+    float4 lc = csm_vp_col[base + 0] * biased_pos.x
+              + csm_vp_col[base + 1] * biased_pos.y
+              + csm_vp_col[base + 2] * biased_pos.z
+              + csm_vp_col[base + 3];
+    float3 ndc = lc.xyz / max(lc.w, 1e-6);
+    float2 suv = float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    float cmp_z = ndc.z - csm_params0.y;
+
+    if (suv.x < 0.0 || suv.x > 1.0 || suv.y < 0.0 || suv.y > 1.0 || cmp_z < 0.0 || cmp_z > 1.0)
+    {
+        return 1.0;
+    }
+
+    float step_uv = csm_params0.w;
+    float sum = 0.0;
+    [unroll]
+    for (int oy = -1; oy <= 1; ++oy)
+    {
+        [unroll]
+        for (int ox = -1; ox <= 1; ++ox)
+        {
+            float2 uv_tap = suv + float2((float)ox, (float)oy) * step_uv;
+            sum += tex_csm.SampleCmpLevelZero(smp_csm, float3(uv_tap, (float)ci), cmp_z);
+        }
+    }
+    return sum * (1.0 / 9.0);
+}
+
 float3 r3d_apply_fog(float3 color, float3 world_pos)
 {
     int mode = (int)(fog_params0.w + 0.5);
@@ -241,7 +318,6 @@ float4 ps_pbr(VSOut i, bool is_front_face : SV_IsFrontFace) : SV_Target
     int mat_kind = (int)(mat_flags.x + 0.5);
     if (mat_kind == 1)
     {
-        // KHR_materials_unlit
         float3 col = r3d_apply_fog(base_col.rgb, i.world_pos);
         return float4(col, out_alpha);
     }
@@ -251,11 +327,12 @@ float4 ps_pbr(VSOut i, bool is_front_face : SV_IsFrontFace) : SV_Target
     float metallic = saturate(mat_mr_params.x * mr_sample.b);
     float roughness = clamp(mat_mr_params.y * mr_sample.g, 0.045, 1.0);
 
-    float3 N = normalize(i.world_normal);
+    float3 geom_n = normalize(i.world_normal);
     if (!is_front_face && mat_flags.w > 0.5)
     {
-        N = -N;
+        geom_n = -geom_n;
     }
+    float3 N = geom_n;
     if (mat_flags.z > 0.5)
     {
         float2 uv_norm = r3d_xform_uv(i.uv01, mat_uv_select0.z, 2u);
@@ -267,8 +344,13 @@ float4 ps_pbr(VSOut i, bool is_front_face : SV_IsFrontFace) : SV_Target
     }
 
     float3 V = normalize(camera_pos_time.xyz - i.world_pos);
+    float shadow_vis = 1.0;
+    int shadow_li = (int)floor(csm_params1.x + 0.5);
+    if (shadow_li >= 0 && mat_uv_select1.y > 0.5)
+    {
+        shadow_vis = r3d_eval_csm_shadow(i.world_pos, geom_n);
+    }
 
-    // Direct lighting (up to 64 Forward lights)
     float3 Lo = float3(0.0, 0.0, 0.0);
     int light_count = (int)(ambient_ground.w + 0.5);
     [loop]
@@ -284,8 +366,8 @@ float4 ps_pbr(VSOut i, bool is_front_face : SV_IsFrontFace) : SV_Target
         float atten = 1.0;
         if (lkind == 0)
         {
-            // Directional: l1.xyz is direction light shines toward -> surface-to-light is -l1.xyz
             L = normalize(-l1.xyz);
+            if (li == shadow_li) atten = shadow_vis;
         }
         else
         {
@@ -294,7 +376,6 @@ float4 ps_pbr(VSOut i, bool is_front_face : SV_IsFrontFace) : SV_Target
             float dist = sqrt(max(dist_sq, 1e-8));
             L = to_light / dist;
 
-            // KHR_lights_punctual inverse-square attenuation with smooth range window
             atten = 1.0 / max(dist_sq, 1e-4);
             if (l1.w > 0.0)
             {
@@ -305,7 +386,6 @@ float4 ps_pbr(VSOut i, bool is_front_face : SV_IsFrontFace) : SV_Target
             }
             if (lkind == 2)
             {
-                // Spot cone attenuation
                 float cd = dot(normalize(l1.xyz), -L);
                 float cos_inner = l2.w;
                 float cos_outer = l3.x;
@@ -319,19 +399,38 @@ float4 ps_pbr(VSOut i, bool is_front_face : SV_IsFrontFace) : SV_Target
         }
     }
 
-    // Hemisphere ambient fallback (replaced by split-sum IBL when env != {0} in Part 2)
+    // Indirect / IBL lighting (split-sum IBL when env valid, else neutral hemisphere ambient)
     float2 uv_occ = r3d_xform_uv(i.uv01, mat_uv_select0.w, 3u);
     float ao_sample = tex_occ.Sample(smp_occ, uv_occ).r;
     float ao = lerp(1.0, ao_sample, saturate(mat_mr_params.w));
-    float3 hemi = lerp(ambient_ground.rgb, ambient_sky.rgb, N.y * 0.5 + 0.5) * ambient_sky.w;
     float3 f0 = lerp(float3(0.04, 0.04, 0.04), base_col.rgb, metallic);
-    float3 amb_diffuse = (1.0 - metallic) * base_col.rgb * hemi * ao;
-    float3 amb_spec = f0 * hemi * (1.0 - roughness * 0.7) * ao * 0.35;
+    float3 indirect;
+    if (csm_params1.y > 0.5)
+    {
+        float NoV = max(dot(N, V), 1e-4);
+        float3 R = reflect(-V, N);
+        float2 brdf = tex_brdf_lut.Sample(smp_ibl, float2(NoV, roughness)).rg;
+        float3 irr = tex_ibl_irr.Sample(smp_ibl, N).rgb;
+        float3 pref = tex_ibl_pref.SampleLevel(smp_ibl, R, roughness * csm_params1.z).rgb;
+        float3 kS = f0 + (max(float3(1.0 - roughness, 1.0 - roughness, 1.0 - roughness), f0) - f0) *
+                         pow(saturate(1.0 - NoV), 5.0);
+        float3 kD = (1.0 - kS) * (1.0 - metallic);
+        float3 ibl_diff = kD * base_col.rgb * irr;
+        float3 ibl_spec = pref * (f0 * brdf.x + brdf.y);
+        indirect = (ibl_diff + ibl_spec) * (ambient_sky.w * ao);
+    }
+    else
+    {
+        float3 hemi = lerp(ambient_ground.rgb, ambient_sky.rgb, N.y * 0.5 + 0.5) * ambient_sky.w;
+        float3 amb_diffuse = (1.0 - metallic) * base_col.rgb * hemi * ao;
+        float3 amb_spec = f0 * hemi * (1.0 - roughness * 0.7) * ao * 0.35;
+        indirect = amb_diffuse + amb_spec;
+    }
 
     float2 uv_em = r3d_xform_uv(i.uv01, mat_uv_select1.x, 4u);
     float3 emissive = tex_emissive.Sample(smp_emissive, uv_em).rgb * mat_emissive_alpha.rgb;
 
-    float3 color = Lo + amb_diffuse + amb_spec + emissive;
+    float3 color = Lo + indirect + emissive;
     color = r3d_apply_fog(color, i.world_pos);
     return float4(color, out_alpha);
 }
@@ -352,7 +451,6 @@ PostVSOut vs_fullscreen(uint vid : SV_VertexID)
     return o;
 }
 
-// Khronos PBR Neutral tone mapper (RFC-0024 OQ-1 default)
 float3 r3d_tonemap_neutral(float3 color)
 {
     const float start_compression = 0.8 - 0.04;
@@ -369,7 +467,6 @@ float3 r3d_tonemap_neutral(float3 color)
     return lerp(color, float3(new_peak, new_peak, new_peak), g);
 }
 
-// Narkowicz fitted ACES filmic tone mapper
 float3 r3d_tonemap_aces(float3 x)
 {
     const float a = 2.51;
@@ -380,7 +477,6 @@ float3 r3d_tonemap_aces(float3 x)
     return saturate((x * (a * x + b)) / (x * (c * x + d) + e));
 }
 
-// AgX default approximation (minimal sigmoid fit in inset working space)
 float3 r3d_tonemap_agx(float3 val)
 {
     const float3x3 agx_mat = float3x3(
@@ -394,7 +490,6 @@ float3 r3d_tonemap_agx(float3 val)
     float3 x = mul(agx_mat, max(val, 1e-6));
     x = clamp(log2(x), -12.47393, 4.026069);
     x = (x + 12.47393) / (4.026069 + 12.47393);
-    // 6th-order polynomial contrast curve
     float3 x2 = x * x;
     float3 x4 = x2 * x2;
     float3 y = +15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x - 0.00232;
@@ -405,7 +500,7 @@ float3 r3d_tonemap_agx(float3 val)
 float4 ps_tonemap(PostVSOut i) : SV_Target
 {
     float4 hdr = tex_hdr.Sample(smp_hdr, i.uv);
-    float3 col = max(hdr.rgb, 0.0) * post0.y; // exposure
+    float3 col = max(hdr.rgb, 0.0) * post0.y;
 
     int tm = (int)(post0.x + 0.5);
     if (tm == 1)
@@ -425,7 +520,6 @@ float4 ps_tonemap(PostVSOut i) : SV_Target
         col = saturate(col);
     }
 
-    // Color grading: tint, contrast around 0.5, saturation
     col *= post_tint.rgb;
     col = saturate((col - 0.5) * post1.x + 0.5);
     float luma = dot(col, float3(0.2126, 0.7152, 0.0722));
