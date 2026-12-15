@@ -48,5 +48,8 @@
 #if defined(LNV_HAS_GAME2D)
 #  include "lunivect/game2d.h"
 #endif
+#if defined(LNV_HAS_RENDER3D)
+#  include "lunivect/render3d.h"
+#endif
 
 #endif /* LUNIVECT_H */

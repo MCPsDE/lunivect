@@ -120,6 +120,16 @@ int main()
         lnv_layout_doc_release(doc);
     }
 #endif
+#if defined(LNV_HAS_RENDER3D)
+    {
+        LnvR3dDesc rd = lnv_r3d_desc_init();
+        LnvR3dCamera cam = lnv_r3d_camera_init();
+        LnvR3dMaterialDesc md = lnv_r3d_material_desc_init();
+        LnvMat4 look = lnv_r3d_mat4_look_at(lnv_vec3(0.0f, 0.0f, 3.0f), lnv_vec3(0.0f, 0.0f, 0.0f), lnv_vec3(0.0f, 1.0f, 0.0f));
+        ok = ok && rd.size == sizeof(LnvR3dDesc) && cam.size == sizeof(LnvR3dCamera)
+                && md.size == sizeof(LnvR3dMaterialDesc) && md.cast_shadows && look.m[14] < -2.9f;
+    }
+#endif
     lnv_context_destroy(ctx);
     std::printf("%s\n", lnv_build_info());
     return ok ? 0 : 3;

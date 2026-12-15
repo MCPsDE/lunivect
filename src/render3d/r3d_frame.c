@@ -1,0 +1,829 @@
+/*
+ * Lunivect Render3D - frame recording, culling, sorting, GPU instancing batching,
+ * HDR/MSAA forward PBR rendering, and tone mapping pass (T6-R3D-01, RFC-0024).
+ * SPDX-License-Identifier: MIT
+ */
+#include "r3d_internal.h"
+
+static void r3d_frame_fail_(LnvR3dFrame *f, LnvResult err, const char *msg)
+{
+    if (f == NULL || err == LNV_OK) return;
+    if (f->sticky_error == LNV_OK) {
+        f->sticky_error = err;
+        (void)lnv_context_fail(f->r3d->ctx, err, "%s", msg);
+    }
+}
+
+static uint32_t r3d_pick_msaa_(const LnvRender3D *r3d, uint32_t req)
+{
+    uint32_t s = req != 0u ? req : r3d->desc.default_msaa_samples;
+    if (s == 0u) s = 1u;
+    if (s > r3d->caps.max_msaa_samples) s = r3d->caps.max_msaa_samples;
+    if (s >= 8u && r3d->caps.max_msaa_samples >= 8u) return 8u;
+    if (s >= 4u && r3d->caps.max_msaa_samples >= 4u) return 4u;
+    if (s >= 2u && r3d->caps.max_msaa_samples >= 2u) return 2u;
+    return 1u;
+}
+
+LnvResult lnv_r3d_begin(LnvRender3D *r3d, const LnvR3dTarget *target, const LnvR3dCamera *camera,
+                        LnvR3dFrame **out_frame)
+{
+    LnvGpuTextureDesc td;
+    const LnvGpuFormatInfo *finfo;
+    uint32_t vx, vy, vw, vh;
+    float aspect;
+    LnvMat4 proj;
+    LnvR3dFrame *f;
+    LnvResult r;
+
+    if (out_frame != NULL) *out_frame = NULL;
+    if (r3d == NULL || target == NULL || camera == NULL || out_frame == NULL) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    r = lnv_context_check_thread(r3d->ctx);
+    if (r != LNV_OK) return r;
+    if (r3d->frame.active) {
+        return lnv_context_fail(r3d->ctx, LNV_ERR_PRECONDITION, "lnv_r3d_begin: a Render3D frame is already open");
+    }
+    if (lnv_gpu_current_frame(r3d->device) == 0u) {
+        return lnv_context_fail(r3d->ctx, LNV_ERR_PRECONDITION, "lnv_r3d_begin: requires an open GPU frame");
+    }
+    if (target->size < (uint32_t)sizeof(LnvR3dTarget) || camera->size < (uint32_t)sizeof(LnvR3dCamera)) {
+        return lnv_context_fail(r3d->ctx, LNV_ERR_INVALID_ARGUMENT, "lnv_r3d_begin: invalid target or camera size");
+    }
+    if (target->msaa_samples != 0u && target->msaa_samples != 1u && target->msaa_samples != 2u &&
+        target->msaa_samples != 4u && target->msaa_samples != 8u) {
+        return lnv_context_fail(r3d->ctx, LNV_ERR_INVALID_ARGUMENT,
+                                "lnv_r3d_begin: target msaa_samples must be 0, 1, 2, 4, or 8");
+    }
+    if (target->load != LNV_GPU_LOAD_CLEAR && target->load != LNV_GPU_LOAD_LOAD) {
+        return lnv_context_fail(r3d->ctx, LNV_ERR_INVALID_ARGUMENT, "lnv_r3d_begin: target load must be CLEAR or LOAD");
+    }
+    if (target->env.id != 0u) {
+        return lnv_context_fail(r3d->ctx, LNV_ERR_STALE_HANDLE, "lnv_r3d_begin: unknown/stale LnvR3dEnv handle");
+    }
+
+    /* Validate camera parameters. */
+    if (!lnv_r3d_mat4_is_finite_(&camera->view)) {
+        return lnv_context_fail(r3d->ctx, LNV_ERR_INVALID_ARGUMENT, "lnv_r3d_begin: non-finite camera view matrix");
+    }
+    if (camera->projection == LNV_R3D_PROJ_PERSPECTIVE) {
+        if (!(camera->fov_y_rad > 0.0f && camera->fov_y_rad < LNV_R3D_PI_F) || !(camera->z_near > 0.0f) ||
+            (camera->z_far != 0.0f && !(camera->z_far > camera->z_near))) {
+            return lnv_context_fail(r3d->ctx, LNV_ERR_INVALID_ARGUMENT,
+                                    "lnv_r3d_begin: invalid perspective camera parameters");
+        }
+    } else if (camera->projection == LNV_R3D_PROJ_ORTHOGRAPHIC) {
+        if (!(camera->ortho_width > 0.0f) || (camera->z_far != 0.0f && !(camera->z_far > camera->z_near))) {
+            return lnv_context_fail(r3d->ctx, LNV_ERR_INVALID_ARGUMENT,
+                                    "lnv_r3d_begin: invalid orthographic camera parameters");
+        }
+    } else {
+        return lnv_context_fail(r3d->ctx, LNV_ERR_INVALID_ARGUMENT, "lnv_r3d_begin: unknown camera projection %u",
+                                (unsigned)camera->projection);
+    }
+
+    /* Automatic device-loss generation recovery (RFC-0024 §6.3, OQ-4). */
+    r = lnv_r3d_recover_if_needed_(r3d);
+    if (r != LNV_OK) return r;
+
+    /* Validate target color texture. */
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    r = lnv_gpu_texture_desc(r3d->device, target->color_texture, &td);
+    if (r != LNV_OK) return r;
+    if ((td.usage & LNV_GPU_TEXTURE_RENDER_TARGET) == 0u || td.width == 0u || td.height == 0u) {
+        return lnv_context_fail(r3d->ctx, LNV_ERR_INVALID_ARGUMENT,
+                                "lnv_r3d_begin: target->color_texture must be a RENDER_TARGET");
+    }
+    finfo = lnv_gpu_format_info(td.format);
+    if (finfo == NULL) {
+        return lnv_context_fail(r3d->ctx, LNV_ERR_INVALID_ARGUMENT, "lnv_r3d_begin: unknown target texture format");
+    }
+
+    if (target->viewport_px.w > 0.0f && target->viewport_px.h > 0.0f) {
+        float x0 = lnv_clampf(target->viewport_px.x, 0.0f, (float)td.width);
+        float y0 = lnv_clampf(target->viewport_px.y, 0.0f, (float)td.height);
+        float x1 = lnv_clampf(target->viewport_px.x + target->viewport_px.w, x0, (float)td.width);
+        float y1 = lnv_clampf(target->viewport_px.y + target->viewport_px.h, y0, (float)td.height);
+        vx = (uint32_t)x0;
+        vy = (uint32_t)y0;
+        vw = (uint32_t)(x1 - x0);
+        vh = (uint32_t)(y1 - y0);
+        if (vw == 0u || vh == 0u) {
+            return lnv_context_fail(r3d->ctx, LNV_ERR_INVALID_ARGUMENT, "lnv_r3d_begin: clamped viewport is empty");
+        }
+    } else {
+        vx = 0u;
+        vy = 0u;
+        vw = td.width;
+        vh = td.height;
+    }
+
+    f = &r3d->frame;
+    f->active = true;
+    f->sticky_error = LNV_OK;
+    f->target = *target;
+    f->camera = *camera;
+    f->target_w = td.width;
+    f->target_h = td.height;
+    f->target_format = td.format;
+    f->target_is_srgb = finfo->srgb;
+    f->target_is_float = (td.format == LNV_GPU_FORMAT_RGBA16_FLOAT || td.format == LNV_GPU_FORMAT_RGBA32_FLOAT);
+    f->vp_x = vx;
+    f->vp_y = vy;
+    f->vp_w = vw;
+    f->vp_h = vh;
+    f->msaa_samples = r3d_pick_msaa_(r3d, target->msaa_samples);
+
+    aspect = (camera->aspect > 0.0f) ? camera->aspect : ((float)vw / (float)vh);
+    proj = lnv_r3d_proj_matrix_(camera, aspect, r3d->caps.reverse_z_active);
+    f->view_proj = lnv_mat4_mul(proj, camera->view);
+    f->camera_world_pos = lnv_r3d_camera_pos_from_view_(&camera->view);
+    f->camera_forward = lnv_r3d_camera_forward_from_view_(&camera->view);
+    lnv_r3d_extract_frustum_(&f->view_proj, r3d->caps.reverse_z_active, &f->frustum);
+
+    f->light_count = 0u;
+    f->culled_count = 0u;
+    lnv_vec_clear(&f->items);
+    lnv_vec_clear(&f->instances);
+    lnv_vec_clear(&f->order);
+
+    *out_frame = f;
+    return LNV_OK;
+}
+
+LnvResult lnv_r3d_frame_error(const LnvR3dFrame *frame)
+{
+    if (frame == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    return frame->sticky_error;
+}
+
+void lnv_r3d_frame_add_light(LnvR3dFrame *frame, const LnvR3dLight *light)
+{
+    LnvR3dLight copy;
+    if (frame == NULL || !frame->active || frame->sticky_error != LNV_OK) return;
+    if (lnv_context_check_thread(frame->r3d->ctx) != LNV_OK) {
+        r3d_frame_fail_(frame, LNV_ERR_WRONG_THREAD, "lnv_r3d_frame_add_light: wrong thread");
+        return;
+    }
+    if (light == NULL || light->size < (uint32_t)sizeof(LnvR3dLight)) {
+        r3d_frame_fail_(frame, LNV_ERR_INVALID_ARGUMENT, "lnv_r3d_frame_add_light: invalid LnvR3dLight");
+        return;
+    }
+    if (light->kind > LNV_R3D_LIGHT_SPOT) {
+        r3d_frame_fail_(frame, LNV_ERR_INVALID_ARGUMENT, "lnv_r3d_frame_add_light: unknown light kind");
+        return;
+    }
+    if (!lnv_r3d_vec3_is_finite_(light->position) || !lnv_r3d_vec3_is_finite_(light->direction) ||
+        !lnv_r3d_vec3_is_finite_(light->color) || !(light->intensity >= 0.0f) || !(light->range >= 0.0f)) {
+        r3d_frame_fail_(frame, LNV_ERR_INVALID_ARGUMENT, "lnv_r3d_frame_add_light: invalid light parameters");
+        return;
+    }
+    if (frame->light_count >= LNV_R3D_MAX_FORWARD_LIGHTS) {
+        r3d_frame_fail_(frame, LNV_ERR_LIMIT_EXCEEDED, "lnv_r3d_frame_add_light: exceeded max forward lights (64)");
+        return;
+    }
+    copy = *light;
+    if (copy.kind == LNV_R3D_LIGHT_DIRECTIONAL || copy.kind == LNV_R3D_LIGHT_SPOT) {
+        float dlen = lnv_vec3_length(copy.direction);
+        copy.direction = (dlen > 1e-7f) ? lnv_vec3_scale(copy.direction, 1.0f / dlen) : lnv_vec3(0.0f, -1.0f, 0.0f);
+    }
+    frame->lights[frame->light_count++] = copy;
+}
+
+static bool r3d_validate_mat_textures_(LnvR3dFrame *f, const LnvR3dMaterial_ *mat)
+{
+    uint32_t s;
+    for (s = 0u; s < 5u; ++s) {
+        if (mat->textures[s].id != 0u) {
+            LnvGpuTextureDesc td;
+            memset(&td, 0, sizeof(td));
+            td.size = (uint32_t)sizeof(td);
+            LnvResult r = lnv_gpu_texture_desc(f->r3d->device, mat->textures[s], &td);
+            if (r != LNV_OK) {
+                r3d_frame_fail_(f, r, "lnv_r3d_frame_draw: material references a destroyed GPU texture");
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+void lnv_r3d_frame_draw_mesh_instanced(LnvR3dFrame *frame, LnvR3dMesh mesh, uint32_t submesh_index,
+                                       LnvR3dMaterial mat, const LnvR3dInstance *instances, uint32_t count)
+{
+    LnvRender3D *r3d;
+    const LnvR3dMesh_ *m;
+    const LnvR3dMaterial_ *mt;
+    LnvR3dBounds local_bounds;
+    uint32_t inst_start;
+    uint32_t vis_count = 0u;
+    float depth_sum = 0.0f;
+    uint32_t i;
+
+    if (frame == NULL || !frame->active || frame->sticky_error != LNV_OK) return;
+    r3d = frame->r3d;
+    if (lnv_context_check_thread(r3d->ctx) != LNV_OK) {
+        r3d_frame_fail_(frame, LNV_ERR_WRONG_THREAD, "lnv_r3d_frame_draw_mesh_instanced: wrong thread");
+        return;
+    }
+    if (count == 0u) return;
+    if (instances == NULL) {
+        r3d_frame_fail_(frame, LNV_ERR_INVALID_ARGUMENT, "lnv_r3d_frame_draw_mesh_instanced: instances is NULL");
+        return;
+    }
+    if (frame->items.count >= r3d->max_draw_items) {
+        r3d_frame_fail_(frame, LNV_ERR_LIMIT_EXCEEDED, "lnv_r3d_frame_draw: exceeded max_draw_items");
+        return;
+    }
+
+    m = (const LnvR3dMesh_ *)lnv_handle_table_get(&r3d->meshes, mesh.id);
+    if (m == NULL) {
+        r3d_frame_fail_(frame, LNV_ERR_STALE_HANDLE, "lnv_r3d_frame_draw: stale LnvR3dMesh handle");
+        return;
+    }
+    if (m->gpu_generation != r3d->gpu_generation) {
+        r3d_frame_fail_(frame, LNV_ERR_DEVICE_LOST,
+                        "lnv_r3d_frame_draw: mesh lacks LNV_R3D_MESH_RETAIN_CPU_COPY; call lnv_r3d_mesh_update after recovery");
+        return;
+    }
+    if (submesh_index >= m->submesh_count) {
+        r3d_frame_fail_(frame, LNV_ERR_INVALID_ARGUMENT, "lnv_r3d_frame_draw: submesh_index out of range");
+        return;
+    }
+
+    mt = (const LnvR3dMaterial_ *)lnv_handle_table_get(&r3d->materials, mat.id);
+    if (mt == NULL) {
+        r3d_frame_fail_(frame, LNV_ERR_STALE_HANDLE, "lnv_r3d_frame_draw: stale LnvR3dMaterial handle");
+        return;
+    }
+    if (!r3d_validate_mat_textures_(frame, mt)) return;
+
+    local_bounds = m->submeshes[submesh_index].bounds;
+    inst_start = (uint32_t)frame->instances.count;
+
+    for (i = 0u; i < count; ++i) {
+        LnvR3dBounds wb;
+        LnvR3dInstanceGpu_ gpu_inst;
+        LnvVec3 center;
+        if (!lnv_r3d_mat4_is_finite_(&instances[i].world)) {
+            r3d_frame_fail_(frame, LNV_ERR_INVALID_ARGUMENT, "lnv_r3d_frame_draw: non-finite world matrix");
+            return;
+        }
+        wb = lnv_r3d_transform_bounds_(local_bounds, &instances[i].world);
+        if (!lnv_r3d_frustum_intersects_bounds_(&frame->frustum, wb)) {
+            frame->culled_count++;
+            continue;
+        }
+
+        memcpy(gpu_inst.world_col, instances[i].world.m, sizeof(gpu_inst.world_col));
+        if (instances[i].tint.r == 0.0f && instances[i].tint.g == 0.0f &&
+            instances[i].tint.b == 0.0f && instances[i].tint.a == 0.0f) {
+            gpu_inst.tint[0] = 1.0f;
+            gpu_inst.tint[1] = 1.0f;
+            gpu_inst.tint[2] = 1.0f;
+            gpu_inst.tint[3] = 1.0f;
+        } else {
+            gpu_inst.tint[0] = instances[i].tint.r;
+            gpu_inst.tint[1] = instances[i].tint.g;
+            gpu_inst.tint[2] = instances[i].tint.b;
+            gpu_inst.tint[3] = instances[i].tint.a;
+        }
+        if (lnv_vec_push(&frame->instances, &gpu_inst) != LNV_OK) {
+            r3d_frame_fail_(frame, LNV_ERR_OUT_OF_MEMORY, "lnv_r3d_frame_draw: out of memory");
+            return;
+        }
+        center = lnv_vec3((wb.min.x + wb.max.x) * 0.5f, (wb.min.y + wb.max.y) * 0.5f, (wb.min.z + wb.max.z) * 0.5f);
+        depth_sum += lnv_vec3_dot(lnv_vec3_sub(center, frame->camera_world_pos), frame->camera_forward);
+        vis_count++;
+    }
+
+    if (vis_count == 0u) return;
+
+    {
+        LnvR3dDrawItem_ item;
+        item.mesh_id = mesh.id;
+        item.mat_id = mat.id;
+        item.submesh_index = submesh_index;
+        item.inst_offset = inst_start;
+        item.inst_count = vis_count;
+        item.view_depth = depth_sum / (float)vis_count;
+        item.is_blend = (mt->alpha_mode == LNV_R3D_ALPHA_BLEND) ? 1u : 0u;
+        if (lnv_vec_push(&frame->items, &item) != LNV_OK) {
+            r3d_frame_fail_(frame, LNV_ERR_OUT_OF_MEMORY, "lnv_r3d_frame_draw: out of memory");
+            return;
+        }
+    }
+}
+
+void lnv_r3d_frame_draw_mesh(LnvR3dFrame *frame, LnvR3dMesh mesh, uint32_t submesh_index,
+                             LnvR3dMaterial mat, const LnvMat4 *world_matrix)
+{
+    LnvR3dInstance inst;
+    if (frame == NULL || !frame->active || frame->sticky_error != LNV_OK) return;
+    if (world_matrix == NULL) {
+        r3d_frame_fail_(frame, LNV_ERR_INVALID_ARGUMENT, "lnv_r3d_frame_draw_mesh: world_matrix is NULL");
+        return;
+    }
+    memset(&inst, 0, sizeof(inst));
+    inst.world = *world_matrix;
+    lnv_r3d_frame_draw_mesh_instanced(frame, mesh, submesh_index, mat, &inst, 1u);
+}
+
+void lnv_r3d_frame_draw_mesh_skinned(LnvR3dFrame *frame, LnvR3dMesh mesh, uint32_t submesh_index,
+                                     LnvR3dMaterial mat, const LnvMat4 *world_matrix,
+                                     const LnvMat4 *joint_matrices, uint32_t joint_count,
+                                     const float *morph_weights, uint32_t morph_count)
+{
+    (void)mesh; (void)submesh_index; (void)mat; (void)world_matrix;
+    (void)joint_matrices; (void)joint_count; (void)morph_weights; (void)morph_count;
+    r3d_frame_fail_(frame, LNV_ERR_NOT_IMPLEMENTED,
+                    "lnv_r3d_frame_draw_mesh_skinned: implemented in T6-R3D-02 (Phase 6d)");
+}
+
+void lnv_r3d_frame_draw_particles(LnvR3dFrame *frame, LnvR3dParticleSystem particles, const LnvMat4 *world_matrix)
+{
+    (void)particles; (void)world_matrix;
+    r3d_frame_fail_(frame, LNV_ERR_NOT_IMPLEMENTED,
+                    "lnv_r3d_frame_draw_particles: implemented in T6-R3D-02 (Phase 6e)");
+}
+
+/* ---- Deterministic in-place heapsort for draw-item order (zero allocation, C17/C++17) -------- */
+
+static int r3d_item_cmp_(const LnvR3dDrawItem_ *a, const LnvR3dDrawItem_ *b)
+{
+    if (a->is_blend != b->is_blend) return a->is_blend < b->is_blend ? -1 : 1;
+    if (a->is_blend == 0u) {
+        /* Opaque & mask: group by (material, mesh, submesh) for automatic instancing, then front-to-back. */
+        if (a->mat_id != b->mat_id) return a->mat_id < b->mat_id ? -1 : 1;
+        if (a->mesh_id != b->mesh_id) return a->mesh_id < b->mesh_id ? -1 : 1;
+        if (a->submesh_index != b->submesh_index) return a->submesh_index < b->submesh_index ? -1 : 1;
+        if (a->view_depth != b->view_depth) return a->view_depth < b->view_depth ? -1 : 1;
+        return 0;
+    } else {
+        /* Transparent blend: strictly back-to-front (largest view_depth first). */
+        if (a->view_depth != b->view_depth) return a->view_depth > b->view_depth ? -1 : 1;
+        if (a->mat_id != b->mat_id) return a->mat_id < b->mat_id ? -1 : 1;
+        if (a->mesh_id != b->mesh_id) return a->mesh_id < b->mesh_id ? -1 : 1;
+        return 0;
+    }
+}
+
+static void r3d_sift_down_(uint32_t *ord, const LnvR3dDrawItem_ *items, size_t start, size_t end)
+{
+    size_t root = start;
+    while (root * 2u + 1u <= end) {
+        size_t child = root * 2u + 1u;
+        size_t swap_idx = root;
+        if (r3d_item_cmp_(&items[ord[swap_idx]], &items[ord[child]]) < 0) swap_idx = child;
+        if (child + 1u <= end && r3d_item_cmp_(&items[ord[swap_idx]], &items[ord[child + 1u]]) < 0) {
+            swap_idx = child + 1u;
+        }
+        if (swap_idx == root) return;
+        {
+            uint32_t tmp = ord[root];
+            ord[root] = ord[swap_idx];
+            ord[swap_idx] = tmp;
+        }
+        root = swap_idx;
+    }
+}
+
+static void r3d_sort_order_(uint32_t *ord, const LnvR3dDrawItem_ *items, size_t n)
+{
+    size_t i;
+    if (n <= 1u) return;
+    for (i = n / 2u; i > 0u; --i) {
+        r3d_sift_down_(ord, items, i - 1u, n - 1u);
+    }
+    for (i = n - 1u; i > 0u; --i) {
+        uint32_t tmp = ord[0];
+        ord[0] = ord[i];
+        ord[i] = tmp;
+        r3d_sift_down_(ord, items, 0u, i - 1u);
+    }
+}
+
+static uint32_t r3d_triangles_for_draw_(LnvGpuTopology topo, uint32_t index_count, uint32_t inst_count)
+{
+    if (topo == LNV_GPU_TOPOLOGY_TRIANGLE_LIST) return (index_count / 3u) * inst_count;
+    return 0u;
+}
+
+static LnvResult r3d_flush_batch_(LnvRender3D *r3d, LnvGpuCommandBuffer *cmd, const LnvR3dMesh_ *mesh,
+                                  uint32_t submesh_index, const LnvR3dMaterial_ *mat,
+                                  const LnvR3dInstanceGpu_ *batch_insts, uint32_t batch_count,
+                                  LnvGpuPipeline *bound_pipe, uint64_t *bound_mat_id, uint64_t *bound_mesh_id,
+                                  LnvR3dStats *stats)
+{
+    const LnvR3dSubmesh *sm = &mesh->submeshes[submesh_index];
+    LnvR3dPipeKey_ pk;
+    LnvGpuPipeline pipe = {0};
+    LnvGpuTransient inst_tr;
+    LnvGpuBindGroupEntry bg2;
+    LnvGpuBindGroupDesc bgd;
+    uint32_t ubo_align = r3d->gpu_caps.uniform_offset_alignment;
+    LnvResult r;
+
+    if (ubo_align == 0u) ubo_align = 256u;
+    memset(&pk, 0, sizeof(pk));
+    pk.topology = sm->topology;
+    pk.alpha_mode = mat->alpha_mode;
+    pk.double_sided = mat->double_sided ? 1u : 0u;
+    pk.sample_count = r3d->frame.msaa_samples;
+    pk.color_format = r3d->caps.hdr_format;
+    pk.depth_format = r3d->caps.depth_format;
+    pk.reverse_z = r3d->caps.reverse_z_active ? 1u : 0u;
+
+    r = lnv_r3d_get_pbr_pipeline_(r3d, &pk, &pipe);
+    if (r != LNV_OK) return r;
+    if (pipe.id != bound_pipe->id) {
+        lnv_gpu_cmd_set_pipeline(cmd, pipe);
+        *bound_pipe = pipe;
+    }
+
+    if (*bound_mat_id != (uint64_t)(uintptr_t)mat) {
+        LnvGpuTransient mat_tr;
+        LnvGpuBindGroupEntry bg1[11];
+        uint32_t s;
+        r = lnv_gpu_frame_alloc(r3d->device, sizeof(LnvR3dMaterialUbo_), ubo_align, &mat_tr);
+        if (r != LNV_OK) return r;
+        memcpy(mat_tr.data, &mat->ubo, sizeof(LnvR3dMaterialUbo_));
+        stats->upload_bytes += sizeof(LnvR3dMaterialUbo_);
+
+        memset(bg1, 0, sizeof(bg1));
+        bg1[0].binding = 0u;
+        bg1[0].buffer = mat_tr.buffer;
+        bg1[0].offset = mat_tr.offset;
+        bg1[0].range = sizeof(LnvR3dMaterialUbo_);
+        for (s = 0u; s < 5u; ++s) {
+            LnvGpuTexture def_tex = (s == 2u) ? r3d->default_normal
+                                              : ((s == 4u) ? r3d->default_white : r3d->default_white);
+            bg1[1u + s].binding = 1u + s;
+            bg1[1u + s].texture = (mat->textures[s].id != 0u) ? mat->textures[s] : def_tex;
+            bg1[6u + s].binding = 6u + s;
+            bg1[6u + s].sampler = (mat->samplers[s].id != 0u) ? mat->samplers[s] : r3d->default_sampler;
+        }
+        bgd.entries = bg1;
+        bgd.entry_count = 11u;
+        lnv_gpu_cmd_set_bind_group(cmd, 1u, &bgd);
+        *bound_mat_id = (uint64_t)(uintptr_t)mat;
+    }
+
+    if (*bound_mesh_id != (uint64_t)(uintptr_t)mesh) {
+        lnv_gpu_cmd_set_vertex_buffer(cmd, 0u, mesh->vb, 0u);
+        if (mesh->index_format != LNV_R3D_INDEX_NONE) {
+            LnvGpuIndexFormat ifmt =
+                (mesh->index_format == LNV_R3D_INDEX_UINT16) ? LNV_GPU_INDEX_U16 : LNV_GPU_INDEX_U32;
+            lnv_gpu_cmd_set_index_buffer(cmd, mesh->ib, 0u, ifmt);
+        }
+        *bound_mesh_id = (uint64_t)(uintptr_t)mesh;
+    }
+
+    r = lnv_gpu_frame_alloc(r3d->device, sizeof(LnvR3dInstanceUbo_), ubo_align, &inst_tr);
+    if (r != LNV_OK) return r;
+    memcpy(inst_tr.data, batch_insts, (size_t)batch_count * sizeof(LnvR3dInstanceGpu_));
+    stats->upload_bytes += (uint64_t)batch_count * sizeof(LnvR3dInstanceGpu_);
+
+    memset(&bg2, 0, sizeof(bg2));
+    bg2.binding = 0u;
+    bg2.buffer = inst_tr.buffer;
+    bg2.offset = inst_tr.offset;
+    bg2.range = sizeof(LnvR3dInstanceUbo_);
+    bgd.entries = &bg2;
+    bgd.entry_count = 1u;
+    lnv_gpu_cmd_set_bind_group(cmd, 2u, &bgd);
+
+    if (mesh->index_format != LNV_R3D_INDEX_NONE) {
+        lnv_gpu_cmd_draw_indexed(cmd, sm->index_count, batch_count, sm->index_offset, sm->vertex_offset, 0u);
+    } else {
+        lnv_gpu_cmd_draw(cmd, sm->index_count, batch_count, sm->index_offset, 0u);
+    }
+
+    stats->draw_calls++;
+    if (batch_count > 1u) stats->instanced_batches++;
+    stats->total_instances += batch_count;
+    stats->triangles += r3d_triangles_for_draw_(sm->topology, sm->index_count, batch_count);
+    return LNV_OK;
+}
+
+LnvResult lnv_r3d_end(LnvRender3D *r3d, LnvR3dFrame *frame, LnvGpuCommandBuffer *cmd)
+{
+    LnvGpuCommandBuffer *own_cmd = NULL;
+    LnvGpuCommandBuffer *use_cmd = cmd;
+    LnvR3dStats stats = lnv_r3d_stats_init();
+    uint32_t ubo_align;
+    LnvResult r = LNV_OK;
+    size_t n_items, i;
+
+    if (r3d == NULL || frame == NULL || frame != &r3d->frame) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_context_check_thread(r3d->ctx);
+    if (r != LNV_OK) return r;
+    if (!frame->active) {
+        return lnv_context_fail(r3d->ctx, LNV_ERR_PRECONDITION, "lnv_r3d_end: no Render3D frame is open");
+    }
+
+    frame->active = false;
+    if (frame->sticky_error != LNV_OK) {
+        return frame->sticky_error;
+    }
+
+    r = lnv_r3d_ensure_targets_(r3d, frame->vp_w, frame->vp_h, frame->msaa_samples);
+    if (r != LNV_OK) return r;
+
+    if (use_cmd == NULL) {
+        r = lnv_gpu_acquire_command_buffer(r3d->device, &own_cmd);
+        if (r != LNV_OK) return r;
+        use_cmd = own_cmd;
+    }
+
+    ubo_align = r3d->gpu_caps.uniform_offset_alignment;
+    if (ubo_align == 0u) ubo_align = 256u;
+
+    /* Prepare draw order (steady-state zero allocation: order vector stays reserved). */
+    n_items = frame->items.count;
+    if (n_items > 0u) {
+        r = lnv_vec_resize(&frame->order, n_items);
+        if (r != LNV_OK) goto fail;
+        for (i = 0u; i < n_items; ++i) {
+            *LNV_VEC_AT(&frame->order, uint32_t, i) = (uint32_t)i;
+        }
+        r3d_sort_order_((uint32_t *)frame->order.data, (const LnvR3dDrawItem_ *)frame->items.data, n_items);
+    }
+
+    /* ---- Pass 1: Main HDR (optionally MSAA) 3D Forward PBR pass ------------------------------- */
+    {
+        LnvGpuColorAttachment ca;
+        LnvGpuDepthStencilAttachment dsa;
+        LnvGpuRenderPassDesc rp = lnv_gpu_render_pass_desc_default();
+        LnvGpuTransient frame_tr, light_tr;
+        LnvR3dFrameUbo_ fubo;
+        LnvR3dLightUbo_ lubo;
+        LnvGpuBindGroupEntry bg0[2];
+        LnvGpuBindGroupDesc bgd0;
+        uint32_t li;
+
+        memset(&fubo, 0, sizeof(fubo));
+        memcpy(fubo.view_proj_col, frame->view_proj.m, sizeof(fubo.view_proj_col));
+        fubo.camera_pos_time[0] = frame->camera_world_pos.x;
+        fubo.camera_pos_time[1] = frame->camera_world_pos.y;
+        fubo.camera_pos_time[2] = frame->camera_world_pos.z;
+        fubo.camera_pos_time[3] = (float)((double)frame->target.time_ns * 1e-9);
+        /* Neutral ambient hemisphere fallback when env == {0} (subtle so direct lights dominate clearly). */
+        fubo.ambient_sky[0] = 0.04f;
+        fubo.ambient_sky[1] = 0.04f;
+        fubo.ambient_sky[2] = 0.045f;
+        fubo.ambient_sky[3] = frame->target.env_intensity > 0.0f ? frame->target.env_intensity : 1.0f;
+        fubo.ambient_ground[0] = 0.02f;
+        fubo.ambient_ground[1] = 0.02f;
+        fubo.ambient_ground[2] = 0.02f;
+        fubo.ambient_ground[3] = (float)frame->light_count;
+        fubo.fog_params0[0] = frame->target.post.fog_color.x;
+        fubo.fog_params0[1] = frame->target.post.fog_color.y;
+        fubo.fog_params0[2] = frame->target.post.fog_color.z;
+        fubo.fog_params0[3] = (float)frame->target.post.fog_mode;
+        fubo.fog_params1[0] = frame->target.post.fog_start;
+        fubo.fog_params1[1] = frame->target.post.fog_end;
+        fubo.fog_params1[2] = frame->target.post.fog_density;
+        fubo.fog_params1[3] = r3d->caps.reverse_z_active ? 1.0f : 0.0f;
+
+        memset(&lubo, 0, sizeof(lubo));
+        for (li = 0u; li < frame->light_count; ++li) {
+            const LnvR3dLight *l = &frame->lights[li];
+            float *dst = &lubo.lights[li * 16u];
+            float outer = l->outer_cone_rad > 0.0f ? l->outer_cone_rad : 0.78539816f;
+            float inner = l->inner_cone_rad <= outer ? l->inner_cone_rad : outer;
+            dst[0] = l->position.x; dst[1] = l->position.y; dst[2] = l->position.z; dst[3] = (float)l->kind;
+            dst[4] = l->direction.x; dst[5] = l->direction.y; dst[6] = l->direction.z; dst[7] = l->range;
+            dst[8] = l->color.x * l->intensity;
+            dst[9] = l->color.y * l->intensity;
+            dst[10] = l->color.z * l->intensity;
+            dst[11] = cosf(inner);
+            dst[12] = cosf(outer);
+            dst[13] = l->cast_shadows ? 1.0f : 0.0f;
+            dst[14] = 0.0f;
+            dst[15] = 0.0f;
+        }
+
+        r = lnv_gpu_frame_alloc(r3d->device, sizeof(LnvR3dFrameUbo_), ubo_align, &frame_tr);
+        if (r != LNV_OK) goto fail;
+        memcpy(frame_tr.data, &fubo, sizeof(fubo));
+        stats.upload_bytes += sizeof(fubo);
+
+        r = lnv_gpu_frame_alloc(r3d->device, sizeof(LnvR3dLightUbo_), ubo_align, &light_tr);
+        if (r != LNV_OK) goto fail;
+        memcpy(light_tr.data, &lubo, sizeof(lubo));
+        stats.upload_bytes += sizeof(lubo);
+
+        memset(&ca, 0, sizeof(ca));
+        if (frame->msaa_samples > 1u) {
+            ca.texture = r3d->hdr_msaa_color;
+            ca.resolve_texture = r3d->hdr_color;
+            ca.store = LNV_GPU_STORE_DONT_CARE;
+        } else {
+            ca.texture = r3d->hdr_color;
+            ca.store = LNV_GPU_STORE_STORE;
+        }
+        ca.load = LNV_GPU_LOAD_CLEAR;
+        ca.clear[0] = frame->target.clear_color.r;
+        ca.clear[1] = frame->target.clear_color.g;
+        ca.clear[2] = frame->target.clear_color.b;
+        ca.clear[3] = frame->target.clear_color.a;
+
+        memset(&dsa, 0, sizeof(dsa));
+        dsa.texture = r3d->depth_tex;
+        dsa.depth_load = LNV_GPU_LOAD_CLEAR;
+        dsa.depth_store = LNV_GPU_STORE_DONT_CARE;
+        dsa.clear_depth = r3d->caps.reverse_z_active ? 0.0f : 1.0f;
+        dsa.stencil_load = LNV_GPU_LOAD_DONT_CARE;
+        dsa.stencil_store = LNV_GPU_STORE_DONT_CARE;
+
+        rp.color = &ca;
+        rp.color_count = 1u;
+        rp.depth_stencil = &dsa;
+
+        lnv_gpu_cmd_begin_render_pass(use_cmd, &rp);
+        lnv_gpu_cmd_set_viewport(use_cmd, 0.0f, 0.0f, (float)frame->vp_w, (float)frame->vp_h, 0.0f, 1.0f);
+        lnv_gpu_cmd_set_scissor(use_cmd, 0u, 0u, frame->vp_w, frame->vp_h);
+
+        memset(bg0, 0, sizeof(bg0));
+        bg0[0].binding = 0u;
+        bg0[0].buffer = frame_tr.buffer;
+        bg0[0].offset = frame_tr.offset;
+        bg0[0].range = sizeof(LnvR3dFrameUbo_);
+        bg0[1].binding = 1u;
+        bg0[1].buffer = light_tr.buffer;
+        bg0[1].offset = light_tr.offset;
+        bg0[1].range = sizeof(LnvR3dLightUbo_);
+        bgd0.entries = bg0;
+        bgd0.entry_count = 2u;
+        lnv_gpu_cmd_set_bind_group(use_cmd, 0u, &bgd0);
+
+        /* Auto-batch consecutive opaque/mask items sharing (material, mesh, submesh). */
+        {
+            LnvGpuPipeline bound_pipe = {0};
+            uint64_t bound_mat_id = 0u;
+            uint64_t bound_mesh_id = 0u;
+            LnvR3dInstanceGpu_ batch[LNV_R3D_INST_BATCH_MAX];
+            uint32_t batch_n = 0u;
+            const LnvR3dMesh_ *batch_mesh = NULL;
+            uint32_t batch_sub = 0u;
+            const LnvR3dMaterial_ *batch_mat = NULL;
+            uint8_t batch_blend = 0u;
+
+            for (i = 0u; i < n_items; ++i) {
+                uint32_t idx = *LNV_VEC_AT(&frame->order, uint32_t, i);
+                const LnvR3dDrawItem_ *it = LNV_VEC_AT(&frame->items, LnvR3dDrawItem_, idx);
+                const LnvR3dMesh_ *m = (const LnvR3dMesh_ *)lnv_handle_table_get(&r3d->meshes, it->mesh_id);
+                const LnvR3dMaterial_ *mt = (const LnvR3dMaterial_ *)lnv_handle_table_get(&r3d->materials, it->mat_id);
+                uint32_t k;
+                if (m == NULL || mt == NULL) continue;
+
+                if (batch_n > 0u &&
+                    (batch_blend != 0u || it->is_blend != 0u ||
+                     batch_mesh != m || batch_sub != it->submesh_index || batch_mat != mt)) {
+                    r = r3d_flush_batch_(r3d, use_cmd, batch_mesh, batch_sub, batch_mat, batch, batch_n,
+                                         &bound_pipe, &bound_mat_id, &bound_mesh_id, &stats);
+                    if (r != LNV_OK) {
+                        lnv_gpu_cmd_end_render_pass(use_cmd);
+                        goto fail;
+                    }
+                    batch_n = 0u;
+                }
+
+                batch_mesh = m;
+                batch_sub = it->submesh_index;
+                batch_mat = mt;
+                batch_blend = it->is_blend;
+
+                for (k = 0u; k < it->inst_count; ++k) {
+                    batch[batch_n++] = *LNV_VEC_AT(&frame->instances, LnvR3dInstanceGpu_,
+                                                   (size_t)it->inst_offset + (size_t)k);
+                    if (batch_n == LNV_R3D_INST_BATCH_MAX) {
+                        r = r3d_flush_batch_(r3d, use_cmd, batch_mesh, batch_sub, batch_mat, batch, batch_n,
+                                             &bound_pipe, &bound_mat_id, &bound_mesh_id, &stats);
+                        if (r != LNV_OK) {
+                            lnv_gpu_cmd_end_render_pass(use_cmd);
+                            goto fail;
+                        }
+                        batch_n = 0u;
+                    }
+                }
+            }
+            if (batch_n > 0u) {
+                r = r3d_flush_batch_(r3d, use_cmd, batch_mesh, batch_sub, batch_mat, batch, batch_n,
+                                     &bound_pipe, &bound_mat_id, &bound_mesh_id, &stats);
+                if (r != LNV_OK) {
+                    lnv_gpu_cmd_end_render_pass(use_cmd);
+                    goto fail;
+                }
+            }
+        }
+
+        lnv_gpu_cmd_end_render_pass(use_cmd);
+    }
+
+    /* ---- Pass 2: Full-screen HDR Tone Mapping & Color Grading into target->color_texture ----- */
+    {
+        LnvR3dPostPipeKey_ ppk;
+        LnvGpuPipeline post_pipe = {0};
+        LnvGpuColorAttachment ca;
+        LnvGpuRenderPassDesc rp = lnv_gpu_render_pass_desc_default();
+        LnvGpuTransient post_tr;
+        LnvR3dPostUbo_ pubo;
+        LnvGpuBindGroupEntry bg0, bg1[2];
+        LnvGpuBindGroupDesc bgd;
+        const LnvR3dPostProcess *pp = &frame->target.post;
+        bool use_defaults = (pp->size == 0u);
+        float exposure = (!use_defaults && pp->exposure > 0.0f) ? pp->exposure : 1.0f;
+        float sat = (!use_defaults && (pp->saturation > 0.0f || pp->contrast > 0.0f)) ? pp->saturation : 1.0f;
+        float con = (!use_defaults && pp->contrast > 0.0f) ? pp->contrast : 1.0f;
+        LnvVec3 tint = (!use_defaults && (pp->tint.x != 0.0f || pp->tint.y != 0.0f || pp->tint.z != 0.0f))
+                           ? pp->tint
+                           : lnv_vec3(1.0f, 1.0f, 1.0f);
+        LnvR3dToneMap tm = use_defaults ? LNV_R3D_TONEMAP_NEUTRAL : pp->tone_map;
+        bool encode_srgb = !frame->target_is_srgb && !frame->target_is_float;
+
+        memset(&ppk, 0, sizeof(ppk));
+        ppk.color_format = frame->target_format;
+        ppk.alpha_blend = (frame->target.load == LNV_GPU_LOAD_LOAD) ? 1u : 0u;
+        r = lnv_r3d_get_post_pipeline_(r3d, &ppk, &post_pipe);
+        if (r != LNV_OK) goto fail;
+
+        memset(&pubo, 0, sizeof(pubo));
+        pubo.post0[0] = (float)tm;
+        pubo.post0[1] = exposure;
+        pubo.post0[2] = encode_srgb ? 1.0f : 0.0f;
+        pubo.post0[3] = sat;
+        pubo.post1[0] = con;
+        pubo.post_tint[0] = tint.x;
+        pubo.post_tint[1] = tint.y;
+        pubo.post_tint[2] = tint.z;
+        pubo.post_uv[0] = 0.0f;
+        pubo.post_uv[1] = 0.0f;
+        pubo.post_uv[2] = 1.0f;
+        pubo.post_uv[3] = 1.0f;
+
+        r = lnv_gpu_frame_alloc(r3d->device, sizeof(LnvR3dPostUbo_), ubo_align, &post_tr);
+        if (r != LNV_OK) goto fail;
+        memcpy(post_tr.data, &pubo, sizeof(pubo));
+        stats.upload_bytes += sizeof(pubo);
+
+        memset(&ca, 0, sizeof(ca));
+        ca.texture = frame->target.color_texture;
+        ca.load = frame->target.load;
+        ca.store = LNV_GPU_STORE_STORE;
+        ca.clear[0] = frame->target.clear_color.r;
+        ca.clear[1] = frame->target.clear_color.g;
+        ca.clear[2] = frame->target.clear_color.b;
+        ca.clear[3] = frame->target.clear_color.a;
+
+        rp.color = &ca;
+        rp.color_count = 1u;
+
+        lnv_gpu_cmd_begin_render_pass(use_cmd, &rp);
+        lnv_gpu_cmd_set_viewport(use_cmd, (float)frame->vp_x, (float)frame->vp_y,
+                                 (float)frame->vp_w, (float)frame->vp_h, 0.0f, 1.0f);
+        lnv_gpu_cmd_set_scissor(use_cmd, frame->vp_x, frame->vp_y, frame->vp_w, frame->vp_h);
+        lnv_gpu_cmd_set_pipeline(use_cmd, post_pipe);
+
+        memset(&bg0, 0, sizeof(bg0));
+        bg0.binding = 0u;
+        bg0.buffer = post_tr.buffer;
+        bg0.offset = post_tr.offset;
+        bg0.range = sizeof(LnvR3dPostUbo_);
+        bgd.entries = &bg0;
+        bgd.entry_count = 1u;
+        lnv_gpu_cmd_set_bind_group(use_cmd, 0u, &bgd);
+
+        memset(bg1, 0, sizeof(bg1));
+        bg1[0].binding = 0u;
+        bg1[0].texture = r3d->hdr_color;
+        bg1[1].binding = 1u;
+        bg1[1].sampler = r3d->clamp_sampler;
+        bgd.entries = bg1;
+        bgd.entry_count = 2u;
+        lnv_gpu_cmd_set_bind_group(use_cmd, 1u, &bgd);
+
+        lnv_gpu_cmd_draw(use_cmd, 3u, 1u, 0u, 0u);
+        lnv_gpu_cmd_end_render_pass(use_cmd);
+    }
+
+    if (own_cmd != NULL) {
+        r = lnv_gpu_submit(r3d->device, own_cmd);
+        own_cmd = NULL;
+        if (r != LNV_OK) return r;
+    }
+
+    stats.culled_items = frame->culled_count;
+    stats.active_lights = frame->light_count;
+    r3d->last_stats = stats;
+    return LNV_OK;
+
+fail:
+    if (own_cmd != NULL) {
+        (void)lnv_gpu_submit(r3d->device, own_cmd);
+    }
+    return r;
+}

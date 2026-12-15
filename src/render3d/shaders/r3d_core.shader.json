@@ -1,0 +1,28 @@
+{
+  "source": "r3d_core.hlsl",
+  "entries": [
+    { "stage": "vertex", "entry": "vs_main" },
+    { "stage": "fragment", "entry": "ps_pbr" },
+    { "stage": "vertex", "entry": "vs_fullscreen" },
+    { "stage": "fragment", "entry": "ps_tonemap" }
+  ],
+  "bindings": {
+    "R3dFrameUBO":    { "group": 0, "binding": 0 },
+    "R3dLightUBO":    { "group": 0, "binding": 1 },
+    "R3dMaterialUBO": { "group": 1, "binding": 0 },
+    "tex_base":       { "group": 1, "binding": 1 },
+    "tex_mr":         { "group": 1, "binding": 2 },
+    "tex_normal":     { "group": 1, "binding": 3 },
+    "tex_occ":        { "group": 1, "binding": 4 },
+    "tex_emissive":   { "group": 1, "binding": 5 },
+    "smp_base":       { "group": 1, "binding": 6 },
+    "smp_mr":         { "group": 1, "binding": 7 },
+    "smp_normal":     { "group": 1, "binding": 8 },
+    "smp_occ":        { "group": 1, "binding": 9 },
+    "smp_emissive":   { "group": 1, "binding": 10 },
+    "R3dInstanceUBO": { "group": 2, "binding": 0 },
+    "R3dPostUBO":     { "group": 0, "binding": 0 },
+    "tex_hdr":        { "group": 1, "binding": 0 },
+    "smp_hdr":        { "group": 1, "binding": 1 }
+  }
+}

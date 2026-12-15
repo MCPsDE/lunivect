@@ -67,6 +67,7 @@ foreach(_lnv_comp IN ITEMS
         Layout
         App
         Game2D
+        Render3D
         Lunivect)
     if(TARGET Lunivect::${_lnv_comp})
         set(Lunivect_${_lnv_comp}_FOUND TRUE)

@@ -11613,6 +11613,674 @@
         }
       ]
     },
+    "render3d": {
+      "headers": [
+        "lunivect/render3d.h"
+      ],
+      "functions": [
+        {
+          "name": "lnv_r3d_create",
+          "header": "lunivect/render3d.h",
+          "signature": "LNV_API LnvResult lnv_r3d_create(LnvGpuDevice *device, const LnvR3dDesc *desc, LnvRender3D **out_r3d);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_r3d_destroy",
+          "header": "lunivect/render3d.h",
+          "signature": "LNV_API void lnv_r3d_destroy(LnvRender3D *r3d);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_r3d_caps",
+          "header": "lunivect/render3d.h",
+          "signature": "LNV_API LnvResult lnv_r3d_caps(const LnvRender3D *r3d, LnvR3dCaps *out_caps);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_r3d_stats",
+          "header": "lunivect/render3d.h",
+          "signature": "LNV_API LnvResult lnv_r3d_stats(const LnvRender3D *r3d, LnvR3dStats *out_stats);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_r3d_mesh_create",
+          "header": "lunivect/render3d.h",
+          "signature": "LNV_API LnvResult lnv_r3d_mesh_create(LnvRender3D *r3d, const LnvR3dMeshDesc *desc, LnvR3dMesh *out_mesh);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_r3d_mesh_update",
+          "header": "lunivect/render3d.h",
+          "signature": "LNV_API LnvResult lnv_r3d_mesh_update(LnvRender3D *r3d, LnvR3dMesh mesh, const LnvR3dMeshDesc *desc);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_r3d_mesh_bounds",
+          "header": "lunivect/render3d.h",
+          "signature": "LNV_API LnvResult lnv_r3d_mesh_bounds(const LnvRender3D *r3d, LnvR3dMesh mesh, LnvR3dBounds *out_bounds);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_r3d_mesh_destroy",
+          "header": "lunivect/render3d.h",
+          "signature": "LNV_API void lnv_r3d_mesh_destroy(LnvRender3D *r3d, LnvR3dMesh mesh);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_r3d_material_create",
+          "header": "lunivect/render3d.h",
+          "signature": "LNV_API LnvResult lnv_r3d_material_create(LnvRender3D *r3d, const LnvR3dMaterialDesc *desc, LnvR3dMaterial *out_mat);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_r3d_material_update",
+          "header": "lunivect/render3d.h",
+          "signature": "LNV_API LnvResult lnv_r3d_material_update(LnvRender3D *r3d, LnvR3dMaterial mat, const LnvR3dMaterialDesc *desc);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_r3d_material_destroy",
+          "header": "lunivect/render3d.h",
+          "signature": "LNV_API void lnv_r3d_material_destroy(LnvRender3D *r3d, LnvR3dMaterial mat);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_r3d_mat4_look_at",
+          "header": "lunivect/render3d.h",
+          "signature": "LNV_API LnvMat4 lnv_r3d_mat4_look_at(LnvVec3 eye, LnvVec3 target, LnvVec3 up);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_r3d_env_create_from_equirect",
+          "header": "lunivect/render3d.h",
+          "signature": "LNV_API LnvResult lnv_r3d_env_create_from_equirect(LnvRender3D *r3d, LnvGpuTexture equirect_2d, const LnvR3dEnvDesc *desc, LnvR3dEnv *out_env);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_r3d_env_create_from_cubemap",
+          "header": "lunivect/render3d.h",
+          "signature": "LNV_API LnvResult lnv_r3d_env_create_from_cubemap(LnvRender3D *r3d, LnvGpuTexture cubemap, const LnvR3dEnvDesc *desc, LnvR3dEnv *out_env);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_r3d_env_create_procedural_sky",
+          "header": "lunivect/render3d.h",
+          "signature": "LNV_API LnvResult lnv_r3d_env_create_procedural_sky(LnvRender3D *r3d, const LnvR3dProceduralSkyDesc *desc, LnvR3dEnv *out_env);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_r3d_env_destroy",
+          "header": "lunivect/render3d.h",
+          "signature": "LNV_API void lnv_r3d_env_destroy(LnvRender3D *r3d, LnvR3dEnv env);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_r3d_begin",
+          "header": "lunivect/render3d.h",
+          "signature": "LNV_API LnvResult lnv_r3d_begin(LnvRender3D *r3d, const LnvR3dTarget *target, const LnvR3dCamera *camera, LnvR3dFrame **out_frame);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_r3d_end",
+          "header": "lunivect/render3d.h",
+          "signature": "LNV_API LnvResult lnv_r3d_end(LnvRender3D *r3d, LnvR3dFrame *frame, LnvGpuCommandBuffer *cmd);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_r3d_frame_error",
+          "header": "lunivect/render3d.h",
+          "signature": "LNV_API LnvResult lnv_r3d_frame_error(const LnvR3dFrame *frame);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_r3d_frame_add_light",
+          "header": "lunivect/render3d.h",
+          "signature": "LNV_API void lnv_r3d_frame_add_light(LnvR3dFrame *frame, const LnvR3dLight *light);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_r3d_frame_draw_mesh",
+          "header": "lunivect/render3d.h",
+          "signature": "LNV_API void lnv_r3d_frame_draw_mesh(LnvR3dFrame *frame, LnvR3dMesh mesh, uint32_t submesh_index, LnvR3dMaterial mat, const LnvMat4 *world_matrix);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_r3d_frame_draw_mesh_instanced",
+          "header": "lunivect/render3d.h",
+          "signature": "LNV_API void lnv_r3d_frame_draw_mesh_instanced(LnvR3dFrame *frame, LnvR3dMesh mesh, uint32_t submesh_index, LnvR3dMaterial mat, const LnvR3dInstance *instances, uint32_t count);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_r3d_frame_draw_mesh_skinned",
+          "header": "lunivect/render3d.h",
+          "signature": "LNV_API void lnv_r3d_frame_draw_mesh_skinned(LnvR3dFrame *frame, LnvR3dMesh mesh, uint32_t submesh_index, LnvR3dMaterial mat, const LnvMat4 *world_matrix, const LnvMat4 *joint_matrices, uint32_t joint_count, const float *morph_weights, uint32_t morph_count);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_r3d_frame_draw_particles",
+          "header": "lunivect/render3d.h",
+          "signature": "LNV_API void lnv_r3d_frame_draw_particles(LnvR3dFrame *frame, LnvR3dParticleSystem particles, const LnvMat4 *world_matrix);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_r3d_particles_create",
+          "header": "lunivect/render3d.h",
+          "signature": "LNV_API LnvResult lnv_r3d_particles_create(LnvRender3D *r3d, const LnvR3dParticleDesc *desc, LnvR3dParticleSystem *out_ps);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_r3d_particles_step",
+          "header": "lunivect/render3d.h",
+          "signature": "LNV_API LnvResult lnv_r3d_particles_step(LnvRender3D *r3d, LnvR3dParticleSystem ps, float dt_sec);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_r3d_particles_burst",
+          "header": "lunivect/render3d.h",
+          "signature": "LNV_API LnvResult lnv_r3d_particles_burst(LnvRender3D *r3d, LnvR3dParticleSystem ps, uint32_t count);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_r3d_particles_destroy",
+          "header": "lunivect/render3d.h",
+          "signature": "LNV_API void lnv_r3d_particles_destroy(LnvRender3D *r3d, LnvR3dParticleSystem ps);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_r3d_shader_create",
+          "header": "lunivect/render3d.h",
+          "signature": "LNV_API LnvResult lnv_r3d_shader_create(LnvRender3D *r3d, const LnvR3dShaderDesc *desc, LnvR3dShader *out_shader);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_r3d_shader_destroy",
+          "header": "lunivect/render3d.h",
+          "signature": "LNV_API void lnv_r3d_shader_destroy(LnvRender3D *r3d, LnvR3dShader shader);",
+          "stability": "experimental"
+        }
+      ],
+      "types": [
+        {
+          "name": "LnvRender3D",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dFrame",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dMesh",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dMaterial",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dEnv",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dShader",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dParticleSystem",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dBounds",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dCreateFlags",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dDesc",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dCaps",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dStats",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dMeshFlags",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dIndexFormat",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dSubmesh",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dMorphTargetData",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dMeshDesc",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dMaterialKind",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dAlphaMode",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dUvTransform",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dTextureSlot",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dMaterialDesc",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dProjectionKind",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dCamera",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dLightKind",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dLight",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dEnvDesc",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dProceduralSkyDesc",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dShadowConfig",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dToneMap",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dAntiAlias",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dFogMode",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dPostProcess",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dTarget",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dInstance",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dParticleBlend",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dParticleDesc",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dShaderMode",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvR3dShaderDesc",
+          "header": "lunivect/render3d.h",
+          "stability": "experimental"
+        }
+      ],
+      "constants": [
+        {
+          "name": "LNV_HANDLE_TAG_R3D_MESH",
+          "header": "lunivect/render3d.h",
+          "value": "0x91u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_HANDLE_TAG_R3D_MATERIAL",
+          "header": "lunivect/render3d.h",
+          "value": "0x92u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_HANDLE_TAG_R3D_ENV",
+          "header": "lunivect/render3d.h",
+          "value": "0x93u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_HANDLE_TAG_R3D_SHADER",
+          "header": "lunivect/render3d.h",
+          "value": "0x94u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_HANDLE_TAG_R3D_PARTICLE",
+          "header": "lunivect/render3d.h",
+          "value": "0x95u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_MAX_JOINTS",
+          "header": "lunivect/render3d.h",
+          "value": "256u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_MAX_MORPH_TARGETS",
+          "header": "lunivect/render3d.h",
+          "value": "8u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_MAX_CSM_CASCADES",
+          "header": "lunivect/render3d.h",
+          "value": "4u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_MAX_FORWARD_LIGHTS",
+          "header": "lunivect/render3d.h",
+          "value": "64u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_MAX_CUSTOM_UNIFORM_SIZE",
+          "header": "lunivect/render3d.h",
+          "value": "256u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_MAX_CUSTOM_TEXTURES",
+          "header": "lunivect/render3d.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_MAX_PARTICLES",
+          "header": "lunivect/render3d.h",
+          "value": "262144u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_MAX_PARTICLES_CPU",
+          "header": "lunivect/render3d.h",
+          "value": "16384u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_FLAG_DISABLE_HDR",
+          "header": "lunivect/render3d.h",
+          "value": "0x01u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_FLAG_FORCE_STANDARD_Z",
+          "header": "lunivect/render3d.h",
+          "value": "0x02u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_FLAG_DISABLE_FORWARD_PLUS",
+          "header": "lunivect/render3d.h",
+          "value": "0x04u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_MESH_DYNAMIC",
+          "header": "lunivect/render3d.h",
+          "value": "0x01u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_MESH_RETAIN_CPU_COPY",
+          "header": "lunivect/render3d.h",
+          "value": "0x02u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_INDEX_NONE",
+          "header": "lunivect/render3d.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_INDEX_UINT16",
+          "header": "lunivect/render3d.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_INDEX_UINT32",
+          "header": "lunivect/render3d.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_MATERIAL_PBR",
+          "header": "lunivect/render3d.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_MATERIAL_UNLIT",
+          "header": "lunivect/render3d.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_MATERIAL_CUSTOM",
+          "header": "lunivect/render3d.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_ALPHA_OPAQUE",
+          "header": "lunivect/render3d.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_ALPHA_MASK",
+          "header": "lunivect/render3d.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_ALPHA_BLEND",
+          "header": "lunivect/render3d.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_PROJ_PERSPECTIVE",
+          "header": "lunivect/render3d.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_PROJ_ORTHOGRAPHIC",
+          "header": "lunivect/render3d.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_LIGHT_DIRECTIONAL",
+          "header": "lunivect/render3d.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_LIGHT_POINT",
+          "header": "lunivect/render3d.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_LIGHT_SPOT",
+          "header": "lunivect/render3d.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_TONEMAP_NONE",
+          "header": "lunivect/render3d.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_TONEMAP_NEUTRAL",
+          "header": "lunivect/render3d.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_TONEMAP_ACES",
+          "header": "lunivect/render3d.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_TONEMAP_AGX",
+          "header": "lunivect/render3d.h",
+          "value": "3u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_AA_NONE",
+          "header": "lunivect/render3d.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_AA_FXAA",
+          "header": "lunivect/render3d.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_AA_SMAA",
+          "header": "lunivect/render3d.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_FOG_NONE",
+          "header": "lunivect/render3d.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_FOG_LINEAR",
+          "header": "lunivect/render3d.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_FOG_EXP",
+          "header": "lunivect/render3d.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_FOG_EXP2",
+          "header": "lunivect/render3d.h",
+          "value": "3u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_PARTICLE_BLEND_ALPHA",
+          "header": "lunivect/render3d.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_PARTICLE_BLEND_ADDITIVE",
+          "header": "lunivect/render3d.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_SHADER_SURFACE_PBR",
+          "header": "lunivect/render3d.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_R3D_SHADER_UNLIT",
+          "header": "lunivect/render3d.h",
+          "value": "1u",
+          "stability": "experimental"
+        }
+      ]
+    },
     "text": {
       "headers": [
         "lunivect/text.h"

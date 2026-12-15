@@ -1,0 +1,683 @@
+/*
+ * Lunivect Render3D - lifecycle, format selection, caps/stats, render targets, pipeline cache,
+ * device-loss recovery, and unimplemented Phase 6b/6e/6f stubs (registered in feature-matrix).
+ * SPDX-License-Identifier: MIT
+ */
+#include "r3d_internal.h"
+#include "shaders/generated/r3d_core.h"
+
+static bool r3d_is_pow2_(uint32_t v)
+{
+    return v != 0u && (v & (v - 1u)) == 0u;
+}
+
+static uint32_t r3d_clamp_msaa_(uint32_t req, uint32_t max_msaa)
+{
+    uint32_t s = req == 0u ? 1u : req;
+    if (s > max_msaa) s = max_msaa;
+    if (s >= 8u && max_msaa >= 8u) return 8u;
+    if (s >= 4u && max_msaa >= 4u) return 4u;
+    if (s >= 2u && max_msaa >= 2u) return 2u;
+    return 1u;
+}
+
+static LnvResult r3d_populate_caps_(LnvRender3D *r3d)
+{
+    static const LnvGpuFormat k_depth_order[4] = {
+        LNV_GPU_FORMAT_D32_FLOAT,
+        LNV_GPU_FORMAT_D32_FLOAT_S8_UINT,
+        LNV_GPU_FORMAT_D24_UNORM_S8_UINT,
+        LNV_GPU_FORMAT_D16_UNORM,
+    };
+    LnvGpuCaps gc = lnv_gpu_caps_init();
+    LnvR3dCaps *c = &r3d->caps;
+    LnvGpuFormat chosen_depth = LNV_GPU_FORMAT_UNDEFINED;
+    LnvGpuFormat chosen_hdr = LNV_GPU_FORMAT_RGBA8_UNORM;
+    LnvGpuFormatFeatures hdr_f, depth_f;
+    bool hdr_ok = false;
+    uint32_t i;
+    LnvResult r;
+
+    r = lnv_gpu_device_caps(r3d->device, &gc);
+    if (r != LNV_OK) return r;
+    r3d->gpu_caps = gc;
+
+    for (i = 0u; i < 4u; ++i) {
+        LnvGpuFormatFeatures ff = lnv_gpu_device_format_features(r3d->device, k_depth_order[i]);
+        if ((ff & LNV_GPU_FORMAT_FEATURE_DEPTH_STENCIL) != 0u) {
+            chosen_depth = k_depth_order[i];
+            break;
+        }
+    }
+    if (chosen_depth == LNV_GPU_FORMAT_UNDEFINED) {
+        return lnv_context_fail(r3d->ctx, LNV_ERR_UNSUPPORTED,
+                                "lnv_r3d_create: GPU device exposes no usable depth/stencil format");
+    }
+
+    if ((r3d->desc.flags & LNV_R3D_FLAG_DISABLE_HDR) == 0u) {
+        LnvGpuFormatFeatures f16 = lnv_gpu_device_format_features(r3d->device, LNV_GPU_FORMAT_RGBA16_FLOAT);
+        const LnvGpuFormatFeatures need = LNV_GPU_FORMAT_FEATURE_RENDER_TARGET |
+                                          LNV_GPU_FORMAT_FEATURE_BLENDABLE |
+                                          LNV_GPU_FORMAT_FEATURE_FILTERABLE |
+                                          LNV_GPU_FORMAT_FEATURE_SAMPLED;
+        if ((f16 & need) == need) {
+            chosen_hdr = LNV_GPU_FORMAT_RGBA16_FLOAT;
+            hdr_ok = true;
+        }
+    }
+
+    hdr_f = lnv_gpu_device_format_features(r3d->device, chosen_hdr);
+    depth_f = lnv_gpu_device_format_features(r3d->device, chosen_depth);
+
+    memset(c, 0, sizeof(*c));
+    c->size = (uint32_t)sizeof(*c);
+    c->hdr_format = chosen_hdr;
+    c->depth_format = chosen_depth;
+    if ((gc.features & LNV_GPU_FEATURE_MSAA_RESOLVE) != 0u &&
+        (hdr_f & (LNV_GPU_FORMAT_FEATURE_MSAA | LNV_GPU_FORMAT_FEATURE_MSAA_RESOLVE)) ==
+            (LNV_GPU_FORMAT_FEATURE_MSAA | LNV_GPU_FORMAT_FEATURE_MSAA_RESOLVE) &&
+        (depth_f & LNV_GPU_FORMAT_FEATURE_MSAA) != 0u) {
+        c->max_msaa_samples = gc.max_msaa_samples >= 1u ? gc.max_msaa_samples : 1u;
+    } else {
+        c->max_msaa_samples = 1u;
+    }
+
+    c->max_lights_per_frame = LNV_R3D_MAX_FORWARD_LIGHTS;
+    c->max_joints_per_skin = LNV_R3D_MAX_JOINTS;
+    c->max_morph_targets = LNV_R3D_MAX_MORPH_TARGETS;
+    c->gpu_particles_compute = false; /* T6-R3D-02 */
+    c->max_particles_gpu = 0u;
+    c->max_particles_cpu = LNV_R3D_MAX_PARTICLES_CPU;
+    c->reverse_z_active = ((gc.features & LNV_GPU_FEATURE_DEPTH_CLIP_ZERO_TO_ONE) != 0u) &&
+                          ((r3d->desc.flags & LNV_R3D_FLAG_FORCE_STANDARD_Z) == 0u);
+    c->hdr_active = hdr_ok;
+    c->csm_uses_texture_array = (gc.features & LNV_GPU_FEATURE_TEXTURE_2D_ARRAY_RENDER_TARGET) != 0u;
+    c->forward_plus_active = false;
+    c->gpu_morph_storage = (gc.features & LNV_GPU_FEATURE_VERTEX_STORAGE_BUFFERS) != 0u;
+    return LNV_OK;
+}
+
+static LnvResult r3d_upload_defaults_(LnvRender3D *r3d, bool is_create)
+{
+    static const uint8_t k_white[4] = {255u, 255u, 255u, 255u};
+    static const uint8_t k_normal[4] = {128u, 128u, 255u, 255u};
+    static const uint8_t k_black[4] = {0u, 0u, 0u, 255u};
+    LnvResult r;
+
+    if (is_create) {
+        LnvGpuTextureDesc td;
+        LnvGpuTextureData data;
+        memset(&td, 0, sizeof(td));
+        td.size = (uint32_t)sizeof(td);
+        td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+        td.width = 1u;
+        td.height = 1u;
+        td.mip_levels = 1u;
+        td.sample_count = 1u;
+        td.usage = LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_DST;
+
+        td.debug_name = "r3d-default-white";
+        data.data = k_white;
+        data.row_pitch = 4u;
+        r = lnv_gpu_texture_create(r3d->device, &td, &data, &r3d->default_white);
+        if (r != LNV_OK) return r;
+
+        td.debug_name = "r3d-default-normal";
+        data.data = k_normal;
+        r = lnv_gpu_texture_create(r3d->device, &td, &data, &r3d->default_normal);
+        if (r != LNV_OK) return r;
+
+        td.debug_name = "r3d-default-black";
+        data.data = k_black;
+        r = lnv_gpu_texture_create(r3d->device, &td, &data, &r3d->default_black);
+        if (r != LNV_OK) return r;
+        return LNV_OK;
+    } else {
+        LnvGpuTextureRegion reg;
+        memset(&reg, 0, sizeof(reg));
+        reg.width = 1u;
+        reg.height = 1u;
+        r = lnv_gpu_texture_update(r3d->device, r3d->default_white, &reg, k_white, 4u);
+        if (r != LNV_OK) return r;
+        r = lnv_gpu_texture_update(r3d->device, r3d->default_normal, &reg, k_normal, 4u);
+        if (r != LNV_OK) return r;
+        return lnv_gpu_texture_update(r3d->device, r3d->default_black, &reg, k_black, 4u);
+    }
+}
+
+static LnvResult r3d_create_shaders_and_samplers_(LnvRender3D *r3d)
+{
+    LnvGpuShaderDesc sd;
+    LnvGpuSamplerDesc smpd;
+    LnvResult r;
+
+    if (!lnv_shader_r3d_core_vs_main(r3d->gpu_caps.shader_format, &sd)) {
+        return lnv_context_fail(r3d->ctx, LNV_ERR_UNSUPPORTED,
+                                "lnv_r3d_create: no built-in Render3D vs_main bytecode for shader format %u",
+                                (unsigned)r3d->gpu_caps.shader_format);
+    }
+    r = lnv_gpu_shader_create(r3d->device, &sd, &r3d->vs_main);
+    if (r != LNV_OK) return r;
+
+    if (!lnv_shader_r3d_core_ps_pbr(r3d->gpu_caps.shader_format, &sd)) {
+        return lnv_context_fail(r3d->ctx, LNV_ERR_UNSUPPORTED, "lnv_r3d_create: missing ps_pbr bytecode");
+    }
+    r = lnv_gpu_shader_create(r3d->device, &sd, &r3d->ps_pbr);
+    if (r != LNV_OK) return r;
+
+    if (!lnv_shader_r3d_core_vs_fullscreen(r3d->gpu_caps.shader_format, &sd)) {
+        return lnv_context_fail(r3d->ctx, LNV_ERR_UNSUPPORTED, "lnv_r3d_create: missing vs_fullscreen bytecode");
+    }
+    r = lnv_gpu_shader_create(r3d->device, &sd, &r3d->vs_fullscreen);
+    if (r != LNV_OK) return r;
+
+    if (!lnv_shader_r3d_core_ps_tonemap(r3d->gpu_caps.shader_format, &sd)) {
+        return lnv_context_fail(r3d->ctx, LNV_ERR_UNSUPPORTED, "lnv_r3d_create: missing ps_tonemap bytecode");
+    }
+    r = lnv_gpu_shader_create(r3d->device, &sd, &r3d->ps_tonemap);
+    if (r != LNV_OK) return r;
+
+    memset(&smpd, 0, sizeof(smpd));
+    smpd.size = (uint32_t)sizeof(smpd);
+    smpd.min_filter = LNV_GPU_FILTER_LINEAR;
+    smpd.mag_filter = LNV_GPU_FILTER_LINEAR;
+    smpd.mip_filter = LNV_GPU_FILTER_LINEAR;
+    smpd.address_u = LNV_GPU_ADDRESS_REPEAT;
+    smpd.address_v = LNV_GPU_ADDRESS_REPEAT;
+    smpd.address_w = LNV_GPU_ADDRESS_REPEAT;
+    smpd.debug_name = "r3d-default-repeat";
+    r = lnv_gpu_sampler_create(r3d->device, &smpd, &r3d->default_sampler);
+    if (r != LNV_OK) return r;
+
+    smpd.address_u = LNV_GPU_ADDRESS_CLAMP_TO_EDGE;
+    smpd.address_v = LNV_GPU_ADDRESS_CLAMP_TO_EDGE;
+    smpd.address_w = LNV_GPU_ADDRESS_CLAMP_TO_EDGE;
+    smpd.debug_name = "r3d-clamp-linear";
+    return lnv_gpu_sampler_create(r3d->device, &smpd, &r3d->clamp_sampler);
+}
+
+static void r3d_destroy_targets_(LnvRender3D *r3d)
+{
+    LnvGpuTexture zero = {0};
+    lnv_gpu_texture_destroy(r3d->device, r3d->hdr_color);
+    lnv_gpu_texture_destroy(r3d->device, r3d->hdr_msaa_color);
+    lnv_gpu_texture_destroy(r3d->device, r3d->depth_tex);
+    r3d->hdr_color = zero;
+    r3d->hdr_msaa_color = zero;
+    r3d->depth_tex = zero;
+    r3d->rt_w = 0u;
+    r3d->rt_h = 0u;
+    r3d->rt_msaa = 0u;
+}
+
+LnvResult lnv_r3d_ensure_targets_(LnvRender3D *r3d, uint32_t w, uint32_t h, uint32_t msaa)
+{
+    LnvGpuTextureDesc td;
+    LnvResult r;
+    if (r3d->rt_w == w && r3d->rt_h == h && r3d->rt_msaa == msaa && r3d->hdr_color.id != 0u &&
+        r3d->depth_tex.id != 0u && (msaa <= 1u || r3d->hdr_msaa_color.id != 0u)) {
+        return LNV_OK;
+    }
+
+    r3d_destroy_targets_(r3d);
+
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.format = r3d->caps.hdr_format;
+    td.width = w;
+    td.height = h;
+    td.mip_levels = 1u;
+    td.sample_count = 1u;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_SAMPLED;
+    td.debug_name = "r3d-hdr-color";
+    r = lnv_gpu_texture_create(r3d->device, &td, NULL, &r3d->hdr_color);
+    if (r != LNV_OK) {
+        r3d_destroy_targets_(r3d);
+        return r;
+    }
+
+    if (msaa > 1u) {
+        td.sample_count = msaa;
+        td.usage = LNV_GPU_TEXTURE_RENDER_TARGET;
+        td.debug_name = "r3d-hdr-msaa-color";
+        r = lnv_gpu_texture_create(r3d->device, &td, NULL, &r3d->hdr_msaa_color);
+        if (r != LNV_OK) {
+            r3d_destroy_targets_(r3d);
+            return r;
+        }
+    }
+
+    td.format = r3d->caps.depth_format;
+    td.sample_count = msaa;
+    td.usage = LNV_GPU_TEXTURE_DEPTH_STENCIL;
+    td.debug_name = "r3d-depth";
+    r = lnv_gpu_texture_create(r3d->device, &td, NULL, &r3d->depth_tex);
+    if (r != LNV_OK) {
+        r3d_destroy_targets_(r3d);
+        return r;
+    }
+
+    r3d->rt_w = w;
+    r3d->rt_h = h;
+    r3d->rt_msaa = msaa;
+    return LNV_OK;
+}
+
+LnvResult lnv_r3d_get_pbr_pipeline_(LnvRender3D *r3d, const LnvR3dPipeKey_ *key, LnvGpuPipeline *out_pipe)
+{
+    size_t i;
+    LnvGpuVertexBufferLayout vbl;
+    LnvGpuVertexAttribute attrs[5];
+    LnvGpuColorTarget ct;
+    LnvGpuDepthStencilState ds;
+    LnvGpuPipelineDesc pd;
+    LnvR3dPipeEntry_ entry;
+    LnvResult r;
+
+    for (i = 0u; i < r3d->pbr_pipes.count; ++i) {
+        const LnvR3dPipeEntry_ *e = LNV_VEC_AT(&r3d->pbr_pipes, LnvR3dPipeEntry_, i);
+        if (memcmp(&e->key, key, sizeof(*key)) == 0) {
+            *out_pipe = e->pipe;
+            return LNV_OK;
+        }
+    }
+
+    memset(&vbl, 0, sizeof(vbl));
+    vbl.stride = (uint32_t)sizeof(LnvR3dVertex_);
+    vbl.step = LNV_GPU_STEP_VERTEX;
+
+    memset(attrs, 0, sizeof(attrs));
+    attrs[0].location = 0u; attrs[0].format = LNV_GPU_VERTEX_FLOAT3;   attrs[0].offset = (uint32_t)offsetof(LnvR3dVertex_, pos);     attrs[0].buffer = 0u;
+    attrs[1].location = 1u; attrs[1].format = LNV_GPU_VERTEX_FLOAT3;   attrs[1].offset = (uint32_t)offsetof(LnvR3dVertex_, normal);  attrs[1].buffer = 0u;
+    attrs[2].location = 2u; attrs[2].format = LNV_GPU_VERTEX_FLOAT4;   attrs[2].offset = (uint32_t)offsetof(LnvR3dVertex_, tangent); attrs[2].buffer = 0u;
+    attrs[3].location = 3u; attrs[3].format = LNV_GPU_VERTEX_FLOAT4;   attrs[3].offset = (uint32_t)offsetof(LnvR3dVertex_, uv01);    attrs[3].buffer = 0u;
+    attrs[4].location = 4u; attrs[4].format = LNV_GPU_VERTEX_UNORM8X4; attrs[4].offset = (uint32_t)offsetof(LnvR3dVertex_, color);   attrs[4].buffer = 0u;
+
+    memset(&ct, 0, sizeof(ct));
+    ct.format = key->color_format;
+    if (key->alpha_mode == LNV_R3D_ALPHA_BLEND) {
+        ct.blend.enabled = true;
+        ct.blend.src_color = LNV_GPU_BLEND_SRC_ALPHA;
+        ct.blend.dst_color = LNV_GPU_BLEND_ONE_MINUS_SRC_ALPHA;
+        ct.blend.color_op = LNV_GPU_BLEND_OP_ADD;
+        ct.blend.src_alpha = LNV_GPU_BLEND_ONE;
+        ct.blend.dst_alpha = LNV_GPU_BLEND_ONE_MINUS_SRC_ALPHA;
+        ct.blend.alpha_op = LNV_GPU_BLEND_OP_ADD;
+    }
+
+    memset(&ds, 0, sizeof(ds));
+    ds.format = key->depth_format;
+    ds.depth_test = true;
+    ds.depth_write = (key->alpha_mode != LNV_R3D_ALPHA_BLEND);
+    ds.depth_compare = key->reverse_z != 0u ? LNV_GPU_COMPARE_GREATER_EQUAL : LNV_GPU_COMPARE_LESS_EQUAL;
+
+    memset(&pd, 0, sizeof(pd));
+    pd.size = (uint32_t)sizeof(pd);
+    pd.vertex_shader = r3d->vs_main;
+    pd.fragment_shader = r3d->ps_pbr;
+    pd.vertex_buffers = &vbl;
+    pd.vertex_buffer_count = 1u;
+    pd.attributes = attrs;
+    pd.attribute_count = 5u;
+    pd.topology = key->topology;
+    pd.cull_mode = key->double_sided != 0u ? LNV_GPU_CULL_NONE : LNV_GPU_CULL_BACK;
+    pd.front_face = LNV_GPU_FRONT_CCW;
+    pd.color_targets = &ct;
+    pd.color_target_count = 1u;
+    pd.sample_count = key->sample_count;
+    pd.depth_stencil = &ds;
+    pd.debug_name = "r3d-pbr";
+
+    memset(&entry, 0, sizeof(entry));
+    entry.key = *key;
+    r = lnv_gpu_pipeline_create(r3d->device, &pd, &entry.pipe);
+    if (r != LNV_OK) return r;
+    r = lnv_vec_push(&r3d->pbr_pipes, &entry);
+    if (r != LNV_OK) {
+        lnv_gpu_pipeline_destroy(r3d->device, entry.pipe);
+        return r;
+    }
+    *out_pipe = entry.pipe;
+    return LNV_OK;
+}
+
+LnvResult lnv_r3d_get_post_pipeline_(LnvRender3D *r3d, const LnvR3dPostPipeKey_ *key, LnvGpuPipeline *out_pipe)
+{
+    size_t i;
+    LnvGpuColorTarget ct;
+    LnvGpuPipelineDesc pd;
+    LnvR3dPostPipeEntry_ entry;
+    LnvResult r;
+
+    for (i = 0u; i < r3d->post_pipes.count; ++i) {
+        const LnvR3dPostPipeEntry_ *e = LNV_VEC_AT(&r3d->post_pipes, LnvR3dPostPipeEntry_, i);
+        if (memcmp(&e->key, key, sizeof(*key)) == 0) {
+            *out_pipe = e->pipe;
+            return LNV_OK;
+        }
+    }
+
+    memset(&ct, 0, sizeof(ct));
+    ct.format = key->color_format;
+    if (key->alpha_blend != 0u) {
+        ct.blend.enabled = true;
+        ct.blend.src_color = LNV_GPU_BLEND_SRC_ALPHA;
+        ct.blend.dst_color = LNV_GPU_BLEND_ONE_MINUS_SRC_ALPHA;
+        ct.blend.color_op = LNV_GPU_BLEND_OP_ADD;
+        ct.blend.src_alpha = LNV_GPU_BLEND_ONE;
+        ct.blend.dst_alpha = LNV_GPU_BLEND_ONE_MINUS_SRC_ALPHA;
+        ct.blend.alpha_op = LNV_GPU_BLEND_OP_ADD;
+    }
+
+    memset(&pd, 0, sizeof(pd));
+    pd.size = (uint32_t)sizeof(pd);
+    pd.vertex_shader = r3d->vs_fullscreen;
+    pd.fragment_shader = r3d->ps_tonemap;
+    pd.topology = LNV_GPU_TOPOLOGY_TRIANGLE_LIST;
+    pd.cull_mode = LNV_GPU_CULL_NONE;
+    pd.front_face = LNV_GPU_FRONT_CCW;
+    pd.color_targets = &ct;
+    pd.color_target_count = 1u;
+    pd.sample_count = 1u;
+    pd.debug_name = "r3d-tonemap";
+
+    memset(&entry, 0, sizeof(entry));
+    entry.key = *key;
+    r = lnv_gpu_pipeline_create(r3d->device, &pd, &entry.pipe);
+    if (r != LNV_OK) return r;
+    r = lnv_vec_push(&r3d->post_pipes, &entry);
+    if (r != LNV_OK) {
+        lnv_gpu_pipeline_destroy(r3d->device, entry.pipe);
+        return r;
+    }
+    *out_pipe = entry.pipe;
+    return LNV_OK;
+}
+
+LnvResult lnv_r3d_recover_if_needed_(LnvRender3D *r3d)
+{
+    uint64_t gen = lnv_gpu_device_generation(r3d->device);
+    LnvResult r;
+    if (gen == r3d->gpu_generation) return LNV_OK;
+
+    /* After lnv_gpu_device_recover, GPU handles stay valid and objects are recreated by GPU,
+     * but texture/buffer contents are undefined; re-upload defaults and RETAIN_CPU_COPY meshes. */
+    r = r3d_populate_caps_(r3d);
+    if (r != LNV_OK) return r;
+    r = r3d_upload_defaults_(r3d, false);
+    if (r != LNV_OK) return r;
+    r = lnv_r3d_mesh_reupload_retained_(r3d, gen);
+    if (r != LNV_OK) return r;
+    r3d->gpu_generation = gen;
+    return LNV_OK;
+}
+
+LnvResult lnv_r3d_create(LnvGpuDevice *device, const LnvR3dDesc *desc, LnvRender3D **out_r3d)
+{
+    LnvContext *ctx;
+    const LnvAllocator *a;
+    LnvR3dDesc d;
+    LnvRender3D *r3d;
+    LnvResult r;
+
+    if (out_r3d != NULL) *out_r3d = NULL;
+    if (device == NULL || out_r3d == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    ctx = lnv_gpu_device_context(device);
+    if (ctx == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_context_check_thread(ctx);
+    if (r != LNV_OK) return r;
+
+    d = lnv_r3d_desc_init();
+    if (desc != NULL) {
+        if (desc->size < (uint32_t)sizeof(LnvR3dDesc)) {
+            return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT,
+                                    "lnv_r3d_create: invalid LnvR3dDesc size %u", desc->size);
+        }
+        if ((desc->flags & ~(LNV_R3D_FLAG_DISABLE_HDR | LNV_R3D_FLAG_FORCE_STANDARD_Z |
+                             LNV_R3D_FLAG_DISABLE_FORWARD_PLUS)) != 0u) {
+            return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT,
+                                    "lnv_r3d_create: unknown flags 0x%x", (unsigned)desc->flags);
+        }
+        if (desc->default_msaa_samples != 0u && desc->default_msaa_samples != 1u &&
+            desc->default_msaa_samples != 2u && desc->default_msaa_samples != 4u &&
+            desc->default_msaa_samples != 8u) {
+            return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT,
+                                    "lnv_r3d_create: default_msaa_samples must be 0, 1, 2, 4, or 8");
+        }
+        if (desc->shadow_map_size != 0u &&
+            (!r3d_is_pow2_(desc->shadow_map_size) || desc->shadow_map_size < 256u || desc->shadow_map_size > 4096u)) {
+            return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT,
+                                    "lnv_r3d_create: shadow_map_size must be a power of two in 256..4096");
+        }
+        if (desc->max_draw_items > LNV_R3D_MAX_DRAW_ITEMS_HARD) {
+            return lnv_context_fail(ctx, LNV_ERR_LIMIT_EXCEEDED,
+                                    "lnv_r3d_create: max_draw_items %u exceeds hard cap %u",
+                                    desc->max_draw_items, LNV_R3D_MAX_DRAW_ITEMS_HARD);
+        }
+        d = *desc;
+    }
+
+    a = lnv_context_allocator(ctx);
+    r3d = (LnvRender3D *)lnv_alloc(a, sizeof(LnvRender3D), LNV_ALIGNOF(LnvRender3D));
+    if (r3d == NULL) return lnv_context_fail(ctx, LNV_ERR_OUT_OF_MEMORY, "lnv_r3d_create: out of memory");
+    memset(r3d, 0, sizeof(*r3d));
+    r3d->device = device;
+    r3d->ctx = ctx;
+    r3d->allocator = a;
+    r3d->desc = d;
+    r3d->max_draw_items = d.max_draw_items != 0u ? d.max_draw_items : LNV_R3D_DEFAULT_MAX_DRAWS;
+    r3d->gpu_generation = lnv_gpu_device_generation(device);
+    r3d->last_stats = lnv_r3d_stats_init();
+    r3d->frame.r3d = r3d;
+
+    lnv_vec_init(&r3d->pbr_pipes, a, sizeof(LnvR3dPipeEntry_), LNV_ALIGNOF(LnvR3dPipeEntry_));
+    lnv_vec_init(&r3d->post_pipes, a, sizeof(LnvR3dPostPipeEntry_), LNV_ALIGNOF(LnvR3dPostPipeEntry_));
+    lnv_vec_init(&r3d->frame.items, a, sizeof(LnvR3dDrawItem_), LNV_ALIGNOF(LnvR3dDrawItem_));
+    lnv_vec_init(&r3d->frame.instances, a, sizeof(LnvR3dInstanceGpu_), LNV_ALIGNOF(LnvR3dInstanceGpu_));
+    lnv_vec_init(&r3d->frame.order, a, sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+
+    lnv_context_object_created(ctx);
+
+    r = lnv_handle_table_init(&r3d->meshes, a, sizeof(LnvR3dMesh_), LNV_ALIGNOF(LnvR3dMesh_),
+                              LNV_HANDLE_TAG_R3D_MESH, 0u);
+    if (r != LNV_OK) goto fail;
+    r = lnv_handle_table_init(&r3d->materials, a, sizeof(LnvR3dMaterial_), LNV_ALIGNOF(LnvR3dMaterial_),
+                              LNV_HANDLE_TAG_R3D_MATERIAL, 0u);
+    if (r != LNV_OK) goto fail;
+
+    r = lnv_vec_reserve(&r3d->pbr_pipes, 16u);
+    if (r != LNV_OK) goto fail;
+    r = lnv_vec_reserve(&r3d->post_pipes, 8u);
+    if (r != LNV_OK) goto fail;
+    r = lnv_vec_reserve(&r3d->frame.items, 256u);
+    if (r != LNV_OK) goto fail;
+    r = lnv_vec_reserve(&r3d->frame.instances, 256u);
+    if (r != LNV_OK) goto fail;
+    r = lnv_vec_reserve(&r3d->frame.order, 256u);
+    if (r != LNV_OK) goto fail;
+
+    r = r3d_populate_caps_(r3d);
+    if (r != LNV_OK) goto fail;
+
+    r3d->desc.default_msaa_samples = r3d_clamp_msaa_(d.default_msaa_samples, r3d->caps.max_msaa_samples);
+
+    r = r3d_create_shaders_and_samplers_(r3d);
+    if (r != LNV_OK) goto fail;
+    r = r3d_upload_defaults_(r3d, true);
+    if (r != LNV_OK) goto fail;
+
+    *out_r3d = r3d;
+    return LNV_OK;
+
+fail:
+    lnv_r3d_destroy(r3d);
+    return r;
+}
+
+void lnv_r3d_destroy(LnvRender3D *r3d)
+{
+    uint32_t cursor = 0u;
+    uint64_t h = 0u;
+    void *payload = NULL;
+    size_t i;
+    LnvContext *ctx;
+    const LnvAllocator *a;
+
+    if (r3d == NULL) return;
+    ctx = r3d->ctx;
+    a = r3d->allocator;
+
+    if (r3d->frame.active) {
+        LNV_LOG_WARNF(ctx, "render3d", "lnv_r3d_destroy called while an LnvR3dFrame is still open");
+        r3d->frame.active = false;
+    }
+
+    while (lnv_handle_table_next(&r3d->meshes, &cursor, &h, &payload)) {
+        lnv_r3d_mesh_free_payload_(r3d, (LnvR3dMesh_ *)payload);
+    }
+    lnv_handle_table_destroy(&r3d->meshes);
+    lnv_handle_table_destroy(&r3d->materials);
+
+    for (i = 0u; i < r3d->pbr_pipes.count; ++i) {
+        LnvR3dPipeEntry_ *e = LNV_VEC_AT(&r3d->pbr_pipes, LnvR3dPipeEntry_, i);
+        lnv_gpu_pipeline_destroy(r3d->device, e->pipe);
+    }
+    for (i = 0u; i < r3d->post_pipes.count; ++i) {
+        LnvR3dPostPipeEntry_ *e = LNV_VEC_AT(&r3d->post_pipes, LnvR3dPostPipeEntry_, i);
+        lnv_gpu_pipeline_destroy(r3d->device, e->pipe);
+    }
+    lnv_vec_destroy(&r3d->pbr_pipes);
+    lnv_vec_destroy(&r3d->post_pipes);
+    lnv_vec_destroy(&r3d->frame.items);
+    lnv_vec_destroy(&r3d->frame.instances);
+    lnv_vec_destroy(&r3d->frame.order);
+
+    r3d_destroy_targets_(r3d);
+    lnv_gpu_texture_destroy(r3d->device, r3d->default_white);
+    lnv_gpu_texture_destroy(r3d->device, r3d->default_normal);
+    lnv_gpu_texture_destroy(r3d->device, r3d->default_black);
+    lnv_gpu_sampler_destroy(r3d->device, r3d->default_sampler);
+    lnv_gpu_sampler_destroy(r3d->device, r3d->clamp_sampler);
+    lnv_gpu_shader_destroy(r3d->device, r3d->vs_main);
+    lnv_gpu_shader_destroy(r3d->device, r3d->ps_pbr);
+    lnv_gpu_shader_destroy(r3d->device, r3d->vs_fullscreen);
+    lnv_gpu_shader_destroy(r3d->device, r3d->ps_tonemap);
+
+    lnv_context_object_destroyed(ctx);
+    lnv_free(a, r3d, sizeof(LnvRender3D), LNV_ALIGNOF(LnvRender3D));
+}
+
+LnvResult lnv_r3d_caps(const LnvRender3D *r3d, LnvR3dCaps *out_caps)
+{
+    uint32_t n;
+    if (r3d == NULL || out_caps == NULL || out_caps->size < (uint32_t)sizeof(uint32_t)) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    n = out_caps->size < (uint32_t)sizeof(LnvR3dCaps) ? out_caps->size : (uint32_t)sizeof(LnvR3dCaps);
+    memcpy(out_caps, &r3d->caps, n);
+    out_caps->size = n;
+    return LNV_OK;
+}
+
+LnvResult lnv_r3d_stats(const LnvRender3D *r3d, LnvR3dStats *out_stats)
+{
+    uint32_t n;
+    LnvResult r;
+    if (r3d == NULL || out_stats == NULL || out_stats->size < (uint32_t)sizeof(uint32_t)) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    r = lnv_context_check_thread(r3d->ctx);
+    if (r != LNV_OK) return r;
+    n = out_stats->size < (uint32_t)sizeof(LnvR3dStats) ? out_stats->size : (uint32_t)sizeof(LnvR3dStats);
+    memcpy(out_stats, &r3d->last_stats, n);
+    out_stats->size = n;
+    return LNV_OK;
+}
+
+/* ---- Planned Part 2 (IBL) & T6-R3D-02 (Particles / Custom Shaders) honest stubs -------------- */
+
+LnvResult lnv_r3d_env_create_from_equirect(LnvRender3D *r3d, LnvGpuTexture equirect_2d,
+                                           const LnvR3dEnvDesc *desc, LnvR3dEnv *out_env)
+{
+    (void)equirect_2d;
+    (void)desc;
+    if (out_env != NULL) out_env->id = 0u;
+    if (r3d == NULL || out_env == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    return lnv_context_fail(r3d->ctx, LNV_ERR_NOT_IMPLEMENTED,
+                            "lnv_r3d_env_create_from_equirect: implemented in T6-R3D-01 Part 2 (IBL)");
+}
+
+LnvResult lnv_r3d_env_create_from_cubemap(LnvRender3D *r3d, LnvGpuTexture cubemap,
+                                          const LnvR3dEnvDesc *desc, LnvR3dEnv *out_env)
+{
+    (void)cubemap;
+    (void)desc;
+    if (out_env != NULL) out_env->id = 0u;
+    if (r3d == NULL || out_env == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    return lnv_context_fail(r3d->ctx, LNV_ERR_NOT_IMPLEMENTED,
+                            "lnv_r3d_env_create_from_cubemap: implemented in T6-R3D-01 Part 2 (IBL)");
+}
+
+LnvResult lnv_r3d_env_create_procedural_sky(LnvRender3D *r3d, const LnvR3dProceduralSkyDesc *desc,
+                                            LnvR3dEnv *out_env)
+{
+    (void)desc;
+    if (out_env != NULL) out_env->id = 0u;
+    if (r3d == NULL || out_env == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    return lnv_context_fail(r3d->ctx, LNV_ERR_NOT_IMPLEMENTED,
+                            "lnv_r3d_env_create_procedural_sky: implemented in T6-R3D-01 Part 2 (IBL)");
+}
+
+void lnv_r3d_env_destroy(LnvRender3D *r3d, LnvR3dEnv env)
+{
+    (void)r3d;
+    (void)env;
+}
+
+LnvResult lnv_r3d_particles_create(LnvRender3D *r3d, const LnvR3dParticleDesc *desc, LnvR3dParticleSystem *out_ps)
+{
+    (void)desc;
+    if (out_ps != NULL) out_ps->id = 0u;
+    if (r3d == NULL || out_ps == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    return lnv_context_fail(r3d->ctx, LNV_ERR_NOT_IMPLEMENTED,
+                            "lnv_r3d_particles_create: implemented in T6-R3D-02 (Phase 6e)");
+}
+
+LnvResult lnv_r3d_particles_step(LnvRender3D *r3d, LnvR3dParticleSystem ps, float dt_sec)
+{
+    (void)ps;
+    (void)dt_sec;
+    if (r3d == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    return lnv_context_fail(r3d->ctx, LNV_ERR_NOT_IMPLEMENTED,
+                            "lnv_r3d_particles_step: implemented in T6-R3D-02 (Phase 6e)");
+}
+
+LnvResult lnv_r3d_particles_burst(LnvRender3D *r3d, LnvR3dParticleSystem ps, uint32_t count)
+{
+    (void)ps;
+    (void)count;
+    if (r3d == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    return lnv_context_fail(r3d->ctx, LNV_ERR_NOT_IMPLEMENTED,
+                            "lnv_r3d_particles_burst: implemented in T6-R3D-02 (Phase 6e)");
+}
+
+void lnv_r3d_particles_destroy(LnvRender3D *r3d, LnvR3dParticleSystem ps)
+{
+    (void)r3d;
+    (void)ps;
+}
+
+LnvResult lnv_r3d_shader_create(LnvRender3D *r3d, const LnvR3dShaderDesc *desc, LnvR3dShader *out_shader)
+{
+    (void)desc;
+    if (out_shader != NULL) out_shader->id = 0u;
+    if (r3d == NULL || out_shader == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    return lnv_context_fail(r3d->ctx, LNV_ERR_NOT_IMPLEMENTED,
+                            "lnv_r3d_shader_create: implemented in T6-R3D-02 (Phase 6f)");
+}
+
+void lnv_r3d_shader_destroy(LnvRender3D *r3d, LnvR3dShader shader)
+{
+    (void)r3d;
+    (void)shader;
+}
