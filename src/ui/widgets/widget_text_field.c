@@ -321,7 +321,7 @@ static void lnv_wtf_arm_blink_(const LnvWidgetSelf *self)
     if (st == NULL || n == NULL) return;
     if ((n->states & LNV_STATE_FOCUSED) != 0u && !lnv_wtf_bool_(self->ui, n, LNV_PROP_READ_ONLY) &&
         !lnv_wtf_is_disabled_(n) && !lnv_wtf_reduced_motion_(self->ui) && self->ui->has_frame) {
-        lnv_widget_request_timer(self, self->ui->frame.time_ns + LNV_WTF_BLINK_NS);
+        lnv_widget_request_timer(self, lnv_ui_deadline_add_(self->ui->frame.time_ns, LNV_WTF_BLINK_NS));
     }
 }
 

@@ -1050,6 +1050,14 @@ static void test_compile_theme_oom_sweep(void)
         LNV_CHECK(r == LNV_OK || r == LNV_ERR_OUT_OF_MEMORY);
 
         LNV_CHECK_OK(lnv_ui_update(ui));
+        /* [N1] After a frame where theme/style compilation failed on OOM, the next successful update
+           must still apply the pending style to every child node (btn opacity == 0.5f). */
+        {
+            LnvValue ov;
+            LNV_CHECK_OK(lnv_node_get(ui, btn, LNV_PROP_OPACITY, &ov));
+            LNV_CHECK_EQ_INT(ov.type, LNV_VALUE_FLOAT);
+            LNV_CHECK(fabsf(ov.u.f - 0.5f) < 1e-5f);
+        }
 
         lnv_ui_destroy(ui);
         lnv_theme_release(th);

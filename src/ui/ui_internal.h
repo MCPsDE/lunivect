@@ -782,4 +782,12 @@ LnvResult lnv_w_tab_view_set_semantic_value_(LnvUi *ui, LnvNode tab_node, const 
 /* widgets/widget_video_view.c (RFC-0019 §6.1) */
 LnvRect lnv_wvv_compute_fit_rect_(LnvRect cr, float nat_w, float nat_h, uint32_t fit);
 
+/* Saturating signed int64 addition for nanosecond deadlines (prevents UB/negative wrap near INT64_MAX). */
+static inline int64_t lnv_ui_deadline_add_(int64_t base, int64_t delta)
+{
+    if (delta > 0 && base > INT64_MAX - delta) return INT64_MAX;
+    if (delta < 0 && base < INT64_MIN - delta) return INT64_MIN;
+    return base + delta;
+}
+
 #endif /* LUNIVECT_SRC_UI_INTERNAL_H */

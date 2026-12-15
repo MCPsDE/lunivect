@@ -790,11 +790,164 @@ static void test_observer_dedup_overflow_zero_alloc_and_compat(void)
     lnv_tracking_allocator_destroy(&ta);
 }
 
+/* [10#13] Destroying a widget with > 64 virtual children (e.g. TabView with 70 tabs) must emit
+   NODE_DESTROYED for every virtual child, not truncate silently at 64. */
+typedef struct VirtualDestroyCounter {
+    uint32_t virtual_destroyed;
+    uint32_t owner_destroyed;
+    LnvNode target;
+} VirtualDestroyCounter;
+
+static void qa_vdestroy_observer(LnvUi *ui, const LnvSemanticEvent *events, uint32_t count, void *user)
+{
+    VirtualDestroyCounter *c = (VirtualDestroyCounter *)user;
+    uint32_t i;
+    (void)ui;
+    for (i = 0u; i < count; ++i) {
+        if (events[i].kind == LNV_SEM_EVENT_NODE_DESTROYED && lnv_node_eq(events[i].id.node, c->target)) {
+            if (events[i].id.sub_id != 0u) c->virtual_destroyed++;
+            else c->owner_destroyed++;
+        }
+    }
+}
+
+static void test_qa_destroy_many_virtual_children(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode root, tv;
+    VirtualDestroyCounter cnt;
+    uint32_t i;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED) ==
+                LNV_OK);
+    root = lnv_ui_root(ui);
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TAB_VIEW, &tv) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, root, tv) == LNV_OK);
+    for (i = 0u; i < 70u; ++i) {
+        LnvNode page;
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &page) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, tv, page) == LNV_OK);
+    }
+    semex_step(ui, 400.0f, 300.0f, 16000000LL);
+
+    memset(&cnt, 0, sizeof(cnt));
+    cnt.target = tv;
+    LNV_REQUIRE(lnv_ui_set_semantic_observer(ui, qa_vdestroy_observer, &cnt) == LNV_OK);
+
+    lnv_node_destroy(ui, tv);
+    semex_step(ui, 400.0f, 300.0f, 32000000LL);
+
+    LNV_CHECK_EQ_U64(cnt.owner_destroyed, 1u);
+    LNV_CHECK_EQ_U64(cnt.virtual_destroyed, 70u);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+/* [10#13] Repeated announcements on the same source in one frame and announcements after queue
+   overflow must not grow ui->sem_str_buf unboundedly. */
+static void test_qa_announce_dedup_and_overflow_bounded(void)
+{
+    LnvTrackingAllocator ta;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode root, btn;
+    SemEvLog log;
+    char msg[512];
+    uint32_t i;
+
+    lnv_tracking_allocator_init(&ta, NULL);
+    cd.allocator = &ta.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED) ==
+                LNV_OK);
+    root = lnv_ui_root(ui);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &btn) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, root, btn) == LNV_OK);
+    semex_step(ui, 400.0f, 300.0f, 16000000LL);
+
+    memset(&log, 0, sizeof(log));
+    LNV_REQUIRE(lnv_ui_set_semantic_observer(ui, semex_observer, &log) == LNV_OK);
+
+    /* Part 1: 500 announcements on the same node in one frame must stay bounded (overwrite/reuse). */
+    {
+        LnvAllocStats before, after;
+        memset(msg, 'A', 500u);
+        msg[500] = '\0';
+        LNV_CHECK_OK(lnv_ui_semantic_announce(ui, lnv_semantic_id_node(btn), LNV_LIVE_POLITE, msg));
+        lnv_tracking_allocator_stats(&ta, &before);
+        for (i = 0u; i < 500u; ++i) {
+            (void)snprintf(msg, sizeof(msg), "msg-%04u-", (unsigned)i);
+            memset(msg + 9, 'B', 490u);
+            msg[499] = '\0';
+            LNV_CHECK_OK(lnv_ui_semantic_announce(ui, lnv_semantic_id_node(btn), LNV_LIVE_ASSERTIVE, msg));
+        }
+        lnv_tracking_allocator_stats(&ta, &after);
+        /* Without reuse/dedup-before-copy, 500 * 500 bytes = 250 KiB would be appended to sem_str_buf. */
+        LNV_CHECK(after.live_bytes <= before.live_bytes + 4096u);
+    }
+    semex_step(ui, 400.0f, 300.0f, 32000000LL);
+    LNV_CHECK_EQ_U64(log.live_cnt, 1u);
+    LNV_CHECK(strncmp(log.last_announce, "msg-0499-", 9u) == 0);
+
+    /* Part 2: Once sem_events overflows, further announcements must not allocate or copy strings. */
+    {
+        LnvNode burst_col;
+        LnvAllocStats before, after;
+        LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &burst_col) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(ui, root, burst_col) == LNV_OK);
+        for (i = 0u; i < 4200u; ++i) {
+            LnvNode s;
+            LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_SLIDER, &s) == LNV_OK);
+            LNV_REQUIRE(lnv_node_append(ui, burst_col, s) == LNV_OK);
+        }
+        semex_step(ui, 400.0f, 300.0f, 48000000LL);
+        {
+            LnvNode ch = lnv_node_first_child(ui, burst_col);
+            uint32_t k = 0u;
+            while (!lnv_node_is_null(ch)) {
+                LnvNode next = lnv_node_next_sibling(ui, ch);
+                LNV_CHECK_OK(lnv_node_set_float(ui, ch, LNV_PROP_VALUE, (float)(k % 50u + 1u)));
+                ch = next;
+                k++;
+            }
+        }
+        lnv_tracking_allocator_stats(&ta, &before);
+        memset(msg, 'Z', 500u);
+        msg[500] = '\0';
+        for (i = 0u; i < 200u; ++i) {
+            LNV_CHECK_OK(lnv_ui_semantic_announce(ui, lnv_semantic_id_node(btn), LNV_LIVE_POLITE, msg));
+        }
+        lnv_tracking_allocator_stats(&ta, &after);
+        LNV_CHECK_EQ_U64(after.live_bytes, before.live_bytes);
+        LNV_CHECK_EQ_U64(after.total_count, before.total_count);
+    }
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+    {
+        LnvAllocStats end_st;
+        lnv_tracking_allocator_stats(&ta, &end_st);
+        LNV_CHECK_EQ_U64(end_st.live_bytes, 0u);
+    }
+    lnv_tracking_allocator_destroy(&ta);
+}
+
 LNV_TEST_SUITE(ui_semantics_ex) = {
     {"ui.semantics.ex.split_view_virtual_splitters", test_split_view_virtual_splitters},
     {"ui.semantics.ex.tab_view_virtual_tabs", test_tab_view_virtual_tabs},
     {"ui.semantics.ex.list_view_scroll_and_rows", test_list_view_scroll_and_rows},
     {"ui.semantics.ex.widgets_extended_and_live_region", test_widgets_extended_semantics_and_live_region},
     {"ui.semantics.ex.observer_dedup_overflow_zero_alloc", test_observer_dedup_overflow_zero_alloc_and_compat},
+    {"ui.semantics.ex.qa_destroy_many_virtual_children", test_qa_destroy_many_virtual_children},
+    {"ui.semantics.ex.qa_announce_dedup_and_overflow_bounded", test_qa_announce_dedup_and_overflow_bounded},
 };
 LNV_TEST_SUITE_COUNT(ui_semantics_ex);
