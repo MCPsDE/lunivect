@@ -1412,41 +1412,51 @@ static LnvResult lnv_uistyle_apply_node_(LnvUi *ui, LnvUiNode_ *n, const LnvUiNo
         }
     }
 
-    /* Atomic pointer swap with refcount update — ZERO value copies (even for multi-stop gradient brushes)! */
-    lnv_uistyle_set_node_style_(ui, n, new_set);
-    n->styled_states = n->states;
-    n->dirty &= (uint16_t)(0xFFFFu ^ LNV_UI_DIRTY_STYLE);
+    /* Capture semantic states before style swap so style-driven enabled/visibility/etc. changes emit accurate diffs. */
+    {
+        uint32_t old_sem = 0u;
+        bool had_old_sem = lnv_uisem_capture_states_(ui, n->self_handle, &old_sem);
+        LnvNode node_h = n->self_handle;
 
-    /* Trigger transitions where states changed and notify widgets of effective value changes. */
-    for (i = 0u; i < ui->style_diff_scratch.count; ++i) {
-        const LnvUiStyleDiff_ *diff = LNV_VEC_AT(&ui->style_diff_scratch, LnvUiStyleDiff_, i);
-        const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_slot_(ui, diff->prop_slot);
-        LnvValue new_base, new_disp;
-        LnvValueSource new_base_src;
-        if (pe == NULL) continue;
+        /* Atomic pointer swap with refcount update — ZERO value copies (even for multi-stop gradient brushes)! */
+        lnv_uistyle_set_node_style_(ui, n, new_set);
+        n->styled_states = n->states;
+        n->dirty &= (uint16_t)(0xFFFFu ^ LNV_UI_DIRTY_STYLE);
 
-        new_base_src = lnv_uiprop_eval_base_(ui, n, pe, &new_base);
-        if (states_changed && !lnv_uival_pub_equals_(&diff->old_base, &new_base)) {
-            if (diff->new_entry != NULL && diff->new_entry->transition_ns > 0 &&
-                new_base_src >= LNV_SOURCE_STYLE_TYPE && new_base_src <= LNV_SOURCE_STYLE_STATE) {
-                lnv_uianim_start_transition_(ui, n, pe, &diff->old_disp, &new_base, diff->new_entry->transition_ns,
-                                             diff->new_entry->transition_easing);
-            } else {
-                lnv_uianim_cancel_transition_(ui, n->self_handle, pe->id);
+        /* Trigger transitions where states changed and notify widgets of effective value changes. */
+        for (i = 0u; i < ui->style_diff_scratch.count; ++i) {
+            const LnvUiStyleDiff_ *diff = LNV_VEC_AT(&ui->style_diff_scratch, LnvUiStyleDiff_, i);
+            const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_slot_(ui, diff->prop_slot);
+            LnvValue new_base, new_disp;
+            LnvValueSource new_base_src;
+            if (pe == NULL) continue;
+
+            new_base_src = lnv_uiprop_eval_base_(ui, n, pe, &new_base);
+            if (states_changed && !lnv_uival_pub_equals_(&diff->old_base, &new_base)) {
+                if (diff->new_entry != NULL && diff->new_entry->transition_ns > 0 &&
+                    new_base_src >= LNV_SOURCE_STYLE_TYPE && new_base_src <= LNV_SOURCE_STYLE_STATE) {
+                    lnv_uianim_start_transition_(ui, n, pe, &diff->old_disp, &new_base, diff->new_entry->transition_ns,
+                                                 diff->new_entry->transition_easing);
+                } else {
+                    lnv_uianim_cancel_transition_(ui, n->self_handle, pe->id);
+                }
+            }
+
+            (void)lnv_uiprop_eval_(ui, n, pe, &new_disp);
+            if (!lnv_uival_pub_equals_(&diff->old_disp, &new_disp)) {
+                if ((n->flags & LNV_UI_NODE_FLAG_HAS_PROP_SUB) != 0u) {
+                    lnv_uiev_record_prop_change_(ui, n->self_handle, pe->id, &diff->old_disp);
+                }
+                /* property_changed destroyed `n`: stop here; the caller checks the handle (re-entrancy rules). */
+                if (!lnv_uiprop_notify_change_(ui, n, pe)) return LNV_OK;
             }
         }
 
-        (void)lnv_uiprop_eval_(ui, n, pe, &new_disp);
-        if (!lnv_uival_pub_equals_(&diff->old_disp, &new_disp)) {
-            if ((n->flags & LNV_UI_NODE_FLAG_HAS_PROP_SUB) != 0u) {
-                lnv_uiev_record_prop_change_(ui, n->self_handle, pe->id, &diff->old_disp);
-            }
-            /* property_changed destroyed `n`: stop here; the caller checks the handle (re-entrancy rules). */
-            if (!lnv_uiprop_notify_change_(ui, n, pe)) return LNV_OK;
+        lnv_uiprop_refresh_node_caches_(ui, n, parent);
+        if (had_old_sem) {
+            lnv_uisem_notify_state_from_old_(ui, node_h, true, old_sem);
         }
     }
-
-    lnv_uiprop_refresh_node_caches_(ui, n, parent);
     return LNV_OK;
 }
 
@@ -1508,10 +1518,15 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvUiNode_ *n, const LnvU
     eff_disabled = parent_disabled || self_disabled;
     desired_disabled_bit = eff_disabled ? LNV_STATE_DISABLED : 0u;
     if ((n->states & LNV_STATE_DISABLED) != desired_disabled_bit) {
+        uint32_t old_sem = 0u;
+        bool had_old = lnv_uisem_capture_states_(ui, self_h, &old_sem);
         n->states = (n->states & ~LNV_STATE_DISABLED) | desired_disabled_bit;
         n->dirty |= (uint16_t)LNV_UI_DIRTY_STYLE;
         need_style = (eff_theme != NULL);
         child_cascade = true;
+        if (had_old) {
+            lnv_uisem_notify_state_from_old_(ui, self_h, true, old_sem);
+        }
     }
 
     /* 2. Apply cached style set on `n` if dirty, never styled, theme changed, or registry updated. */
@@ -1534,9 +1549,14 @@ static LnvResult lnv_uistyle_reconcile_rec_(LnvUi *ui, LnvUiNode_ *n, const LnvU
             if (ev.type == LNV_VALUE_BOOL && !ev.u.b) new_self_disabled = true;
             new_eff_disabled = parent_disabled || new_self_disabled;
             if (new_eff_disabled != eff_disabled) {
+                uint32_t old_sem = 0u;
+                bool had_old = lnv_uisem_capture_states_(ui, self_h, &old_sem);
                 eff_disabled = new_eff_disabled;
                 n->states = (n->states & ~LNV_STATE_DISABLED) | (eff_disabled ? LNV_STATE_DISABLED : 0u);
                 child_cascade = true;
+                if (had_old) {
+                    lnv_uisem_notify_state_from_old_(ui, self_h, true, old_sem);
+                }
                 r = lnv_uistyle_apply_node_(ui, n, parent, eff_theme);
                 if (r != LNV_OK || lnv_ui_get_node_(ui, self_h) == NULL) {
                     if (track_inh_prop) {
@@ -1851,10 +1871,13 @@ LnvResult lnv_node_set_state(LnvUi *ui, LnvNode node, LnvStates states, bool on)
     next = on ? (n->states | states) : (n->states & ~states);
     if (next != n->states) {
         LnvStates prev = n->states;
+        bool sem_relevant = ((prev ^ next) & (LNV_STATE_CHECKED | LNV_STATE_SELECTED | LNV_STATE_INVALID)) != 0u;
+        uint32_t old_sem = 0u;
+        bool had_old = sem_relevant && lnv_uisem_capture_states_(ui, node, &old_sem);
         n->states = next;
         lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_SEMANTICS);
-        if (((prev ^ next) & (LNV_STATE_CHECKED | LNV_STATE_SELECTED | LNV_STATE_INVALID)) != 0u) {
-            lnv_uisem_notify_state_(ui, lnv_semantic_id_node(node), prev, next);
+        if (had_old) {
+            lnv_uisem_notify_state_from_old_(ui, node, true, old_sem);
         }
     }
     return LNV_OK;

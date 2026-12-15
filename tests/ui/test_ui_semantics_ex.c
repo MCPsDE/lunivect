@@ -790,11 +790,148 @@ static void test_observer_dedup_overflow_zero_alloc_and_compat(void)
     lnv_tracking_allocator_destroy(&ta);
 }
 
+/* ---- 6. Semantic STATE_CHANGED bit mapping & property old/new diff (KI-097 / 10#7) ---------- */
+
+typedef struct SemStateRec {
+    LnvSemanticId id;
+    uint32_t old_states;
+    uint32_t new_states;
+} SemStateRec;
+
+typedef struct SemStateLog {
+    SemStateRec recs[32];
+    uint32_t count;
+} SemStateLog;
+
+static void semex_state_observer(LnvUi *ui, const LnvSemanticEvent *events, uint32_t count, void *user)
+{
+    SemStateLog *log = (SemStateLog *)user;
+    uint32_t i;
+    (void)ui;
+    for (i = 0u; i < count; ++i) {
+        if (events[i].kind == LNV_SEM_EVENT_STATE_CHANGED && log->count < 32u) {
+            log->recs[log->count].id = events[i].id;
+            log->recs[log->count].old_states = events[i].old_states;
+            log->recs[log->count].new_states = events[i].new_states;
+            log->count++;
+        }
+    }
+}
+
+static const SemStateRec *semex_find_state_rec(const SemStateLog *log, LnvNode node)
+{
+    LnvSemanticId target = lnv_semantic_id_node(node);
+    uint32_t i;
+    for (i = 0u; i < log->count; ++i) {
+        if (lnv_semantic_id_equal(log->recs[i].id, target)) return &log->recs[i];
+    }
+    return NULL;
+}
+
+static void test_state_changed_bits_and_prop_diffs(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode root, panel, btn, cb, tf;
+    SemStateLog log;
+    const SemStateRec *rec;
+    int64_t t = 16000000LL;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+
+    root = lnv_ui_root(ui);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &panel) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &btn) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_CHECK_BOX, &cb) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(ui, panel, btn));
+    LNV_CHECK_OK(lnv_node_append(ui, root, panel));
+    LNV_CHECK_OK(lnv_node_append(ui, root, cb));
+    LNV_CHECK_OK(lnv_node_append(ui, root, tf));
+
+    semex_step(ui, 400.0f, 300.0f, t);
+    t += 16000000LL;
+
+    memset(&log, 0, sizeof(log));
+    LNV_CHECK_OK(lnv_ui_set_semantic_observer(ui, semex_state_observer, &log));
+
+    /* 1. lnv_node_set_state must emit LNV_SEM_STATE_* (not raw LNV_STATE_* bits). */
+    LNV_CHECK_OK(lnv_node_set_state(ui, btn, LNV_STATE_CHECKED, true));
+    semex_step(ui, 400.0f, 300.0f, t);
+    t += 16000000LL;
+    rec = semex_find_state_rec(&log, btn);
+    LNV_REQUIRE(rec != NULL);
+    LNV_CHECK_EQ_U64(rec->old_states & (LNV_SEM_STATE_CHECKED | LNV_SEM_STATE_REQUIRED), 0u);
+    LNV_CHECK_EQ_U64(rec->new_states & LNV_SEM_STATE_CHECKED, LNV_SEM_STATE_CHECKED);
+    LNV_CHECK_EQ_U64(rec->new_states & LNV_SEM_STATE_REQUIRED, 0u);
+
+    memset(&log, 0, sizeof(log));
+    LNV_CHECK_OK(lnv_node_set_state(ui, btn, LNV_STATE_SELECTED, true));
+    semex_step(ui, 400.0f, 300.0f, t);
+    t += 16000000LL;
+    rec = semex_find_state_rec(&log, btn);
+    LNV_REQUIRE(rec != NULL);
+    LNV_CHECK_EQ_U64((rec->old_states ^ rec->new_states), LNV_SEM_STATE_SELECTED);
+    LNV_CHECK_EQ_U64(rec->new_states & LNV_SEM_STATE_INVALID, 0u);
+
+    memset(&log, 0, sizeof(log));
+    LNV_CHECK_OK(lnv_node_set_state(ui, btn, LNV_STATE_INVALID, true));
+    semex_step(ui, 400.0f, 300.0f, t);
+    t += 16000000LL;
+    rec = semex_find_state_rec(&log, btn);
+    LNV_REQUIRE(rec != NULL);
+    LNV_CHECK_EQ_U64((rec->old_states ^ rec->new_states), LNV_SEM_STATE_INVALID);
+
+    /* 2. Property-driven semantic state changes must carry true old_states != new_states. */
+    memset(&log, 0, sizeof(log));
+    LNV_CHECK_OK(lnv_node_set_bool(ui, cb, LNV_PROP_CHECKED, true));
+    semex_step(ui, 400.0f, 300.0f, t);
+    t += 16000000LL;
+    rec = semex_find_state_rec(&log, cb);
+    LNV_REQUIRE(rec != NULL);
+    LNV_CHECK((rec->old_states & LNV_SEM_STATE_CHECKED) == 0u);
+    LNV_CHECK((rec->new_states & LNV_SEM_STATE_CHECKED) != 0u);
+
+    memset(&log, 0, sizeof(log));
+    LNV_CHECK_OK(lnv_node_set_bool(ui, cb, LNV_PROP_INDETERMINATE, true));
+    semex_step(ui, 400.0f, 300.0f, t);
+    t += 16000000LL;
+    rec = semex_find_state_rec(&log, cb);
+    LNV_REQUIRE(rec != NULL);
+    LNV_CHECK((rec->old_states & LNV_SEM_STATE_MIXED) == 0u);
+    LNV_CHECK((rec->new_states & LNV_SEM_STATE_MIXED) != 0u);
+
+    memset(&log, 0, sizeof(log));
+    LNV_CHECK_OK(lnv_node_set_bool(ui, tf, LNV_PROP_READ_ONLY, true));
+    semex_step(ui, 400.0f, 300.0f, t);
+    t += 16000000LL;
+    rec = semex_find_state_rec(&log, tf);
+    LNV_REQUIRE(rec != NULL);
+    LNV_CHECK((rec->old_states & LNV_SEM_STATE_READ_ONLY) == 0u);
+    LNV_CHECK((rec->new_states & LNV_SEM_STATE_READ_ONLY) != 0u);
+
+    /* 3. Disabling parent propagates LNV_SEM_STATE_DISABLED (not READ_ONLY) to child button. */
+    memset(&log, 0, sizeof(log));
+    LNV_CHECK_OK(lnv_node_set_bool(ui, panel, LNV_PROP_ENABLED, false));
+    semex_step(ui, 400.0f, 300.0f, t);
+    rec = semex_find_state_rec(&log, btn);
+    LNV_REQUIRE(rec != NULL);
+    LNV_CHECK((rec->old_states & LNV_SEM_STATE_DISABLED) == 0u);
+    LNV_CHECK((rec->new_states & LNV_SEM_STATE_DISABLED) != 0u);
+    LNV_CHECK((rec->new_states & LNV_SEM_STATE_READ_ONLY) == 0u);
+
+    lnv_ui_destroy(ui);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_semantics_ex) = {
     {"ui.semantics.ex.split_view_virtual_splitters", test_split_view_virtual_splitters},
     {"ui.semantics.ex.tab_view_virtual_tabs", test_tab_view_virtual_tabs},
     {"ui.semantics.ex.list_view_scroll_and_rows", test_list_view_scroll_and_rows},
     {"ui.semantics.ex.widgets_extended_and_live_region", test_widgets_extended_semantics_and_live_region},
     {"ui.semantics.ex.observer_dedup_overflow_zero_alloc", test_observer_dedup_overflow_zero_alloc_and_compat},
+    {"ui.semantics.ex.state_changed_bits_and_prop_diffs", test_state_changed_bits_and_prop_diffs},
 };
 LNV_TEST_SUITE_COUNT(ui_semantics_ex);

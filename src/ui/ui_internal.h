@@ -761,6 +761,9 @@ LnvResult lnv_uisem_init_(LnvUi *ui);
 void lnv_uisem_destroy_(LnvUi *ui);
 void lnv_uisem_flush_(LnvUi *ui);
 bool lnv_uisem_needs_frame_(const LnvUi *ui);
+bool lnv_uisem_is_state_prop_(LnvPropId prop_id);
+bool lnv_uisem_capture_states_(const LnvUi *ui, LnvNode node, uint32_t *out_states);
+void lnv_uisem_notify_state_from_old_(LnvUi *ui, LnvNode node, bool had_old, uint32_t old_states);
 void lnv_uisem_notify_focus_(LnvUi *ui);
 void lnv_uisem_notify_value_(LnvUi *ui, LnvSemanticId id);
 void lnv_uisem_notify_state_(LnvUi *ui, LnvSemanticId id, uint32_t old_states, uint32_t new_states);
@@ -769,7 +772,8 @@ void lnv_uisem_notify_structure_(LnvUi *ui, LnvSemanticId parent_id);
 void lnv_uisem_notify_text_sel_(LnvUi *ui, LnvNode node);
 void lnv_uisem_notify_live_(LnvUi *ui, LnvSemanticId id, LnvLiveRegion politeness, const char *text, size_t len);
 void lnv_uisem_notify_node_destroyed_(LnvUi *ui, const LnvUiNode_ *n, LnvNode old_parent);
-void lnv_uisem_on_prop_changed_(LnvUi *ui, const LnvUiNode_ *n, LnvPropId prop_id);
+void lnv_uisem_on_prop_changed_(LnvUi *ui, const LnvUiNode_ *n, LnvPropId prop_id, bool had_old_states,
+                                uint32_t old_states);
 
 /* widgets/widget_split_view.c (RFC-0014 §4) */
 LnvSystemCursor lnv_w_split_view_cursor_(const LnvUi *ui, const LnvUiNode_ *n);

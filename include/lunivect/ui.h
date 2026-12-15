@@ -896,7 +896,8 @@ LNV_API LnvContext *lnv_ui_context(const LnvUi *ui);
 
 /**
  * Create a detached node of registered class `widget` (RFC-0011 §3).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or widget init error.
+ * If the widget's `init` callback destroys the node itself, returns LNV_ERR_STALE_HANDLE with `*out_node = {0}`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_STALE_HANDLE, or widget init error.
  * @ownership Owned by `ui`; destroy with lnv_node_destroy or wait for lnv_ui_destroy.
  * @thread owner-thread
  * @stability stable
@@ -905,7 +906,8 @@ LNV_API LnvResult lnv_node_create(LnvUi *ui, LnvWidgetClassId widget, LnvNode *o
 
 /**
  * Create a detached node by registered class name (RFC-0011 §3).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or widget init error.
+ * If the widget's `init` callback destroys the node itself, returns LNV_ERR_STALE_HANDLE with `*out_node = {0}`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_STALE_HANDLE, or widget init error.
  * @ownership Owned by `ui`.
  * @thread owner-thread
  * @stability stable
@@ -1064,11 +1066,11 @@ LNV_API LnvResult lnv_ui_find_event(const LnvUi *ui, const char *name, LnvUiEven
 LNV_API LnvResult lnv_ui_register_event(LnvUi *ui, const char *name, uint32_t routing, LnvUiEventType *out_type);
 
 #define LNV_WIDGETS_LAYOUT 0x1u       /* Row, Column, Grid, Stack, Absolute, Dock, ScrollView */
-#define LNV_WIDGETS_BASIC 0x2u        /* the other Phase 2 widgets (UI §13) */
-#define LNV_WIDGETS_EXTENDED 0x4u     /* ListView, SplitView (RFC-0014; Menu, Dialog, TabView in T3-UI-04) */
+#define LNV_WIDGETS_BASIC 0x2u        /* Text, Button, CheckBox, RadioButton, Switch, Slider, ProgressBar, TextField, Image, Icon, Canvas, Panel, Divider, Spacer, Tooltip, MenuBar */
+#define LNV_WIDGETS_EXTENDED 0x4u     /* ListView, SplitView, Menu, MenuItem, Dialog, TabView (RFC-0014) */
 
 /**
- * Register a bitmask of built-in widget groups (LNV_WIDGETS_LAYOUT, LNV_WIDGETS_BASIC) on `ui` (RFC-0011 §6).
+ * Register a bitmask of built-in widget groups (LNV_WIDGETS_LAYOUT, LNV_WIDGETS_BASIC, LNV_WIDGETS_EXTENDED) on `ui` (RFC-0011 §6).
  * Already-registered classes in the requested group are skipped idempotently.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_IMPLEMENTED, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Registers static built-in metadata into `ui`.

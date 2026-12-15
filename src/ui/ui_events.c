@@ -242,10 +242,14 @@ static void lnv_uiev_set_managed_state_(LnvUi *ui, LnvUiNode_ *n, LnvStates bits
     LnvStates prev = n->states;
     LnvStates next = on ? (prev | bits) : (prev & ~bits);
     if (next != prev) {
+        bool sem_relevant =
+            ((prev ^ next) & (LNV_STATE_DISABLED | LNV_STATE_CHECKED | LNV_STATE_SELECTED | LNV_STATE_INVALID)) != 0u;
+        uint32_t old_sem = 0u;
+        bool had_old = sem_relevant && lnv_uisem_capture_states_(ui, n->self_handle, &old_sem);
         n->states = next;
         lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_SEMANTICS);
-        if (((prev ^ next) & (LNV_STATE_DISABLED | LNV_STATE_CHECKED | LNV_STATE_SELECTED | LNV_STATE_INVALID)) != 0u) {
-            lnv_uisem_notify_state_(ui, lnv_semantic_id_node(n->self_handle), prev, next);
+        if (had_old) {
+            lnv_uisem_notify_state_from_old_(ui, n->self_handle, true, old_sem);
         }
     }
 }
