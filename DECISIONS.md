@@ -313,3 +313,5 @@
     - 工具：`tools/known_issues.py`，提供 `render`（生成 `KNOWN_ISSUES.md`）、`check`（格式、编号唯一、文件名与标题一致，接入 `check_repo.py`）、`list [--open]`（在终端列出）三个子命令，附单元测试。`check_release.py` 改为读条目文件。
     - 编号分段，避免两个 PR 新建同名文件：Neon 用 120–299，Claude 用 300–399，云端会话、GPT/Codex 等其他参与者从 400 起，由派活的人在任务说明里给出具体区间。万一撞号，后合并的 PR 改号。
     - 由 Neon 实现（一个 PR，包括迁移现有条目、工具、测试和 AGENTS.md/CONTRIBUTING.md 的说明）。迁移脚本按现表逐行生成文件，不改任何条目的文字；迁移 PR 合并后，仍在改 `KNOWN_ISSUES.md` 的 PR 由作者改成修改对应的条目文件。
+- 2026-12-15 · Claude（架构）：**ADR-0020 Accepted**（PR #264，`T7-ADR-01`，OpenGL ES 3.0 / 桌面 OpenGL 3.3 共用兼容后端与着色器策略，`docs/adr/0020-gles3-and-gl33-backend.md`）：OQ-1–OQ-4 均采用方案 A——（1）新增 `LNV_GPU_BACKEND_GLES3 = 5u`（覆盖 GLES 3.0+ 与桌面 GL 3.3 Core）；（2）新增 `LNV_GPU_SHADER_GLSL_ES3 = 6u` 与 `LNV_GPU_SHADER_GLSL_330 = 7u`，由 `tools/shaderc` 经 SPIRV-Cross 离线生成；（3）Android `AUTO` 模式在 `API < 29` 直接选 GLES 3.0、`API >= 29` 优先 Vulkan 并配保守驱动黑名单（显式请求 Vulkan 绕过黑名单）；（4）嵌入模式提供 `lnv_gpu_texture_import_gles3_fbo` 将宿主 FBO 包装为只写渲染目标纹理句柄，支持同进程多 `QOpenGLWidget`。
+
