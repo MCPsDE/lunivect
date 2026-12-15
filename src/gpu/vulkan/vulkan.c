@@ -56,11 +56,9 @@
 #endif
 
 #define LNV_VK_MAX_MIPS 16u
-#define LNV_VK_MAX_SC_IMAGES 8u
 #define LNV_VK_ACQUIRE_RING (LNV_GPU_MAX_FRAMES_IN_FLIGHT + 1u)
 #define LNV_VK_POOL_SETS 256u
 #define LNV_VK_MAX_BARRIERS 64u
-#define LNV_VK_MAX_WAITS 8u
 #define LNV_VK_NATIVE(p) ((LnvGpuNative)(uintptr_t)(p))
 #define LNV_VK_PTR(T, n) ((T *)(uintptr_t)(n))
 #define LNV_VK_ZERO(x) memset(&(x), 0, sizeof(x))
@@ -98,6 +96,7 @@ typedef struct LnvVkTexture_ {
 #if LNV_VK_HAS_ANDROID_AHB
     VkDeviceMemory external_memory; /* LNV_VK_TEX_AHB_IMPORTED */
     AHardwareBuffer *ahb;           /* retained while imported */
+    bool needs_foreign_acquire;     /* first transition acquires from FOREIGN/EXTERNAL (KI-159) */
 #endif
     VkImageView view;              /* all mips, for sampling */
     VkImageView rt_view;           /* mip 0, for rendering */
@@ -142,8 +141,9 @@ typedef struct LnvVkSwapchain_ {
     uint32_t width, height;        /* requested size; 0 = not presentable */
     uint32_t extent_w, extent_h;   /* size of the current images */
     uint32_t image_count;
-    LnvVkTexture_ images[LNV_VK_MAX_SC_IMAGES];
-    VkSemaphore present_sem[LNV_VK_MAX_SC_IMAGES];
+    uint32_t image_cap;            /* allocated capacity of images and present_sem (KI-153) */
+    LnvVkTexture_ *images;
+    VkSemaphore *present_sem;
     VkSemaphore acquire_sem[LNV_VK_ACQUIRE_RING];
     uint32_t acquire_next;
     uint32_t current;              /* acquired image, UINT32_MAX if none */
@@ -206,6 +206,7 @@ typedef struct LnvVk_ {
     bool swapchain_ext, present_wait, debug_names, anisotropy, independent_blend;
 #if LNV_VK_HAS_ANDROID_AHB
     bool ahb_ext;
+    bool foreign_ext;
     PFN_vkGetAndroidHardwareBufferPropertiesANDROID vkGetAndroidHardwareBufferPropertiesANDROID;
 #endif
     PFN_vkCmdBeginRendering begin_rendering;
@@ -230,10 +231,13 @@ typedef struct LnvVk_ {
     LnvGpuResolvedBinding bound[LNV_GPU_MAX_BIND_GROUPS][LNV_GPU_MAX_BINDINGS_PER_GROUP];
     bool group_dirty[LNV_GPU_MAX_BIND_GROUPS];
     uint32_t pass_w, pass_h;
-    VkSemaphore waits[LNV_VK_MAX_WAITS];
-    uint32_t wait_count;
+    VkSemaphore *waits;            /* dynamically grown wait semaphore list (KI-156) */
+    VkPipelineStageFlags *wait_stages;
+    LnvVkSwapchain_ **wait_scs;    /* owning swapchain per wait entry (for rollback on failed execute) */
+    uint32_t wait_count, wait_cap, wait_stage_cap, wait_sc_cap;
     LnvVkTexture_ **imported_used;
     uint32_t imported_count, imported_cap;
+    LnvResult exec_error;          /* sticky OOM/error recorded by void barrier helpers (KI-164) */
     bool readback_written;
     /* barrier batch */
     VkImageMemoryBarrier barriers[LNV_VK_MAX_BARRIERS];
@@ -444,16 +448,22 @@ static void lnv_vk_flush_barriers_(LnvVk_ *d)
     d->barrier_wanted = false;
 }
 
-static void lnv_vk_note_imported_(LnvVk_ *d, LnvVkTexture_ *t)
+static bool lnv_vk_note_imported_(LnvVk_ *d, LnvVkTexture_ *t)
 {
     uint32_t m;
-    if (t->kind != LNV_VK_TEX_IMPORTED || t->import_exec == d->exec_serial) return;
+    if (t->kind != LNV_VK_TEX_IMPORTED || t->import_exec == d->exec_serial) return true;
+    /* Grow tracking array before mutating layout/serial so OOM never leaves an untracked transition (KI-164). */
+    if (!lnv_vk_grow_(d, (void **)&d->imported_used, &d->imported_cap, d->imported_count + 1u, sizeof(LnvVkTexture_ *))) {
+        if (d->exec_error == LNV_OK) {
+            d->exec_error = lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory tracking imported texture");
+        }
+        return false;
+    }
     /* First use in this execute: the host promised `initial_layout` here. */
     t->import_exec = d->exec_serial;
     for (m = 0; m < t->mips; ++m) t->layout[m] = t->import_initial;
-    if (lnv_vk_grow_(d, (void **)&d->imported_used, &d->imported_cap, d->imported_count + 1u, sizeof(LnvVkTexture_ *))) {
-        d->imported_used[d->imported_count++] = t;
-    }
+    d->imported_used[d->imported_count++] = t;
+    return true;
 }
 
 /* Move mips [base, base + count) of `t` to `to`. `discard`: earlier contents are not needed. */
@@ -462,9 +472,33 @@ static void lnv_vk_transition_(LnvVk_ *d, LnvVkTexture_ *t, uint32_t base, uint3
     VkPipelineStageFlags stage;
     VkAccessFlags access;
     uint32_t m = base, end = base + count;
-    lnv_vk_note_imported_(d, t);
+    if (!lnv_vk_note_imported_(d, t)) return;
     lnv_vk_layout_dst_(to, &stage, &access);
     lnv_vk_want_(d, stage, access);
+#if LNV_VK_HAS_ANDROID_AHB
+    if (t->kind == LNV_VK_TEX_AHB_IMPORTED && t->needs_foreign_acquire) {
+        VkImageMemoryBarrier *b;
+        if (d->barrier_count == LNV_VK_MAX_BARRIERS) lnv_vk_flush_barriers_(d);
+        b = &d->barriers[d->barrier_count++];
+        LNV_VK_ZERO(*b);
+        b->sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        b->srcAccessMask = 0;
+        b->dstAccessMask = access;
+        b->oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+        b->newLayout = to;
+        b->srcQueueFamilyIndex = d->foreign_ext ? VK_QUEUE_FAMILY_FOREIGN_EXT : VK_QUEUE_FAMILY_EXTERNAL;
+        b->dstQueueFamilyIndex = d->queue_family;
+        b->image = t->image;
+        b->subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+        b->subresourceRange.baseMipLevel = 0;
+        b->subresourceRange.levelCount = 1;
+        b->subresourceRange.baseArrayLayer = 0;
+        b->subresourceRange.layerCount = 1;
+        t->layout[0] = to;
+        t->needs_foreign_acquire = false;
+        return;
+    }
+#endif
     while (m < end) {
         VkImageLayout from = discard ? VK_IMAGE_LAYOUT_UNDEFINED : t->layout[m];
         uint32_t run = 1;
@@ -637,18 +671,27 @@ static LnvResult lnv_vk_alloc_cb_(LnvVk_ *d, VkCommandBuffer *out)
 static LnvResult lnv_vk_submit_cb_(LnvVk_ *d, VkCommandBuffer cb, const VkSemaphore *waits, uint32_t wait_count,
                                    VkSemaphore signal)
 {
-    VkPipelineStageFlags stages[LNV_VK_MAX_WAITS];
+    VkPipelineStageFlags stack_stages[8];
+    const VkPipelineStageFlags *stages = stack_stages;
     VkSubmitInfo si;
     VkResult vr;
     uint32_t i;
     vr = d->dt.vkEndCommandBuffer(cb);
     if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkEndCommandBuffer");
-    for (i = 0; i < wait_count; ++i) stages[i] = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    if (wait_count > 8u) {
+        if (wait_count > d->wait_stage_cap) {
+            return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: wait stage buffer too small");
+        }
+        for (i = 0; i < wait_count; ++i) d->wait_stages[i] = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+        stages = d->wait_stages;
+    } else {
+        for (i = 0; i < wait_count; ++i) stack_stages[i] = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    }
     LNV_VK_ZERO(si);
     si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     si.waitSemaphoreCount = wait_count;
     si.pWaitSemaphores = waits;
-    si.pWaitDstStageMask = stages;
+    si.pWaitDstStageMask = wait_count != 0 ? stages : NULL;
     si.commandBufferCount = 1;
     si.pCommandBuffers = &cb;
     si.signalSemaphoreCount = signal != VK_NULL_HANDLE ? 1u : 0u;
@@ -745,6 +788,11 @@ static void lnv_vk_release_device_(LnvVk_ *d)
     d->present_wait = false;
     d->anisotropy = false;
     d->independent_blend = false;
+#if LNV_VK_HAS_ANDROID_AHB
+    d->ahb_ext = false;
+    d->foreign_ext = false;
+    d->vkGetAndroidHardwareBufferPropertiesANDROID = NULL;
+#endif
     d->begin_rendering = NULL;
     d->end_rendering = NULL;
     LNV_VK_ZERO(d->props);
@@ -757,6 +805,7 @@ static void lnv_vk_release_device_(LnvVk_ *d)
     d->pipeline = NULL;
     d->wait_count = 0;
     d->imported_count = 0;
+    d->exec_error = LNV_OK;
     d->readback_written = false;
     d->barrier_count = 0;
     d->dst_stages = 0;
@@ -776,6 +825,9 @@ static void lnv_vk_destroy(void *self)
         }
         d->it.vkDestroyInstance(d->instance, NULL);
     }
+    lnv_vk_free_(d, d->waits, (size_t)d->wait_cap * sizeof(VkSemaphore));
+    lnv_vk_free_(d, d->wait_stages, (size_t)d->wait_stage_cap * sizeof(VkPipelineStageFlags));
+    lnv_vk_free_(d, d->wait_scs, (size_t)d->wait_sc_cap * sizeof(LnvVkSwapchain_ *));
     lnv_vk_free_(d, d->inits, (size_t)d->init_cap * sizeof(LnvVkInit_));
     lnv_vk_free_(d, d->deferred, (size_t)d->deferred_cap * sizeof(LnvVkDeferred_));
     lnv_vk_free_(d, d->imported_used, (size_t)d->imported_cap * sizeof(LnvVkTexture_ *));
@@ -1570,7 +1622,9 @@ static void lnv_vk_set_debug_name(void *self, LnvGpuObjectType type, LnvGpuNativ
 
 /* ==== Execution ================================================================================================ */
 
-static void lnv_vk_record_inits_(LnvVk_ *d, uint64_t frame)
+/* Record pending initial-data uploads into d->cb without consuming d->inits yet, so an
+ * aborted standalone execute preserves them for the next successful submit (KI-155). */
+static void lnv_vk_emit_inits_(LnvVk_ *d)
 {
     uint32_t i;
     if (d->init_count == 0) return;
@@ -1594,10 +1648,6 @@ static void lnv_vk_record_inits_(LnvVk_ *d, uint64_t frame)
             c.imageExtent.height = t->height;
             c.imageExtent.depth = 1;
             d->dt.vkCmdCopyBufferToImage(d->cb, t->init.buffer, t->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
-            t->init_pending = false;
-            t->busy_frame = frame;
-            lnv_vk_defer_(d, frame, LNV_VK_DEFER_STAGING, NULL, &t->init);
-            LNV_VK_ZERO(t->init);
         } else {
             LnvVkBuffer_ *b = (LnvVkBuffer_ *)d->inits[i].object;
             VkBufferCopy c;
@@ -1605,6 +1655,22 @@ static void lnv_vk_record_inits_(LnvVk_ *d, uint64_t frame)
             c.dstOffset = 0;
             c.size = b->size;
             d->dt.vkCmdCopyBuffer(d->cb, b->init.buffer, b->buffer, 1, &c);
+        }
+    }
+}
+
+static void lnv_vk_commit_inits_(LnvVk_ *d, uint64_t frame)
+{
+    uint32_t i;
+    for (i = 0; i < d->init_count; ++i) {
+        if (d->inits[i].texture) {
+            LnvVkTexture_ *t = (LnvVkTexture_ *)d->inits[i].object;
+            t->init_pending = false;
+            t->busy_frame = frame;
+            lnv_vk_defer_(d, frame, LNV_VK_DEFER_STAGING, NULL, &t->init);
+            LNV_VK_ZERO(t->init);
+        } else {
+            LnvVkBuffer_ *b = (LnvVkBuffer_ *)d->inits[i].object;
             b->init_pending = false;
             b->busy_frame = frame;
             lnv_vk_defer_(d, frame, LNV_VK_DEFER_STAGING, NULL, &b->init);
@@ -1612,6 +1678,17 @@ static void lnv_vk_record_inits_(LnvVk_ *d, uint64_t frame)
         }
     }
     d->init_count = 0;
+}
+
+static void lnv_vk_rollback_inits_(LnvVk_ *d)
+{
+    uint32_t i, m;
+    for (i = 0; i < d->init_count; ++i) {
+        if (d->inits[i].texture) {
+            LnvVkTexture_ *t = (LnvVkTexture_ *)d->inits[i].object;
+            for (m = 0; m < t->mips; ++m) t->layout[m] = VK_IMAGE_LAYOUT_UNDEFINED;
+        }
+    }
 }
 
 static bool lnv_vk_is_copy_(LnvGpuCmdType t)
@@ -1735,7 +1812,17 @@ static void lnv_vk_add_wait_(LnvVk_ *d, LnvVkTexture_ *t)
 {
     LnvVkSwapchain_ *s = t->swapchain;
     if (t->kind != LNV_VK_TEX_SWAPCHAIN || s == NULL || s->current_wait == VK_NULL_HANDLE) return;
-    if (d->wait_count < LNV_VK_MAX_WAITS) d->waits[d->wait_count++] = s->current_wait;
+    if (!lnv_vk_grow_(d, (void **)&d->waits, &d->wait_cap, d->wait_count + 1u, sizeof(VkSemaphore)) ||
+        !lnv_vk_grow_(d, (void **)&d->wait_stages, &d->wait_stage_cap, d->wait_count + 1u, sizeof(VkPipelineStageFlags)) ||
+        !lnv_vk_grow_(d, (void **)&d->wait_scs, &d->wait_sc_cap, d->wait_count + 1u, sizeof(LnvVkSwapchain_ *))) {
+        if (d->exec_error == LNV_OK) {
+            d->exec_error = lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory growing wait semaphore list");
+        }
+        return;
+    }
+    d->waits[d->wait_count] = s->current_wait;
+    d->wait_scs[d->wait_count] = s;
+    d->wait_count++;
     s->current_wait = VK_NULL_HANDLE;
 }
 
@@ -1922,88 +2009,106 @@ static LnvResult lnv_vk_execute(void *self, uint64_t frame, const LnvGpuCmd *cmd
     d->wait_count = 0;
     d->readback_written = false;
     d->imported_count = 0;
+    d->exec_error = LNV_OK;
     d->pipeline = NULL;
-    lnv_vk_record_inits_(d, frame);
-    while (i < count && r == LNV_OK) {
-        const LnvGpuCmd *c = &cmds[i];
-        if (lnv_vk_is_copy_(c->type)) {
-            size_t j = i;
-            while (j < count && lnv_vk_is_copy_(cmds[j].type)) j++;
-            lnv_vk_copies_(d, &cmds[i], j - i);
-            i = j;
-            continue;
-        }
-        switch (c->type) {
-        case LNV_GPU_CMD_BEGIN_PASS:
-            (void)lnv_vk_prepare_pass_(d, cmds, i, count);
-            lnv_vk_begin_pass_(d, c);
-            break;
-        case LNV_GPU_CMD_END_PASS: d->end_rendering(d->cb); break;
-        case LNV_GPU_CMD_SET_PIPELINE: {
-            uint32_t g;
-            d->pipeline = LNV_VK_PTR(const LnvVkPipeline_, c->u.set_pipeline.pipeline);
-            d->dt.vkCmdBindPipeline(d->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, d->pipeline->pipeline);
-            for (g = 0; g < LNV_GPU_MAX_BIND_GROUPS; ++g) d->group_dirty[g] = true;   /* the layout may differ */
-            break;
-        }
-        case LNV_GPU_CMD_SET_VIEWPORT:
-            lnv_vk_viewport_(d, c->u.viewport.x, c->u.viewport.y, c->u.viewport.width, c->u.viewport.height,
-                             c->u.viewport.min_depth, c->u.viewport.max_depth);
-            break;
-        case LNV_GPU_CMD_SET_SCISSOR: {
-            VkRect2D sc;
-            sc.offset.x = (int32_t)c->u.scissor.x;
-            sc.offset.y = (int32_t)c->u.scissor.y;
-            sc.extent.width = c->u.scissor.width;
-            sc.extent.height = c->u.scissor.height;
-            d->dt.vkCmdSetScissor(d->cb, 0, 1, &sc);
-            break;
-        }
-        case LNV_GPU_CMD_SET_VERTEX_BUFFER: {
-            VkBuffer b = LNV_VK_PTR(LnvVkBuffer_, c->u.vertex_buffer.buffer)->buffer;
-            VkDeviceSize off = c->u.vertex_buffer.offset;
-            d->dt.vkCmdBindVertexBuffers(d->cb, c->u.vertex_buffer.slot, 1, &b, &off);
-            break;
-        }
-        case LNV_GPU_CMD_SET_INDEX_BUFFER:
-            d->dt.vkCmdBindIndexBuffer(d->cb, LNV_VK_PTR(LnvVkBuffer_, c->u.index_buffer.buffer)->buffer, c->u.index_buffer.offset,
-                                       c->u.index_buffer.format == LNV_GPU_INDEX_U16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
-            break;
-        case LNV_GPU_CMD_SET_BIND_GROUP: {
-            uint32_t g = c->u.bind_group.group, k;
-            for (k = 0; k < c->u.bind_group.count; ++k) d->bound[g][c->u.bind_group.bindings[k].binding] = c->u.bind_group.bindings[k];
-            d->group_dirty[g] = true;
-            break;
-        }
-        case LNV_GPU_CMD_DRAW:
-            r = lnv_vk_bind_sets_(d);
-            if (r == LNV_OK) {
-                d->dt.vkCmdDraw(d->cb, c->u.draw.vertex_count, c->u.draw.instance_count, c->u.draw.first_vertex,
-                                c->u.draw.first_instance);
+    lnv_vk_emit_inits_(d);
+    {
+        bool in_pass = false;
+        while (i < count && r == LNV_OK) {
+            const LnvGpuCmd *c = &cmds[i];
+            if (lnv_vk_is_copy_(c->type)) {
+                size_t j = i;
+                while (j < count && lnv_vk_is_copy_(cmds[j].type)) j++;
+                lnv_vk_copies_(d, &cmds[i], j - i);
+                if (d->exec_error != LNV_OK) r = d->exec_error;
+                i = j;
+                continue;
             }
-            break;
-        case LNV_GPU_CMD_DRAW_INDEXED:
-            r = lnv_vk_bind_sets_(d);
-            if (r == LNV_OK) {
-                d->dt.vkCmdDrawIndexed(d->cb, c->u.draw_indexed.index_count, c->u.draw_indexed.instance_count,
-                                       c->u.draw_indexed.first_index, c->u.draw_indexed.base_vertex,
-                                       c->u.draw_indexed.first_instance);
+            switch (c->type) {
+            case LNV_GPU_CMD_BEGIN_PASS:
+                (void)lnv_vk_prepare_pass_(d, cmds, i, count);
+                if (d->exec_error != LNV_OK) {
+                    r = d->exec_error;
+                    break;
+                }
+                lnv_vk_begin_pass_(d, c);
+                in_pass = true;
+                break;
+            case LNV_GPU_CMD_END_PASS:
+                d->end_rendering(d->cb);
+                in_pass = false;
+                break;
+            case LNV_GPU_CMD_SET_PIPELINE: {
+                uint32_t g;
+                d->pipeline = LNV_VK_PTR(const LnvVkPipeline_, c->u.set_pipeline.pipeline);
+                d->dt.vkCmdBindPipeline(d->cb, VK_PIPELINE_BIND_POINT_GRAPHICS, d->pipeline->pipeline);
+                for (g = 0; g < LNV_GPU_MAX_BIND_GROUPS; ++g) d->group_dirty[g] = true;   /* the layout may differ */
+                break;
             }
-            break;
-        case LNV_GPU_CMD_TIMESTAMP:
-            if (f->query_pool != VK_NULL_HANDLE && c->u.timestamp.index < d->timing_count) {
-                VkPipelineStageFlagBits stage = (c->u.timestamp.index & 1u)
-                                                    ? VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT
-                                                    : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
-                d->dt.vkCmdWriteTimestamp(d->cb, stage, f->query_pool, c->u.timestamp.index);
+            case LNV_GPU_CMD_SET_VIEWPORT:
+                lnv_vk_viewport_(d, c->u.viewport.x, c->u.viewport.y, c->u.viewport.width, c->u.viewport.height,
+                                 c->u.viewport.min_depth, c->u.viewport.max_depth);
+                break;
+            case LNV_GPU_CMD_SET_SCISSOR: {
+                VkRect2D sc;
+                sc.offset.x = (int32_t)c->u.scissor.x;
+                sc.offset.y = (int32_t)c->u.scissor.y;
+                sc.extent.width = c->u.scissor.width;
+                sc.extent.height = c->u.scissor.height;
+                d->dt.vkCmdSetScissor(d->cb, 0, 1, &sc);
+                break;
             }
-            break;
-        default: break;
+            case LNV_GPU_CMD_SET_VERTEX_BUFFER: {
+                VkBuffer b = LNV_VK_PTR(LnvVkBuffer_, c->u.vertex_buffer.buffer)->buffer;
+                VkDeviceSize off = c->u.vertex_buffer.offset;
+                d->dt.vkCmdBindVertexBuffers(d->cb, c->u.vertex_buffer.slot, 1, &b, &off);
+                break;
+            }
+            case LNV_GPU_CMD_SET_INDEX_BUFFER:
+                d->dt.vkCmdBindIndexBuffer(d->cb, LNV_VK_PTR(LnvVkBuffer_, c->u.index_buffer.buffer)->buffer, c->u.index_buffer.offset,
+                                           c->u.index_buffer.format == LNV_GPU_INDEX_U16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
+                break;
+            case LNV_GPU_CMD_SET_BIND_GROUP: {
+                uint32_t g = c->u.bind_group.group, k;
+                for (k = 0; k < c->u.bind_group.count; ++k) d->bound[g][c->u.bind_group.bindings[k].binding] = c->u.bind_group.bindings[k];
+                d->group_dirty[g] = true;
+                break;
+            }
+            case LNV_GPU_CMD_DRAW:
+                r = lnv_vk_bind_sets_(d);
+                if (r == LNV_OK) {
+                    d->dt.vkCmdDraw(d->cb, c->u.draw.vertex_count, c->u.draw.instance_count, c->u.draw.first_vertex,
+                                    c->u.draw.first_instance);
+                }
+                break;
+            case LNV_GPU_CMD_DRAW_INDEXED:
+                r = lnv_vk_bind_sets_(d);
+                if (r == LNV_OK) {
+                    d->dt.vkCmdDrawIndexed(d->cb, c->u.draw_indexed.index_count, c->u.draw_indexed.instance_count,
+                                           c->u.draw_indexed.first_index, c->u.draw_indexed.base_vertex,
+                                           c->u.draw_indexed.first_instance);
+                }
+                break;
+            case LNV_GPU_CMD_TIMESTAMP:
+                if (f->query_pool != VK_NULL_HANDLE && c->u.timestamp.index < d->timing_count) {
+                    VkPipelineStageFlagBits stage = (c->u.timestamp.index & 1u)
+                                                        ? VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT
+                                                        : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
+                    d->dt.vkCmdWriteTimestamp(d->cb, stage, f->query_pool, c->u.timestamp.index);
+                }
+                break;
+            default: break;
+            }
+            i++;
         }
-        i++;
+        /* Always close an open dynamic render pass before barriers or vkEndCommandBuffer (KI-155). */
+        if (in_pass) {
+            d->end_rendering(d->cb);
+            in_pass = false;
+        }
     }
     lnv_vk_finish_imported_(d);
-    if (d->readback_written) {
+    if (r == LNV_OK && d->readback_written) {
         VkMemoryBarrier mb;
         LNV_VK_ZERO(mb);
         mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
@@ -2011,10 +2116,26 @@ static LnvResult lnv_vk_execute(void *self, uint64_t frame, const LnvGpuCmd *cmd
         mb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
         d->dt.vkCmdPipelineBarrier(d->cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
     }
-    if (!d->imported) {
+    if (d->imported) {
+        lnv_vk_commit_inits_(d, frame);
+    } else if (r == LNV_OK) {
         LnvResult sr = lnv_vk_submit_cb_(d, d->cb, d->waits, d->wait_count, VK_NULL_HANDLE);
-        if (r == LNV_OK) r = sr;
+        if (sr == LNV_OK) {
+            lnv_vk_commit_inits_(d, frame);
+        } else {
+            r = sr;
+            lnv_vk_rollback_inits_(d);
+        }
+    } else {
+        uint32_t wk;
+        /* Do not submit a half-recorded command buffer; restore unwaited acquire semaphores & inits (KI-155). */
+        (void)d->dt.vkEndCommandBuffer(d->cb);
+        for (wk = 0; wk < d->wait_count; ++wk) {
+            if (d->wait_scs[wk] != NULL) d->wait_scs[wk]->current_wait = d->waits[wk];
+        }
+        lnv_vk_rollback_inits_(d);
     }
+    d->wait_count = 0;
     d->cb = VK_NULL_HANDLE;
     return r;
 }
@@ -2067,11 +2188,45 @@ static LnvResult lnv_vk_wait_frame(void *self, uint64_t frame)
 static void lnv_vk_swapchain_release_images_(LnvVk_ *d, LnvVkSwapchain_ *s)
 {
     uint32_t i;
-    for (i = 0; i < s->image_count; ++i) {
-        if (s->images[i].rt_view != VK_NULL_HANDLE) d->dt.vkDestroyImageView(d->device, s->images[i].rt_view, NULL);
-        memset(&s->images[i], 0, sizeof(s->images[i]));
+    if (s->images != NULL) {
+        for (i = 0; i < s->image_count; ++i) {
+            if (s->images[i].rt_view != VK_NULL_HANDLE) d->dt.vkDestroyImageView(d->device, s->images[i].rt_view, NULL);
+        }
+        lnv_vk_free_(d, s->images, (size_t)s->image_cap * sizeof(LnvVkTexture_));
+        s->images = NULL;
+    }
+    if (s->present_sem != NULL) {
+        for (i = 0; i < s->image_cap; ++i) {
+            if (s->present_sem[i] != VK_NULL_HANDLE) d->dt.vkDestroySemaphore(d->device, s->present_sem[i], NULL);
+        }
+        lnv_vk_free_(d, s->present_sem, (size_t)s->image_cap * sizeof(VkSemaphore));
+        s->present_sem = NULL;
     }
     s->image_count = 0;
+    s->image_cap = 0;
+}
+
+static LnvResult lnv_vk_swapchain_reset_acquire_sems_(LnvVk_ *d, LnvVkSwapchain_ *s)
+{
+    uint32_t i;
+    for (i = 0; i < LNV_VK_ACQUIRE_RING; ++i) {
+        if (s->acquire_sem[i] != VK_NULL_HANDLE) {
+            d->dt.vkDestroySemaphore(d->device, s->acquire_sem[i], NULL);
+            s->acquire_sem[i] = VK_NULL_HANDLE;
+        }
+    }
+    for (i = 0; i < LNV_VK_ACQUIRE_RING; ++i) {
+        VkSemaphoreCreateInfo si;
+        VkResult vr;
+        LNV_VK_ZERO(si);
+        si.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+        vr = d->dt.vkCreateSemaphore(d->device, &si, NULL, &s->acquire_sem[i]);
+        if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkCreateSemaphore");
+    }
+    s->acquire_next = 0;
+    s->current = UINT32_MAX;
+    s->current_wait = VK_NULL_HANDLE;
+    return LNV_OK;
 }
 
 /* (Re)create the VkSwapchainKHR and its views for the current requested size. */
@@ -2080,23 +2235,18 @@ static LnvResult lnv_vk_swapchain_build_(LnvVk_ *d, LnvVkSwapchain_ *s)
     VkSurfaceCapabilitiesKHR sc;
     VkSwapchainCreateInfoKHR ci;
     VkSwapchainKHR old = s->swapchain;
-    VkImage images[LNV_VK_MAX_SC_IMAGES];
-    uint32_t count = LNV_VK_MAX_SC_IMAGES, i;
+    VkImage *vk_images = NULL;
+    uint32_t actual_count = 0, count = 0, i;
     VkResult vr;
+    LnvResult r;
     vr = d->it.vkGetPhysicalDeviceSurfaceCapabilitiesKHR(d->phys, s->surface, &sc);
     if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
-    if (old != VK_NULL_HANDLE) {
-        vr = d->dt.vkDeviceWaitIdle(d->device);   /* the old images may still be in use */
-        if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkDeviceWaitIdle");
-        lnv_vk_swapchain_release_images_(d, s);
-    }
     LNV_VK_ZERO(ci);
     ci.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR;
     ci.surface = s->surface;
     ci.minImageCount = sc.minImageCount < 2u ? 2u : sc.minImageCount;
     if (s->mode == VK_PRESENT_MODE_MAILBOX_KHR) ci.minImageCount++;
     if (sc.maxImageCount != 0 && ci.minImageCount > sc.maxImageCount) ci.minImageCount = sc.maxImageCount;
-    if (ci.minImageCount > LNV_VK_MAX_SC_IMAGES) ci.minImageCount = LNV_VK_MAX_SC_IMAGES;
     ci.imageFormat = s->vk_format;
     ci.imageColorSpace = s->color_space;
     if (sc.currentExtent.width != UINT32_MAX) {
@@ -2110,6 +2260,14 @@ static LnvResult lnv_vk_swapchain_build_(LnvVk_ *d, LnvVkSwapchain_ *s)
                                                                      : s->height;
     }
     if (ci.imageExtent.width == 0 || ci.imageExtent.height == 0) return LNV_ERR_BUSY;   /* minimized */
+    if (old != VK_NULL_HANDLE) {
+        vr = d->dt.vkDeviceWaitIdle(d->device);   /* the old images and semaphores may still be in use */
+        if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkDeviceWaitIdle");
+        lnv_vk_swapchain_release_images_(d, s);
+        /* Recreate acquire semaphores so none remain signaled after OUT_OF_DATE or unpresented acquire (KI-156). */
+        r = lnv_vk_swapchain_reset_acquire_sems_(d, s);
+        if (r != LNV_OK) return r;
+    }
     ci.imageArrayLayers = 1;
     ci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
     ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
@@ -2126,14 +2284,45 @@ static LnvResult lnv_vk_swapchain_build_(LnvVk_ *d, LnvVkSwapchain_ *s)
         s->swapchain = VK_NULL_HANDLE;
         return lnv_vk_fail_(d, vr, "vkCreateSwapchainKHR");
     }
-    vr = d->dt.vkGetSwapchainImagesKHR(d->device, s->swapchain, &count, images);
-    if (vr != VK_SUCCESS && vr != VK_INCOMPLETE) return lnv_vk_fail_(d, vr, "vkGetSwapchainImagesKHR");
+    /* Query exact image count first and allocate dynamically; never accept VK_INCOMPLETE (KI-153). */
+    vr = d->dt.vkGetSwapchainImagesKHR(d->device, s->swapchain, &actual_count, NULL);
+    if (vr != VK_SUCCESS || actual_count == 0) {
+        d->dt.vkDestroySwapchainKHR(d->device, s->swapchain, NULL);
+        s->swapchain = VK_NULL_HANDLE;
+        return vr != VK_SUCCESS ? lnv_vk_fail_(d, vr, "vkGetSwapchainImagesKHR")
+                                : lnv_context_fail(d->ctx, LNV_ERR_IO, "Vulkan: swapchain returned 0 images");
+    }
+    vk_images = (VkImage *)lnv_vk_alloc_(d, (size_t)actual_count * sizeof(VkImage));
+    s->images = (LnvVkTexture_ *)lnv_vk_alloc_(d, (size_t)actual_count * sizeof(LnvVkTexture_));
+    s->present_sem = (VkSemaphore *)lnv_vk_alloc_(d, (size_t)actual_count * sizeof(VkSemaphore));
+    if (vk_images == NULL || s->images == NULL || s->present_sem == NULL) {
+        lnv_vk_free_(d, vk_images, (size_t)actual_count * sizeof(VkImage));
+        lnv_vk_free_(d, s->images, (size_t)actual_count * sizeof(LnvVkTexture_));
+        lnv_vk_free_(d, s->present_sem, (size_t)actual_count * sizeof(VkSemaphore));
+        s->images = NULL;
+        s->present_sem = NULL;
+        d->dt.vkDestroySwapchainKHR(d->device, s->swapchain, NULL);
+        s->swapchain = VK_NULL_HANDLE;
+        return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "Vulkan: out of memory allocating swapchain images");
+    }
+    memset(s->images, 0, (size_t)actual_count * sizeof(LnvVkTexture_));
+    memset(s->present_sem, 0, (size_t)actual_count * sizeof(VkSemaphore));
+    s->image_cap = actual_count;
+    count = actual_count;
+    vr = d->dt.vkGetSwapchainImagesKHR(d->device, s->swapchain, &count, vk_images);
+    if (vr != VK_SUCCESS || count != actual_count) {
+        lnv_vk_free_(d, vk_images, (size_t)actual_count * sizeof(VkImage));
+        lnv_vk_swapchain_release_images_(d, s);
+        d->dt.vkDestroySwapchainKHR(d->device, s->swapchain, NULL);
+        s->swapchain = VK_NULL_HANDLE;
+        return lnv_vk_fail_(d, vr, "vkGetSwapchainImagesKHR");
+    }
     for (i = 0; i < count; ++i) {
         LnvVkTexture_ *t = &s->images[i];
         uint32_t m;
-        memset(t, 0, sizeof(*t));
+        VkSemaphoreCreateInfo si;
         t->kind = LNV_VK_TEX_SWAPCHAIN;
-        t->image = images[i];
+        t->image = vk_images[i];
         t->vk_format = s->vk_format;
         t->format = s->format;
         t->dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
@@ -2145,15 +2334,19 @@ static LnvResult lnv_vk_swapchain_build_(LnvVk_ *d, LnvVkSwapchain_ *s)
         for (m = 0; m < LNV_VK_MAX_MIPS; ++m) t->layout[m] = VK_IMAGE_LAYOUT_UNDEFINED;
         vr = lnv_vk_view_(d, t->image, t->vk_format, VK_IMAGE_VIEW_TYPE_2D, 1, 1, &t->rt_view);
         s->image_count = i + 1u;
-        if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkCreateImageView (swapchain)");
-        if (s->present_sem[i] == VK_NULL_HANDLE) {
-            VkSemaphoreCreateInfo si;
-            LNV_VK_ZERO(si);
-            si.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-            vr = d->dt.vkCreateSemaphore(d->device, &si, NULL, &s->present_sem[i]);
-            if (vr != VK_SUCCESS) return lnv_vk_fail_(d, vr, "vkCreateSemaphore");
+        if (vr != VK_SUCCESS) {
+            lnv_vk_free_(d, vk_images, (size_t)actual_count * sizeof(VkImage));
+            return lnv_vk_fail_(d, vr, "vkCreateImageView (swapchain)");
+        }
+        LNV_VK_ZERO(si);
+        si.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+        vr = d->dt.vkCreateSemaphore(d->device, &si, NULL, &s->present_sem[i]);
+        if (vr != VK_SUCCESS) {
+            lnv_vk_free_(d, vk_images, (size_t)actual_count * sizeof(VkImage));
+            return lnv_vk_fail_(d, vr, "vkCreateSemaphore");
         }
     }
+    lnv_vk_free_(d, vk_images, (size_t)actual_count * sizeof(VkImage));
     s->extent_w = ci.imageExtent.width;
     s->extent_h = ci.imageExtent.height;
     s->needs_recreate = false;
@@ -2227,9 +2420,6 @@ static void lnv_vk_swapchain_free_(LnvVk_ *d, LnvVkSwapchain_ *s)
 {
     uint32_t i;
     lnv_vk_swapchain_release_images_(d, s);
-    for (i = 0; i < LNV_VK_MAX_SC_IMAGES; ++i) {
-        if (s->present_sem[i] != VK_NULL_HANDLE) d->dt.vkDestroySemaphore(d->device, s->present_sem[i], NULL);
-    }
     for (i = 0; i < LNV_VK_ACQUIRE_RING; ++i) {
         if (s->acquire_sem[i] != VK_NULL_HANDLE) d->dt.vkDestroySemaphore(d->device, s->acquire_sem[i], NULL);
     }
@@ -2390,6 +2580,9 @@ static LnvResult lnv_vk_swapchain_acquire(void *self, LnvGpuNative n, LnvGpuNati
     LnvVkSwapchain_ *s = LNV_VK_PTR(LnvVkSwapchain_, n);
     uint32_t attempt, index = 0;
     if (s->width == 0 || s->height == 0) return LNV_ERR_BUSY;
+    /* A previous frame acquired an image without presenting it: rebuild swapchain and semaphores
+     * so neither the unpresented image slot nor its signaled acquire semaphore is leaked (KI-156). */
+    if (s->current != UINT32_MAX) s->needs_recreate = true;
     for (attempt = 0; attempt < 2; ++attempt) {
         VkSemaphore sem;
         VkResult vr;
@@ -2413,6 +2606,10 @@ static LnvResult lnv_vk_swapchain_acquire(void *self, LnvGpuNative n, LnvGpuNati
             continue;
         }
         if (vr != VK_SUCCESS && vr != VK_SUBOPTIMAL_KHR) return lnv_vk_fail_(d, vr, "vkAcquireNextImageKHR");
+        if (index >= s->image_count) {
+            return lnv_context_fail(d->ctx, LNV_ERR_IO, "Vulkan: vkAcquireNextImageKHR returned out-of-range index %u (>= %u)",
+                                    (unsigned)index, (unsigned)s->image_count);
+        }
         if (vr == VK_SUBOPTIMAL_KHR) s->needs_recreate = true;   /* still usable; rebuilt after this frame */
         s->acquire_next++;
         s->current = index;
@@ -2958,6 +3155,7 @@ static LnvResult lnv_vk_create_device_(LnvVk_ *d, const LnvVkCandidate_ *c)
         enabled[n_enabled++] = VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME;
         if (lnv_vk_has_ext_(exts, ne, VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME)) {
             enabled[n_enabled++] = VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME;
+            d->foreign_ext = true;
         }
         d->ahb_ext = true;
     }
@@ -3269,11 +3467,13 @@ LnvResult lnv_gpu_vulkan_backend_create_(LnvContext *ctx, const LnvGpuDeviceDesc
         d->debug_names = false;   /* the host may not have enabled VK_EXT_debug_utils */
 #if LNV_VK_HAS_ANDROID_AHB
         for (i = 0; i < import->enabled_device_extension_count; ++i) {
-            if (import->enabled_device_extensions[i] != NULL &&
-                strcmp(import->enabled_device_extensions[i],
+            if (import->enabled_device_extensions[i] == NULL) continue;
+            if (strcmp(import->enabled_device_extensions[i],
                        VK_ANDROID_EXTERNAL_MEMORY_ANDROID_HARDWARE_BUFFER_EXTENSION_NAME) == 0) {
                 d->ahb_ext = (android_get_device_api_level() >= 28);
-                break;
+            } else if (strcmp(import->enabled_device_extensions[i],
+                              VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME) == 0) {
+                d->foreign_ext = true;
             }
         }
 #endif
@@ -3653,6 +3853,7 @@ LnvResult lnv_gpu_texture_import_vulkan_ahb_plane(LnvGpuDevice *device, const Ln
         t->mips = 1u;
         t->layers = 1u;
         t->layout[0] = VK_IMAGE_LAYOUT_UNDEFINED;
+        t->needs_foreign_acquire = true;
         AHardwareBuffer_acquire(ahb);
         t->ahb = ahb;
 

@@ -1655,7 +1655,8 @@ static void test_swapchain(void)
     LNV_CHECK_OK(lnv_gpu_swapchain_present(sc));
     LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
     lnv_gpu_swapchain_destroy(sc);
-    LNV_CHECK_EQ_U64(f.tb.live[LNV_GPU_OBJECT_SWAPCHAIN], 1);   /* frames 3 may still present from it */
+    /* KI-152: swapchain_destroy waits synchronously and releases the native swapchain before returning. */
+    LNV_CHECK_EQ_U64(f.tb.live[LNV_GPU_OBJECT_SWAPCHAIN], 0);
     LNV_CHECK_OK(lnv_gpu_wait_idle(f.dev));
     LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
     LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
@@ -2431,6 +2432,275 @@ static void test_rfc0022_caps_recovery_concurrent(void)
     lnv_context_destroy(ctx);
 }
 
+/* ---- T5-QA-01: GPU common-layer audit regressions (KI-152, KI-160, KI-162, KI-163) -------- */
+
+typedef struct ReentrantLeakLogCtx_ {
+    LnvGpuDevice *dev;
+    LnvGpuBuffer leaked_buf;
+    int reentered;
+} ReentrantLeakLogCtx_;
+
+static void reentrant_leak_log_(void *user, const LnvLogRecord *rec)
+{
+    ReentrantLeakLogCtx_ *c = (ReentrantLeakLogCtx_ *)user;
+    if (c->dev != NULL && c->leaked_buf.id != 0u && !c->reentered && rec->message != NULL &&
+        strstr(rec->message, "leaked_reenter") != NULL) {
+        c->reentered = 1;
+        lnv_gpu_buffer_destroy(c->dev, c->leaked_buf);
+    }
+}
+
+typedef struct ReentrantCollectWrap_ {
+    TestBackend tb;
+    LnvGpuDevice *dev;
+    LnvGpuBuffer second_buf;
+    void (*orig_buffer_destroy)(void *self, LnvGpuNative n);
+    int reentered;
+} ReentrantCollectWrap_;
+
+static void reentrant_buffer_destroy_(void *self, LnvGpuNative n)
+{
+    ReentrantCollectWrap_ *w = (ReentrantCollectWrap_ *)self;
+    if (!w->reentered && w->dev != NULL && w->second_buf.id != 0u) {
+        w->reentered = 1;
+        /* Push a new entry onto dev->retired while lnv_gpu_collect_ is iterating. */
+        lnv_gpu_buffer_destroy(w->dev, w->second_buf);
+    }
+    w->orig_buffer_destroy(&w->tb, n);
+}
+
+static void test_qa_audit_regressions(void)
+{
+    /* 1. KI-152: swapchain_destroy must wait and release the native swapchain before returning
+     * so borrowed window/view handles can be destroyed immediately afterward; in-frame destroy
+     * must invalidate open command buffers referencing the swapchain image. */
+    {
+        Fx f;
+        LnvGpuSwapchainDesc sd;
+        LnvGpuSwapchain *sc = NULL;
+        LnvGpuTexture back = {0};
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuColorAttachment att;
+        uint32_t waits_before;
+
+        LNV_REQUIRE(fx_init(&f));
+        memset(&sd, 0, sizeof(sd));
+        sd.size = (uint32_t)sizeof(sd);
+        sd.surface.kind = LNV_NATIVE_SURFACE_WAYLAND;
+        sd.surface.window = (void *)(uintptr_t)0x1000;
+        sd.surface.display = (void *)(uintptr_t)0x2000;
+        sd.width = 128;
+        sd.height = 128;
+        sd.present_mode = LNV_GPU_PRESENT_FIFO;
+        sd.debug_name = "qa-sc";
+        LNV_CHECK_OK(lnv_gpu_swapchain_create(f.dev, &sd, &sc));
+
+        /* 1a. End frame 1 without waiting; swapchain_destroy must drain and release immediately. */
+        LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
+        LNV_CHECK_OK(lnv_gpu_swapchain_acquire(sc, &back));
+        clear_and_submit(&f, back);
+        LNV_CHECK_OK(lnv_gpu_swapchain_present(sc));
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+        LNV_CHECK_EQ_U64(lnv_gpu_completed_frame(f.dev), 0u);
+        waits_before = f.tb.wait_calls;
+        lnv_gpu_swapchain_destroy(sc);
+        sc = NULL;
+        LNV_CHECK_EQ_U64(f.tb.live[LNV_GPU_OBJECT_SWAPCHAIN], 0u);
+        LNV_CHECK(f.tb.wait_calls > waits_before);
+        LNV_CHECK_EQ_U64(f.tb.premature_destroys + f.tb.use_after_free + f.tb.double_destroys, 0u);
+
+        /* 1b. In-frame destroy between acquire and submit must invalidate the recorded cmd buffer. */
+        LNV_CHECK_OK(lnv_gpu_swapchain_create(f.dev, &sd, &sc));
+        LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
+        LNV_CHECK_OK(lnv_gpu_swapchain_acquire(sc, &back));
+        cmd = frame_cmd(&f);
+        att = attachment(back, 0.1f, 0.2f, 0.3f, 1.0f);
+        begin_pass(cmd, &att);
+        lnv_gpu_cmd_end_render_pass(cmd);
+        lnv_gpu_swapchain_destroy(sc);
+        sc = NULL;
+        LNV_CHECK_EQ_INT(lnv_gpu_submit(f.dev, cmd), LNV_ERR_STALE_HANDLE);
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+        LNV_CHECK_EQ_U64(f.tb.live[LNV_GPU_OBJECT_SWAPCHAIN], 0u);
+        LNV_CHECK_EQ_U64(f.tb.use_after_free + f.tb.double_destroys, 0u);
+        fx_destroy(&f);
+    }
+
+    /* 2. KI-160: failed lnv_gpu_submit must preserve device->pending and not inflate counters. */
+    {
+        Fx f;
+        Scene s;
+        LnvGpuBuffer dst, rb;
+        LnvGpuCommandBuffer *cmd;
+        LnvDiagSample samples[16];
+        size_t n, i;
+        uint64_t draws = 0, submits = 0;
+        unsigned char payload[16];
+        unsigned char got[16];
+
+        LNV_REQUIRE(fx_init(&f));
+        LNV_REQUIRE(scene_init(&f, &s));
+        dst = mk_buffer(&f, 16, LNV_GPU_BUFFER_COPY_SRC | LNV_GPU_BUFFER_COPY_DST, LNV_GPU_MEMORY_GPU, "dst");
+        rb = mk_buffer(&f, 16, LNV_GPU_BUFFER_COPY_DST, LNV_GPU_MEMORY_READBACK, "rb");
+        for (i = 0; i < sizeof(payload); ++i) payload[i] = (unsigned char)(0x40u + i);
+
+        LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
+        LNV_CHECK_OK(lnv_gpu_buffer_update(f.dev, dst, 0, payload, sizeof(payload)));
+        cmd = frame_cmd(&f);
+        record_draw(&f, &s, cmd);
+        f.tb.next_execute_result = LNV_ERR_PRECONDITION;
+        LNV_CHECK_EQ_INT(lnv_gpu_submit(f.dev, cmd), LNV_ERR_PRECONDITION);
+
+        /* Counters must remain 0 after failed submit. */
+        n = lnv_diag_snapshot(f.ctx, samples, 16);
+        for (i = 0; i < n && i < 16; ++i) {
+            if (strcmp(samples[i].name, "gpu.draw_calls") == 0) draws = samples[i].value;
+            if (strcmp(samples[i].name, "gpu.submits") == 0) submits = samples[i].value;
+        }
+        LNV_CHECK_EQ_U64(submits, 0u);
+        LNV_CHECK_EQ_U64(draws, 0u);
+
+        /* Retry submit: pending buffer_update must still run before copy to readback. */
+        cmd = frame_cmd(&f);
+        lnv_gpu_cmd_copy_buffer(cmd, dst, 0, rb, 0, sizeof(payload));
+        LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+        LNV_CHECK_OK(lnv_gpu_wait_idle(f.dev));
+        memset(got, 0, sizeof(got));
+        LNV_CHECK_OK(lnv_gpu_buffer_read(f.dev, rb, 0, got, sizeof(got)));
+        LNV_CHECK(memcmp(got, payload, sizeof(payload)) == 0);
+
+        lnv_gpu_buffer_destroy(f.dev, dst);
+        lnv_gpu_buffer_destroy(f.dev, rb);
+        scene_destroy(&f, &s);
+        fx_destroy(&f);
+    }
+
+    /* 3. KI-162: lnv_gpu_swapchain_resize must fail with PRECONDITION anywhere inside a frame. */
+    {
+        Fx f;
+        LnvGpuSwapchainDesc sd;
+        LnvGpuSwapchain *sc = NULL;
+        LnvGpuTexture back = {0};
+
+        LNV_REQUIRE(fx_init(&f));
+        memset(&sd, 0, sizeof(sd));
+        sd.size = (uint32_t)sizeof(sd);
+        sd.surface.kind = LNV_NATIVE_SURFACE_WAYLAND;
+        sd.surface.window = (void *)(uintptr_t)0x1000;
+        sd.surface.display = (void *)(uintptr_t)0x2000;
+        sd.width = 200;
+        sd.height = 100;
+        sd.present_mode = LNV_GPU_PRESENT_FIFO;
+        sd.debug_name = "qa-resize";
+        LNV_CHECK_OK(lnv_gpu_swapchain_create(f.dev, &sd, &sc));
+
+        LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
+        /* Before acquire inside a frame: must fail. */
+        EXPECT_FAIL(&f, lnv_gpu_swapchain_resize(sc, 320, 240), LNV_ERR_PRECONDITION, "inside a frame");
+        LNV_CHECK_OK(lnv_gpu_swapchain_acquire(sc, &back));
+        clear_and_submit(&f, back);
+        LNV_CHECK_OK(lnv_gpu_swapchain_present(sc));
+        /* After present, still inside a frame: must fail. */
+        EXPECT_FAIL(&f, lnv_gpu_swapchain_resize(sc, 320, 240), LNV_ERR_PRECONDITION, "inside a frame");
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+        /* Outside frame: succeeds. */
+        LNV_CHECK_OK(lnv_gpu_swapchain_resize(sc, 320, 240));
+        lnv_gpu_swapchain_destroy(sc);
+        fx_destroy(&f);
+    }
+
+    /* 4a. KI-163: re-entrant destroy from leak log callback must not double-destroy native. */
+    {
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvLogSink sink = lnv_log_sink_init();
+        ReentrantLeakLogCtx_ lctx;
+        LnvContext *ctx = NULL;
+        TestBackend tb;
+        LnvGpuDevice *dev = NULL;
+        LnvGpuBufferDesc bd;
+
+        memset(&lctx, 0, sizeof(lctx));
+        sink.write = reentrant_leak_log_;
+        sink.user = &lctx;
+        sink.min_level = LNV_LOG_WARN;
+        cd.log = &sink;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        tb_init(&tb, false);
+        LNV_REQUIRE(lnv_gpu_device_create_custom(ctx, NULL, &tb.iface, &tb, &dev) == LNV_OK);
+        lctx.dev = dev;
+
+        memset(&bd, 0, sizeof(bd));
+        bd.size = (uint32_t)sizeof(bd);
+        bd.byte_size = 64;
+        bd.usage = LNV_GPU_BUFFER_COPY_DST;
+        bd.memory = LNV_GPU_MEMORY_GPU;
+        bd.debug_name = "leaked_reenter";
+        LNV_CHECK_OK(lnv_gpu_buffer_create(dev, &bd, NULL, &lctx.leaked_buf));
+
+        /* Intentionally leak lctx.leaked_buf: log callback re-enters lnv_gpu_buffer_destroy. */
+        lnv_gpu_device_destroy(dev);
+        LNV_CHECK_EQ_INT(lctx.reentered, 1);
+        LNV_CHECK_EQ_U64(tb.double_destroys, 0u);
+        LNV_CHECK_EQ_U64(tb.live[LNV_GPU_OBJECT_BUFFER], 0u);
+        tb_free(&tb);
+        lnv_context_destroy(ctx);
+    }
+
+    /* 4b. KI-163: re-entrant retire during lnv_gpu_collect_ must not lose newly retired objects. */
+    {
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvContext *ctx = NULL;
+        ReentrantCollectWrap_ w;
+        LnvGpuBufferDesc bd;
+        LnvGpuBuffer b1 = {0}, b2 = {0};
+
+        memset(&w, 0, sizeof(w));
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+        tb_init(&w.tb, false);
+        w.orig_buffer_destroy = w.tb.iface.buffer_destroy;
+        w.tb.iface.buffer_destroy = reentrant_buffer_destroy_;
+        LNV_REQUIRE(lnv_gpu_device_create_custom(ctx, NULL, &w.tb.iface, &w, &w.dev) == LNV_OK);
+
+        memset(&bd, 0, sizeof(bd));
+        bd.size = (uint32_t)sizeof(bd);
+        bd.byte_size = 32;
+        bd.usage = LNV_GPU_BUFFER_COPY_DST;
+        bd.memory = LNV_GPU_MEMORY_GPU;
+        bd.debug_name = "b1";
+        LNV_CHECK_OK(lnv_gpu_buffer_create(w.dev, &bd, NULL, &b1));
+        bd.debug_name = "b2";
+        LNV_CHECK_OK(lnv_gpu_buffer_create(w.dev, &bd, NULL, &b2));
+        w.second_buf = b2;
+
+        /* Frame 1: retire b1 while frame 1 is still in flight; also open/end frame 2 so
+         * last_ended == 2 while completed == 1 when frame 3 collects b1. */
+        LNV_CHECK_OK(lnv_gpu_begin_frame(w.dev, NULL));
+        LNV_CHECK_OK(lnv_gpu_end_frame(w.dev));
+        lnv_gpu_buffer_destroy(w.dev, b1);
+        LNV_CHECK_OK(lnv_gpu_begin_frame(w.dev, NULL));
+        LNV_CHECK_OK(lnv_gpu_end_frame(w.dev));
+
+        /* Complete frame 1 only, then open frame 3: lnv_gpu_collect_ releases b1, whose destroy
+         * hook retires b2 onto dev->retired for frame 2 (> completed == 1). */
+        tb_complete(&w.tb, 1);
+        LNV_CHECK_OK(lnv_gpu_begin_frame(w.dev, NULL));
+        LNV_CHECK_EQ_INT(w.reentered, 1);
+        LNV_CHECK_OK(lnv_gpu_end_frame(w.dev));
+
+        /* Complete frames 2 & 3; frame 4 begin_frame must collect b2 (not lost by retired clear!). */
+        tb_complete(&w.tb, 3);
+        LNV_CHECK_OK(lnv_gpu_begin_frame(w.dev, NULL));
+        LNV_CHECK_OK(lnv_gpu_end_frame(w.dev));
+        LNV_CHECK_EQ_U64(w.tb.live[LNV_GPU_OBJECT_BUFFER], 0u);
+        LNV_CHECK_EQ_U64(w.tb.double_destroys, 0u);
+
+        lnv_gpu_device_destroy(w.dev);
+        tb_free(&w.tb);
+        lnv_context_destroy(ctx);
+    }
+}
+
 LNV_TEST_SUITE(gpu_frames) = {
     {"gpu.frames.deferred_destruction", test_deferred_destruction},
     {"gpu.frames.host_completion", test_host_completion},
@@ -2450,5 +2720,6 @@ LNV_TEST_SUITE(gpu_frames) = {
     {"gpu.common.format_features_and_swapchain_format", test_rfc0022_format_features_and_swapchain_format},
     {"gpu.common.feature_gates_and_limits", test_rfc0022_feature_gates_and_limits},
     {"gpu.common.caps_recovery_concurrent", test_rfc0022_caps_recovery_concurrent},
+    {"gpu.frames.qa_audit_regressions", test_qa_audit_regressions},
 };
 LNV_TEST_SUITE_COUNT(gpu_frames);

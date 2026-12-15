@@ -833,6 +833,213 @@ static void test_vulkan_ahb_plane(void)
     render_fx_destroy(&f, __LINE__);
 }
 
+/* T5-QA-01: Vulkan audit regressions (KI-155 mid-pass OOM clean end_rendering + init preservation,
+ * KI-156 Path B unpresented swapchain acquire semaphore recycling). */
+typedef struct VkFailAlloc_ {
+    LnvAllocator iface;
+    const LnvAllocator *inner;
+    bool fail_alloc;
+} VkFailAlloc_;
+
+static void *vk_fail_alloc_(void *u, size_t size, size_t align)
+{
+    VkFailAlloc_ *fa = (VkFailAlloc_ *)u;
+    if (fa->fail_alloc) return NULL;
+    return lnv_alloc(fa->inner, size, align);
+}
+
+static void *vk_fail_realloc_(void *u, void *ptr, size_t old_size, size_t new_size, size_t align)
+{
+    VkFailAlloc_ *fa = (VkFailAlloc_ *)u;
+    if (fa->fail_alloc) return NULL;
+    return lnv_realloc(fa->inner, ptr, old_size, new_size, align);
+}
+
+static void vk_fail_free_(void *u, void *ptr, size_t size, size_t align)
+{
+    VkFailAlloc_ *fa = (VkFailAlloc_ *)u;
+    lnv_free(fa->inner, ptr, size, align);
+}
+
+static void test_vulkan_qa_audit_regressions(void)
+{
+    if (render_skip(LNV_GPU_BACKEND_VULKAN)) return;
+
+    /* 1. KI-155: OOM inside lnv_vk_bind_sets_ (during a render pass) must close dynamic rendering
+     * cleanly, not submit a half-recorded command buffer, and preserve pending initial_data. */
+    {
+        VkFailAlloc_ fa;
+        RenderFx f;
+        LnvContextDesc cd = lnv_context_desc_default();
+        LnvGpuDeviceDesc dd = lnv_gpu_device_desc_default();
+        LnvGpuBuffer vb = {0}, ub = {0}, init_buf = {0}, rb = {0};
+        LnvGpuBufferDesc bd;
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuColorAttachment att;
+        LnvGpuRenderPassDesc rp;
+        LnvGpuBindGroupEntry bge;
+        LnvGpuBindGroupDesc bgd;
+        const unsigned char init_bytes[16] = {
+            0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
+            0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF, 0x01
+        };
+        unsigned char got[16];
+        LnvResult sr;
+        uint32_t warm;
+
+        memset(&fa, 0, sizeof(fa));
+        fa.inner = lnv_default_allocator();
+        fa.iface.size = (uint32_t)sizeof(LnvAllocator);
+        fa.iface.alloc = vk_fail_alloc_;
+        fa.iface.realloc = vk_fail_realloc_;
+        fa.iface.free = vk_fail_free_;
+        fa.iface.user = &fa;
+
+        memset(&f, 0, sizeof(f));
+        cd.allocator = &fa.iface;
+        cd.flags = LNV_CONTEXT_CHECK_THREAD;
+        LNV_REQUIRE(lnv_context_create(&cd, &f.ctx) == LNV_OK);
+        dd.backend = LNV_GPU_BACKEND_VULKAN;
+        dd.flags = render_device_flags(LNV_GPU_BACKEND_VULKAN);
+        LNV_REQUIRE(lnv_gpu_device_create(f.ctx, &dd, &f.dev) == LNV_OK);
+        LNV_REQUIRE(render_fx_setup(&f));
+
+        memset(&bd, 0, sizeof(bd));
+        bd.size = (uint32_t)sizeof(bd);
+        bd.byte_size = sizeof(Vtx) * 3u;
+        bd.usage = LNV_GPU_BUFFER_VERTEX;
+        bd.memory = LNV_GPU_MEMORY_GPU;
+        LNV_CHECK_OK(lnv_gpu_buffer_create(f.dev, &bd, NULL, &vb));
+
+        memset(&bd, 0, sizeof(bd));
+        bd.size = (uint32_t)sizeof(bd);
+        bd.byte_size = sizeof(Params);
+        bd.usage = LNV_GPU_BUFFER_UNIFORM;
+        bd.memory = LNV_GPU_MEMORY_GPU;
+        LNV_CHECK_OK(lnv_gpu_buffer_create(f.dev, &bd, NULL, &ub));
+
+        /* Warm up device->scratch and f->cbs on both frame slots with clear-only submits
+         * (no bind groups), so f->pools stays NULL and fail_realloc hits lnv_vk_bind_sets_
+         * mid-pass! */
+        for (warm = 0; warm < 2u; ++warm) {
+            LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
+            LNV_CHECK_OK(lnv_gpu_acquire_command_buffer(f.dev, &cmd));
+            memset(&att, 0, sizeof(att));
+            att.texture = f.rt;
+            att.load = LNV_GPU_LOAD_CLEAR;
+            att.store = LNV_GPU_STORE_STORE;
+            memset(&rp, 0, sizeof(rp));
+            rp.color = &att;
+            rp.color_count = 1u;
+            lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+            lnv_gpu_cmd_set_pipeline(cmd, f.color);
+            lnv_gpu_cmd_set_vertex_buffer(cmd, 0u, vb, 0u);
+            lnv_gpu_cmd_set_viewport(cmd, 0.0f, 0.0f, (float)RT_SIZE, (float)RT_SIZE, 0.0f, 1.0f);
+            lnv_gpu_cmd_set_scissor(cmd, 0u, 0u, RT_SIZE, RT_SIZE);
+            lnv_gpu_cmd_end_render_pass(cmd);
+            LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+            LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+        }
+        LNV_CHECK_OK(lnv_gpu_wait_idle(f.dev));
+
+        /* Create a buffer with initial data right before the failing submit to verify its init
+         * copy is NOT lost when the submit fails mid-pass on OOM. */
+        memset(&bd, 0, sizeof(bd));
+        bd.size = (uint32_t)sizeof(bd);
+        bd.byte_size = sizeof(init_bytes);
+        bd.usage = LNV_GPU_BUFFER_COPY_SRC;
+        bd.memory = LNV_GPU_MEMORY_GPU;
+        LNV_CHECK_OK(lnv_gpu_buffer_create(f.dev, &bd, init_bytes, &init_buf));
+
+        bd.usage = LNV_GPU_BUFFER_COPY_DST;
+        bd.memory = LNV_GPU_MEMORY_READBACK;
+        LNV_CHECK_OK(lnv_gpu_buffer_create(f.dev, &bd, NULL, &rb));
+
+        LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
+        LNV_CHECK_OK(lnv_gpu_acquire_command_buffer(f.dev, &cmd));
+        memset(&att, 0, sizeof(att));
+        att.texture = f.rt;
+        att.load = LNV_GPU_LOAD_CLEAR;
+        att.store = LNV_GPU_STORE_STORE;
+        memset(&rp, 0, sizeof(rp));
+        rp.color = &att;
+        rp.color_count = 1u;
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_set_pipeline(cmd, f.color);
+        lnv_gpu_cmd_set_vertex_buffer(cmd, 0u, vb, 0u);
+        memset(&bge, 0, sizeof(bge));
+        bge.binding = 0u;
+        bge.buffer = ub;
+        bge.range = sizeof(Params);
+        bgd.entries = &bge;
+        bgd.entry_count = 1u;
+        lnv_gpu_cmd_set_bind_group(cmd, 0u, &bgd);
+        lnv_gpu_cmd_draw(cmd, 3u, 1u, 0u, 0u);
+        lnv_gpu_cmd_end_render_pass(cmd);
+
+        fa.fail_alloc = true;
+        sr = lnv_gpu_submit(f.dev, cmd);
+        fa.fail_alloc = false;
+        LNV_CHECK_EQ_INT(sr, LNV_ERR_OUT_OF_MEMORY);
+
+        /* Copy init_buf -> rb in a succeeding submit: init_bytes must still be uploaded! */
+        LNV_CHECK_OK(lnv_gpu_acquire_command_buffer(f.dev, &cmd));
+        lnv_gpu_cmd_copy_buffer(cmd, init_buf, 0u, rb, 0u, sizeof(init_bytes));
+        LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+        LNV_CHECK_OK(lnv_gpu_wait_idle(f.dev));
+        memset(got, 0, sizeof(got));
+        LNV_CHECK_OK(lnv_gpu_buffer_read(f.dev, rb, 0u, got, sizeof(got)));
+        LNV_CHECK(memcmp(got, init_bytes, sizeof(init_bytes)) == 0);
+
+        lnv_gpu_buffer_destroy(f.dev, rb);
+        lnv_gpu_buffer_destroy(f.dev, init_buf);
+        lnv_gpu_buffer_destroy(f.dev, ub);
+        lnv_gpu_buffer_destroy(f.dev, vb);
+        render_fx_destroy(&f, __LINE__);
+    }
+
+#if defined(_WIN32)
+    /* 2. KI-156 Path B: acquiring a swapchain image without presenting across > LNV_VK_ACQUIRE_RING
+     * consecutive frames must recycle semaphores cleanly without validation errors or exhausting images. */
+    if (!test_skip_presentation()) {
+        RenderFx f;
+        HWND hwnd;
+        LnvGpuSwapchainDesc sd;
+        LnvGpuSwapchain *sc = NULL;
+        int i;
+
+        LNV_REQUIRE(render_fx_init(&f, LNV_GPU_BACKEND_VULKAN));
+        hwnd = test_window(128, 128);
+        LNV_REQUIRE(hwnd != NULL);
+        memset(&sd, 0, sizeof(sd));
+        sd.size = (uint32_t)sizeof(sd);
+        sd.surface.kind = LNV_NATIVE_SURFACE_WIN32;
+        sd.surface.window = hwnd;
+        sd.width = 128u;
+        sd.height = 128u;
+        sd.format = LNV_GPU_FORMAT_BGRA8_UNORM;
+        sd.present_mode = LNV_GPU_PRESENT_FIFO;
+        LNV_CHECK_OK(lnv_gpu_swapchain_create(f.dev, &sd, &sc));
+
+        for (i = 0; i < 6; ++i) {
+            LnvGpuTexture back = {0};
+            LNV_CHECK_OK(lnv_gpu_begin_frame(f.dev, NULL));
+            LNV_CHECK_OK(lnv_gpu_swapchain_acquire(sc, &back));
+            /* Intentionally do not submit or present this frame. */
+            LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+        }
+        /* The common layer logs one warning per unpresented frame on the following acquire (5 total);
+         * verify there were no extra warnings/errors (e.g. Vulkan validation semaphore errors). */
+        LNV_CHECK_EQ_INT(f.log.warnings, 5);
+        f.log.warnings = 0;
+        lnv_gpu_swapchain_destroy(sc);
+        DestroyWindow(hwnd);
+        render_fx_destroy(&f, __LINE__);
+    }
+#endif
+}
+
 LNV_TEST_SUITE(gpu_vulkan) = {
     {"gpu.vulkan.device", test_vulkan_device},
     {"gpu.vulkan.recover", test_vulkan_recover},
@@ -841,5 +1048,6 @@ LNV_TEST_SUITE(gpu_vulkan) = {
 #endif
     {"gpu.vulkan.embed_vulkan", test_vulkan_embed},
     {"gpu.vulkan.ahb_plane", test_vulkan_ahb_plane},
+    {"gpu.vulkan.qa_audit_regressions", test_vulkan_qa_audit_regressions},
 };
 LNV_TEST_SUITE_COUNT(gpu_vulkan);
