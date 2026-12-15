@@ -143,6 +143,7 @@ typedef struct LnvMediaReader_ {
 
     /* Buffered initial peek window for unseekable streams so sniffing + metadata + decode share byte 0. */
     uint8_t            *prefix_buf;
+    size_t              prefix_cap; /* allocated bytes of prefix_buf (free with this size) */
     size_t              prefix_len;
     size_t              prefix_pos;
     bool                use_prefix;

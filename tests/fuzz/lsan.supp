@@ -3,3 +3,10 @@
 # configuration inside FcInitLoadConfigAndFonts on Ubuntu 24.04 runners.
 # Narrowly scoped to FcInitLoadConfigAndFonts only (never suppress all of libfontconfig).
 leak:FcInitLoadConfigAndFonts
+
+# Upstream LeakSanitizer suppression (KI-119):
+# libvorbis vorbisfile.c `_bisect_forward_serialno` returns when `_fetch_headers` fails for a later
+# chain link without freeing the serial-number list `_add_serialno` already allocated (8 bytes per
+# BOS page). Third-party sources stay unmodified (tools/deps/deps.py verify), so the leak is
+# suppressed only below that one function.
+leak:_bisect_forward_serialno

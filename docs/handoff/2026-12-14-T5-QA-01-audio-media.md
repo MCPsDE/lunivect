@@ -63,6 +63,25 @@ PR 2 叠在 PR `#228` 的分支上（AGENTS.md §3.7），目标分支先设为 
 
 - `13#13`：绝对时钟动画在时钟还没有采样时调用 set_speed/retarget，没有"当前时间"可锚定，行为不变（与 `lnv_timeline_set_speed` 要求 `has_clock_sample` 一致）。
 
-## media（计划 PR 3）
+## PR 3：media（分支 `claude/T5-QA-01-audio-media-3`）
 
-状态：`not started`。待核实：`12#1`、`12#2`/`27#1`、`12#3`、`12#4`、`12#5`、`27#2`、`12#6`/`27#3`、`12#7`、`12#8`、`12#9`、`12#10`、`12#11`、`12#12`、`12#13`、`12#14`、`12#15`、`12#16`、`12#17`、`28#32`、`12#18`、`12#19`、`12#20`、`28#34`。
+状态：`in progress`。云端额度用完，按负责人要求在这里收尾。PR 3 叠在 PR 2 的分支上（目标分支 `claude/T5-QA-01-audio-media-2`）。
+
+已修复（详见核实记录 §3）：
+- M-01 `12#1` Chained Ogg Vorbis 后续链节声道变少时堆越界读（高，KI-105），测试 `media.decode.qa_chained_vorbis_channel_change`，新增夹具和 fuzz 种子。
+- M-02 `12#2`/`27#1` 线程模式 seek 的音频 reset 在 worker 线程调用而失效（高，KI-106），测试 `media.player.qa_threaded_seek_resets_audio`。
+- M-03 `12#4` 不可 seek 来源的 `prefix_buf` 释放尺寸错误（中，KI-107），测试 `media.decode.qa_unseekable_prefix_free_size`。
+- M-04 `27#2` MF 视频字节流缺少 KI-066 的生命周期防护（中，KI-108），`implemented (untested on Windows)`，只做了 MinGW 语法检查。
+
+本地验证：`linux-clang-asan`（CI 环境变量）`ctest -R "^media\."` 11/11 通过，`fuzz.media_ogg_vorbis.replay` 通过；`linux-clang-tsan`（CI 的 `tsan.supp`）`lnv_media_tests media.player` 连续 3 次 7/7 通过、无报告。未跑 `linux-gcc-release` 全量构建，靠 CI。
+
+只读代码确认、未修复：
+- M-05 `12#3` MF CPU NV12 拷贝越界读（高，KI-109 open，未在 Windows 上测试），修法建议见核实记录。
+- M-06 `12#5` FFmpeg 层没有 extradata，MP4 H.264/HEVC 解不出帧（中，功能缺陷）。KI-100 至 KI-109 已用完，需要架构师分配编号。
+
+额外发现（不在 Gemini 列表里，未修复）：
+- 只能前向读取的 WAV 打不开（“invalid WAV/RF64 header”）：dr_wav 用 `SEEK_SET`，而 `dr_io_seek_common_` 在不可 seek 来源上只支持向前的 `SEEK_CUR`。
+- `media_video_mf.c` 的 `win_mfv_open_` 仍用不带 `LOAD_LIBRARY_SEARCH_SYSTEM32` 的 `LoadLibraryW`（音频那边在 KI-066 ③ 已改）。
+- 内置 libvorbis 在可 seek 模式下，第一条链节只有一页音频时会整条跳过（因此新夹具用 0.5 s、每页 100 ms）。
+
+`not started`：`12#6`/`27#3`、`12#7`、`12#8`、`12#9`、`12#10`、`12#11`、`12#12`、`12#13`、`12#14`、`12#15`、`12#16`、`12#17`、`28#32`、`12#18`、`12#19`、`12#20`、`28#34`。

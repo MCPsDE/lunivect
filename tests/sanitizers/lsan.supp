@@ -7,3 +7,6 @@ leak:libvulkan.so
 leak:libvulkan_lvp.so
 leak:libLLVM
 leak:libVkLayer_khronos_validation.so
+# Upstream libvorbis leak on a failed chain-link header read (KI-119); reached by the
+# media_ogg_vorbis corpus replay. Scoped to that one vorbisfile.c function.
+leak:_bisect_forward_serialno
