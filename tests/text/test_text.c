@@ -4564,6 +4564,7 @@ static void test_caret_linear_boundaries_and_alloc(void)
     lnv_context_destroy(ctx);
     lnv_tracking_allocator_stats(&tr, &st_after);
     LNV_CHECK_EQ_U64(st_after.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tr);
     free(ttf);
 }
 
