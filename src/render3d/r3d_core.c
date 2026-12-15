@@ -11,6 +11,19 @@ static bool r3d_is_pow2_(uint32_t v)
     return v != 0u && (v & (v - 1u)) == 0u;
 }
 
+static bool r3d_env_is_one_(const char *name)
+{
+#if defined(_MSC_VER)
+    char buf[8];
+    size_t len = 0u;
+    if (getenv_s(&len, buf, sizeof(buf), name) != 0 || len == 0u) return false;
+    return buf[0] == '1' && buf[1] == '\0';
+#else
+    const char *v = getenv(name);
+    return v != NULL && v[0] == '1' && v[1] == '\0';
+#endif
+}
+
 static uint32_t r3d_clamp_msaa_(uint32_t req, uint32_t max_msaa)
 {
     uint32_t s = req == 0u ? 1u : req;
@@ -92,6 +105,9 @@ static LnvResult r3d_populate_caps_(LnvRender3D *r3d)
                           ((r3d->desc.flags & LNV_R3D_FLAG_FORCE_STANDARD_Z) == 0u);
     c->hdr_active = hdr_ok;
     c->csm_uses_texture_array = (gc.features & LNV_GPU_FEATURE_TEXTURE_2D_ARRAY_RENDER_TARGET) != 0u;
+    if (r3d_env_is_one_("LNV_R3D_FORCE_CSM_ATLAS")) {
+        c->csm_uses_texture_array = false;
+    }
     c->forward_plus_active = false;
     c->gpu_morph_storage = (gc.features & LNV_GPU_FEATURE_VERTEX_STORAGE_BUFFERS) != 0u;
     return LNV_OK;

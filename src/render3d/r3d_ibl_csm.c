@@ -191,8 +191,9 @@ LnvResult lnv_r3d_ibl_init_(LnvRender3D *r3d)
     if (r != LNV_OK) return r;
     r3d->brdf_lut_dirty = true;
 
-    /* Dummy 4x4x1 CSM depth array texture (bound when no shadow-casting light is active). */
+    /* Dummy 4x4x1 depth array and 4x4 2D atlas depth texture (bound for whichever CSM path is inactive). */
     if (r3d->shadow_depth_format != LNV_GPU_FORMAT_UNDEFINED) {
+        bool hw_arr_rt = (r3d->gpu_caps.features & LNV_GPU_FEATURE_TEXTURE_2D_ARRAY_RENDER_TARGET) != 0u;
         memset(&td, 0, sizeof(td));
         td.size = (uint32_t)sizeof(td);
         td.format = r3d->shadow_depth_format;
@@ -202,9 +203,16 @@ LnvResult lnv_r3d_ibl_init_(LnvRender3D *r3d)
         td.sample_count = 1u;
         td.dimension = LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY;
         td.array_layers = 1u;
-        td.usage = LNV_GPU_TEXTURE_DEPTH_STENCIL | LNV_GPU_TEXTURE_SAMPLED;
+        td.usage = hw_arr_rt ? (LNV_GPU_TEXTURE_DEPTH_STENCIL | LNV_GPU_TEXTURE_SAMPLED) : LNV_GPU_TEXTURE_SAMPLED;
         td.debug_name = "r3d-csm-dummy";
         r = lnv_gpu_texture_create(r3d->device, &td, NULL, &r3d->csm_dummy);
+        if (r != LNV_OK) return r;
+
+        td.dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+        td.array_layers = 1u;
+        td.usage = LNV_GPU_TEXTURE_DEPTH_STENCIL | LNV_GPU_TEXTURE_SAMPLED;
+        td.debug_name = "r3d-csm-atlas-dummy";
+        r = lnv_gpu_texture_create(r3d->device, &td, NULL, &r3d->csm_atlas_dummy);
         if (r != LNV_OK) return r;
         r3d->csm_dummy_dirty = true;
     }
@@ -236,6 +244,7 @@ void lnv_r3d_ibl_shutdown_(LnvRender3D *r3d)
 
     lnv_gpu_texture_destroy(r3d->device, r3d->csm_depth);
     lnv_gpu_texture_destroy(r3d->device, r3d->csm_dummy);
+    lnv_gpu_texture_destroy(r3d->device, r3d->csm_atlas_dummy);
     lnv_gpu_texture_destroy(r3d->device, r3d->brdf_lut);
     lnv_gpu_texture_destroy(r3d->device, r3d->default_cube_black);
 
@@ -372,19 +381,36 @@ LnvResult lnv_r3d_ibl_ensure_ready_(LnvRender3D *r3d, LnvGpuCommandBuffer *cmd)
             }
         }
     }
-    if (r3d->csm_dummy_dirty && r3d->csm_dummy.id != 0u) {
-        LnvGpuDepthStencilAttachment dsa;
-        LnvGpuRenderPassDesc rp = lnv_gpu_render_pass_desc_default();
-        memset(&dsa, 0, sizeof(dsa));
-        dsa.texture = r3d->csm_dummy;
-        dsa.depth_load = LNV_GPU_LOAD_CLEAR;
-        dsa.depth_store = LNV_GPU_STORE_STORE;
-        dsa.clear_depth = 1.0f;
-        dsa.stencil_load = LNV_GPU_LOAD_DONT_CARE;
-        dsa.stencil_store = LNV_GPU_STORE_DONT_CARE;
-        rp.depth_stencil = &dsa;
-        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
-        lnv_gpu_cmd_end_render_pass(cmd);
+    if (r3d->csm_dummy_dirty) {
+        bool hw_arr_rt = (r3d->gpu_caps.features & LNV_GPU_FEATURE_TEXTURE_2D_ARRAY_RENDER_TARGET) != 0u;
+        if (hw_arr_rt && r3d->csm_dummy.id != 0u) {
+            LnvGpuDepthStencilAttachment dsa;
+            LnvGpuRenderPassDesc rp = lnv_gpu_render_pass_desc_default();
+            memset(&dsa, 0, sizeof(dsa));
+            dsa.texture = r3d->csm_dummy;
+            dsa.depth_load = LNV_GPU_LOAD_CLEAR;
+            dsa.depth_store = LNV_GPU_STORE_STORE;
+            dsa.clear_depth = 1.0f;
+            dsa.stencil_load = LNV_GPU_LOAD_DONT_CARE;
+            dsa.stencil_store = LNV_GPU_STORE_DONT_CARE;
+            rp.depth_stencil = &dsa;
+            lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+            lnv_gpu_cmd_end_render_pass(cmd);
+        }
+        if (r3d->csm_atlas_dummy.id != 0u) {
+            LnvGpuDepthStencilAttachment dsa;
+            LnvGpuRenderPassDesc rp = lnv_gpu_render_pass_desc_default();
+            memset(&dsa, 0, sizeof(dsa));
+            dsa.texture = r3d->csm_atlas_dummy;
+            dsa.depth_load = LNV_GPU_LOAD_CLEAR;
+            dsa.depth_store = LNV_GPU_STORE_STORE;
+            dsa.clear_depth = 1.0f;
+            dsa.stencil_load = LNV_GPU_LOAD_DONT_CARE;
+            dsa.stencil_store = LNV_GPU_STORE_DONT_CARE;
+            rp.depth_stencil = &dsa;
+            lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+            lnv_gpu_cmd_end_render_pass(cmd);
+        }
         r3d->csm_dummy_dirty = false;
     }
     return LNV_OK;
@@ -815,6 +841,7 @@ LnvResult lnv_r3d_csm_ensure_target_(LnvRender3D *r3d, uint32_t cascades)
 {
     LnvGpuTextureDesc td;
     LnvGpuTexture zero = {0};
+    uint32_t tile;
     LnvResult r;
     if (r3d->shadow_depth_format == LNV_GPU_FORMAT_UNDEFINED) return LNV_ERR_UNSUPPORTED;
     if (r3d->csm_depth.id != 0u && r3d->csm_cascades == cascades) return LNV_OK;
@@ -822,21 +849,37 @@ LnvResult lnv_r3d_csm_ensure_target_(LnvRender3D *r3d, uint32_t cascades)
     lnv_gpu_texture_destroy(r3d->device, r3d->csm_depth);
     r3d->csm_depth = zero;
     r3d->csm_cascades = 0u;
+    r3d->csm_tile_size = 0u;
 
     memset(&td, 0, sizeof(td));
     td.size = (uint32_t)sizeof(td);
     td.format = r3d->shadow_depth_format;
-    td.width = r3d->shadow_map_size;
-    td.height = r3d->shadow_map_size;
     td.mip_levels = 1u;
     td.sample_count = 1u;
-    td.dimension = LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY;
-    td.array_layers = cascades;
     td.usage = LNV_GPU_TEXTURE_DEPTH_STENCIL | LNV_GPU_TEXTURE_SAMPLED;
-    td.debug_name = "r3d-csm-depth";
+
+    if (r3d->caps.csm_uses_texture_array) {
+        tile = r3d->shadow_map_size;
+        td.width = tile;
+        td.height = tile;
+        td.dimension = LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY;
+        td.array_layers = cascades;
+        td.debug_name = "r3d-csm-depth";
+    } else {
+        /* 2x2 2D depth atlas fallback for devices without 2D_ARRAY render targets (e.g. GLES 3.0). */
+        uint32_t max_2d = r3d->gpu_caps.max_texture_2d >= 512u ? r3d->gpu_caps.max_texture_2d : 4096u;
+        tile = r3d->shadow_map_size;
+        while (tile * 2u > max_2d && tile > 256u) tile >>= 1u;
+        td.width = tile * 2u;
+        td.height = tile * 2u;
+        td.dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+        td.array_layers = 1u;
+        td.debug_name = "r3d-csm-atlas";
+    }
     r = lnv_gpu_texture_create(r3d->device, &td, NULL, &r3d->csm_depth);
     if (r != LNV_OK) return r;
     r3d->csm_cascades = cascades;
+    r3d->csm_tile_size = tile;
     return LNV_OK;
 }
 
