@@ -1,6 +1,6 @@
 # RFC-0022: GPU API 1.0 冻结前适配修订（B-01 至 B-10）与 Phase 6 3D / 计算 RHI 扩展
 
-- 状态：**Accepted（2026-12-14，Claude，PR #218；2026-12-15 依 `T6-RFC-01b` 修订 10 项规范核对发现，待 Claude 复核确认 3 项 Rev-OQ）**
+- 状态：**Accepted（2026-12-14，Claude，PR #218；2026-12-15 依 `T6-RFC-01b` 修订 10 项规范核对发现，3 项 Rev-OQ 已由 Claude 定案）**
 - 作者：Neon
 - 审查者：Claude（首席架构师）
 - 关联任务 / ADR / RFC：`T6-RFC-01`、`T6-GPU-01`、`T4S-GPU-01`（PR #216，B-01 至 B-10 定案）、`docs/tasks/phase5-7-taskbook.md`（PR #217 §2 第 1 行）、`docs/rendering/01-rhi.md`、`docs/rendering/03-renderer3d-scene3d.md`、`docs/rendering/04-backend-fit-d3d12-gles3.md`、`docs/rfc/0005-gpu-texture-arrays-and-timing.md`、`docs/rfc/0021-host-interface-evolution-and-abi.md`、`DECISIONS.md`（2026-12-14）
@@ -47,10 +47,9 @@ typedef uint32_t LnvGpuFormatFeatures;
 #define LNV_GPU_FORMAT_FEATURE_BLENDABLE     0x08u /* supports LnvGpuBlendState::enabled on a render target */
 #define LNV_GPU_FORMAT_FEATURE_SWAPCHAIN     0x10u /* supported by this device's default swapchain path */
 #define LNV_GPU_FORMAT_FEATURE_DEPTH_STENCIL 0x20u /* usable with LNV_GPU_TEXTURE_DEPTH_STENCIL */
-#define LNV_GPU_FORMAT_FEATURE_STORAGE       0x40u  /* usable with LNV_GPU_TEXTURE_STORAGE (write-only / typed UAV) */
+#define LNV_GPU_FORMAT_FEATURE_STORAGE       0x40u  /* usable with LNV_GPU_TEXTURE_STORAGE (write-only UAV in 1.0) */
 #define LNV_GPU_FORMAT_FEATURE_MSAA          0x80u  /* supports sample_count > 1 rendering (up to max_msaa_samples) */
 #define LNV_GPU_FORMAT_FEATURE_MSAA_RESOLVE  0x100u /* supports average MSAA resolve_texture (never set on integer formats such as R32_UINT) */
-#define LNV_GPU_FORMAT_FEATURE_STORAGE_RW    0x200u /* supports simultaneous read+write UAV in a single compute shader (optional per-format) */
 
 /**
  * Query the usages supported for `format` on `device` (RFC-0022 B-01).
@@ -364,7 +363,7 @@ typedef struct LnvGpuDepthStencilAttachment {
 1. **`LnvGpuPipelineDesc`（已有 `uint32_t size`，尾部追加）**：追加 `const LnvGpuDepthStencilState *depth_stencil;`（`NULL` 或 `format == UNDEFINED` 表示无深度/模板；`LNV_DESC_HAS` 守卫）。
    - **纯深度格式与模板状态校验**：当 `depth_stencil->format` 为纯深度格式（`LNV_GPU_FORMAT_D16_UNORM` 或 `LNV_GPU_FORMAT_D32_FLOAT`）且 `depth_stencil->stencil_test == true` 时，`lnv_gpu_pipeline_create` 返回 `LNV_ERR_INVALID_ARGUMENT`。
    - **只读深度附件校验**：当 `LnvGpuDepthStencilAttachment::depth_read_only == true` 时，若 `depth_load == LNV_GPU_LOAD_CLEAR`（清除本身为写操作，在 Vulkan 只读深度布局与 D3D11/D3D12 `D3D11_DSV_READ_ONLY_DEPTH` 下均不合法），`lnv_gpu_cmd_begin_render_pass` 置命令缓冲错误为 `LNV_ERR_INVALID_ARGUMENT`；若通道内绑定的管线设 `depth_write == true`，同样置 `LNV_ERR_INVALID_ARGUMENT`。
-   - **Vulkan `depthBiasClamp` 可选特性**：`src/gpu/vulkan/vulkan.c` 在设备创建时查询并按支持情况启用 `VkPhysicalDeviceFeatures::depthBiasClamp`，并据实填充 `LNV_GPU_FEATURE_DEPTH_BIAS_CLAMP`；当该特性未启用（无该特性的 Vulkan 设备或 GLES 3.0 核心）时，后端将 `depth_bias_clamp` 静默视为 `0.0f`（不送入非零值触发 Vulkan 验证错误；是否改为返回 `LNV_ERR_UNSUPPORTED` 见 §8 Rev-OQ-2）。
+   - **Vulkan `depthBiasClamp` 可选特性**：`src/gpu/vulkan/vulkan.c` 在设备创建时查询并按支持情况启用 `VkPhysicalDeviceFeatures::depthBiasClamp`，并据实填充 `LNV_GPU_FEATURE_DEPTH_BIAS_CLAMP`；当该特性未启用（无该特性的 Vulkan 设备或 GLES 3.0 核心）时，后端将 `depth_bias_clamp` 静默视为 `0.0f`（不送入非零值触发 Vulkan 验证错误；§8 Rev-OQ-2 已定案）。
 2. **仅深度通道（Shadow Pass）**：当 `depth_stencil != NULL`（管线与渲染通道均含深度附件）时，**允许 `color_target_count == 0` 且 `color_count == 0`**，此时 `LnvGpuPipelineDesc::fragment_shader` 可为 `{0}`（仅光栅化深度，如 CSM 阴影通道；带 alpha-test 的阴影通道仍可绑定片元着色器）。无深度附件时仍要求 `color_target_count >= 1`。
 3. **模板参考值命令**：
    `LNV_API void lnv_gpu_cmd_set_stencil_reference(LnvGpuCommandBuffer *cmd, uint32_t reference);`（在渲染通道内调用，仅取低 8 位；每个渲染通道开始默认复位为 `0u`；通道外调用为录制错误 `LNV_ERR_PRECONDITION`）。
@@ -469,11 +468,14 @@ typedef struct LnvGpuComputePipeline { uint64_t id; } LnvGpuComputePipeline;
 3. **`LNV_GPU_TEXTURE_STORAGE` 与 `LnvGpuBindGroupEntry` 扩展**：
    - 激活已有标志 `LNV_GPU_TEXTURE_STORAGE = 0x10u`（需 `LNV_GPU_FEATURE_STORAGE_TEXTURES` 且 `device_format_features` 含 `LNV_GPU_FORMAT_FEATURE_STORAGE`）；
    - **纹理维度限制**：`LNV_GPU_TEXTURE_STORAGE` 仅允许用于 `LNV_GPU_TEXTURE_DIMENSION_2D` 与 `LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY`（与 `CUBE` / `CUBE_ARRAY` 或 `sample_count > 1` 组合返回 `LNV_ERR_INVALID_ARGUMENT`）；公共层在 `lnv_gpu_cmd_set_bind_group` 中校验：`LNV_GPU_BINDING_STORAGE_TEXTURE` 必须绑定 `2D` 纹理、`LNV_GPU_BINDING_STORAGE_TEXTURE_ARRAY` 必须绑定 `2D_ARRAY` 纹理，维度不匹配置 `LNV_ERR_INVALID_ARGUMENT`；
-   - **只写 vs 同时读写与各后端格式特性（Vulkan 无格式存储图像 & Metal Tier）**：
-     - `LNV_GPU_FORMAT_FEATURE_STORAGE` 表示该格式在计算着色器中支持只写（或显式格式声明）存储纹理绑定；`LNV_GPU_FORMAT_FEATURE_STORAGE_RW` 表示该格式支持在同一计算着色器中对同一未标格式 `RWTexture2D*` 同时读写；
-     - **Vulkan**：设备创建时查询并按支持情况启用 `VkPhysicalDeviceFeatures::shaderStorageImageWriteWithoutFormat` 与 `shaderStorageImageReadWithoutFormat`；`STORAGE` 要求 `VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT` 且（若 SPIR-V 使用 `Image Format = Unknown`）已启用 `shaderStorageImageWriteWithoutFormat`（或由着色器显式声明 `[[vk::image_format(...)]]`）；`STORAGE_RW` 另需 `shaderStorageImageReadWithoutFormat`；
-     - **Metal**：`LNV_GPU_FORMAT_FEATURE_STORAGE` 按像素格式能力逐格式填充；`LNV_GPU_FORMAT_FEATURE_STORAGE_RW` 按 `MTLDevice::readWriteTextureSupport`（`MTLReadWriteTextureTier1` / `Tier2`）逐格式填充；
-     - **D3D11 / D3D12**：`STORAGE` 查 `D3D11_FORMAT_SUPPORT_TYPED_UNORDERED_ACCESS_VIEW` / `D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW`；`STORAGE_RW` 查 `D3D11_FORMAT_SUPPORT2_UAV_TYPED_LOAD` / `D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD`（见 §8 Rev-OQ-3）；
+   - **1.0 存储纹理只写不读与强制拦截机制（Rev-OQ-3 已定案：采用方案 B）**：
+     - 1.0 的 `LNV_GPU_TEXTURE_STORAGE` 仅支持**只写（write-only）**存储纹理，不新增 `LNV_GPU_FORMAT_FEATURE_STORAGE_RW`；需要读取纹理数据的计算着色器可将同一张纹理另作为采样纹理（`SAMPLED`）绑定读取，或使用两张纹理做乒乓（ping-pong）；
+     - **编译期与运行期双重强制**：
+       1. `shaderc` 在反射存储纹理绑定时，若发现着色器读取了存储纹理（SPIR-V 上存储图像变量缺少 `NonReadable` 修饰；HLSL 对 `RWTexture*` 做了 `Load` 或下标读），直接以**编译错误**拒绝，并在生成的着色器反射数据中写入存储纹理访问标记（标明该着色器已通过只写校验、不读存储纹理）；
+       2. 运行期 `lnv_gpu_compute_pipeline_create`（及含存储纹理绑定的管线创建）核对 `shaderc` 写入反射数据的该标志：缺失该标志或标志表明着色器会读取存储纹理时，一律返回 `LNV_ERR_UNSUPPORTED`；
+     - **Vulkan**：设备创建时仅查询并按支持情况启用 `VkPhysicalDeviceFeatures::shaderStorageImageWriteWithoutFormat`（**不再**查询或启用 `shaderStorageImageReadWithoutFormat`）；`LNV_GPU_FORMAT_FEATURE_STORAGE` 要求 `VK_FORMAT_FEATURE_STORAGE_IMAGE_BIT` 且（若 SPIR-V 使用 `Image Format = Unknown`）已启用 `shaderStorageImageWriteWithoutFormat`（或由着色器显式声明 `[[vk::image_format(...)]]`）；
+     - **Metal / D3D11 / D3D12**：Metal 按像素格式的写入能力逐格式填充 `LNV_GPU_FORMAT_FEATURE_STORAGE`；D3D11 / D3D12 查 `D3D11_FORMAT_SUPPORT_TYPED_UNORDERED_ACCESS_VIEW` / `D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW`；
+     - **1.x 扩展方向**：后续如需支持同着色器读写存储纹理，可追加新格式能力位与绑定访问标志，不破坏 1.0 ABI；
    - 在 `LnvGpuBindGroupEntry` 末尾（1.0 前扩充，零初始化默认 0）追加：
      ```c
      uint32_t mip_level;    /* STORAGE_TEXTURE[_ARRAY] only: target mip level (0 for SAMPLED textures) */
@@ -560,7 +562,7 @@ LNV_API void lnv_gpu_cmd_dispatch_indirect(LnvGpuCommandBuffer *cmd, LnvGpuBuffe
 
 ### 3.6 间接绘制（`INDIRECT`）与纹理间拷贝
 
-- **Vulkan `drawIndirectFirstInstance` 门控**：Vulkan 规范（`VUID-VkDrawIndirectCommand-firstInstance-00501`）规定未启用可选特性 `VkPhysicalDeviceFeatures::drawIndirectFirstInstance` 时，间接绘制缓冲中的 `firstInstance` 必须为 `0`（而间接缓冲可由 GPU 计算着色器写入，CPU 无法可靠拦截）。`src/gpu/vulkan/vulkan.c` 在设备创建时查询并启用 `drawIndirectFirstInstance`；**本 RFC 规定 Vulkan 后端仅在 `drawIndirectFirstInstance` 受支持并已启用时才置位 `LNV_GPU_FEATURE_INDIRECT_DRAW`**，确保所有报告 `INDIRECT_DRAW` 的设备无条件支持完整的 `LnvGpuDrawIndirectArgs` / `LnvGpuDrawIndexedIndirectArgs` 语义（含非零 `first_instance`；是否拆出独立能力位见 §8 Rev-OQ-1）。
+- **Vulkan `drawIndirectFirstInstance` 门控**：Vulkan 规范（`VUID-VkDrawIndirectCommand-firstInstance-00501`）规定未启用可选特性 `VkPhysicalDeviceFeatures::drawIndirectFirstInstance` 时，间接绘制缓冲中的 `firstInstance` 必须为 `0`（而间接缓冲可由 GPU 计算着色器写入，CPU 无法可靠拦截）。`src/gpu/vulkan/vulkan.c` 在设备创建时查询并启用 `drawIndirectFirstInstance`；**本 RFC 规定 Vulkan 后端仅在 `drawIndirectFirstInstance` 受支持并已启用时才置位 `LNV_GPU_FEATURE_INDIRECT_DRAW`**，确保所有报告 `INDIRECT_DRAW` 的设备无条件支持完整的 `LnvGpuDrawIndirectArgs` / `LnvGpuDrawIndexedIndirectArgs` 语义（含非零 `first_instance`；§8 Rev-OQ-1 已定案）。
 
 ```c
 /* Standard indirect command layouts (byte-identical across D3D11, D3D12, Vulkan, Metal): */
@@ -639,7 +641,7 @@ LNV_API void lnv_gpu_cmd_copy_texture(LnvGpuCommandBuffer *cmd,
 | 独立混合 / 写掩码（B-04） | 1 | 1 | `independentBlend` | 1 | 0（ES 3.2/扩展 1） | `LNV_GPU_FEATURE_INDEPENDENT_BLEND` | `LNV_ERR_UNSUPPORTED` |
 | `base_vertex != 0`（B-06） | 1 | 1 | 1 | 1 | 0（ES 3.2/扩展 1） | `LNV_GPU_FEATURE_DRAW_BASE_VERTEX` | `LNV_ERR_UNSUPPORTED` |
 | 各向异性过滤（B-09） | 1（16） | 1（16） | `samplerAnisotropy` | 1（16） | 0（`EXT` 扩展 1） | `LNV_GPU_FEATURE_ANISOTROPY` + `max_anisotropy` | 静默钳位至上限（不报错） |
-| 深度偏移钳位 `depth_bias_clamp` | 1 | 1 | `depthBiasClamp` | 1 | 0 | `LNV_GPU_FEATURE_DEPTH_BIAS_CLAMP` | 静默视为 `0.0f`（见 Rev-OQ-2） |
+| 深度偏移钳位 `depth_bias_clamp` | 1 | 1 | `depthBiasClamp` | 1 | 0 | `LNV_GPU_FEATURE_DEPTH_BIAS_CLAMP` | 静默视为 `0.0f`（Rev-OQ-2 已定案） |
 | 深度 `[0,1]` / 反向 Z | 1 | 1 | 1 | 1 | 0（`EXT_clip_control` 1） | `LNV_GPU_FEATURE_DEPTH_CLIP_ZERO_TO_ONE` | 上层按能力位退回常规 Z |
 | 深度/模板（`D16_UNORM`） | 1 | 1 | 1（规范必选） | 1 | 1（核心） | `FORMAT_FEATURE_DEPTH_STENCIL` | `LNV_ERR_UNSUPPORTED` |
 | 深度（`D32_FLOAT`） | 1 | 1 | 按设备查询（与 D24 至少择一） | 1 | 1（核心） | `FORMAT_FEATURE_DEPTH_STENCIL` | `LNV_ERR_UNSUPPORTED` |
@@ -651,7 +653,7 @@ LNV_API void lnv_gpu_cmd_copy_texture(LnvGpuCommandBuffer *cmd,
 | `cmd_copy_texture`（纹理间拷贝，OQ-4） | 1（全格式） | 1（全格式） | 1（全格式） | 1（全格式） | 可渲染颜色格式走 [`glBlitFramebuffer`](https://registry.khronos.org/OpenGL-Refpages/es3.0/html/glBlitFramebuffer.xhtml)；深度及不可渲染格式缺 [`glCopyImageSubData`](https://registry.khronos.org/OpenGL-Refpages/es3/html/glCopyImageSubData.xhtml)（ES 3.2）/[`GL_EXT_copy_image`](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_copy_image.txt)/[`GL_OES_copy_image`](https://registry.khronos.org/OpenGL/extensions/OES/OES_copy_image.txt) 时不支持 | `FORMAT_FEATURE_RENDER_TARGET`（或后端扩展） | `LNV_ERR_UNSUPPORTED` |
 | 计算着色器与计算通道 | 1 | 1 | 1 | 1 | **0**（ES 3.1+） | `LNV_GPU_FEATURE_COMPUTE` | `LNV_ERR_UNSUPPORTED` |
 | `STORAGE` 缓冲 | 1 | 1 | 1 | 1 | **0**（ES 3.1+） | `LNV_GPU_FEATURE_STORAGE_BUFFERS` | `LNV_ERR_UNSUPPORTED` |
-| `STORAGE` 纹理（只写 / 读写） | 逐格式（`TYPED_UAV` / `UAV_TYPED_LOAD`） | 逐格式（`TYPED_UAV` / `UAV_TYPED_LOAD`） | 逐格式（`STORAGE_IMAGE_BIT` + `shaderStorageImageWrite/ReadWithoutFormat`） | 逐格式（`STORAGE_RW` 按 `readWriteTextureSupport` Tier） | **0**（ES 3.1+） | `STORAGE_TEXTURES` + `FORMAT_FEATURE_STORAGE` / `FORMAT_FEATURE_STORAGE_RW` | `LNV_ERR_UNSUPPORTED` |
+| `STORAGE` 纹理（1.0 只写） | 逐格式（`TYPED_UAV`） | 逐格式（`TYPED_UAV`） | 逐格式（`STORAGE_IMAGE_BIT` + `shaderStorageImageWriteWithoutFormat`） | 逐格式（可写像素格式） | **0**（ES 3.1+） | `STORAGE_TEXTURES` + `FORMAT_FEATURE_STORAGE`（`shaderc` 拦截读取 + 运行期核对反射标志） | `LNV_ERR_UNSUPPORTED` |
 | 顶点阶段只读存储缓冲 | 1 | 1 | 1 | 1 | **0** | `LNV_GPU_FEATURE_VERTEX_STORAGE_BUFFERS` | `LNV_ERR_UNSUPPORTED` |
 | `INDIRECT` 绘制 / 分派 | 1 | 1 | `drawIndirectFirstInstance` | 1 | **0**（ES 3.1+） | `LNV_GPU_FEATURE_INDIRECT_DRAW` | `LNV_ERR_UNSUPPORTED` |
 | UBO 大小 / 槽位上限（B-05） | 64 KiB / 14 | 64 KiB / 14 | ≥ 64 KiB / 14 | 64 KiB / 14 | ≥ 16 KiB / 12 | `max_uniform_block_size` / `max_uniform_blocks_per_stage` | `LNV_ERR_LIMIT_EXCEEDED` |
@@ -724,7 +726,7 @@ LNV_API void lnv_gpu_cmd_copy_texture(LnvGpuCommandBuffer *cmd,
    - `cmd_copy_texture` 跨 mip/layer 复制回读验证；负面校验：`NULL` 区域、尺寸不相等、格式不一致（如 `RGBA8_UNORM` vs `RGBA8_UNORM_SRGB`）、同 `(texture, mip, layer)` 矩形重叠均置 `LNV_ERR_INVALID_ARGUMENT`；
    - 含深度纹理、MSAA 纹理、立方体贴图、存储缓冲/纹理与计算管线的设备模拟丢失恢复测试（D3D11/Vulkan），句柄保持有效且零泄漏；
    - 稳态 3D 帧（含计算通道 + 深度/MSAA 渲染通道）计数分配器验证 0 次堆分配；
-   - `tools/shaderc/test_shaderc.py` 新增计算着色器（含 `workgroup_size[3]` 反射）、`TextureCube`/`TextureCubeArray`、`ByteAddressBuffer`/`RWByteAddressBuffer`/`RWTexture2D`/`RWTexture2DArray` 与 B-10 参数反射单元测试。
+   - `tools/shaderc/test_shaderc.py` 新增计算着色器（含 `workgroup_size[3]` 反射）、`TextureCube`/`TextureCubeArray`、`ByteAddressBuffer`/`RWByteAddressBuffer`/`RWTexture2D`/`RWTexture2DArray`（含读取存储纹理被 `shaderc` 拒绝与只写反射标志校验）与 B-10 参数反射单元测试。
 
 ---
 
@@ -741,13 +743,13 @@ LNV_API void lnv_gpu_cmd_copy_texture(LnvGpuCommandBuffer *cmd,
 
 ---
 
-## 8. `T6-RFC-01b` 修订记录与待架构师确认项（2026-12-15）
+## 8. `T6-RFC-01b` 修订记录与定案（2026-12-15）
 
 对照跨规范核对清单（10 项发现），本修订稿已完成以下 10 项补正：
 1. `LnvGpuShaderDesc` 尾部追加 `uint32_t workgroup_size[3]`（Metal `threadsPerThreadgroup` 必需，由 `shaderc` 从 `[numthreads]` 反射填充）；
-2. Vulkan 查询并启用 `drawIndirectFirstInstance`，并由其门控 `LNV_GPU_FEATURE_INDIRECT_DRAW`（见 Rev-OQ-1）；
-3. `LnvGpuDepthStencilState::depth_bias` 改为 `int32_t`（对齐 D3D11/D3D12），并补充 Vulkan `depthBiasClamp` 启用与 `LNV_GPU_FEATURE_DEPTH_BIAS_CLAMP` 降级规则（见 Rev-OQ-2）；
-4. 区分 `LNV_GPU_FORMAT_FEATURE_STORAGE`（只写）与 `LNV_GPU_FORMAT_FEATURE_STORAGE_RW`（同时读写），按 Vulkan `shaderStorageImageWrite/ReadWithoutFormat` 与 Metal `readWriteTextureSupport` Tier 逐格式上报（见 Rev-OQ-3）；
+2. Vulkan 查询并启用 `drawIndirectFirstInstance`，并由其门控 `LNV_GPU_FEATURE_INDIRECT_DRAW`（Rev-OQ-1 已定案）；
+3. `LnvGpuDepthStencilState::depth_bias` 改为 `int32_t`（对齐 D3D11/D3D12），并补充 Vulkan `depthBiasClamp` 启用与 `LNV_GPU_FEATURE_DEPTH_BIAS_CLAMP` 降级规则（Rev-OQ-2 已定案）；
+4. 1.0 存储纹理收紧为只写不读（不增 `STORAGE_RW`）：`shaderc` 在反射时拦截对存储纹理的读取并写入只写校验标志，运行期管线创建核对标志缺失或含读操作返回 `LNV_ERR_UNSUPPORTED`；Vulkan 仅需 `shaderStorageImageWriteWithoutFormat`（Rev-OQ-3 已定案）；
 5. 新增 `LNV_GPU_FORMAT_FEATURE_MSAA_RESOLVE` 并显式拒绝整数颜色格式（`R32_UINT`）的 MSAA Resolve；
 6. 拆分 `LNV_GPU_BINDING_STORAGE_TEXTURE`（`2D`）与 `LNV_GPU_BINDING_STORAGE_TEXTURE_ARRAY`（`2D_ARRAY`），禁止 `CUBE`/`CUBE_ARRAY` 使用 `STORAGE`；
 7. 为 `LnvGpuComputePipelineDesc` 补齐 `LNV_GPU_COMPUTE_PIPELINE_DESC_SIZE_1_0`、`lnv_gpu_compute_pipeline_desc_default()` 及 §5.4/§5.5 门禁登记；
@@ -755,14 +757,13 @@ LNV_API void lnv_gpu_cmd_copy_texture(LnvGpuCommandBuffer *cmd,
 9. 补全 `depth_read_only` 禁止 `LOAD_CLEAR`、纯深度格式禁止 `stencil_test`，以及 `cmd_copy_texture` 要求 `identical format`、非 NULL 区域与禁止同 subresource 重叠拷贝；
 10. Metal `D24_UNORM_S8_UINT` 改为按 `isDepth24Stencil8PixelFormatSupported` 查询（避免在 Intel Mac 误报），并同步 `RFC-0021` §4.3 允许 64 位能力位掩码使用 `uint64_t`。
 
-### 待架构师确认项（3 项，均已按推荐方案写入正文）
+### 已定案的修订决策（Rev-OQ-1 至 Rev-OQ-3，Claude，2026-12-15）
 
-- **Rev-OQ-1（Vulkan `drawIndirectFirstInstance`）**：
-  - **推荐（方案 A，已写入正文）**：Vulkan 仅在支持并启用 `drawIndirectFirstInstance` 时置位 `LNV_GPU_FEATURE_INDIRECT_DRAW`，避免 GPU 写入间接缓冲时无法在 CPU 校验 `first_instance == 0`。
-  - 备选（方案 B）：拆出 `LNV_GPU_FEATURE_INDIRECT_FIRST_INSTANCE`，未置位时由调用方保证间接缓冲内 `first_instance == 0`。
-- **Rev-OQ-2（无 `depthBiasClamp` 时传入非零 `depth_bias_clamp`）**：
-  - **推荐（方案 A，已写入正文）**：新增 `LNV_GPU_FEATURE_DEPTH_BIAS_CLAMP` 供查询；设备不支持时后端静默将 `depth_bias_clamp` 视为 `0.0f`（与原 GLES 3.0 核心行为一致，阴影管线可无缝降级）。
-  - 备选（方案 B）：不支持时在 `lnv_gpu_pipeline_create` 返回 `LNV_ERR_UNSUPPORTED`。
-- **Rev-OQ-3（`STORAGE_TEXTURE` 读写能力表达）**：
-  - **推荐（方案 A，已写入正文）**：保留 `LNV_GPU_FORMAT_FEATURE_STORAGE`（只写/显式格式）并新增 `LNV_GPU_FORMAT_FEATURE_STORAGE_RW`（同着色器同时读写，按 Vulkan `Read/WriteWithoutFormat`、Metal `readWriteTextureSupport`、D3D `UAV_TYPED_LOAD` 逐格式填充）。
-  - 备选（方案 B）：1.0 仅支持只写 `STORAGE_TEXTURE`，不新增 `STORAGE_RW` 位，读写留至 1.x。
+- **Rev-OQ-1（Vulkan `drawIndirectFirstInstance`）：已定案（Claude，2026-12-15）— 采用方案 A。**
+  - Vulkan 仅在支持并启用 `drawIndirectFirstInstance` 时置位 `LNV_GPU_FEATURE_INDIRECT_DRAW`。间接缓冲可由 GPU 写入，CPU 无法校验 `first_instance == 0`，方案 B 等价于把未定义行为交给调用方；且缺该特性的多为老移动 GPU，GLES 3.0 后端本来就无间接绘制，上层 Render3D 无论如何需提供无间接绘制路径，方案 A 不增加额外工作量。
+- **Rev-OQ-2（无 `depthBiasClamp` 时传入非零 `depth_bias_clamp`）：已定案（Claude，2026-12-15）— 采用方案 A。**
+  - 不支持时静默按 `0.0f` 处理，并提供 `LNV_GPU_FEATURE_DEPTH_BIAS_CLAMP` 供查询；与本 RFC 对各向异性过滤的静默钳位策略一致（仅影响画质的参数不报错），且 GLES 3.0 核心本无 clamp。
+- **Rev-OQ-3（`STORAGE_TEXTURE` 读写能力表达）：已定案（Claude，2026-12-15）— 采用方案 B。**
+  - 1.0 存储纹理**只写不读**，不新增 `LNV_GPU_FORMAT_FEATURE_STORAGE_RW`，由 `shaderc` 反射拦截读取（SPIR-V 缺少 `NonReadable` 或 HLSL 对 `RWTexture*` 做 `Load`/下标读即报编译错误）并在运行期管线创建核对反射标志（缺失或表明会读则返回 `LNV_ERR_UNSUPPORTED`）；Vulkan 仅启用 `shaderStorageImageWriteWithoutFormat`。
+  - 理由：方案 A 仅靠查询位无法拦截误读，会导致 Vulkan 违反 `shaderStorageImageReadWithoutFormat` 触发未定义行为（D3D11 FL11_0 与 Metal Tier1 也仅极少数格式可读），而逐格式读写校验属 Phase 6 用不上的额外工作量；需要读取的场景可将同一纹理另绑为采样纹理或用双纹理乒乓。
+  - **1.x 扩展方向（原方案 A）**：后续如需同着色器读写存储纹理，可追加新的格式能力位与绑定访问标志，属于纯增量扩展，不破坏 1.0 ABI。
