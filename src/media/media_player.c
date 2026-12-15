@@ -720,6 +720,7 @@ static LnvResult mp_worker_exec_seek_(LnvMediaPlayer *p, int64_t target_ns, LnvM
     int64_t landed_ns = target_ns < 0 ? 0 : target_ns;
     LnvMediaSeekMode dec_mode = (mode == LNV_MEDIA_SEEK_SCRUB) ? LNV_MEDIA_SEEK_FAST : mode;
     LnvMediaVideoFrame *first_frame = NULL;
+    bool video_timed_out = false;
     LnvResult r = LNV_OK;
     bool reset_audio = false;
 
@@ -727,6 +728,11 @@ static LnvResult mp_worker_exec_seek_(LnvMediaPlayer *p, int64_t target_ns, LnvM
         r = lnv_media_video_decoder_seek_worker_(p->video_dec, landed_ns, dec_mode, &landed_ns);
         if (r != LNV_OK) return r;
         r = lnv_media_video_decoder_read_frame_worker_(p->video_dec, &first_frame);
+        if (r == LNV_ERR_TIMEOUT) {
+            video_timed_out = true;
+            first_frame = NULL;
+            r = LNV_OK;
+        }
         if (r != LNV_OK) return r;
         if (first_frame != NULL) {
             landed_ns = first_frame->info.pts_ns;
@@ -763,7 +769,7 @@ static LnvResult mp_worker_exec_seek_(LnvMediaPlayer *p, int64_t target_ns, LnvM
         p->audio_reset_seq++;
     }
     mp_video_q_clear_locked_(p);
-    p->video_eof = (first_frame == NULL && p->video_dec != NULL);
+    p->video_eof = (!video_timed_out && first_frame == NULL && p->video_dec != NULL);
     p->audio_eof = (p->audio_dec == NULL);
     p->audio_eos_marked = false;
     p->late_streak = 0u;
@@ -917,6 +923,10 @@ static LnvResult mp_worker_step_once_(LnvMediaPlayer *p, uint32_t max_video_fram
         {
             LnvMediaVideoFrame *f = NULL;
             r = lnv_media_video_decoder_read_frame_worker_(p->video_dec, &f);
+            if (r == LNV_ERR_TIMEOUT) {
+                /* Transient timeout: no frame produced this iteration; keep state and retry later. */
+                break;
+            }
             if (r != LNV_OK) {
                 lnv_mutex_lock(&p->mtx);
                 if (r != LNV_ERR_DEVICE_LOST) {
@@ -1584,6 +1594,11 @@ LnvResult lnv_media_player_position(const LnvMediaPlayer *player, LnvMediaPositi
     out_pos->state = player->state;
     lnv_mutex_unlock(&mp->mtx);
     return LNV_OK;
+}
+
+LnvMediaVideoDecoder *lnv_media_player_video_decoder_for_test_(LnvMediaPlayer *player)
+{
+    return (player != NULL) ? player->video_dec : NULL;
 }
 
 bool lnv_media_player_poll_event(LnvMediaPlayer *player, LnvMediaPlayerEvent *out_event)

@@ -991,11 +991,13 @@ LNV_API LnvResult lnv_media_video_decoder_read_frame(LnvMediaVideoDecoder *decod
 
 Decode the next video frame in presentation order.
 Returns LNV_OK with `*out_frame == NULL` at clean EOF.
+Returns LNV_ERR_TIMEOUT when no decoded frame became available within this call
+(call again later; not EOF and not a fatal stream error).
 
 @thread owner-thread of `gpu` if created with `gpu != NULL`; otherwise any-thread (non-concurrent)
 @ownership Caller owns returned `*out_frame` (refcount = 1); release with lnv_media_video_frame_release.
-@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_IO, LNV_ERR_INVALID_DATA,
-        LNV_ERR_DEVICE_LOST, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
+@return LNV_OK, LNV_ERR_TIMEOUT, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_IO,
+        LNV_ERR_INVALID_DATA, LNV_ERR_DEVICE_LOST, LNV_ERR_LIMIT_EXCEEDED, or LNV_ERR_OUT_OF_MEMORY.
 @stability experimental
 
 #### `lnv_media_video_decoder_seek`
