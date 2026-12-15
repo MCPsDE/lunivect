@@ -355,6 +355,19 @@ void lnv_text_color_destroy_(LnvTextEngine *engine);
 void lnv_text_compute_uax14_breaks_(const uint32_t *cps, size_t cp_count, const char *lang,
                                     LnvTextLineBreak mode, char *out_breaks);
 
+/* Allocator-aware UAX #29 boundary step (boundaries.c; uses `alloc` when non-NULL, KI-116). */
+size_t lnv_text_boundary_step_alloc_(const LnvAllocator *alloc, const char *text, size_t len,
+                                     size_t offset, const char *lang, bool is_word, bool forward);
+
+/* Internal complexity counters & COLRv1 affine-invert test hook (KI-115, KI-116). */
+void     lnv_text_perf_reset_counters_(void);
+void     lnv_text_perf_add_layout_scan_steps_(uint64_t steps);
+void     lnv_text_perf_add_boundary_pass_(void);
+uint64_t lnv_text_perf_layout_scan_steps_(void);
+uint64_t lnv_text_perf_boundary_passes_(void);
+bool     lnv_text_color_affine_invert_for_test_(float xx, float xy, float yx, float yy,
+                                                float dx, float dy, float out6[6]);
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_TEXT_INTERNAL_H */
