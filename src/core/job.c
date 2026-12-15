@@ -381,9 +381,10 @@ LnvResult lnv_job_parallel_for(const LnvJobExecutor *executor, size_t count, siz
     if (count == 0) return LNV_OK;
     concurrency = executor->concurrency != 0 ? executor->concurrency : 1u;
     if (grain == 0) {
-        /* About 8 ranges per participant: balances load without much cursor traffic. */
+        /* About 8 ranges per participant: balances load without much cursor traffic.
+         * Use overflow-free ceiling division so count near SIZE_MAX cannot wrap (T5-QA-01 #11). */
         uint64_t target = (uint64_t)concurrency * 8u + 8u;
-        grain = (size_t)(((uint64_t)count + target - 1u) / target);
+        grain = (size_t)(((uint64_t)count / target) + (((uint64_t)count % target) != 0u ? 1u : 0u));
         if (grain == 0) grain = 1;
     }
     p.fn = fn;

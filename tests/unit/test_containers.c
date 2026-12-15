@@ -306,6 +306,59 @@ static void test_mpmc_full_empty(void)
     lnv_mpmc_queue_destroy(&q);
 }
 
+/* [28#36] Public LnvResult APIs in Core must validate NULL pointers and zero *out_* on every failure path. */
+static void test_qa_out_params_zeroed_on_failure(void)
+{
+    LnvVec v;
+    void *elem = (void *)(uintptr_t)0xDEADu;
+    LnvStrIntern intern;
+    uint32_t sid = 0xCAFEu;
+    uint64_t handle = 0xBEEFu;
+    void *payload = (void *)(uintptr_t)0xFEEDu;
+    char buf[32];
+    size_t olen = 99u;
+    void *fdata = (void *)(uintptr_t)0x1234u;
+    size_t fsz = 88u;
+    LnvPakEntryInfo pinfo;
+    LnvThread *th = (LnvThread *)(uintptr_t)0x5678u;
+
+    lnv_vec_init(&v, NULL, sizeof(int), LNV_ALIGNOF(int));
+    LNV_CHECK_EQ_INT(lnv_vec_emplace(&v, NULL), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_vec_emplace(NULL, &elem), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(elem == NULL);
+    lnv_vec_destroy(&v);
+
+    lnv_str_intern_init(&intern, NULL, 0u);
+    LNV_CHECK_EQ_INT(lnv_str_intern(&intern, LNV_STR("abc"), NULL), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_str_intern(NULL, LNV_STR("abc"), &sid), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_U64(sid, 0u);
+    sid = 0xCAFEu;
+    LNV_CHECK_EQ_INT(lnv_str_intern(&intern, lnv_str_make(NULL, 3u), &sid), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_U64(sid, 0u);
+    lnv_str_intern_destroy(&intern);
+
+    LNV_CHECK_EQ_INT(lnv_handle_table_create(NULL, &handle, &payload), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_U64(handle, LNV_HANDLE_NULL);
+    LNV_CHECK(payload == NULL);
+
+    LNV_CHECK_EQ_INT(lnv_path_normalize(NULL, 3u, buf, sizeof(buf), &olen), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_U64(olen, 0u);
+    olen = 77u;
+    LNV_CHECK_EQ_INT(lnv_res_uri_to_path(NULL, 6u, buf, sizeof(buf), &olen), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_U64(olen, 0u);
+
+    LNV_CHECK_EQ_INT(lnv_fs_read_all(NULL, "missing", NULL, 64u, &fdata, &fsz), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(fdata == NULL);
+    LNV_CHECK_EQ_U64(fsz, 0u);
+
+    memset(&pinfo, 0xAA, sizeof(pinfo));
+    LNV_CHECK_EQ_INT(lnv_pak_entry_info(NULL, 0u, &pinfo), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(pinfo.path == NULL && pinfo.unpacked_size == 0u && pinfo.path_len == 0u);
+
+    LNV_CHECK_EQ_INT(lnv_thread_create(NULL, NULL, NULL, "bad", &th), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(th == NULL);
+}
+
 LNV_TEST_SUITE(containers) = {
     {"containers.vec_ops", test_vec_ops},
     {"containers.vec_oom_keeps_contents", test_vec_oom_keeps_contents},
@@ -316,5 +369,6 @@ LNV_TEST_SUITE(containers) = {
     {"containers.spsc_count_observer", test_spsc_count_observer},
     {"containers.mpmc_threads", test_mpmc_threads},
     {"containers.mpmc_full_empty", test_mpmc_full_empty},
+    {"containers.qa_out_params_zeroed_on_failure", test_qa_out_params_zeroed_on_failure},
 };
 LNV_TEST_SUITE_COUNT(containers);
