@@ -15,6 +15,7 @@
 void lnv_gpu_cmd_reset_(LnvGpuCommandBuffer *cmd)
 {
     lnv_vec_clear(&cmd->cmds);
+    lnv_vec_clear(&cmd->readback_writes);
     cmd->error = LNV_OK;
     cmd->draws = 0;
     cmd->in_pass = false;
@@ -1328,7 +1329,11 @@ void lnv_gpu_cmd_copy_buffer(LnvGpuCommandBuffer *cmd, LnvGpuBuffer src, uint64_
     c->u.copy_buffer.dst = d->native;
     c->u.copy_buffer.dst_offset = dst_offset;
     c->u.copy_buffer.size = size;
-    if (d->desc.memory == LNV_GPU_MEMORY_READBACK) d->last_write_frame = dev->frame;
+    if (d->desc.memory == LNV_GPU_MEMORY_READBACK) {
+        if (lnv_vec_push(&cmd->readback_writes, &dst) != LNV_OK) {
+            lnv_gpu_cmd_fail_(cmd, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
+        }
+    }
 }
 
 void lnv_gpu_cmd_copy_texture_to_buffer(LnvGpuCommandBuffer *cmd, LnvGpuTexture src, const LnvGpuTextureRegion *region,
@@ -1396,7 +1401,9 @@ void lnv_gpu_cmd_copy_texture_to_buffer(LnvGpuCommandBuffer *cmd, LnvGpuTexture 
     c->u.copy_texture.texture = t->native;
     c->u.copy_texture.format = t->desc.format;
     c->u.copy_texture.region = reg;
-    d->last_write_frame = dev->frame;
+    if (lnv_vec_push(&cmd->readback_writes, &dst) != LNV_OK) {
+        lnv_gpu_cmd_fail_(cmd, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
+    }
 }
 
 void lnv_gpu_cmd_copy_texture(LnvGpuCommandBuffer *cmd, LnvGpuTexture src, const LnvGpuTextureRegion *src_region,

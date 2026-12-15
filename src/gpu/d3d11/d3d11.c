@@ -107,6 +107,7 @@ typedef struct LnvD3DTexture_ {
     LnvGpuFormat format;
     LnvGpuTextureDimension dimension;
     uint32_t width, height, mips, layers, sample_count;
+    bool imported;
 } LnvD3DTexture_;
 
 typedef struct LnvD3DShader_ {
@@ -717,6 +718,10 @@ static LnvResult lnv_d3d_buffer_new_(LnvD3D11_ *d, LnvD3DBufferKind_ kind, uint6
     b->kind = kind;
     b->size = size;
     if (kind != LNV_D3D_BUFFER_GPU) {
+        if (size > (uint64_t)SIZE_MAX) {
+            lnv_free(d->allocator, b, sizeof(LnvD3DBuffer_), LNV_ALIGNOF(LnvD3DBuffer_));
+            return lnv_context_fail(d->ctx, LNV_ERR_OUT_OF_MEMORY, "D3D11: buffer size exceeds host address space");
+        }
         b->cpu = (unsigned char *)lnv_d3d_alloc_(d, (size_t)size);
         if (b->cpu == NULL) {
             lnv_free(d->allocator, b, sizeof(LnvD3DBuffer_), LNV_ALIGNOF(LnvD3DBuffer_));
@@ -1463,9 +1468,11 @@ static void lnv_d3d_set_debug_name(void *self, LnvGpuObjectType type, LnvGpuNati
     }
     case LNV_GPU_OBJECT_TEXTURE: {
         LnvD3DTexture_ *t = LNV_D3D_PTR(LnvD3DTexture_, n);
-        lnv_d3d_name_((ID3D11DeviceChild *)t->texture, name);
+        if (!t->imported) lnv_d3d_name_((ID3D11DeviceChild *)t->texture, name);
         lnv_d3d_name_((ID3D11DeviceChild *)t->srv, name);
         lnv_d3d_name_((ID3D11DeviceChild *)t->rtv, name);
+        lnv_d3d_name_((ID3D11DeviceChild *)t->dsv, name);
+        lnv_d3d_name_((ID3D11DeviceChild *)t->uav, name);
         break;
     }
     case LNV_GPU_OBJECT_PIPELINE: {
@@ -2963,6 +2970,11 @@ LnvResult lnv_gpu_texture_import_d3d11(LnvGpuDevice *device, const LnvGpuD3D11Te
     if (td.ArraySize != 1 || td.SampleDesc.Count != 1) {
         return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: only 2D textures with one array slice and one sample", fn);
     }
+    if (td.Width == 0u || td.Height == 0u || td.Width > d->caps.max_texture_2d || td.Height > d->caps.max_texture_2d ||
+        td.MipLevels == 0u || td.MipLevels > lnv_gpu_max_mips_(td.Width, td.Height)) {
+        return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: texture size %ux%u (%u mips) out of range", fn,
+                             (unsigned)td.Width, (unsigned)td.Height, (unsigned)td.MipLevels);
+    }
     format = lnv_d3d_format_from_(td.Format);
     info = lnv_gpu_format_info(format);
     if (info == NULL) {
@@ -2989,6 +3001,7 @@ LnvResult lnv_gpu_texture_import_d3d11(LnvGpuDevice *device, const LnvGpuD3D11Te
     t->height = td.Height;
     t->mips = td.MipLevels;
     t->layers = 1u;
+    t->imported = true;
     if (import->usage & LNV_GPU_TEXTURE_SAMPLED) bind |= D3D11_BIND_SHADER_RESOURCE;
     if (import->usage & LNV_GPU_TEXTURE_RENDER_TARGET) bind |= D3D11_BIND_RENDER_TARGET;
     hr = lnv_d3d_texture_views_(d, t, bind, td.Format);
@@ -3086,8 +3099,13 @@ LnvResult lnv_gpu_texture_import_d3d11_plane(LnvGpuDevice *device, const LnvGpuD
     }
     plane_w = (import->plane_index == 0u) ? td.Width : (td.Width / 2u);
     plane_h = (import->plane_index == 0u) ? td.Height : (td.Height / 2u);
-    if (plane_w == 0u || plane_h == 0u) {
-        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: degenerate plane dimensions", fn);
+    if (plane_w == 0u || plane_h == 0u || plane_w > d->caps.max_texture_2d || plane_h > d->caps.max_texture_2d) {
+        return lnv_gpu_fail_(device, LNV_ERR_INVALID_ARGUMENT, "%s: degenerate or oversized plane dimensions %ux%u", fn,
+                             (unsigned)plane_w, (unsigned)plane_h);
+    }
+    if (td.MipLevels > lnv_gpu_max_mips_(plane_w, plane_h)) {
+        return lnv_gpu_fail_(device, LNV_ERR_UNSUPPORTED, "%s: plane mip count %u exceeds %ux%u limit", fn,
+                             (unsigned)td.MipLevels, (unsigned)plane_w, (unsigned)plane_h);
     }
     t = (LnvD3DTexture_ *)lnv_alloc(d->allocator, sizeof(LnvD3DTexture_), LNV_ALIGNOF(LnvD3DTexture_));
     if (t == NULL) return lnv_gpu_fail_(device, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
@@ -3100,12 +3118,12 @@ LnvResult lnv_gpu_texture_import_d3d11_plane(LnvGpuDevice *device, const LnvGpuD
     t->height = plane_h;
     t->mips = td.MipLevels != 0u ? td.MipLevels : 1u;
     t->layers = 1u;
+    t->imported = true;
     hr = lnv_d3d_texture_views_(d, t, D3D11_BIND_SHADER_RESOURCE, srv_fmt);
     if (FAILED(hr)) {
         lnv_d3d_texture_free_(d, t);
         return lnv_gpu_backend_result_(device, lnv_d3d_result_(d, hr, "planar texture import SRV"), fn);
     }
-    lnv_d3d_name_((ID3D11DeviceChild *)t->srv, import->debug_name);
     memset(&desc, 0, sizeof(desc));
     desc.size = (uint32_t)sizeof(desc);
     desc.format = import->view_format;

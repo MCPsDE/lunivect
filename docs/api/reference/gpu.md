@@ -810,8 +810,10 @@ LNV_API void lnv_gpu_frame_completed(LnvGpuDevice *device, uint64_t frame);
 ```
 
 Embedded mode with a host-owned queue (05-context-and-embedding.md §4.1): the host reports
-that every frame <= `frame` has completed on the GPU. Values that go backwards or exceed the
-last ended frame are ignored. @thread owner thread
+that every frame <= `frame` has completed on the GPU. Values that go backwards, exceed the
+last ended frame, or are reported off the owner thread are ignored.
+@thread owner thread
+@stability stable
 
 #### `lnv_gpu_current_frame`
 
@@ -960,6 +962,9 @@ LNV_API LnvResult lnv_gpu_buffer_desc(const LnvGpuDevice *device, LnvGpuBuffer b
 ```
 
 Copy of the creation descriptor (debug_name points to the stored copy).
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
+@thread owner thread
+@stability stable
 
 ### Textures
 
@@ -1062,6 +1067,11 @@ bytes apart. Applied at the start of the next lnv_gpu_submit, like lnv_gpu_buffe
 ```c
 LNV_API LnvResult lnv_gpu_texture_desc(const LnvGpuDevice *device, LnvGpuTexture texture, LnvGpuTextureDesc *out_desc);
 ```
+
+Copy of the creation descriptor (debug_name points to the stored copy).
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_WRONG_THREAD.
+@thread owner thread
+@stability stable
 
 ### YUV video frames (RFC-0019, @stability experimental)
 
