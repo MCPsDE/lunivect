@@ -1349,7 +1349,7 @@ static int64_t count_window_allocations_(AppFx *f, LnvTrackingAllocator *tr, boo
     return (int64_t)(b.total_count - a.total_count);
 }
 
-#define CREATE_SWEEP_MAX_ 64
+#define CREATE_SWEEP_MAX_ 512
 
 typedef struct CreateSweep_ {
     LnvTrackingAllocator *tr;
@@ -1358,16 +1358,15 @@ typedef struct CreateSweep_ {
     uint32_t failures, wrong_results;
 } CreateSweep_;
 
-/* The failure points: every allocation up to and including the first one inside lnv_ui_create, and
- * the last 16 of a UI window (commands, hit-test). The ones inside lnv_ui_create are left out until
- * KI-081 (src/ui) is fixed: an injected failure there panics in the tracking allocator. */
+/* Sweep every allocation point of lnv_window_create including all allocations inside lnv_ui_create
+ * (KI-081 was fixed in PR #234). */
 static void create_sweep_plan_(CreateSweep_ *s, int64_t plain, int64_t full)
 {
     int64_t n;
+    (void)plain;
     s->count = 0u;
     s->next = 0u;
-    for (n = 0; n <= plain && s->count < CREATE_SWEEP_MAX_; ++n) s->fail_after[s->count++] = n;
-    for (n = full - 16 > plain ? full - 16 : plain + 1; n < full && s->count < CREATE_SWEEP_MAX_; ++n) {
+    for (n = 0; n < full && s->count < CREATE_SWEEP_MAX_; ++n) {
         s->fail_after[s->count++] = n;
     }
 }

@@ -12,6 +12,7 @@
  *   - Real background [media-worker] thread playback + async seek (TSan/ASan stress)
  */
 #include "lnv_test.h"
+#include "media_internal.h"
 #include "lunivect/media.h"
 #include "lunivect/core/time.h"
 #include "lunivect/core/thread.h"
@@ -968,6 +969,189 @@ static void test_media_player_qa_threaded_state_and_select_track_failure(void)
 #endif
 }
 
+/* [12#8 / KI-140] When all GPU presentation ring slots are still in-flight on the GPU,
+   acquire_frame must grow up to LNV_MP_PRES_RING_MAX or retain the current presented frame
+   (changed=false) instead of overwriting/destroying an in-flight slot's textures. */
+static void test_media_player_qa_pres_ring_in_flight_no_overwrite(void)
+{
+#if !defined(LNV_TEST_MEDIA_DAV1D) || !defined(LNV_HAS_GPU)
+    printf("  SKIP media.player.qa_pres_ring_in_flight_no_overwrite: requires AV1 + GPU\n");
+    return;
+#else
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *gpu = NULL;
+    char path[512];
+    LnvMediaSource *src = NULL;
+    LnvMediaPlayerDesc pd;
+    LnvMediaPlayer *player = NULL;
+    LnvMediaPosition pos;
+    LnvMediaPresentedFrame pf;
+    uint64_t seen_ids[8];
+    uint32_t seen_count = 0u;
+    bool hit_saturation = false;
+    int64_t t0;
+    uint32_t i, j;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    gpu = mp_create_test_gpu_(ctx);
+    if (gpu == NULL) {
+        printf("  SKIP media.player.qa_pres_ring_in_flight_no_overwrite: no GPU available\n");
+        lnv_context_destroy(ctx);
+        return;
+    }
+
+    mp_fixture_path_(path, sizeof(path), "av1_bt709_8bit_gop15.ivf");
+    LNV_REQUIRE(lnv_media_source_open_fs(ctx, NULL, path, NULL, &src) == LNV_OK);
+
+    memset(&pd, 0, sizeof(pd));
+    pd.size = (uint32_t)sizeof(pd);
+    pd.gpu = gpu;
+    pd.flags = LNV_MEDIA_PLAYER_MANUAL | LNV_MEDIA_PLAYER_NO_HARDWARE_VIDEO;
+    pd.video_frame_queue_count = 8u;
+    LNV_REQUIRE(lnv_media_player_create(ctx, &pd, &player) == LNV_OK);
+    LNV_REQUIRE(lnv_media_player_open(player, src) == LNV_OK);
+    LNV_REQUIRE(lnv_media_player_play(player) == LNV_OK);
+    LNV_REQUIRE(lnv_media_player_position(player, &pos) == LNV_OK);
+    t0 = pos.host_time_ns;
+
+    /* Hold a single GPU frame open so completed_frame never catches up to cur_gpu_frame. */
+    LNV_REQUIRE(lnv_gpu_begin_frame(gpu, NULL) == LNV_OK);
+    for (i = 0u; i < 6u; ++i) {
+        LNV_REQUIRE(lnv_media_player_step_manual(player, 1u, 0u) == LNV_OK);
+        LNV_REQUIRE(lnv_media_player_acquire_frame(player, t0 + (int64_t)(i + 1u) * 34000000LL, &pf) == LNV_OK);
+        LNV_CHECK(pf.has_frame);
+        if (pf.changed) {
+            uint64_t id = pf.yuv.planes[0].id;
+            LNV_CHECK(id != 0u);
+            /* Must NEVER reuse an already in-flight texture handle! */
+            for (j = 0u; j < seen_count; ++j) {
+                LNV_CHECK(seen_ids[j] != id);
+            }
+            if (seen_count < 8u) seen_ids[seen_count++] = id;
+        } else {
+            hit_saturation = true;
+        }
+    }
+    LNV_CHECK_EQ_INT(lnv_gpu_end_frame(gpu), LNV_OK);
+    LNV_CHECK(seen_count >= 3u && seen_count <= 4u);
+    LNV_CHECK(hit_saturation);
+
+    lnv_media_player_destroy(player);
+    lnv_media_source_destroy(src);
+    lnv_gpu_device_destroy(gpu);
+    lnv_context_destroy(ctx);
+#endif
+}
+
+/* [KI-143 / #253] Mock video decoder wrapper returning LNV_ERR_TIMEOUT for N calls before
+   delegating to the real decoder: player must neither enter ERROR nor treat TIMEOUT as EOF. */
+#if defined(LNV_TEST_MEDIA_DAV1D)
+static const LnvMediaVideoDecoderVtbl_ *g_timeout_orig_vtbl_ = NULL;
+static uint32_t                         g_timeout_rem_ = 0u;
+static uint32_t                         g_timeout_hits_ = 0u;
+
+static LnvResult timeout_wrap_read_frame_(LnvMediaVideoDecoder *dec, LnvMediaVideoFrame **out_frame)
+{
+    if (g_timeout_rem_ > 0u) {
+        g_timeout_rem_--;
+        g_timeout_hits_++;
+        *out_frame = NULL;
+        return LNV_ERR_TIMEOUT;
+    }
+    return g_timeout_orig_vtbl_->read_frame(dec, out_frame);
+}
+
+static LnvResult timeout_wrap_seek_(LnvMediaVideoDecoder *dec, int64_t target_ns,
+                                    LnvMediaSeekMode mode, int64_t *out_actual_ns)
+{
+    return g_timeout_orig_vtbl_->seek(dec, target_ns, mode, out_actual_ns);
+}
+
+static void timeout_wrap_destroy_(LnvMediaVideoDecoder *dec)
+{
+    const LnvMediaVideoDecoderVtbl_ *orig = g_timeout_orig_vtbl_;
+    dec->vtbl = orig;
+    if (orig != NULL) orig->destroy(dec);
+}
+
+static const LnvMediaVideoDecoderVtbl_ K_TIMEOUT_WRAP_VTBL_ = {
+    timeout_wrap_read_frame_,
+    timeout_wrap_seek_,
+    timeout_wrap_destroy_
+};
+#endif
+
+static void test_media_player_qa_video_timeout_retries_without_error_or_eof(void)
+{
+#if !defined(LNV_TEST_MEDIA_DAV1D)
+    printf("  SKIP media.player.qa_video_timeout_retries_without_error_or_eof: LNV_MEDIA_CODEC_AV1=OFF\n");
+    return;
+#else
+    LnvContext *ctx = NULL;
+    char path[512];
+    LnvMediaSource *src = NULL;
+    LnvMediaPlayerDesc pd;
+    LnvMediaPlayer *player = NULL;
+    LnvMediaVideoDecoder *vdec = NULL;
+    LnvMediaPosition pos;
+    LnvMediaPresentedFrame pf;
+    uint32_t i;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    mp_fixture_path_(path, sizeof(path), "av1_bt709_8bit_gop15.ivf");
+    LNV_REQUIRE(lnv_media_source_open_fs(ctx, NULL, path, NULL, &src) == LNV_OK);
+
+    memset(&pd, 0, sizeof(pd));
+    pd.size = (uint32_t)sizeof(pd);
+    pd.flags = LNV_MEDIA_PLAYER_MANUAL | LNV_MEDIA_PLAYER_NO_HARDWARE_VIDEO;
+    LNV_REQUIRE(lnv_media_player_create(ctx, &pd, &player) == LNV_OK);
+    LNV_REQUIRE(lnv_media_player_open(player, src) == LNV_OK);
+
+    vdec = lnv_media_player_video_decoder_for_test_(player);
+    LNV_REQUIRE(vdec != NULL && vdec->vtbl != NULL);
+    g_timeout_orig_vtbl_ = vdec->vtbl;
+    g_timeout_rem_ = 3u;
+    g_timeout_hits_ = 0u;
+    vdec->vtbl = &K_TIMEOUT_WRAP_VTBL_;
+
+    /* First 3 steps get LNV_ERR_TIMEOUT: player must stay READY (not ERROR, not EOF). */
+    for (i = 0u; i < 3u; ++i) {
+        LNV_CHECK_EQ_INT(lnv_media_player_step_manual(player, 1u, 0u), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_player_position(player, &pos), LNV_OK);
+        LNV_CHECK_EQ_INT(pos.state, LNV_MEDIA_PLAYER_READY);
+        LNV_CHECK(!mp_drain_find_event_(player, LNV_MEDIA_EVENT_ERROR, NULL));
+        LNV_CHECK_EQ_INT(lnv_media_player_acquire_frame(player, 0, &pf), LNV_OK);
+        LNV_CHECK(!pf.has_frame);
+    }
+    LNV_CHECK_EQ_INT(g_timeout_hits_, 3u);
+
+    /* 4th step succeeds and delivers the first real decoded frame. */
+    LNV_CHECK_EQ_INT(lnv_media_player_step_manual(player, 1u, 0u), LNV_OK);
+    LNV_CHECK(mp_drain_find_event_(player, LNV_MEDIA_EVENT_FIRST_FRAME_READY, NULL));
+    LNV_CHECK_EQ_INT(lnv_media_player_acquire_frame(player, 0, &pf), LNV_OK);
+    LNV_CHECK(pf.has_frame && pf.changed);
+    LNV_CHECK_EQ_INT(pf.display_width, 128u);
+    LNV_CHECK_EQ_INT(pf.display_height, 64u);
+
+    /* Also verify TIMEOUT right after seek does not enter ERROR or falsely mark EOF. */
+    g_timeout_rem_ = 1u;
+    LNV_CHECK_EQ_INT(lnv_media_player_seek(player, 200000000LL, LNV_MEDIA_SEEK_FAST), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_media_player_step_manual(player, 1u, 0u), LNV_OK);
+    LNV_CHECK(mp_drain_find_event_(player, LNV_MEDIA_EVENT_SEEK_COMPLETED, NULL));
+    LNV_CHECK_EQ_INT(lnv_media_player_position(player, &pos), LNV_OK);
+    LNV_CHECK_EQ_INT(pos.state, LNV_MEDIA_PLAYER_READY);
+    LNV_CHECK_EQ_INT(lnv_media_player_step_manual(player, 1u, 0u), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_media_player_acquire_frame(player, 0, &pf), LNV_OK);
+    LNV_CHECK(pf.has_frame && pf.changed);
+
+    vdec->vtbl = g_timeout_orig_vtbl_;
+    g_timeout_orig_vtbl_ = NULL;
+    lnv_media_player_destroy(player);
+    lnv_media_source_destroy(src);
+    lnv_context_destroy(ctx);
+#endif
+}
+
 LNV_TEST_SUITE(media_player) = {
     {"media.player.manual_playback_and_loop", test_media_player_manual_playback_and_loop},
     {"media.player.seek_and_scrub", test_media_player_seek_and_scrub},
@@ -978,5 +1162,7 @@ LNV_TEST_SUITE(media_player) = {
     {"media.player.qa_threaded_seek_resets_audio", test_media_player_qa_threaded_seek_resets_audio},
     {"media.player.qa_short_desc_and_busy_metadata", test_media_player_qa_short_desc_and_busy_metadata},
     {"media.player.qa_threaded_state_and_select_track_failure", test_media_player_qa_threaded_state_and_select_track_failure},
+    {"media.player.qa_pres_ring_in_flight_no_overwrite", test_media_player_qa_pres_ring_in_flight_no_overwrite},
+    {"media.player.qa_video_timeout_retries_without_error_or_eof", test_media_player_qa_video_timeout_retries_without_error_or_eof},
 };
 LNV_TEST_SUITE_COUNT(media_player);

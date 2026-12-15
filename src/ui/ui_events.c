@@ -239,13 +239,25 @@ static bool lnv_uiev_node_is_focusable_(const LnvUi *ui, const LnvUiNode_ *n)
 
 static void lnv_uiev_set_managed_state_(LnvUi *ui, LnvUiNode_ *n, LnvStates bits, bool on)
 {
+    LnvNode node_h = n->self_handle;
     LnvStates prev = n->states;
     LnvStates next = on ? (prev | bits) : (prev & ~bits);
     if (next != prev) {
+        bool sem_relevant =
+            ((prev ^ next) & (LNV_STATE_DISABLED | LNV_STATE_CHECKED | LNV_STATE_SELECTED | LNV_STATE_INVALID)) != 0u;
+        uint32_t old_sem = 0u;
+        bool had_old = sem_relevant && lnv_uisem_capture_states_(ui, node_h, &old_sem);
+        if (sem_relevant) {
+            /* Semantics callback may destroy the node or reallocate ui->nodes: re-lookup by handle. */
+            n = lnv_ui_get_node_(ui, node_h);
+            if (n == NULL) return;
+            prev = n->states;
+            next = on ? (prev | bits) : (prev & ~bits);
+        }
         n->states = next;
         lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_STYLE | LNV_UI_DIRTY_SEMANTICS);
-        if (((prev ^ next) & (LNV_STATE_DISABLED | LNV_STATE_CHECKED | LNV_STATE_SELECTED | LNV_STATE_INVALID)) != 0u) {
-            lnv_uisem_notify_state_(ui, lnv_semantic_id_node(n->self_handle), prev, next);
+        if (had_old) {
+            lnv_uisem_notify_state_from_old_(ui, node_h, true, old_sem);
         }
     }
 }

@@ -48,7 +48,8 @@ lunivect/
 │   ├── shaderc/
 │   ├── amalgamate/
 │   ├── metagen/                      # 从控件元数据生成 Schema/文档/绑定
-│   └── brand/                        # 图标导出
+│   ├── brand/                        # 图标导出
+│   └── known_issues.py               # 已知问题条目校验、列出与总表快照渲染
 ├── bindings/                         # 远期：cpp/ rust/ zig/ python/（Phase 8）
 ├── metadata/                         # 控件/属性/事件元数据（单一真相来源，见 UI 文档 §8）
 ├── schemas/                          # 由 metadata 生成的 JSON Schema（生成物入库并由 CI 校验）
@@ -69,12 +70,14 @@ lunivect/
 │   ├── README.md                     # 文档索引
 │   ├── architecture/  rendering/  text/  ui/  layout/  studio/  multimedia/
 │   ├── api/  performance/  security/  ai/  validation/  poc/  tasks/  status/
+│   ├── known-issues/                 # 已知问题唯一事实来源（每条 KI-<NNN>.md；Neon 120–299 / Claude 300–399 / 其他 400+）
+│   ├── handoff/                      # 各任务独立交接文档
 │   ├── adr/  rfc/
 ├── cmake/
 ├── CMakeLists.txt  CMakePresets.json
 ├── README.md  BRAND.md  ARCHITECTURE.md  ROADMAP.md
 ├── AGENTS.md  CONTRIBUTING.md  SECURITY.md
-├── PROJECT_STATUS.md  DECISIONS.md  TASKS.md  TECH_DEBT.md  KNOWN_ISSUES.md  HANDOFF.md
+├── PROJECT_STATUS.md  DECISIONS.md  TASKS.md  TECH_DEBT.md  KNOWN_ISSUES.md  HANDOFF.md  # KNOWN_ISSUES.md 为 tools/known_issues.py render 生成的快照
 ├── SKILL.md  llms.txt  llms-full.txt  # Phase 2 起由 metadata 生成（见 AI 文档）
 └── LICENSE                           # 待 ADR-0009 确认后添加
 ```

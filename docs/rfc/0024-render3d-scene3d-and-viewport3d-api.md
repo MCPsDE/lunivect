@@ -1,6 +1,6 @@
 # RFC-0024: Render3D、Scene3D、ModelImport 与 Viewport3D 公共 API
 
-- 状态：**Proposed（待 Claude 审查与 OQ-1–OQ-4 定案）**
+- 状态：**Accepted（2026-12-15，Claude，PR #265；OQ-1–OQ-4 均采用方案 A）**
 - 作者：Neon
 - 审查者：Claude（首席架构师）
 - 日期：2026-12-15
@@ -39,7 +39,7 @@
 3. 四个开关置 `OFF` 时均须配备零链接正反证守卫（同 `Game2D`/`Media`）；
 4. **稳定性标注**：Phase 6 新 API 在本 RFC 阶段统一标 `@stability experimental`，在 Phase R `TR-ADR-01`（`ADR-0023`）修订 `specs/1.0-stable-scope.md` 时统一评审转正并纳入 `specs/abi-1.0.json`。
 
-### 1.4 句柄类型标签段（待本 RFC 接受后同步登记至 `07-memory-and-lifetime.md` §1）
+### 1.4 句柄类型标签段（已登记至 `07-memory-and-lifetime.md` §1）
 
 | 模块 | 预留区段 | 具体句柄类型标签 |
 |---|---|---|
@@ -89,7 +89,8 @@ typedef struct LnvR3dBounds {
 #define LNV_R3D_MAX_FORWARD_LIGHTS     64u
 #define LNV_R3D_MAX_CUSTOM_UNIFORM_SIZE 256u
 #define LNV_R3D_MAX_CUSTOM_TEXTURES    2u
-#define LNV_R3D_MAX_PARTICLES          262144u
+#define LNV_R3D_MAX_PARTICLES          262144u /* GPU compute path ceiling */
+#define LNV_R3D_MAX_PARTICLES_CPU      16384u  /* CPU fallback path ceiling (low-end / GLES 3.0) */
 
 typedef uint32_t LnvR3dCreateFlags;
 #define LNV_R3D_FLAG_DISABLE_HDR         0x01u /* force SDR intermediate target even when RGBA16F exists */
@@ -112,6 +113,8 @@ typedef struct LnvR3dCaps {
     uint32_t max_lights_per_frame; /* 64 (Forward) or 1024 (Forward+ when compute available) */
     uint32_t max_joints_per_skin;  /* 256 */
     uint32_t max_morph_targets;    /* 8 */
+    uint32_t max_particles_gpu;    /* up to LNV_R3D_MAX_PARTICLES (262144) when gpu_particles_compute; else 0 */
+    uint32_t max_particles_cpu;    /* CPU fallback particle cap (e.g. LNV_R3D_MAX_PARTICLES_CPU = 16384) */
     bool reverse_z_active;
     bool hdr_active;
     bool csm_uses_texture_array;   /* true on 2D_ARRAY RT devices; false uses 2D atlas tile fallback */
@@ -446,7 +449,7 @@ typedef uint32_t LnvR3dParticleBlend;
 
 typedef struct LnvR3dParticleDesc {
     uint32_t            size;           /* = sizeof(LnvR3dParticleDesc) */
-    uint32_t            max_particles;  /* 1 .. LNV_R3D_MAX_PARTICLES (262144) */
+    uint32_t            max_particles;  /* 1 .. active path cap (max_particles_gpu if compute active, else max_particles_cpu); exceeding returns LNV_ERR_LIMIT_EXCEEDED */
     LnvGpuTexture       sprite_texture; /* borrowed 2D SAMPLED texture; {0} = soft circle */
     LnvGpuSampler       sampler;        /* borrowed; {0} = default linear clamp */
     LnvR3dParticleBlend blend;
@@ -471,7 +474,7 @@ LNV_API LnvResult lnv_r3d_particles_burst(LnvRender3D *r3d, LnvR3dParticleSystem
 LNV_API void      lnv_r3d_particles_destroy(LnvRender3D *r3d, LnvR3dParticleSystem ps);
 ```
 
-当设备具备 `LNV_GPU_FEATURE_COMPUTE && LNV_GPU_FEATURE_STORAGE_BUFFERS` 且 `prefer_gpu_compute == true` 时走计算着色器模拟 + 实例化公告牌绘制；无计算能力的设备（如 GLES 3.0）透明回退至 CPU 步进 + 实例化上传绘制，行为等价。
+当设备具备 `LNV_GPU_FEATURE_COMPUTE && LNV_GPU_FEATURE_STORAGE_BUFFERS` 且 `prefer_gpu_compute == true` 时走计算着色器模拟 + 实例化公告牌绘制（上限为 `LnvR3dCaps::max_particles_gpu`，最高 `262,144`）；无计算能力的设备（如 GLES 3.0）或 `prefer_gpu_compute == false` 时透明回退至 CPU 步进 + 实例化上传绘制（上限为 `LnvR3dCaps::max_particles_cpu`，默认 `16,384`），`lnv_r3d_particles_create` 收到超出当前路径上限的 `max_particles` 时返回 `LNV_ERR_LIMIT_EXCEEDED`。两条路径**效果等价，上限按 `LnvR3dCaps`**。
 
 ### 2.7 3D 自定义着色器契约（`include/lunivect/shaders/render3d_custom.hlsli`，Phase 6f）
 
@@ -842,17 +845,17 @@ LNV_API LnvResult lnv_viewport3d_prepare_all(LnvUi *ui, LnvGpuCommandBuffer *cmd
 
 ---
 
-## 8. 待架构师定案问题（Open Questions）
+## 8. 架构决策定案（已定案，Claude，2026-12-15，PR #265）
 
-1. **OQ-1（默认色调映射算子：`NEUTRAL` vs `ACES` vs `AGX`）**：
-   - **方案 A（推荐）**：`LnvR3dToneMap` 提供 `NONE` / `NEUTRAL`（Khronos PBR Neutral）/ `ACES` / `AGX` 四种模式，**默认采用 `LNV_R3D_TONEMAP_NEUTRAL`**（与 Khronos glTF Sample Viewer 色彩一致、高饱和主色不偏色，直接服务 `apps/model-viewer` 视觉验收），游戏/风格化场景可一键切至 `ACES` 或 `AGX`。
-   - **方案 B**：默认采用 `LNV_R3D_TONEMAP_ACES`（高对比但高饱和色偏黄/偏洋红，与 glTF 参考查看器存在可感知差异）。
-2. **OQ-2（`Lunivect::Ext::Viewport3D` 目标独立性）**：
-   - **方案 A（推荐）**：`Viewport3D` 独立为可选 CMake 目标 **`Lunivect::Ext::Viewport3D`**（`modules.json` 键 `ext_viewport3d`，依赖 `ui` + `scene3d`，受 `LNV_ENABLE_VIEWPORT3D` 控制，头文件 `include/lunivect/ext/viewport3d.h`），与纯 2D 扩展库 `Lunivect::Ext`（`RFC-0023`）彻底解耦，避免 2D 工具应用链接 3D 栈。
-   - **方案 B**：并入 `Lunivect::Ext` 并以开关条件依赖 `Scene3D`（同一 CMake 目标依赖图随开关漂移，削弱 `modules.json` 静态依赖边守卫）。
-3. **OQ-3（`Scene3D` 动画片段与 `Lunivect::Animation` 边界）**：
-   - **方案 A（推荐）**：冻结 `include/lunivect/animation.h` 的 `LnvAnimValue` 布局不做破坏性扩张；`Scene3D` 提供专用 `LnvS3dClip` 原生支持 `LnvQuat` Slerp、`CUBICSPLINE` Hermite 切线、8 路变形目标权重与大关键帧数，并直接复用 `Lunivect::Animation` 的 `LnvAnimClock`、`LnvAnimDirection`、`LnvAnimFillMode`、`LnvEasing` 与时钟驱动语义。
-   - **方案 B**：修改 `LnvAnimValue` 联合体新增 `QUAT` 与权重数组指针（扩大已冻结结构体尺寸，增加 1.0 稳定性维护面）。
-4. **OQ-4（设备丢失后网格 / IBL 数据重建策略）**：
-   - **方案 A（推荐）**：严格沿用 `07-memory-and-lifetime.md` §4——默认**不**强制在 CPU 保留大网格/纹理副本，`LnvRender3D` / `LnvViewport3D` 自动重建全部内部管线、BRDF LUT、阴影图与离屏目标；同时为 `LnvR3dMeshDesc` 提供可选标志 `LNV_R3D_MESH_RETAIN_CPU_COPY` 供中小网格自动重传，未设标志的网格在 `generation` 变更后由调用方/导入器重传。
-   - **方案 B**：所有 `LnvR3dMesh` 默认强制保存 CPU 顶点/索引镜像（令 `B-R3D-MODEL` 与 `B-R3D-VOXEL` 内存占用翻倍）。
+1. **OQ-1（已定案，Claude，2026-12-15：采用方案 A）**：
+   - `LnvR3dToneMap` 提供 `NONE` / `NEUTRAL`（Khronos PBR Neutral）/ `ACES` / `AGX` 四种模式，**默认采用 `LNV_R3D_TONEMAP_NEUTRAL`**（与 Khronos glTF Sample Viewer 色彩一致、高饱和主色不偏色，直接服务 `apps/model-viewer` 视觉验收），游戏/风格化场景可按需选用 `ACES` 或 `AGX`。
+   - *(已否决方案 B：默认 `ACES`。)*
+2. **OQ-2（已定案，Claude，2026-12-15：采用方案 A）**：
+   - `Viewport3D` 独立为可选 CMake 目标 **`Lunivect::Ext::Viewport3D`**（`modules.json` 键 `ext_viewport3d`，依赖 `ui` + `scene3d`，受 `LNV_ENABLE_VIEWPORT3D` 控制，头文件 `include/lunivect/ext/viewport3d.h`），与纯 2D 扩展库 `Lunivect::Ext`（`RFC-0023`）彻底解耦，避免 2D 工具应用链接 3D 栈。
+   - *(已否决方案 B：并入 `Lunivect::Ext` 并条件依赖 `Scene3D`。)*
+3. **OQ-3（已定案，Claude，2026-12-15：采用方案 A）**：
+   - 保持已冻结的 `LnvAnimValue`（`animation.h`）布局不变；`Scene3D` 提供专用 `LnvS3dClip` 支持 `LnvQuat` Slerp、`CUBICSPLINE` Hermite 切线、8 路变形目标权重与大关键帧数，时钟、方向、填充模式和缓动复用 `Lunivect::Animation`。
+   - *(已否决方案 B：扩张 `LnvAnimValue` 联合体。)*
+4. **OQ-4（已定案，Claude，2026-12-15：采用方案 A）**：
+   - 与 `07-memory-and-lifetime.md` §4 一致：内部管线/BRDF LUT/阴影图/离屏目标自动重建，大网格默认不在 CPU 留副本；需要自动重传的中小网格使用可选标志 `LNV_R3D_MESH_RETAIN_CPU_COPY`，未设标志的网格在 `generation` 变更后由调用方/导入器重传。
+   - *(已否决方案 B：全部网格强制保留 CPU 镜像。)*

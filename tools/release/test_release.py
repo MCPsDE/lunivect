@@ -2,10 +2,10 @@
 """Self-tests for tools/release/check_release.py and tools/release/gen_changelog.py (T4S-REL-01).
 
 Verifies:
-  - check_release.py checks G-01..G-07, version consistency, and KNOWN_ISSUES.md;
+  - check_release.py checks G-01..G-07, version consistency, and docs/known-issues/KI-*.md;
   - check_release.py NEVER signs off on human/owner-only items (always blocked);
   - check_release.py fails loudly on ABI break, -modified bench report, failing regression gate,
-    incomplete G-07 fuzz report, version mismatch, or unwaived open KNOWN_ISSUES.md rows;
+    incomplete G-07 fuzz report, version mismatch, or unwaived open docs/known-issues/ items;
   - gen_changelog.py groups Merge PR #N commits by Phase and Module deterministically with TBD date.
 
 SPDX-License-Identifier: MIT
@@ -15,9 +15,9 @@ from __future__ import annotations
 
 import json
 import pathlib
+import shutil
 import sys
 import tempfile
-import textwrap
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -33,10 +33,16 @@ def _write(path: pathlib.Path, content: str) -> pathlib.Path:
     return path
 
 
+def _write_ki_entry(ki_dir: pathlib.Path, kid: str, desc: str, impact: str, status: str, reg: str) -> pathlib.Path:
+    content = f"# {kid}\n- 影响：{impact}\n- 状态：{status}\n- 登记：{reg}\n\n{desc}\n"
+    return _write(ki_dir / f"{kid}.md", content)
+
+
 def _make_synthetic_repo(root: pathlib.Path, *, version: str = "1.0.0", header_patch: str = "0",
                          abi_exit: int = 0, deps_exit: int = 0, repo_check_exit: int = 0,
                          reg_exit: int = 0, bench_commit: str = "abc123def456",
-                         fuzz_verdict: str = "PASS", ki_text: str | None = None) -> pathlib.Path:
+                         fuzz_verdict: str = "PASS",
+                         ki_entries: list[tuple[str, str, str, str, str]] | None = None) -> pathlib.Path:
     maj, mn, pat = version.split(".")
     _write(root / "CMakeLists.txt", f"cmake_minimum_required(VERSION 3.25)\nproject(Lunivect VERSION {version} LANGUAGES C CXX)\n")
     _write(
@@ -102,16 +108,15 @@ def _make_synthetic_repo(root: pathlib.Path, *, version: str = "1.0.0", header_p
             "results": fuzz_rows,
         }),
     )
-    default_ki = textwrap.dedent("""\
-        # Known Issues
-        | ID | 描述 | 影响 | 状态 | 登记 |
-        |---|---|---|---|---|
-        | KI-001 | 商标检索 | 发布 | 部分解决：待负责人正式检索 | 2026-12-01 |
-        | KI-002 | 已闭环 | 构建 | **已解决（2026-12-13）**：完成 | 2026-12-01 |
-        | KI-003 | 带转义竖线 `a \\| b` | 渲染 | fixed（2026-12-13） | 2026-12-01 |
-        | KI-004 | 延后项 | 文本 | open（1.x 修复方向） | 2026-12-01 |
-    """)
-    _write(root / "KNOWN_ISSUES.md", ki_text if ki_text is not None else default_ki)
+    default_entries = [
+        ("KI-001", "商标检索", "发布", "部分解决：待负责人正式检索", "2026-12-01"),
+        ("KI-002", "已闭环", "构建", "**已解决（2026-12-13）**：完成", "2026-12-01"),
+        ("KI-003", "带竖线 `a | b`", "渲染", "fixed（2026-12-13）", "2026-12-01"),
+        ("KI-004", "延后项", "文本", "open（1.x 修复方向）", "2026-12-01"),
+    ]
+    ki_dir = root / "docs" / "known-issues"
+    for kid, desc, impact, status, reg in (ki_entries if ki_entries is not None else default_entries):
+        _write_ki_entry(ki_dir, kid, desc, impact, status, reg)
     return root
 
 
@@ -146,11 +151,9 @@ class CheckReleaseTest(unittest.TestCase):
 
     def test_detects_failures_across_abi_perf_fuzz_version_and_ki(self):
         with tempfile.TemporaryDirectory() as td:
-            ki_bad = textwrap.dedent("""\
-                | ID | 描述 | 影响 | 状态 | 登记 |
-                |---|---|---|---|---|
-                | KI-099 | 严重未解决缺陷 | 运行时 | open（尚未排查） | 2026-12-14 |
-            """)
+            ki_bad = [
+                ("KI-099", "严重未解决缺陷", "运行时", "open（尚未排查）", "2026-12-14"),
+            ]
             root = _make_synthetic_repo(
                 pathlib.Path(td),
                 version="1.0.0",
@@ -159,7 +162,7 @@ class CheckReleaseTest(unittest.TestCase):
                 reg_exit=1,
                 bench_commit="abc123def456-modified",
                 fuzz_verdict="INCOMPLETE",
-                ki_text=ki_bad,
+                ki_entries=ki_bad,
             )
             rep = cr.run_release_checks(
                 root,
@@ -186,17 +189,21 @@ class CheckReleaseTest(unittest.TestCase):
             ])
             self.assertEqual(rc, 1)
 
-    def test_parse_known_issues_handles_escaped_pipes(self):
+    def test_parse_known_issues_reads_per_file_entries_and_ignores_stale_snapshot(self):
         with tempfile.TemporaryDirectory() as td:
-            ki = _write(
-                pathlib.Path(td) / "KNOWN_ISSUES.md",
-                "| ID | 描述 | 影响 | 状态 | 登记 |\n"
-                "|---|---|---|---|---|\n"
-                "| KI-060 | `!a \\|\\| b` condition | player | 已解决（2026-12-10） | 2026-12-10 |\n"
-                "| KI-061 | macOS dylib | CI | fixed（2026-12-11） | 2026-12-11 |\n"
-                "| KI-099 | unwaived bug | core | open | 2026-12-14 |\n",
+            root = pathlib.Path(td)
+            ki_dir = root / "docs" / "known-issues"
+            _write_ki_entry(ki_dir, "KI-060", "`!a || b` condition", "player", "已解决（2026-12-10）", "2026-12-10")
+            _write_ki_entry(ki_dir, "KI-061", "macOS dylib", "CI", "fixed（2026-12-11）", "2026-12-11")
+            _write_ki_entry(ki_dir, "KI-099", "unwaived bug", "core", "open", "2026-12-14")
+            # Even if a stale KNOWN_ISSUES.md claims KI-099 is closed, check_release reads docs/known-issues/.
+            _write(
+                root / "KNOWN_ISSUES.md",
+                "| ID | 描述 | 影响 | 状态 | 登记 |\n|---|---|---|---|---|\n"
+                "| KI-099 | stale | core | fixed | 2026-12-14 |\n",
             )
-            res = cr.parse_known_issues(ki)
+            res = cr.parse_known_issues(ki_dir)
+            self.assertEqual(res["parse_errors"], [])
             self.assertEqual([e["id"] for e in res["closed"]], ["KI-060", "KI-061"])
             self.assertEqual([e["id"] for e in res["open_unwaived"]], ["KI-099"])
 
@@ -249,8 +256,8 @@ class CheckReleaseTest(unittest.TestCase):
             ])
             self.assertEqual(rc_skip, 1)
 
-            # #9: missing KNOWN_ISSUES.md or broad phrase "依赖后端排查" must FAIL KI gate.
-            (root / "KNOWN_ISSUES.md").unlink()
+            # #9: missing docs/known-issues/ or broad phrase "依赖后端排查" must FAIL KI gate.
+            shutil.rmtree(root / "docs" / "known-issues")
             rep_noki = cr.run_release_checks(
                 root,
                 bench_report=root / "reports" / "2026-12-14-release-bench.json",
@@ -259,12 +266,15 @@ class CheckReleaseTest(unittest.TestCase):
             by_id = {g["gate_id"]: g for g in rep_noki["gates"]}
             self.assertEqual(by_id["KI"]["status"], cr.STATUS_FAIL)
 
-            _write(
-                root / "KNOWN_ISSUES.md",
-                "| ID | 描述 | 影响 | 状态 | 登记 |\n|---|---|---|---|---|\n"
-                "| `KI-999` | test | core | open（依赖后端排查） | 2026-12-14 |\n",
+            _write_ki_entry(
+                root / "docs" / "known-issues",
+                "KI-999",
+                "test",
+                "core",
+                "open（依赖后端排查）",
+                "2026-12-14",
             )
-            parsed_ki = cr.parse_known_issues(root / "KNOWN_ISSUES.md")
+            parsed_ki = cr.parse_known_issues(root / "docs" / "known-issues")
             self.assertEqual([e["id"] for e in parsed_ki["open_unwaived"]], ["KI-999"])
 
             # #10: missing/unknown bench commit must fail G-06.

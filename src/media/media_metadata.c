@@ -1649,7 +1649,7 @@ LnvResult lnv_media_parse_metadata_internal_(LnvMediaSource *src, const LnvMedia
             if (!src->has_leading_id3v2) {
                 ok = meta_parse_wav_id3_(&b, &src->reader, (int64_t)src->audio_start_offset);
             }
-        } else if (src->mp4_info.valid) {
+        } else if (src->mp4_info.valid || strcmp(src->container_name, "mp4") == 0) {
             int64_t fsz = lnv_mr_size_(&src->reader);
             if (fsz >= 16 && src->reader.is_seekable) {
                 Mp4Ctx_ mc;

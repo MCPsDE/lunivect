@@ -720,6 +720,7 @@ static LnvResult mp_worker_exec_seek_(LnvMediaPlayer *p, int64_t target_ns, LnvM
     int64_t landed_ns = target_ns < 0 ? 0 : target_ns;
     LnvMediaSeekMode dec_mode = (mode == LNV_MEDIA_SEEK_SCRUB) ? LNV_MEDIA_SEEK_FAST : mode;
     LnvMediaVideoFrame *first_frame = NULL;
+    bool video_timed_out = false;
     LnvResult r = LNV_OK;
     bool reset_audio = false;
 
@@ -727,6 +728,11 @@ static LnvResult mp_worker_exec_seek_(LnvMediaPlayer *p, int64_t target_ns, LnvM
         r = lnv_media_video_decoder_seek_worker_(p->video_dec, landed_ns, dec_mode, &landed_ns);
         if (r != LNV_OK) return r;
         r = lnv_media_video_decoder_read_frame_worker_(p->video_dec, &first_frame);
+        if (r == LNV_ERR_TIMEOUT) {
+            video_timed_out = true;
+            first_frame = NULL;
+            r = LNV_OK;
+        }
         if (r != LNV_OK) return r;
         if (first_frame != NULL) {
             landed_ns = first_frame->info.pts_ns;
@@ -763,7 +769,7 @@ static LnvResult mp_worker_exec_seek_(LnvMediaPlayer *p, int64_t target_ns, LnvM
         p->audio_reset_seq++;
     }
     mp_video_q_clear_locked_(p);
-    p->video_eof = (first_frame == NULL && p->video_dec != NULL);
+    p->video_eof = (!video_timed_out && first_frame == NULL && p->video_dec != NULL);
     p->audio_eof = (p->audio_dec == NULL);
     p->audio_eos_marked = false;
     p->late_streak = 0u;
@@ -917,6 +923,10 @@ static LnvResult mp_worker_step_once_(LnvMediaPlayer *p, uint32_t max_video_fram
         {
             LnvMediaVideoFrame *f = NULL;
             r = lnv_media_video_decoder_read_frame_worker_(p->video_dec, &f);
+            if (r == LNV_ERR_TIMEOUT) {
+                /* Transient timeout: no frame produced this iteration; keep state and retry later. */
+                break;
+            }
             if (r != LNV_OK) {
                 lnv_mutex_lock(&p->mtx);
                 if (r != LNV_ERR_DEVICE_LOST) {
@@ -1586,6 +1596,11 @@ LnvResult lnv_media_player_position(const LnvMediaPlayer *player, LnvMediaPositi
     return LNV_OK;
 }
 
+LnvMediaVideoDecoder *lnv_media_player_video_decoder_for_test_(LnvMediaPlayer *player)
+{
+    return (player != NULL) ? player->video_dec : NULL;
+}
+
 bool lnv_media_player_poll_event(LnvMediaPlayer *player, LnvMediaPlayerEvent *out_event)
 {
     bool has = false;
@@ -1712,7 +1727,6 @@ LnvResult lnv_media_player_acquire_frame(LnvMediaPlayer *player, int64_t t_prese
         pf.has_frame = true;
         pf.changed = true;
         pf.zero_copy = fi.is_gpu_backed;
-        pf.frame_serial = ++player->frame_serial;
         pf.pts_ns = fi.pts_ns;
         pf.duration_ns = fi.duration_ns;
         pf.generation = cur_gen;
@@ -1723,7 +1737,8 @@ LnvResult lnv_media_player_acquire_frame(LnvMediaPlayer *player, int64_t t_prese
         if (player->gpu != NULL) {
             uint64_t completed = lnv_gpu_completed_frame(player->gpu);
             uint64_t cur_gpu_frame = lnv_gpu_current_frame(player->gpu);
-            uint32_t chosen_slot = player->pres_cursor;
+            uint32_t chosen_slot = 0u;
+            bool found = false;
             uint32_t i;
             LnvResult r;
 
@@ -1731,8 +1746,22 @@ LnvResult lnv_media_player_acquire_frame(LnvMediaPlayer *player, int64_t t_prese
                 uint32_t cand = (player->pres_cursor + i) % player->pres_ring_count;
                 if (player->pres_ring[cand].last_used_frame <= completed) {
                     chosen_slot = cand;
+                    found = true;
                     break;
                 }
+            }
+            /* Grow up to LNV_MP_PRES_RING_MAX rather than clobbering an in-flight GPU slot (KI-140). */
+            if (!found && player->pres_ring_count < LNV_MP_PRES_RING_MAX) {
+                chosen_slot = player->pres_ring_count++;
+                found = true;
+            }
+            if (!found) {
+                /* All ring slots are still referenced by submitted GPU frames: drop this frame
+                 * and retain current_presented without touching any in-flight GPU texture. */
+                lnv_media_video_frame_release(chosen);
+                *out_frame = player->current_presented;
+                out_frame->changed = false;
+                return LNV_OK;
             }
 
             r = mp_pres_slot_upload_or_copy_(player, &player->pres_ring[chosen_slot], chosen, &fi);
@@ -1756,6 +1785,7 @@ LnvResult lnv_media_player_acquire_frame(LnvMediaPlayer *player, int64_t t_prese
         }
 #endif
 
+        pf.frame_serial = ++player->frame_serial;
         if (player->current_frame != NULL) {
             lnv_media_video_frame_release(player->current_frame);
         }

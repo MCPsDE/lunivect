@@ -28,7 +28,9 @@ Checks:
      same-file #anchors, fenced code blocks, and inline code spans);
  14. Documentation files (README.md, SKILL.md, docs/guides/**, docs/migration/**) only cite
      `lnv_*` / `Lnv*` / `LNV_*` identifiers that exist in `include/` (expanding `{a,b}` brace
-     shorthands and exempting old-name/0.x table columns in `docs/migration/**`).
+     shorthands and exempting old-name/0.x table columns in `docs/migration/**`);
+ 15. Known-issue entry files under docs/known-issues/KI-<NNN>.md have valid format, unique IDs,
+     matching filename/heading, and cover every ID listed in KNOWN_ISSUES.md (tools/known_issues.py).
 Each check has a deliberately violating case in test_check_repo.py.
 Exit code 0 = clean, 1 = violations found.
 SPDX-License-Identifier: MIT
@@ -42,8 +44,10 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 import not_implemented  # noqa: E402  (check 9)
 import check_abi  # noqa: E402  (check 12)
+import known_issues  # noqa: E402  (check 15)
 
 SKIP_DIRS = {".git", ".claude", "build", "out", "node_modules", "__pycache__"}
 # Vendored upstream code lives in third_party/<dir>/ and is checked by tools/deps/deps.py instead;
@@ -566,6 +570,7 @@ def run_checks(root, allow_missing_configs=False):
     check_fuzz_ci(root, errors, allow_missing=allow_missing_configs)
     errors.extend(not_implemented.check(root))
     errors.extend(check_abi.check_repo_abi(root, allow_missing_baseline=allow_missing_configs))
+    errors.extend(known_issues.check_repo_known_issues(root, allow_missing=allow_missing_configs))
     return errors
 
 
