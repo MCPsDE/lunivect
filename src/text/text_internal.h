@@ -359,7 +359,9 @@ void lnv_text_compute_uax14_breaks_(const uint32_t *cps, size_t cp_count, const 
 size_t lnv_text_boundary_step_alloc_(const LnvAllocator *alloc, const char *text, size_t len,
                                      size_t offset, const char *lang, bool is_word, bool forward);
 
-/* Internal complexity counters & COLRv1 affine-invert test hook (KI-115, KI-116). */
+/* Internal complexity counters & test hooks (KI-115, KI-116, KI-117). */
+typedef LnvResult (*LnvTextPlatFileLoaderFn_)(const LnvAllocator *alloc, const char *path,
+                                              LnvTextBlob_ **out_blob, void *user);
 void     lnv_text_perf_reset_counters_(void);
 void     lnv_text_perf_add_layout_scan_steps_(uint64_t steps);
 void     lnv_text_perf_add_boundary_pass_(void);
@@ -367,6 +369,9 @@ uint64_t lnv_text_perf_layout_scan_steps_(void);
 uint64_t lnv_text_perf_boundary_passes_(void);
 bool     lnv_text_color_affine_invert_for_test_(float xx, float xy, float yx, float yy,
                                                 float dx, float dy, float out6[6]);
+#if defined(__linux__) && !defined(__ANDROID__)
+void     lnv_text_plat_set_file_loader_for_test_(LnvTextPlat_ *plat, LnvTextPlatFileLoaderFn_ fn, void *user);
+#endif
 
 LNV_EXTERN_C_END
 
