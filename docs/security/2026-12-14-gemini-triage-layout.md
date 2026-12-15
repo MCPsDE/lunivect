@@ -40,7 +40,16 @@
 
 ---
 
-## 3. 其余条目状态（`not started`，留待后续 PR）
+## 3. 第三批：`28-audit-error-paths.md`（`neon.txt`）语义层 OOM 吞错修复（分支 `neon/T5-QA-01-layout-sema-oom`）
+
+| 编号 | 来源报告 | 结论 | 核实后级别 | 证据（`文件:行号`） | 处理方式（测试 / KI） |
+|---|---|---|---|---|---|
+| L-14 | `28#15` | 确认 | 高 | `src/layout/sema/lnvl_sema.c:313-327`（`sema_push_val_`）与 `lnvl_sema_values.c:932-1509`（27 处调用）未将值池 OOM 写入 `S->oom`；且 `lnvl_sema.c:2582` 在 `S.oom` 为真时仍调用 `sema_run_lint_`，ASan 在 `lnvl_sema.c:2348`（`sema_node_find_prop_sidx_`）直接报空指针访问违规 | 新增 `sema_ctx_push_val_` 置位 `S->oom = true` 并替换全部 27 处调用；`lnvl_sema_analyze` 在 `!S.oom` 时才运行 `sema_run_lint_`。OOM 全遍历回归测试 `layout.sema.qa_value_pool_and_unescape_oom_sweep`。`KI-150` |
+| L-15 | `28#25` | 确认 | 中 | `src/layout/sema/lnvl_sema.c:936-950`（`loaded_uses`）、`:1681-1699`（嵌套 `dataContext`）、`:1925`、`lnvl_sema_values.c:1683,1887,1958` 吞掉分配/`lnvl_unescape_string` OOM；`lnvl_bind.c:800` 将字符串反转义 OOM 转成 `LNV_ERR_PARSE` | 全部 6 处 OOM 显式置 `S->oom = true` 并中止；`lnvl_bind.c:800` 原样返回 `LNV_ERR_OUT_OF_MEMORY`。OOM 全遍历回归测试 `layout.sema.qa_value_pool_and_unescape_oom_sweep`。`KI-151` |
+
+---
+
+## 4. 其余条目状态（`not started`，留待后续 PR）
 
 - **中危（20 项）**：`11#14`–`11#33` — `not started`。
 - **低危（9 项）**：`11#34`–`11#42` — `not started`。

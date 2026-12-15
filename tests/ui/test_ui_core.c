@@ -1672,6 +1672,115 @@ static void test_reentry_deferred_destroy_oom(void)
     lnv_tracking_allocator_destroy(&tracker);
 }
 
+/* [10#17 / 28#28] A widget whose init destroys self->node and returns LNV_OK must not return LNV_OK
+   with a stale handle (or read freed node memory). */
+static LnvResult qa_self_destroy_init(const LnvWidgetSelf *self)
+{
+    lnv_node_destroy(self->ui, self->node);
+    return LNV_OK;
+}
+
+static void test_qa_widget_init_self_destroy_returns_error(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvWidgetCallbacks cb;
+    LnvWidgetClassDesc wd;
+    LnvWidgetClassId cid = 0u;
+    LnvNode node = {0x1234u};
+    LnvResult r;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    memset(&cb, 0, sizeof(cb));
+    cb.size = (uint32_t)sizeof(cb);
+    cb.init = qa_self_destroy_init;
+    memset(&wd, 0, sizeof(wd));
+    wd.size = (uint32_t)sizeof(wd);
+    wd.name = "SelfDestroyWidget";
+    wd.base = "Control";
+    wd.content = LNV_CONTENT_NONE;
+    wd.callbacks = &cb;
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &wd, &cid) == LNV_OK);
+
+    r = lnv_node_create(ui, cid, &node);
+    LNV_CHECK_EQ_INT(r, LNV_ERR_STALE_HANDLE);
+    LNV_CHECK_EQ_U64(node.id, 0u);
+    LNV_CHECK(!lnv_node_is_valid(ui, node));
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+/* [28#36] UI registry / property / semantic query APIs must zero *out_* on failure. */
+static void test_qa_out_params_zeroed_on_failure(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvWidgetClassId wid = 999u;
+    LnvUiEventType ev_t = 999u;
+    LnvPropId pid = 999u;
+    LnvPropertyInfo pinfo;
+    LnvValue val;
+    LnvSemanticInfo sinfo;
+    LnvNode fake = {0xdeadbeefu};
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+
+    {
+        LnvWidgetClassDesc bad_wd;
+        memset(&bad_wd, 0, sizeof(bad_wd));
+        LNV_CHECK_EQ_INT(lnv_ui_register_widget(ui, &bad_wd, &wid), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_U64(wid, 0u);
+    }
+
+    wid = 999u;
+    LNV_CHECK_EQ_INT(lnv_ui_find_widget(ui, "NoSuchWidget", &wid), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_U64(wid, 0u);
+
+    ev_t = 999u;
+    LNV_CHECK_EQ_INT(lnv_ui_find_event(ui, "NoSuchEvent", &ev_t), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_U64(ev_t, 0u);
+
+    ev_t = 999u;
+    LNV_CHECK_EQ_INT(lnv_ui_register_event(ui, "", LNV_ROUTING_DIRECT, &ev_t), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_U64(ev_t, 0u);
+
+    pid = 999u;
+    LNV_CHECK_EQ_INT(lnv_ui_find_property(ui, "NoSuchProp", &pid), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_U64(pid, 0u);
+
+    memset(&pinfo, 0x5A, sizeof(pinfo));
+    LNV_CHECK_EQ_INT(lnv_ui_property_info(ui, (LnvPropId)999999u, &pinfo), LNV_ERR_NOT_FOUND);
+    LNV_CHECK(pinfo.name == NULL);
+    LNV_CHECK_EQ_INT(pinfo.type, LNV_VALUE_NONE);
+
+    memset(&val, 0x5A, sizeof(val));
+    LNV_CHECK_EQ_INT(lnv_node_get(ui, fake, LNV_PROP_OPACITY, &val), LNV_ERR_STALE_HANDLE);
+    LNV_CHECK_EQ_INT(val.type, LNV_VALUE_NONE);
+
+    memset(&sinfo, 0x5A, sizeof(sinfo));
+    sinfo.size = (uint32_t)sizeof(sinfo);
+    LNV_CHECK_EQ_INT(lnv_ui_semantic_info(ui, lnv_semantic_id_node(fake), &sinfo), LNV_ERR_STALE_HANDLE);
+    LNV_CHECK_EQ_U64(sinfo.size, (uint32_t)sizeof(sinfo));
+    LNV_CHECK(sinfo.base.name == NULL);
+    LNV_CHECK_EQ_U64(sinfo.base.role, 0u);
+
+    memset(&sinfo, 0x5A, sizeof(sinfo));
+    sinfo.size = (uint32_t)sizeof(sinfo);
+    LNV_CHECK_EQ_INT(lnv_ui_semantic_info(ui, lnv_semantic_id_virtual(lnv_ui_root(ui), 77u), &sinfo),
+                     LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_U64(sinfo.size, (uint32_t)sizeof(sinfo));
+    LNV_CHECK(sinfo.base.name == NULL);
+    LNV_CHECK_EQ_U64(sinfo.base.role, 0u);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_core) = {
     {"ui.core.lifecycle_and_threads", test_lifecycle_and_threads},
     {"ui.core.registry_and_callbacks", test_registry_and_callbacks},
@@ -1689,5 +1798,7 @@ LNV_TEST_SUITE(ui_core) = {
     {"ui.core.reentry_detach_focus_lost", test_reentry_detach_focus_lost},
     {"ui.core.reentry_anim_complete_grows_slots", test_reentry_anim_complete_grows_slots},
     {"ui.core.reentry_deferred_destroy_oom", test_reentry_deferred_destroy_oom},
+    {"ui.core.qa_widget_init_self_destroy_returns_error", test_qa_widget_init_self_destroy_returns_error},
+    {"ui.core.qa_out_params_zeroed_on_failure", test_qa_out_params_zeroed_on_failure},
 };
 LNV_TEST_SUITE_COUNT(ui_core);

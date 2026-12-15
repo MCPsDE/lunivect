@@ -938,15 +938,16 @@ static bool sema_import_uses_file_(SemaCtx_ *S, const char *uri, size_t ulen, Ln
         char **nb = (char **)lnv_realloc(S->alloc, S->loaded_uses,
                                          (size_t)S->loaded_uses_cap * sizeof(char *),
                                          (size_t)nc * sizeof(char *), LNV_ALIGNOF(char *));
-        if (nb != NULL) { S->loaded_uses = nb; S->loaded_uses_cap = nc; }
+        if (nb == NULL) { S->oom = true; return false; }
+        S->loaded_uses = nb;
+        S->loaded_uses_cap = nc;
     }
-    if (S->loaded_uses_cnt < S->loaded_uses_cap) {
+    {
         size_t rl = strlen(rel);
         char *cp = (char *)lnv_alloc(S->alloc, rl + 1u, 1u);
-        if (cp != NULL) {
-            memcpy(cp, rel, rl + 1u);
-            S->loaded_uses[S->loaded_uses_cnt++] = cp;
-        }
+        if (cp == NULL) { S->oom = true; return false; }
+        memcpy(cp, rel, rl + 1u);
+        S->loaded_uses[S->loaded_uses_cnt++] = cp;
     }
     return true;
 }
@@ -1675,27 +1676,49 @@ bool sema_analyze_ui_node_(SemaCtx_ *S, LnvlNodeView node, uint32_t parent_idx,
             size_t dcl = 0u;
             if (!sema_decode_str_view_(S, lnvl_field_value(fv), &dc, &dcl) || !lnvl_bind_validate_path(dc, dcl)) {
                 if (dc != NULL) lnv_free(S->alloc, dc, dcl + 1u, 1u);
+                if (S->oom) {
+                    scope->data_context = prev_dc;
+                    if (composed_dc != NULL) lnv_free(S->alloc, composed_dc, composed_dc_len + 1u, 1u);
+                    return false;
+                }
                 sema_diag_(S, "LNVL4001", LNVL_SEMA_DIAG_ERROR, lnvl_field_range(fv),
                            "dataContext must be a valid static model path string", NULL);
             } else {
+                if (composed_dc != NULL) {
+                    lnv_free(S->alloc, composed_dc, composed_dc_len + 1u, 1u);
+                    composed_dc = NULL;
+                    composed_dc_len = 0u;
+                }
                 if (prev_dc != NULL && prev_dc[0] != '\0') {
                     size_t pl = strlen(prev_dc);
                     composed_dc_len = pl + 1u + dcl;
                     composed_dc = (char *)lnv_alloc(S->alloc, composed_dc_len + 1u, 1u);
-                    if (composed_dc != NULL) {
-                        memcpy(composed_dc, prev_dc, pl);
-                        composed_dc[pl] = '.';
-                        memcpy(composed_dc + pl + 1u, dc, dcl);
-                        composed_dc[composed_dc_len] = '\0';
-                        scope->data_context = composed_dc;
-                        (void)sema_intern_(S, composed_dc, composed_dc_len, &sn.data_context_str);
+                    if (composed_dc == NULL) {
+                        lnv_free(S->alloc, dc, dcl + 1u, 1u);
+                        S->oom = true;
+                        scope->data_context = prev_dc;
+                        return false;
                     }
+                    memcpy(composed_dc, prev_dc, pl);
+                    composed_dc[pl] = '.';
+                    memcpy(composed_dc + pl + 1u, dc, dcl);
+                    composed_dc[composed_dc_len] = '\0';
                     lnv_free(S->alloc, dc, dcl + 1u, 1u);
+                    scope->data_context = composed_dc;
+                    if (!sema_intern_(S, composed_dc, composed_dc_len, &sn.data_context_str)) {
+                        scope->data_context = prev_dc;
+                        lnv_free(S->alloc, composed_dc, composed_dc_len + 1u, 1u);
+                        return false;
+                    }
                 } else {
                     composed_dc = dc;
                     composed_dc_len = dcl;
                     scope->data_context = composed_dc;
-                    (void)sema_intern_(S, composed_dc, composed_dc_len, &sn.data_context_str);
+                    if (!sema_intern_(S, composed_dc, composed_dc_len, &sn.data_context_str)) {
+                        scope->data_context = prev_dc;
+                        lnv_free(S->alloc, composed_dc, composed_dc_len + 1u, 1u);
+                        return false;
+                    }
                 }
             }
         }
@@ -1922,7 +1945,11 @@ bool sema_analyze_ui_node_(SemaCtx_ *S, LnvlNodeView node, uint32_t parent_idx,
             char *ak = NULL;
             size_t akl = 0u;
             int32_t pidx;
-            if (lnvl_unescape_string(S->alloc, raw_key, &ak, &akl) != LNV_OK) continue;
+            LnvResult ur = lnvl_unescape_string(S->alloc, raw_key, &ak, &akl);
+            if (ur != LNV_OK) {
+                if (ur == LNV_ERR_OUT_OF_MEMORY) { S->oom = true; break; }
+                continue;
+            }
             pidx = sema_find_attached_prop_(S->schema, ak, akl);
             if (pidx < 0) {
                 const char *sug = sema_suggest_prop_(S->schema, widx >= 0 ? widx : 0, ak, akl);
@@ -2579,7 +2606,7 @@ LnvResult lnvl_sema_analyze(const LnvAllocator *alloc, const LnvlCst *cst,
         if (root_scope.seen_ids != NULL) {
             lnv_free(alloc, root_scope.seen_ids, (size_t)root_scope.seen_id_cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
         }
-        sema_run_lint_(&S);
+        if (!S.oom) sema_run_lint_(&S);
     }
 
     if (S.oom) res = LNV_ERR_OUT_OF_MEMORY;

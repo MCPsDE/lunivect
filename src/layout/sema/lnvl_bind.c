@@ -797,10 +797,17 @@ static uint32_t bc_parse_primary_(BCompiler_ *C, uint32_t depth)
         size_t dlen = 0u;
         uint32_t sidx = 0u, id;
         bc_next_(C);
-        if (lnvl_unescape_string(C->alloc, raw, &dec, &dlen) != LNV_OK) {
-            bc_set_err_(C, LNV_ERR_PARSE, "LNVL4001", t.off, t.len,
-                        "invalid escape sequence in binding string literal", NULL);
-            return UINT32_MAX;
+        {
+            LnvResult ur = lnvl_unescape_string(C->alloc, raw, &dec, &dlen);
+            if (ur != LNV_OK) {
+                if (ur == LNV_ERR_OUT_OF_MEMORY) {
+                    bc_set_err_(C, LNV_ERR_OUT_OF_MEMORY, "LNVL4004", t.off, t.len, "out of memory", NULL);
+                } else {
+                    bc_set_err_(C, LNV_ERR_PARSE, "LNVL4001", t.off, t.len,
+                                "invalid escape sequence in binding string literal", NULL);
+                }
+                return UINT32_MAX;
+            }
         }
         if (!bc_add_str_(C, dec, (uint32_t)dlen, &sidx)) {
             lnv_free(C->alloc, dec, dlen + 1u, 1u);

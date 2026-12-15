@@ -1927,19 +1927,428 @@ static void test_media_qa_chained_vorbis_channel_change(void)
     lnv_context_destroy(ctx);
 }
 
+/* [KI-138] Forward-only WAV stream must open and decode (dr_wav uses forward SEEK_SET). */
+static void test_media_qa_unseekable_wav_forward_seek(void)
+{
+    QaTrackCtx_ t;
+    QaFwdReader_ fr;
+    LnvMediaReader mr;
+    LnvMediaSource *src = NULL;
+    LnvMediaAudioDecoder *dec = NULL;
+    LnvMediaAudioDecoderDesc dd;
+    int16_t pcm_in[256];
+    float pcm_out[256];
+    uint8_t *wav;
+    size_t wsz = 0u;
+    uint32_t got = 0u, total = 0u, i;
+
+    for (i = 0u; i < 256u; ++i) pcm_in[i] = (int16_t)(i * 64u);
+    wav = tmed_make_wav_s16_(48000u, 2u, 128u, pcm_in, &wsz);
+    LNV_REQUIRE(wav != NULL);
+    qa_track_ctx_init_(&t);
+    memset(&fr, 0, sizeof(fr));
+    fr.data = wav;
+    fr.size = wsz;
+    memset(&mr, 0, sizeof(mr));
+    mr.size = (uint32_t)sizeof(mr);
+    mr.read = qa_fwd_read_; /* seek == NULL: forward-only */
+    mr.user = &fr;
+
+    LNV_REQUIRE(lnv_media_source_open_reader(t.ctx, &mr, NULL, &src) == LNV_OK);
+    memset(&dd, 0, sizeof(dd));
+    dd.size = (uint32_t)sizeof(dd);
+    dd.output_format = LNV_AUDIO_FMT_F32;
+    LNV_REQUIRE(lnv_media_audio_decoder_create(src, &dd, &dec) == LNV_OK);
+    while (lnv_media_audio_decoder_read_frames(dec, pcm_out, 64u, &got) == LNV_OK && got > 0u) {
+        total += got;
+    }
+    LNV_CHECK_EQ_INT(total, 128u);
+
+    lnv_media_audio_decoder_destroy(dec);
+    lnv_media_source_destroy(src);
+    qa_track_ctx_destroy_(&t);
+    free(wav);
+}
+
+/* [12#9 / KI-133] Short versioned descriptors (size == sizeof(uint32_t)) must not OOB-read desc->limits. */
+static void test_media_qa_short_desc_no_oob_read(void)
+{
+    LnvContext *ctx = tmed_ctx_create_();
+    int16_t pcm[64];
+    size_t wsz = 0u;
+    uint8_t *wav;
+    uint32_t *small_sdesc;
+    uint32_t *small_mdesc;
+    LnvMediaSource *src = NULL;
+    LnvMediaMetadata *meta = NULL;
+    QaFwdReader_ fr;
+    LnvMediaReader mr;
+
+    memset(pcm, 0, sizeof(pcm));
+    wav = tmed_make_wav_s16_(48000u, 2u, 32u, pcm, &wsz);
+    LNV_REQUIRE(wav != NULL);
+    /* Exact 4-byte heap allocations trigger ASan heap-buffer-overflow if limits/copy_memory are read OOB. */
+    small_sdesc = (uint32_t *)malloc(sizeof(uint32_t));
+    small_mdesc = (uint32_t *)malloc(sizeof(uint32_t));
+    LNV_REQUIRE(small_sdesc != NULL && small_mdesc != NULL);
+    *small_sdesc = (uint32_t)sizeof(uint32_t);
+    *small_mdesc = (uint32_t)sizeof(uint32_t);
+
+    LNV_REQUIRE(lnv_media_source_open_memory(ctx, wav, wsz, (const LnvMediaSourceDesc *)small_sdesc, &src) == LNV_OK);
+    LNV_REQUIRE(lnv_media_source_read_metadata(src, (const LnvMediaMetaReadDesc *)small_mdesc, &meta) == LNV_OK);
+    lnv_media_metadata_destroy(meta);
+    lnv_media_source_destroy(src);
+    src = NULL;
+
+    memset(&fr, 0, sizeof(fr));
+    fr.data = wav;
+    fr.size = wsz;
+    memset(&mr, 0, sizeof(mr));
+    mr.size = (uint32_t)sizeof(mr);
+    mr.read = qa_fwd_read_;
+    mr.user = &fr;
+    LNV_CHECK_EQ_INT(lnv_media_source_open_reader(ctx, &mr, (const LnvMediaSourceDesc *)small_sdesc, &src), LNV_OK);
+    if (src != NULL) lnv_media_source_destroy(src);
+
+    free(small_sdesc);
+    free(small_mdesc);
+    free(wav);
+    lnv_context_destroy(ctx);
+}
+
+typedef struct QaFlacPadReader_ {
+    const uint8_t *head;
+    size_t         head_len;
+    size_t         pos;
+    size_t         total_read;
+    uint32_t       pad_blocks_left;
+    uint32_t       pad_block_len;
+    uint32_t       cur_pad_rem;
+    bool           sent_header;
+} QaFlacPadReader_;
+
+static int64_t qa_flac_pad_read_(void *user, void *out_buf, size_t max_bytes)
+{
+    QaFlacPadReader_ *r = (QaFlacPadReader_ *)user;
+    uint8_t *dst = (uint8_t *)out_buf;
+    size_t done = 0u;
+    while (done < max_bytes) {
+        if (r->pos < r->head_len) {
+            size_t take = r->head_len - r->pos;
+            if (take > max_bytes - done) take = max_bytes - done;
+            memcpy(dst + done, r->head + r->pos, take);
+            r->pos += take;
+            done += take;
+        } else if (r->cur_pad_rem > 0u) {
+            size_t take = r->cur_pad_rem;
+            if (take > max_bytes - done) take = max_bytes - done;
+            memset(dst + done, 0, take);
+            r->cur_pad_rem -= (uint32_t)take;
+            done += take;
+        } else if (r->pad_blocks_left > 0u) {
+            uint8_t bh[4];
+            uint32_t len = r->pad_block_len;
+            r->pad_blocks_left--;
+            bh[0] = (r->pad_blocks_left == 0u ? 0x81u : 0x01u); /* PADDING block */
+            bh[1] = (uint8_t)((len >> 16) & 0xFFu);
+            bh[2] = (uint8_t)((len >> 8) & 0xFFu);
+            bh[3] = (uint8_t)(len & 0xFFu);
+            if (max_bytes - done < 4u) break;
+            memcpy(dst + done, bh, 4u);
+            done += 4u;
+            r->cur_pad_rem = len;
+        } else {
+            break;
+        }
+    }
+    r->total_read += done;
+    return (int64_t)done;
+}
+
+/* [12#11, 12#12 / KI-135] UTF-8 metadata budget must be checked BEFORE arena allocation, and
+   unseekable FLAC PADDING skip must enforce max_nonseek_meta_bytes. */
+static void test_media_qa_text_budget_and_nonseek_flac_skip(void)
+{
+    /* Part A (12#11): 40 x 1024-byte COMMENT tags (~41 KiB < 4 KiB + 64 KiB block cap) with
+       max_text_total_bytes = 4096 must check budget BEFORE arena allocation (stay <= 16 KiB). */
+    {
+        QaTrackCtx_ t;
+        int32_t pcm[64];
+        uint32_t ntags = 40u, i;
+        size_t vc_cap = 20u + (size_t)ntags * (4u + 8u + 1024u);
+        uint8_t *vc = (uint8_t *)malloc(vc_cap);
+        size_t vc_pos = 4u; /* reserve 4-byte FLAC VORBIS_COMMENT block header */
+        size_t vc_body_len;
+        uint8_t *flac = NULL;
+        size_t fsz = 0u;
+        LnvMediaSource *src = NULL;
+        LnvMediaMetadata *meta = NULL;
+        LnvMediaMetaReadDesc md;
+        LnvMediaMetadataView mv;
+        LnvAllocStats st_before, st_after;
+
+        LNV_REQUIRE(vc != NULL);
+        memset(pcm, 0, sizeof(pcm));
+        /* Vendor string len = 0 */
+        vc[vc_pos++] = 0; vc[vc_pos++] = 0; vc[vc_pos++] = 0; vc[vc_pos++] = 0;
+        /* Comment list count = ntags (LE) */
+        vc[vc_pos++] = (uint8_t)(ntags & 0xFFu);
+        vc[vc_pos++] = (uint8_t)((ntags >> 8) & 0xFFu);
+        vc[vc_pos++] = 0; vc[vc_pos++] = 0;
+        for (i = 0u; i < ntags; ++i) {
+            uint32_t elen = 8u + 1024u;
+            vc[vc_pos++] = (uint8_t)(elen & 0xFFu);
+            vc[vc_pos++] = (uint8_t)((elen >> 8) & 0xFFu);
+            vc[vc_pos++] = 0; vc[vc_pos++] = 0;
+            memcpy(vc + vc_pos, "COMMENT=", 8u);
+            vc_pos += 8u;
+            memset(vc + vc_pos, 'A', 1024u);
+            vc_pos += 1024u;
+        }
+        vc_body_len = vc_pos - 4u;
+        vc[0] = 0x84u; /* is_last = 1, type = 4 (VORBIS_COMMENT) */
+        vc[1] = (uint8_t)((vc_body_len >> 16) & 0xFFu);
+        vc[2] = (uint8_t)((vc_body_len >> 8) & 0xFFu);
+        vc[3] = (uint8_t)(vc_body_len & 0xFFu);
+        flac = tmed_make_flac_mono_(16u, 64u, pcm, vc, vc_pos, &fsz);
+        LNV_REQUIRE(flac != NULL);
+
+        qa_track_ctx_init_(&t);
+        LNV_REQUIRE(lnv_media_source_open_memory(t.ctx, flac, fsz, NULL, &src) == LNV_OK);
+        lnv_tracking_allocator_stats(&t.tracker, &st_before);
+
+        memset(&md, 0, sizeof(md));
+        md.size = (uint32_t)sizeof(md);
+        md.limits.size = (uint32_t)sizeof(md.limits);
+        md.limits.max_text_total_bytes = 4096u;
+        LNV_REQUIRE(lnv_media_source_read_metadata(src, &md, &meta) == LNV_OK);
+        lnv_tracking_allocator_stats(&t.tracker, &st_after);
+        LNV_CHECK_EQ_INT(lnv_media_metadata_view(meta, &mv), LNV_OK);
+        LNV_CHECK((mv.truncated_flags & LNV_MEDIA_TRUNC_TEXT_TOTAL) != 0u);
+        /* Arena must stay bounded near 4 KiB (not grow to ~41 KiB for skipped values). */
+        LNV_CHECK(st_after.live_bytes - st_before.live_bytes <= 16384u);
+
+        lnv_media_metadata_destroy(meta);
+        lnv_media_source_destroy(src);
+        qa_track_ctx_destroy_(&t);
+        free(flac);
+        free(vc);
+    }
+
+    /* Part B (12#12): Unseekable FLAC with large PADDING blocks must stop at max_nonseek_meta_bytes. */
+    {
+        LnvContext *ctx = tmed_ctx_create_();
+        int32_t pcm[64];
+        uint8_t *base_flac;
+        size_t bsz = 0u;
+        QaFlacPadReader_ pr;
+        LnvMediaReader mr;
+        LnvMediaSource *src = NULL;
+        LnvMediaMetadata *meta = NULL;
+        LnvMediaMetaReadDesc md;
+        LnvMediaMetadataView mv;
+
+        size_t read_at_open;
+
+        memset(pcm, 0, sizeof(pcm));
+        base_flac = tmed_make_flac_mono_(16u, 64u, pcm, NULL, 0u, &bsz);
+        LNV_REQUIRE(base_flac != NULL && bsz >= 42u);
+        /* Clear is_last bit on STREAMINFO (byte 4) so parser proceeds to our PADDING block. */
+        base_flac[4] &= 0x7Fu;
+
+        memset(&pr, 0, sizeof(pr));
+        pr.head = base_flac;
+        pr.head_len = 42u; /* "fLaC" (4) + STREAMINFO header (4) + STREAMINFO body (34) */
+        pr.pad_blocks_left = 1u;
+        pr.pad_block_len = 262144u; /* 256 KiB PADDING > 128 KiB budget */
+
+        memset(&mr, 0, sizeof(mr));
+        mr.size = (uint32_t)sizeof(mr);
+        mr.read = qa_flac_pad_read_;
+        mr.user = &pr;
+
+        LNV_REQUIRE(lnv_media_source_open_reader(ctx, &mr, NULL, &src) == LNV_OK);
+        read_at_open = pr.total_read;
+        /* Keep additional bytes available if read_metadata wrongly tries to skip past the 64 KiB prefix. */
+        pr.cur_pad_rem = 512u * 1024u;
+        memset(&md, 0, sizeof(md));
+        md.size = (uint32_t)sizeof(md);
+        md.limits.size = (uint32_t)sizeof(md.limits);
+        md.limits.max_nonseek_meta_bytes = 131072u; /* 128 KiB budget */
+        LNV_REQUIRE(lnv_media_source_read_metadata(src, &md, &meta) == LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_metadata_view(meta, &mv), LNV_OK);
+        LNV_CHECK((mv.truncated_flags & LNV_MEDIA_TRUNC_NONSEEK_READ) != 0u);
+        LNV_CHECK_EQ_U64(pr.total_read - read_at_open, 0u);
+
+        lnv_media_metadata_destroy(meta);
+        lnv_media_source_destroy(src);
+        lnv_context_destroy(ctx);
+        free(base_flac);
+    }
+}
+
+static void qa_wr_be32_(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v >> 24);
+    p[1] = (uint8_t)(v >> 16);
+    p[2] = (uint8_t)(v >> 8);
+    p[3] = (uint8_t)(v);
+}
+
+static void qa_wr_be64_(uint8_t *p, uint64_t v)
+{
+    qa_wr_be32_(p, (uint32_t)(v >> 32));
+    qa_wr_be32_(p + 4, (uint32_t)(v & 0xFFFFFFFFu));
+}
+
+/* [12#15 / KI-136] MP4 mdhd v1 64-bit duration * sample_rate overflow must NOT wrap to small frame count. */
+static void test_media_qa_mp4_u64_mul_overflow(void)
+{
+    LnvContext *ctx = tmed_ctx_create_();
+    LnvMediaSource *src = NULL;
+    LnvResult r;
+    uint8_t mp4[512];
+    size_t pos = 0u, moov_off, trak_off, mdia_off, minf_off, stbl_off, stsd_off;
+
+    memset(mp4, 0, sizeof(mp4));
+    /* ftyp box (20 bytes) */
+    qa_wr_be32_(mp4 + pos, 20u); memcpy(mp4 + pos + 4, "ftypisom", 8u); pos += 20u;
+    /* moov */
+    moov_off = pos; pos += 8u; memcpy(mp4 + moov_off + 4, "moov", 4u);
+    /* trak */
+    trak_off = pos; pos += 8u; memcpy(mp4 + trak_off + 4, "trak", 4u);
+    /* mdia */
+    mdia_off = pos; pos += 8u; memcpy(mp4 + mdia_off + 4, "mdia", 4u);
+    /* mdhd v1 (44 bytes): timescale = 1000, duration = 0x00015D867C3ECE2B (duration * 48000 wraps u64!) */
+    qa_wr_be32_(mp4 + pos, 44u); memcpy(mp4 + pos + 4, "mdhd", 4u);
+    mp4[pos + 8] = 1u; /* version 1 */
+    qa_wr_be32_(mp4 + pos + 28, 1000u); /* timescale */
+    qa_wr_be64_(mp4 + pos + 32, 0x00015D867C3ECE2BULL); /* duration */
+    pos += 44u;
+    /* minf -> stbl -> stsd -> mp4a */
+    minf_off = pos; pos += 8u; memcpy(mp4 + minf_off + 4, "minf", 4u);
+    stbl_off = pos; pos += 8u; memcpy(mp4 + stbl_off + 4, "stbl", 4u);
+    stsd_off = pos; pos += 8u; memcpy(mp4 + stsd_off + 4, "stsd", 4u);
+    qa_wr_be32_(mp4 + pos, 0u); pos += 4u; /* version/flags */
+    qa_wr_be32_(mp4 + pos, 1u); pos += 4u; /* entry_count */
+    /* mp4a sample entry (36 bytes): channels=2 at +24, bps=16 at +26, sr=48000<<16 at +32 */
+    qa_wr_be32_(mp4 + pos, 36u); memcpy(mp4 + pos + 4, "mp4a", 4u);
+    mp4[pos + 24] = 0u; mp4[pos + 25] = 2u;
+    mp4[pos + 26] = 0u; mp4[pos + 27] = 16u;
+    qa_wr_be32_(mp4 + pos + 32, 48000u << 16);
+    pos += 36u;
+
+    /* Backpatch box sizes */
+    qa_wr_be32_(mp4 + stsd_off, (uint32_t)(pos - stsd_off));
+    qa_wr_be32_(mp4 + stbl_off, (uint32_t)(pos - stbl_off));
+    qa_wr_be32_(mp4 + minf_off, (uint32_t)(pos - minf_off));
+    qa_wr_be32_(mp4 + mdia_off, (uint32_t)(pos - mdia_off));
+    qa_wr_be32_(mp4 + trak_off, (uint32_t)(pos - trak_off));
+    qa_wr_be32_(mp4 + moov_off, (uint32_t)(pos - moov_off));
+
+    r = lnv_media_source_open_memory(ctx, mp4, pos, NULL, &src);
+    /* Must reject with LIMIT_EXCEEDED (never wrap to a small frame count and succeed!). */
+    LNV_CHECK_EQ_INT(r, LNV_ERR_LIMIT_EXCEEDED);
+    if (src != NULL) lnv_media_source_destroy(src);
+    lnv_context_destroy(ctx);
+}
+
+#if defined(LNV_HAS_AUDIO)
+/* [12#7, 12#20 / KI-132] Stress EOF vs seek_reset race and repeated same-target seek retries. */
+static void test_media_feeder_qa_eos_seek_race(void)
+{
+    LnvContext *ctx = tmed_ctx_create_();
+    LnvAudioEngine *eng = NULL;
+    LnvAudioEngineDesc ed = lnv_audio_engine_desc_default();
+    LnvAudioOutput *out = NULL;
+    LnvAudioOutputDesc od = lnv_audio_output_desc_default();
+    LnvMediaSource *src = NULL;
+    LnvMediaAudioDecoder *dec = NULL;
+    LnvAudioStreamDesc sd;
+    LnvAudioStream st = { 0u };
+    LnvMediaAudioFeeder *feeder = NULL;
+    LnvAudioSpec spec;
+    int16_t pcm[1024];
+    float render_buf[1024];
+    size_t wsz = 0u;
+    uint8_t *wav;
+    uint32_t i;
+
+    for (i = 0u; i < 1024u; ++i) pcm[i] = 4096;
+    wav = tmed_make_wav_s16_(48000u, 1u, 1024u, pcm, &wsz);
+    LNV_REQUIRE(wav != NULL);
+
+    ed.flags |= LNV_AUDIO_ENGINE_OFFLINE;
+    LNV_REQUIRE(lnv_audio_engine_create(ctx, &ed, &eng) == LNV_OK);
+    od.mode = LNV_AUDIO_MODE_STANDARD;
+    od.spec.format = LNV_AUDIO_FMT_F32;
+    od.spec.channels = 1u;
+    od.spec.sample_rate = 48000u;
+    LNV_REQUIRE(lnv_audio_output_open(eng, &od, &out) == LNV_OK);
+
+    LNV_REQUIRE(lnv_media_source_open_memory(ctx, wav, wsz, NULL, &src) == LNV_OK);
+    LNV_REQUIRE(lnv_media_audio_decoder_create(src, NULL, &dec) == LNV_OK);
+    LNV_REQUIRE(lnv_media_audio_decoder_spec(dec, &spec) == LNV_OK);
+
+    sd = lnv_audio_stream_desc_default();
+    sd.source_spec = spec;
+    sd.ring_capacity_frames = 2048u;
+    LNV_REQUIRE(lnv_audio_stream_create(out, &sd, &st) == LNV_OK);
+    LNV_REQUIRE(lnv_audio_stream_play(out, st) == LNV_OK);
+    LNV_REQUIRE(lnv_media_audio_feeder_create(ctx, out, st, dec, NULL, &feeder) == LNV_OK);
+
+    /* Repeatedly race EOF against same-target seeks to frame 0; playback must keep producing PCM. */
+    for (i = 0u; i < 40u; ++i) {
+        LNV_CHECK_EQ_INT(lnv_media_audio_feeder_seek(feeder, 0u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_media_audio_feeder_seek(feeder, 0u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_OK);
+        lnv_sleep_ns(1000000ULL);
+        LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(out, render_buf, 256u), LNV_OK);
+    }
+
+    /* Final seek to 0 must cleanly resume audio (not killed by a stale EOS). */
+    LNV_CHECK_EQ_INT(lnv_media_audio_feeder_seek(feeder, 0u, LNV_MEDIA_SEEK_EXACT, NULL), LNV_OK);
+    {
+        bool got_nonzero = false;
+        for (i = 0u; i < 100u && !got_nonzero; ++i) {
+            uint32_t k;
+            lnv_sleep_ns(1000000ULL);
+            LNV_CHECK_EQ_INT(lnv_audio_output_render_offline(out, render_buf, 256u), LNV_OK);
+            for (k = 0u; k < 256u; ++k) {
+                if (fabsf(render_buf[k]) > 0.01f) { got_nonzero = true; break; }
+            }
+        }
+        LNV_CHECK(got_nonzero);
+    }
+
+    lnv_media_audio_feeder_destroy(feeder);
+    lnv_audio_stream_destroy(out, st);
+    lnv_media_audio_decoder_destroy(dec);
+    lnv_media_source_destroy(src);
+    lnv_audio_output_close(out);
+    lnv_audio_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    free(wav);
+}
+#endif
+
 LNV_TEST_SUITE(media) = {
     { "media.decode.core_and_limits", test_media_decode_core },
     { "media.decode.qa_chained_vorbis_channel_change", test_media_qa_chained_vorbis_channel_change },
     { "media.decode.qa_unseekable_prefix_free_size", test_media_qa_unseekable_prefix_free_size },
+    { "media.decode.qa_unseekable_wav_forward_seek", test_media_qa_unseekable_wav_forward_seek },
 #if defined(LNV_TEST_MEDIA_DAV1D)
     { "media.decode.dav1d_smoke", test_media_dav1d_smoke },
 #endif
     { "media.metadata.all_formats_and_limits", test_media_metadata_all },
     { "media.metadata.locale_numeric_replaygain", test_media_locale_numeric_replaygain },
+    { "media.metadata.qa_short_desc_no_oob_read", test_media_qa_short_desc_no_oob_read },
+    { "media.metadata.qa_text_budget_and_nonseek_flac_skip", test_media_qa_text_budget_and_nonseek_flac_skip },
+    { "media.metadata.qa_mp4_u64_mul_overflow", test_media_qa_mp4_u64_mul_overflow },
     { "media.platform.caps_and_threads", test_media_platform_caps },
     { "media.platform.malformed_adts_no_reentry_crash", test_media_platform_malformed_adts },
 #if defined(LNV_HAS_AUDIO)
     { "media.feeder.seek_gapless_and_cancel", test_media_feeder_all },
+    { "media.feeder.qa_eos_seek_race", test_media_feeder_qa_eos_seek_race },
 #endif
 };
 LNV_TEST_SUITE_COUNT(media);

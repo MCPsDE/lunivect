@@ -66,10 +66,9 @@ static void my_on_inc(LnvUi *ui, LnvUiEvent *event, void *user)
     LNV_UNUSED(user);
 }
 
-static LnvResult my_host_set_cursor(void *user, uint32_t window_id, LnvSystemCursor cursor)
+static LnvResult my_host_set_cursor(void *user, LnvSystemCursor cursor)
 {
     LNV_UNUSED(user);
-    LNV_UNUSED(window_id);
     LNV_UNUSED(cursor);
     return LNV_OK;
 }
@@ -88,13 +87,24 @@ static LnvResult my_host_set_clipboard(void *user, const char *utf8)
     return LNV_OK;
 }
 
-static LnvResult my_host_set_text_input(void *user, uint32_t window_id, bool enabled, LnvRect caret)
+static LnvResult my_host_set_text_input(void *user, bool enabled, LnvRect caret)
 {
     LNV_UNUSED(user);
-    LNV_UNUSED(window_id);
     LNV_UNUSED(enabled);
     LNV_UNUSED(caret);
     return LNV_OK;
+}
+
+static LnvResult my_host_open_url(void *user, const char *url)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(url);
+    return LNV_OK;
+}
+
+static void my_host_request_frame(void *user)
+{
+    LNV_UNUSED(user);
 }
 """
 
@@ -184,6 +194,8 @@ def build_tu(snippets, is_cpp):
     out.append("    (void)&my_host_get_clipboard;")
     out.append("    (void)&my_host_set_clipboard;")
     out.append("    (void)&my_host_set_text_input;")
+    out.append("    (void)&my_host_open_url;")
+    out.append("    (void)&my_host_request_frame;")
     for i in range(len(snippets)):
         out.append(f"    (void)&guide_snippet_{i:02d};")
     out.append("}")

@@ -56,10 +56,10 @@
 | `29#15` | 29 | 确认 | 低 | `docs/guides/01-getting-started.md:39-59`：安装到 `dist/` 后直接 `find_package(Lunivect)`，没说怎样让 CMake 找到非系统前缀；`tools/checks/check_install_smoke.py:75` 自己用的是 `-DCMAKE_PREFIX_PATH` | 补充 `CMAKE_PREFIX_PATH` 示例和 `Lunivect_DIR` 备选 |
 | `29#16` | 29 | 确认 | 低 | `SKILL.md:138`：绑定函数白名单缺 `time`，另外列了不存在的 `abs`；`src/layout/sema/lnvl_bind.c:712-727` 的 `K_BUILTINS` 共 14 个；`layoutc check` 对 `abs` 报 `LNVL4002 unknown binding function 'abs'` | `SKILL.md` 是生成文件：改生成源 `tools/metagen/skill_rules.md:138`，用 `tools/metagen/metagen.py --out .` 重新生成（`llms.txt`、`llms-full.txt` 不含这段，无变化）。没有改生成器代码 |
 
-## 3. 交给架构师的事项
+## 3. 交给架构师的事项（已收尾）
 
-1. `include/lunivect/ui.h:1066-1068` 的 `LNV_WIDGETS_*` 注释已过时（`EXTENDED` 只写了 `ListView`、`SplitView`、`Menu`、`Dialog`、`TabView`，漏了 `MenuItem`、`MenuSeparator`、`VideoView`；`BASIC` 写的是 "the other Phase 2 widgets"）。`ui.h` 不在本任务范围内，没有改。
-2. 实测 `lnv_layout_load_uri` 在 `ld.fs == NULL`（`LNV_ERR_INVALID_ARGUMENT`）和文件不存在（`LNV_ERR_NOT_FOUND`）时，`lnv_context_last_error` 为空字符串。教程与示例已改为同时打印诊断列表，但 `src/layout` 不在本任务范围内，没有改。
-3. 教程片段编译检查的前置代码（`tools/docs/extract_guide_examples.py` 的 `PREAMBLE`）只提供 `LnvPlatformHostServices` 签名的 `my_host_set_cursor`、`my_host_set_text_input`。`06-embedding.md` 的 `LnvUiHostServices` 片段因此只演示剪贴板回调，`set_cursor` 等写在注释里。如果希望片段完整，需要在前置代码里加 UI 签名的桩函数（`tools/` 不在本任务范围内）。
-4. 公共头文件没有改签名或结构体；`include/lunivect/text.h` 只改了两处注释。
-5. `KI-115`、`KI-116`、`KI-117` 是 open：修复都需要先有不依赖计时的回归测试（复杂度按计数断言，或可注入的慢速读取钩子）。
+1. `include/lunivect/ui.h:1066-1071` 的 `LNV_WIDGETS_*` 与 `lnv_ui_register_builtin_widgets` 注释已按 `src/ui/ui_layout.c:1683-1724` 实际注册表更新（布局 7、基础 14、扩展 8），并已重新生成 `docs/api/reference/ui.md`（`neon/T5-QA-01-text-docs-wrapup`）。
+2. `src/layout/runtime/layout_doc.c` 的 `lnv_layout_load_uri` 已在参数非法（含 `desc->fs == NULL`）、不安全 `res://` URI 及文件读取失败（含 `LNV_ERR_NOT_FOUND`）路径调用 `lnv_context_fail` 填充 `lnv_context_last_error`；同步补齐 `lnv_layout_diag_get` 失败路径清零 `*out_diag`（`28#36`）；新增回归测试 `layout.runtime.qa_load_uri_sets_last_error_and_diag_get_zeros`（`neon/T5-QA-01-text-docs-wrapup`）。
+3. `tools/docs/extract_guide_examples.py` 的 `PREAMBLE` 已将 `my_host_set_cursor`、`my_host_set_text_input` 更新为 `LnvUiHostServices` 签名并补充 `my_host_open_url`、`my_host_request_frame`；`docs/guides/06-embedding.md` §6.2 已补全全部 6 个 `LnvUiHostServices` 回调赋值并通过 `lnv_guide_examples_c`（C17）与 `lnv_guide_examples_cpp`（C++17）编译检查（`neon/T5-QA-01-text-docs-wrapup`）。
+4. 公共头文件没有改签名或结构体；`include/lunivect/text.h`（PR `#229`）与 `include/lunivect/ui.h`（本 PR）仅改注释。
+5. `KI-115`、`KI-116`、`KI-117` 已全部在 PR `#247`、`#251` 中修复并合入 `main`。

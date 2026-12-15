@@ -199,6 +199,8 @@ typedef struct LnvR2dAtlasPage_ {
     uint32_t free_count;
     uint32_t free_cap;
     uint32_t live_allocs;
+    uint32_t orphaned_allocs;    /* in-flight frees whose pending_frees enqueue OOM'd (28#33) */
+    uint64_t orphaned_frame;
     bool initialized;
     bool is_glyph_page;
     uint32_t glyph_gen;
@@ -416,6 +418,9 @@ struct LnvRender2D {
     LnvR2dPendingFree_ *pending_frees;
     uint32_t pending_free_count;
     uint32_t pending_free_cap;
+    LnvGpuTexture *pending_dedicated_destroys;
+    uint32_t pending_dedicated_destroy_count;
+    uint32_t pending_dedicated_destroy_cap;
     uint64_t pending_upload_bytes_for_pass;
 
     /* Reusable display list, path vertex & clip buffers (grow-only for steady-state zero alloc) */
@@ -495,6 +500,7 @@ LnvResult lnv_r2d_path_tessellate_stroke_(LnvArena *arena, const LnvPathData *pa
 LnvResult lnv_r2d_atlas_init_(LnvRender2D *r);
 void lnv_r2d_atlas_destroy_(LnvRender2D *r);
 void lnv_r2d_atlas_reclaim_retired_(LnvRender2D *r);
+void lnv_r2d_atlas_flush_dedicated_destroys_(LnvRender2D *r);
 LnvResult lnv_r2d_atlas_on_recovery_(LnvRender2D *r, uint64_t new_gen);
 LnvResult lnv_r2d_atlas_flush_uploads_(LnvRender2D *r, uint64_t *out_upload_bytes);
 LnvResult lnv_r2d_atlas_alloc_glyph_slot_(LnvRender2D *r, uint32_t fmt_idx, uint16_t rw, uint16_t rh,
