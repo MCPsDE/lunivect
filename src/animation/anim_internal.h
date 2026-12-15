@@ -7,6 +7,8 @@
 
 #include "lunivect/animation.h"
 
+#include <math.h>
+
 #if defined(__cplusplus)
 #  define ANIM_ALIGNOF(T) alignof(T)
 #else
@@ -33,6 +35,58 @@ LNV_INLINE bool lnv_anim_is_reverse_iter_(LnvAnimDirection dir, uint64_t iter)
     case LNV_ANIM_DIR_ALTERNATE_REVERSE: return (iter & 1u) == 0u;
     default:                             return false;
     }
+}
+
+/* ---- Saturating time arithmetic -------------------------------------------------------------- */
+
+/* Scheduling deadline `base + ceil(off_ns)`, saturated to INT64_MAX: for extreme (but accepted)
+ * delay / speed / start_time values `off_ns` exceeds the int64 range, and converting it or adding it
+ * directly would be undefined behaviour. */
+LNV_INLINE int64_t lnv_anim_deadline_after_(int64_t base, double off_ns)
+{
+    double c;
+    int64_t off;
+    if (!(off_ns > 0.0)) return base; /* also NaN */
+    c = ceil(off_ns);
+    if (c >= 9223372036854775808.0) return INT64_MAX; /* 2^63 */
+    off = (int64_t)c;
+    return (base > INT64_MAX - off) ? INT64_MAX : base + off;
+}
+
+/* `a - b` saturated to the int64 range. Clock samples and `start_time_ns` are arbitrary int64 values
+ * supplied by the caller, so their difference can exceed the range (signed overflow is undefined). */
+LNV_INLINE int64_t lnv_anim_sub_sat_i64_(int64_t a, int64_t b)
+{
+    if (b < 0 && a > INT64_MAX + b) return INT64_MAX;
+    if (b > 0 && a < INT64_MIN + b) return INT64_MIN;
+    return a - b;
+}
+
+/* llround(v) saturated to the int64 range (NaN -> 0). Times scaled by a very large speed exceed it,
+ * and llround's result is then unspecified (INT64_MIN on x86: the timeline would fall back to DELAYED). */
+LNV_INLINE int64_t lnv_anim_llround_sat_(double v)
+{
+    if (v != v) return 0;
+    if (v >= 9223372036854775808.0) return INT64_MAX; /* 2^63 */
+    if (v <= -9223372036854775808.0) return INT64_MIN;
+    return (int64_t)llround(v);
+}
+
+/* (int64_t)v (truncation) saturated to the int64 range (NaN -> 0). */
+LNV_INLINE int64_t lnv_anim_trunc_i64_sat_(double v)
+{
+    if (v != v) return 0;
+    if (v >= 9223372036854775808.0) return INT64_MAX;
+    if (v <= -9223372036854775808.0) return INT64_MIN;
+    return (int64_t)v;
+}
+
+/* (uint64_t)v for an iteration count `v` (floor result), saturated; NaN or negative -> 0. */
+LNV_INLINE uint64_t lnv_anim_iter_u64_sat_(double v)
+{
+    if (!(v > 0.0)) return 0u;
+    if (v >= 18446744073709551616.0) return UINT64_MAX; /* 2^64 */
+    return (uint64_t)v;
 }
 
 /* ---- Compiled Storyboard asset (anim_storyboard.c) ------------------------------------------ */
@@ -255,6 +309,7 @@ struct LnvAnimDriver {
 /* Shared helpers in anim_driver.c */
 bool lnv_anim_ensure_u64_buf_(const LnvAllocator *alloc, uint64_t **buf, uint32_t *cap, uint32_t need);
 bool lnv_anim_check_owner_thread_(const LnvAnimDriver *driver, const char *fn);
+void lnv_anim_driver_flush_pending_(LnvAnimDriver *driver);
 
 /* Timeline driver hooks in anim_timeline.c */
 void lnv_timeline_driver_step_clock_(LnvAnimDriver *driver, LnvAnimClock clock, int64_t eff_time_ns,

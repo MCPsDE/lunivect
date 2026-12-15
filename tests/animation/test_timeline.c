@@ -1534,6 +1534,428 @@ static void test_timeline_reentrancy_extsync_reduced_limits_tsan(void)
     tl_fx_destroy(&f);
 }
 
+/* ---- T5-QA-01 regression tests (docs/security/2026-12-14-gemini-triage-audio-media.md) ---------- */
+
+/* Root PARALLEL storyboard: a 100 ms padding group plus a 0-duration group `g0` at offset 50 ms with
+   `rep0` repeats. If `rep1` is not UINT32_MAX, `g0` holds a 0-duration child group with `rep1` repeats
+   that owns the marker; otherwise the marker sits in `g0` itself. */
+static LnvStoryboard *qa_zero_dur_sb_(LnvContext *ctx, uint32_t rep0, uint32_t rep1)
+{
+    LnvStoryboardBuilder *b = NULL;
+    LnvTimelineGroupDesc gd;
+    LnvTimelineMarkerDesc md;
+    LnvStoryboard *sb = NULL;
+    uint32_t g_pad = 0, g0 = 0, g1 = 0;
+
+    LNV_CHECK_EQ_INT(lnv_storyboard_builder_create(ctx, NULL, &b), LNV_OK);
+    tl_init_group_desc(&gd, LNV_TIMELINE_GROUP_ROOT, LNV_TIMELINE_GROUP_PARALLEL);
+    gd.min_duration_ns = MS(100);
+    LNV_CHECK_EQ_INT(lnv_storyboard_builder_add_group(b, &gd, &g_pad), LNV_OK);
+    tl_init_group_desc(&gd, LNV_TIMELINE_GROUP_ROOT, LNV_TIMELINE_GROUP_PARALLEL);
+    gd.offset_ns = MS(50);
+    gd.repeat_count = rep0;
+    LNV_CHECK_EQ_INT(lnv_storyboard_builder_add_group(b, &gd, &g0), LNV_OK);
+    if (rep1 != UINT32_MAX) {
+        tl_init_group_desc(&gd, g0, LNV_TIMELINE_GROUP_PARALLEL);
+        gd.repeat_count = rep1;
+        LNV_CHECK_EQ_INT(lnv_storyboard_builder_add_group(b, &gd, &g1), LNV_OK);
+        tl_init_marker(&md, g1, 0, 7u, "z", 0u);
+    } else {
+        tl_init_marker(&md, g0, 0, 7u, "z", 0u);
+    }
+    LNV_CHECK_EQ_INT(lnv_storyboard_builder_add_marker(b, &md, NULL), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_storyboard_builder_build(b, &sb), LNV_OK);
+    lnv_storyboard_builder_destroy(b);
+    return sb;
+}
+
+/* [13#6] Every cycle of a 0-duration repeating group happens at the same instant, so a step that
+   reaches that instant passes all of them: cycle coalescing (RFC-0016 §6.2.2) must apply instead of
+   visiting each cycle (repeat_count up to 0xFFFFFFFE per group, nested up to 16 levels). */
+static void test_timeline_qa_zero_duration_group_repeat_bounded(void)
+{
+    TlFixture f;
+    LnvStoryboard *sb;
+    LnvTimelineDesc d;
+    LnvTimeline tl = {0};
+    MarkerLog log;
+
+    tl_fx_init(&f);
+
+    /* 1000 cycles of one marker: only the last cycle fires, the other 999 are counted as dropped. */
+    sb = qa_zero_dur_sb_(f.ctx, 999u, UINT32_MAX);
+    memset(&log, 0, sizeof(log));
+    tl_init_desc(&d);
+    d.on_marker = marker_log_cb;
+    d.user = &log;
+    LNV_CHECK_EQ_INT(lnv_timeline_create(f.drv, sb, &d, &tl), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, 0), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, MS(100)), LNV_OK);
+    LNV_CHECK_EQ_INT(log.count, 1u);
+    LNV_CHECK_EQ_INT(log.evs[0].iteration, 999u);
+    LNV_CHECK_EQ_INT(log.evs[0].occurrence_time_ns, MS(50));
+    LNV_CHECK((log.evs[0].flags & LNV_TIMELINE_MARKER_COALESCED) != 0u);
+    LNV_CHECK_EQ_INT(log.evs[0].dropped_count, 999u);
+    lnv_timeline_destroy(f.drv, tl);
+    lnv_storyboard_release(sb);
+
+    /* Maximum finite repeat counts, nested: must finish at once (before the fix: ~1.8e19 visits). */
+    sb = qa_zero_dur_sb_(f.ctx, 0xFFFFFFFEu, 0xFFFFFFFEu);
+    memset(&log, 0, sizeof(log));
+    LNV_CHECK_EQ_INT(lnv_timeline_create(f.drv, sb, &d, &tl), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, MS(200)), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, MS(300)), LNV_OK);
+    LNV_CHECK_EQ_INT(log.count, 1u);
+    LNV_CHECK_EQ_INT(log.evs[0].iteration, 0xFFFFFFFEu);
+    LNV_CHECK_EQ_INT(log.evs[0].occurrence_time_ns, MS(50));
+    LNV_CHECK((log.evs[0].flags & LNV_TIMELINE_MARKER_COALESCED) != 0u);
+    LNV_CHECK_EQ_INT(log.evs[0].dropped_count, UINT32_MAX);
+    lnv_timeline_destroy(f.drv, tl);
+    lnv_storyboard_release(sb);
+
+    tl_fx_destroy(&f);
+}
+
+/* [13#9] next_deadline_ns must saturate at INT64_MAX instead of converting an out-of-range double or
+   overflowing a signed addition (UB) for extreme but accepted delay / speed / start_time values. */
+static void test_timeline_qa_deadline_saturates(void)
+{
+    TlFixture f;
+    LnvAnimDesc ad;
+    LnvAnim a = {0};
+    LnvStoryboard *sb;
+    LnvTimelineDesc d;
+    LnvTimeline tl = {0};
+
+    tl_fx_init(&f);
+    LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, MS(1)), LNV_OK);
+
+    /* LnvAnim, relative clock: delay INT64_MAX at half speed -> wall delay ~1.8e19 ns. */
+    memset(&ad, 0, sizeof(ad));
+    ad.size = (uint32_t)sizeof(ad);
+    ad.from = lnv_anim_value_f32(0.0f);
+    ad.to = lnv_anim_value_f32(1.0f);
+    ad.duration_ns = MS(100);
+    ad.delay_ns = INT64_MAX;
+    ad.speed = 0.5f;
+    LNV_CHECK_EQ_INT(lnv_anim_create(f.drv, &ad, &a), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_anim_state(f.drv, a), LNV_ANIM_STATE_DELAYED);
+    LNV_CHECK(lnv_anim_driver_next_deadline_ns(f.drv, LNV_ANIM_CLOCK_UI) == INT64_MAX);
+    lnv_anim_destroy(f.drv, a);
+
+    /* LnvAnim, absolute clock: start_time_ns + delay exceeds INT64_MAX. */
+    ad.flags = LNV_ANIM_ABSOLUTE_CLOCK;
+    ad.speed = 1.0f;
+    ad.delay_ns = MS(10);
+    ad.start_time_ns = INT64_MAX - MS(1);
+    LNV_CHECK_EQ_INT(lnv_anim_create(f.drv, &ad, &a), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_anim_state(f.drv, a), LNV_ANIM_STATE_DELAYED);
+    LNV_CHECK(lnv_anim_driver_next_deadline_ns(f.drv, LNV_ANIM_CLOCK_UI) == INT64_MAX);
+    lnv_anim_destroy(f.drv, a);
+
+    /* LnvTimeline, relative and absolute clock: same two cases. */
+    sb = qa_zero_dur_sb_(f.ctx, 0u, UINT32_MAX);
+    tl_init_desc(&d);
+    d.delay_ns = INT64_MAX;
+    d.speed = 0.25f;
+    LNV_CHECK_EQ_INT(lnv_timeline_create(f.drv, sb, &d, &tl), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_timeline_state(f.drv, tl), LNV_ANIM_STATE_DELAYED);
+    LNV_CHECK(lnv_anim_driver_next_deadline_ns(f.drv, LNV_ANIM_CLOCK_UI) == INT64_MAX);
+    lnv_timeline_destroy(f.drv, tl);
+
+    tl_init_desc(&d);
+    d.flags = LNV_ANIM_ABSOLUTE_CLOCK;
+    d.delay_ns = MS(10);
+    d.start_time_ns = INT64_MAX - MS(1);
+    LNV_CHECK_EQ_INT(lnv_timeline_create(f.drv, sb, &d, &tl), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_timeline_state(f.drv, tl), LNV_ANIM_STATE_DELAYED);
+    LNV_CHECK(lnv_anim_driver_next_deadline_ns(f.drv, LNV_ANIM_CLOCK_UI) == INT64_MAX);
+    lnv_timeline_destroy(f.drv, tl);
+
+    lnv_storyboard_release(sb);
+    tl_fx_destroy(&f);
+}
+
+/* [13#10] A very large (finite, accepted) speed scales elapsed time past the int64 range: the root time
+   must saturate instead of wrapping to a negative value (timeline falling back to DELAYED), and the
+   LnvAnim iteration index must not be converted out of range (UB). */
+static void test_timeline_qa_huge_speed_saturates(void)
+{
+    TlFixture f;
+    LnvAnimDesc ad;
+    LnvAnim a = {0};
+    LnvStoryboard *sb;
+    LnvStoryboardBuilder *b = NULL;
+    LnvTimelineGroupDesc gd;
+    LnvTimelineMarkerDesc md;
+    LnvTimelineDesc d;
+    LnvTimeline tl = {0};
+    MarkerLog log;
+    uint32_t g_rep = 0;
+
+    tl_fx_init(&f);
+    LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, MS(1)), LNV_OK);
+
+    /* LnvAnim repeating forever at 1e30x. */
+    memset(&ad, 0, sizeof(ad));
+    ad.size = (uint32_t)sizeof(ad);
+    ad.from = lnv_anim_value_f32(0.0f);
+    ad.to = lnv_anim_value_f32(1.0f);
+    ad.duration_ns = MS(100);
+    ad.repeat_count = LNV_ANIM_REPEAT_INFINITE;
+    ad.direction = LNV_ANIM_DIR_ALTERNATE;
+    ad.speed = 1e30f;
+    LNV_CHECK_EQ_INT(lnv_anim_create(f.drv, &ad, &a), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, MS(2)), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_anim_state(f.drv, a), LNV_ANIM_STATE_RUNNING);
+    lnv_anim_destroy(f.drv, a);
+
+    /* Finite 100 ms storyboard at 1e30x, relative and absolute clock: one step finishes it. */
+    sb = qa_zero_dur_sb_(f.ctx, 0u, UINT32_MAX);
+    tl_init_desc(&d);
+    d.speed = 1e30f;
+    LNV_CHECK_EQ_INT(lnv_timeline_create(f.drv, sb, &d, &tl), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, MS(3)), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_timeline_state(f.drv, tl), LNV_ANIM_STATE_FINISHED);
+    LNV_CHECK_EQ_INT(lnv_timeline_time_ns(f.drv, tl), MS(100));
+    lnv_timeline_destroy(f.drv, tl);
+
+    tl_init_desc(&d);
+    d.flags = LNV_ANIM_ABSOLUTE_CLOCK;
+    d.start_time_ns = MS(3);
+    d.speed = 1e30f;
+    LNV_CHECK_EQ_INT(lnv_timeline_create(f.drv, sb, &d, &tl), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, MS(4)), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_timeline_state(f.drv, tl), LNV_ANIM_STATE_FINISHED);
+    lnv_timeline_destroy(f.drv, tl);
+    lnv_storyboard_release(sb);
+
+    /* Infinite storyboard (forever-repeating 10 ms group with a marker) at 1e30x keeps RUNNING. */
+    LNV_CHECK_EQ_INT(lnv_storyboard_builder_create(f.ctx, NULL, &b), LNV_OK);
+    tl_init_group_desc(&gd, LNV_TIMELINE_GROUP_ROOT, LNV_TIMELINE_GROUP_PARALLEL);
+    gd.min_duration_ns = MS(10);
+    gd.repeat_count = LNV_ANIM_REPEAT_INFINITE;
+    LNV_CHECK_EQ_INT(lnv_storyboard_builder_add_group(b, &gd, &g_rep), LNV_OK);
+    tl_init_marker(&md, g_rep, MS(5), 1u, "m", 0u);
+    LNV_CHECK_EQ_INT(lnv_storyboard_builder_add_marker(b, &md, NULL), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_storyboard_builder_build(b, &sb), LNV_OK);
+    lnv_storyboard_builder_destroy(b);
+
+    memset(&log, 0, sizeof(log));
+    tl_init_desc(&d);
+    d.speed = 1e30f;
+    d.on_marker = marker_log_cb;
+    d.user = &log;
+    LNV_CHECK_EQ_INT(lnv_timeline_create(f.drv, sb, &d, &tl), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, MS(5)), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, MS(6)), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_timeline_state(f.drv, tl), LNV_ANIM_STATE_RUNNING);
+    LNV_CHECK(lnv_timeline_time_ns(f.drv, tl) > 0);
+    LNV_CHECK(lnv_anim_driver_is_active(f.drv, LNV_ANIM_CLOCK_UI));
+    lnv_timeline_destroy(f.drv, tl);
+    lnv_storyboard_release(sb);
+
+    /* Same at the storyboard level: a forever-repeating group (track + marker) with group speed 1e30. */
+    {
+        LnvTimelineTrackDesc td;
+        LNV_CHECK_EQ_INT(lnv_storyboard_builder_create(f.ctx, NULL, &b), LNV_OK);
+        tl_init_group_desc(&gd, LNV_TIMELINE_GROUP_ROOT, LNV_TIMELINE_GROUP_PARALLEL);
+        gd.repeat_count = LNV_ANIM_REPEAT_INFINITE;
+        gd.speed = 1e30f;
+        LNV_CHECK_EQ_INT(lnv_storyboard_builder_add_group(b, &gd, &g_rep), LNV_OK);
+        tl_init_track_f32(&td, g_rep, 0u, 1u, 0.0f, 1.0f, 0, MS(10));
+        LNV_CHECK_EQ_INT(lnv_storyboard_builder_add_track(b, &td, NULL), LNV_OK);
+        tl_init_marker(&md, g_rep, MS(5), 1u, "m", 0u);
+        LNV_CHECK_EQ_INT(lnv_storyboard_builder_add_marker(b, &md, NULL), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_storyboard_builder_build(b, &sb), LNV_OK);
+        lnv_storyboard_builder_destroy(b);
+
+        memset(&log, 0, sizeof(log));
+        tl_init_desc(&d);
+        d.on_marker = marker_log_cb;
+        d.user = &log;
+        LNV_CHECK_EQ_INT(lnv_timeline_create(f.drv, sb, &d, &tl), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, MS(7)), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, MS(8)), LNV_OK);
+        LNV_CHECK_EQ_INT(lnv_timeline_state(f.drv, tl), LNV_ANIM_STATE_RUNNING);
+        lnv_timeline_destroy(f.drv, tl);
+        lnv_storyboard_release(sb);
+    }
+
+    tl_fx_destroy(&f);
+}
+
+/* [13#14] Clock samples and start_time_ns are arbitrary int64 values: their differences must
+   saturate instead of overflowing (signed overflow is UB). */
+static void test_timeline_qa_clock_difference_saturates(void)
+{
+    TlFixture f;
+    LnvAnimDesc ad;
+    LnvAnim a = {0};
+    LnvStoryboard *sb;
+    LnvTimelineDesc d;
+    LnvTimeline tl = {0};
+
+    tl_fx_init(&f);
+    memset(&ad, 0, sizeof(ad));
+    ad.size = (uint32_t)sizeof(ad);
+    ad.from = lnv_anim_value_f32(0.0f);
+    ad.to = lnv_anim_value_f32(1.0f);
+    ad.duration_ns = MS(100);
+
+    /* Relative clock: first sample near INT64_MIN, next one positive (same generation). */
+    LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, INT64_MIN + 10), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_anim_create(f.drv, &ad, &a), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, MS(1)), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_anim_state(f.drv, a), LNV_ANIM_STATE_FINISHED);
+    lnv_anim_destroy(f.drv, a);
+
+    /* Absolute clock: start_time_ns near INT64_MIN, clock positive. */
+    ad.flags = LNV_ANIM_ABSOLUTE_CLOCK;
+    ad.start_time_ns = INT64_MIN + 5;
+    LNV_CHECK_EQ_INT(lnv_anim_create(f.drv, &ad, &a), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, MS(2)), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_anim_state(f.drv, a), LNV_ANIM_STATE_FINISHED);
+    lnv_anim_destroy(f.drv, a);
+
+    /* LnvTimeline, absolute clock: create, step and set_speed with the same distant start. */
+    sb = qa_zero_dur_sb_(f.ctx, 0u, UINT32_MAX);
+    tl_init_desc(&d);
+    d.flags = LNV_ANIM_ABSOLUTE_CLOCK;
+    d.start_time_ns = INT64_MIN + 5;
+    LNV_CHECK_EQ_INT(lnv_timeline_create(f.drv, sb, &d, &tl), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_anim_driver_step(f.drv, MS(3)), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_timeline_state(f.drv, tl), LNV_ANIM_STATE_FINISHED);
+    LNV_CHECK_EQ_INT(lnv_timeline_set_speed(f.drv, tl, 0.5f), LNV_OK);
+    lnv_timeline_destroy(f.drv, tl);
+
+    /* LnvTimeline, relative clock: clock restarts near INT64_MIN in a new generation. */
+    tl_init_desc(&d);
+    LNV_CHECK_EQ_INT(lnv_anim_driver_step_clock(f.drv, LNV_ANIM_CLOCK_UI, INT64_MIN + 10, 1u), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_timeline_create(f.drv, sb, &d, &tl), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_anim_driver_step_clock(f.drv, LNV_ANIM_CLOCK_UI, MS(4), 1u), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_timeline_state(f.drv, tl), LNV_ANIM_STATE_FINISHED);
+    lnv_timeline_destroy(f.drv, tl);
+
+    lnv_storyboard_release(sb);
+    tl_fx_destroy(&f);
+}
+
+typedef struct QaVictim {
+    LnvAnimDriver *drv;
+    LnvAnim victim;
+} QaVictim;
+
+static void qa_victim_state_cb_(const LnvTimelineStateEvent *ev, void *user)
+{
+    QaVictim *v = (QaVictim *)user;
+    (void)ev;
+    lnv_anim_destroy(v->drv, v->victim);
+}
+
+static void qa_victim_marker_cb_(const LnvTimelineMarkerEvent *ev, void *user)
+{
+    QaVictim *v = (QaVictim *)user;
+    (void)ev;
+    lnv_anim_destroy(v->drv, v->victim);
+}
+
+static LnvAnim qa_kf_anim_(TlFixture *f)
+{
+    LnvKeyframe kfs[2];
+    LnvAnimDesc ad;
+    LnvAnim a = {0};
+    memset(kfs, 0, sizeof(kfs));
+    kfs[0].time_norm = 0.0f;
+    kfs[0].value = lnv_anim_value_f32(0.0f);
+    kfs[0].easing = lnv_easing_preset(LNV_EASE_LINEAR);
+    kfs[1].time_norm = 1.0f;
+    kfs[1].value = lnv_anim_value_f32(1.0f);
+    kfs[1].easing = lnv_easing_preset(LNV_EASE_LINEAR);
+    memset(&ad, 0, sizeof(ad));
+    ad.size = (uint32_t)sizeof(ad);
+    ad.keyframes = kfs;
+    ad.keyframe_count = 2u;
+    ad.duration_ns = MS(100);
+    LNV_CHECK_EQ_INT(lnv_anim_create(f->drv, &ad, &a), LNV_OK);
+    return a;
+}
+
+/* After a timeline API call returns, an LnvAnim its callback destroyed is released: its keyframe
+   block is back in the pool, so an equal keyframe animation created next allocates nothing. */
+static void qa_check_victim_released_(TlFixture *f, QaVictim *v)
+{
+    LnvAllocStats before, after;
+    LnvAnim probe;
+    LNV_CHECK_EQ_INT(lnv_anim_state(f->drv, v->victim), LNV_ANIM_STATE_INVALID);
+    lnv_tracking_allocator_stats(&f->tracker, &before);
+    probe = qa_kf_anim_(f);
+    lnv_tracking_allocator_stats(&f->tracker, &after);
+    LNV_CHECK_EQ_INT(after.total_count - before.total_count, 0u);
+    lnv_anim_destroy(f->drv, probe);
+}
+
+/* [28#30] lnv_timeline_cancel / finish / seek / sync_clock run callbacks with destroys deferred, and
+   afterwards must release deferred LnvAnim destroys too, not only deferred timeline destroys. */
+static void test_timeline_qa_api_flushes_deferred_anim_destroys(void)
+{
+    TlFixture f;
+    LnvStoryboard *sb;
+    LnvTimelineDesc d;
+    LnvTimeline tl = {0};
+    QaVictim v;
+
+    tl_fx_init(&f);
+    sb = qa_zero_dur_sb_(f.ctx, 0u, UINT32_MAX); /* 100 ms, marker at 50 ms */
+    v.drv = f.drv;
+
+    /* cancel -> on_cancel */
+    tl_init_desc(&d);
+    d.on_cancel = qa_victim_state_cb_;
+    d.user = &v;
+    LNV_CHECK_EQ_INT(lnv_timeline_create(f.drv, sb, &d, &tl), LNV_OK);
+    v.victim = qa_kf_anim_(&f);
+    LNV_CHECK_EQ_INT(lnv_timeline_cancel(f.drv, tl), LNV_OK);
+    qa_check_victim_released_(&f, &v);
+    lnv_timeline_destroy(f.drv, tl);
+
+    /* finish -> on_complete */
+    tl_init_desc(&d);
+    d.on_complete = qa_victim_state_cb_;
+    d.user = &v;
+    LNV_CHECK_EQ_INT(lnv_timeline_create(f.drv, sb, &d, &tl), LNV_OK);
+    v.victim = qa_kf_anim_(&f);
+    LNV_CHECK_EQ_INT(lnv_timeline_finish(f.drv, tl), LNV_OK);
+    qa_check_victim_released_(&f, &v);
+    lnv_timeline_destroy(f.drv, tl);
+
+    /* seek over the marker -> on_marker */
+    tl_init_desc(&d);
+    d.on_marker = qa_victim_marker_cb_;
+    d.user = &v;
+    LNV_CHECK_EQ_INT(lnv_timeline_create(f.drv, sb, &d, &tl), LNV_OK);
+    v.victim = qa_kf_anim_(&f);
+    LNV_CHECK_EQ_INT(lnv_timeline_seek(f.drv, tl, MS(60), LNV_TIMELINE_SEEK_FIRE_PASSED_MARKERS), LNV_OK);
+    qa_check_victim_released_(&f, &v);
+    lnv_timeline_destroy(f.drv, tl);
+
+    /* sync_clock past the end -> on_complete */
+    tl_init_desc(&d);
+    d.flags = LNV_TIMELINE_EXTERNAL_SYNC;
+    d.on_complete = qa_victim_state_cb_;
+    d.user = &v;
+    LNV_CHECK_EQ_INT(lnv_timeline_create(f.drv, sb, &d, &tl), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_timeline_sync_clock(f.drv, tl, 0, 0u), LNV_OK);
+    v.victim = qa_kf_anim_(&f);
+    LNV_CHECK_EQ_INT(lnv_timeline_sync_clock(f.drv, tl, MS(200), 0u), LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_timeline_state(f.drv, tl), LNV_ANIM_STATE_FINISHED);
+    qa_check_victim_released_(&f, &v);
+    lnv_timeline_destroy(f.drv, tl);
+
+    lnv_storyboard_release(sb);
+    tl_fx_destroy(&f);
+}
+
 LNV_TEST_SUITE(anim_timeline) = {
     { "anim.timeline.nesting_and_boundary_pm1ns", test_timeline_nesting_and_boundary_pm1ns },
     { "anim.timeline.cross_refresh_rate_determinism", test_timeline_cross_refresh_rate_determinism },
@@ -1541,5 +1963,10 @@ LNV_TEST_SUITE(anim_timeline) = {
     { "anim.timeline.markers_order_reverse_coalesce_truncate", test_timeline_markers_order_reverse_coalesce_truncate },
     { "anim.timeline.steady_state_zero_alloc", test_timeline_steady_state_zero_alloc },
     { "anim.timeline.reentrancy_extsync_reduced_limits_tsan", test_timeline_reentrancy_extsync_reduced_limits_tsan },
+    { "anim.timeline.qa_zero_duration_group_repeat_bounded", test_timeline_qa_zero_duration_group_repeat_bounded },
+    { "anim.timeline.qa_deadline_saturates", test_timeline_qa_deadline_saturates },
+    { "anim.timeline.qa_huge_speed_saturates", test_timeline_qa_huge_speed_saturates },
+    { "anim.timeline.qa_clock_difference_saturates", test_timeline_qa_clock_difference_saturates },
+    { "anim.timeline.qa_api_flushes_deferred_anim_destroys", test_timeline_qa_api_flushes_deferred_anim_destroys },
 };
 LNV_TEST_SUITE_COUNT(anim_timeline);

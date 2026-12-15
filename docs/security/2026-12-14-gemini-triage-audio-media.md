@@ -2,7 +2,7 @@
 
 > 规则（`T5-QA-01`）：
 > - 范围：`src/audio`、`src/animation`、`src/media`，以及 `include/lunivect/audio.h`、`animation.h`、`media.h`、`media_ui.h`；
-> - 以核实时的 `main` 为准（音频部分基于 `55c3e069`），行号与 Gemini 报告可能不同；
+> - 以核实时的 `main` 为准（音频、动画部分基于 `55c3e069`），行号与 Gemini 报告可能不同；
 > - 结论只用：`确认` / `误报` / `已知 KI` / `重复`；严重程度以核实后为准，Gemini 的评级只作参考；
 > - `确认` 的条目先写出修复前失败的测试（放进现有 CTest 目标），再修复；中危及以上登记 `KI-100`–`KI-109`；
 > - Gemini 原始报告不入库；"来源报告"一列写报告编号与条目号（例如 `13#1` 是第 13 份报告第 1 条）。
@@ -35,9 +35,19 @@
 
 ---
 
-## 2. animation
+## 2. animation（PR `#232`，分支 `claude/T5-QA-01-audio-media-2`）
 
-状态：not started（由 `T5-QA-01` 的第 2 个 PR 补充）。
+动画测试在 `tests/animation`（CTest `anim.core`），只用公共 API 黑盒测试；时间都是测试直接传给 `lnv_anim_driver_step(_clock)` / `lnv_timeline_sync_clock` 的值，不依赖真实时钟。
+
+| 编号 | 来源报告 | 结论 | 核实后级别 | 证据（`文件:行号`） | 处理方式（测试 / KI） |
+|---|---|---|---|---|---|
+| AN-01 | `13#6` | 确认 | 高 | 修复前：`src/animation/anim_storyboard.c:1453-1495`（标记收集 Case 1，零时长组）对 `repeat_count + 1` 个周期逐个访问（`:1466` 的 `for (k = 0u; k < iters; ++k)`），每个周期再递归访问子组；构建时只拒绝零时长组的无限重复（`:1460` 注释），有限重复最多 `0xFFFFFFFE`，可嵌套到 `LNV_TIMELINE_MAX_DEPTH` 层。RFC-0016 §6.2.2 的周期合并只在 Case 3（`D_iter > 0`）里做。两层各 `0xFFFFFFFE` 次重复时一次 `lnv_anim_driver_step` 要访问约 1.8e19 次，UI 线程卡死（gdb 看到停在 `sb_collector_push_` 的循环里）；1000 个周期会产生 1000 个事件，被截成最新的 256 个（第一个事件 `iteration` 744、`dropped_count` 744），没有按规范合并 | 修复：`anim_storyboard.c:1398-1433` 新增 `sb_visit_zero_dur_iter_`（访问一个周期）；Case 1（`:1489-1530`）只用计数模式数一个周期，计数模式下乘以周期数，否则只发出时间上最后一个周期（带 `LNV_TIMELINE_MARKER_COALESCED`），其余记入 `dropped_count`（饱和运算）。测试 `anim.timeline.qa_zero_duration_group_repeat_bounded`（999 次重复：1 个事件、`iteration` 999、`dropped_count` 999；两层 `0xFFFFFFFE`：立即返回 1 个事件）。`KI-103` |
+| AN-02 | `13#7` | 确认 | 中 | 修复前：`src/animation/anim_driver.c:1036-1043`（step 循环）在 `on_update` 之后不检查动画是否已被回调重放、取消、seek 或 retarget，照样调用 `on_complete`，`AUTO_DESTROY` 还会回收已经重放的动画；`lnv_anim_cancel`（`:782-795`）的 `on_cancel`、`lnv_anim_finish`（`:798-815`）的 `on_update` 同样没有复检。`LnvTimeline` 用 `mutation_seq` 处理同样的情况（`src/animation/anim_timeline.c:436-440`），`LnvAnim` 没有 | 修复：`anim_driver.c:59` 给 `AnimRec_` 加 `mutation_seq`，play/cancel/finish/seek/retarget/destroy 时递增（`:184,733,794,816,841,892`）；step（`:1047,1071-1073`）、cancel（`:797`）、finish（`:820-823`）在回调后序号变了就不再触发后续回调和 `AUTO_DESTROY`。测试 `anim.qa_reentrant_mutation_aborts_stale_callbacks`（4 种重入场景，修复前 6 项检查失败）。`KI-104` |
+| AN-03 | `13#9` | 确认 | 中 | 修复前：`src/animation/anim_driver.c:1100,1104`、`src/animation/anim_timeline.c:638,643` 计算 `next_deadline_ns` 时把 `ceil(off)` 直接转成 `int64_t` 再做有符号加法。`delay_ns = INT64_MAX`、`speed = 0.5` 这类合法参数使 `off` 约为 1.8e19，转换是未定义行为（x86 上得到 `INT64_MIN`，调度器以为截止时间已过）；`start_time_ns` 接近 `INT64_MAX` 时加法溢出。UBSan：`1.84467e+19 is outside the range of representable values of type 'long'` | 修复：`src/animation/anim_internal.h:45-54` 新增 `lnv_anim_deadline_after_`，结果饱和到 `INT64_MAX`；用于 `anim_driver.c:1132,1136`、`anim_timeline.c:638,643`。测试 `anim.timeline.qa_deadline_saturates`（`LnvAnim`/`LnvTimeline` 各两种时钟）。`KI-104` |
+| AN-04 | `13#10` | 确认 | 低 | 修复前：`src/animation/anim_timeline.c:460,477,993` 用 `(int64_t)llround(...)`，速度极大（例如 `1e30`，`isfinite` 且大于 0，被接受）时超出范围，结果未指定（x86 上为 `INT64_MIN`），时间线退回 `DELAYED`；`anim_driver.c:378` 的 `(uint64_t)floor(...)`，`anim_storyboard.c:1017,1046,1575-1576`（组/轨道速度）的浮点转整数是未定义行为。UBSan 报在 `anim_driver.c:378`；`linux-gcc-release` 下时间线状态为 `DELAYED`。需要不合理的速度值才会触发，定为低危 | 修复：`anim_internal.h` 新增 `lnv_anim_llround_sat_`、`lnv_anim_trunc_i64_sat_`、`lnv_anim_iter_u64_sat_`，用于 `anim_timeline.c:460,477,993`、`anim_driver.c:381`、`anim_storyboard.c:1017,1046,1607-1608`。测试 `anim.timeline.qa_huge_speed_saturates`（修复前 6 项检查失败） |
+| AN-05 | `13#13` | 确认 | 中 | 修复前：`LNV_ANIM_ABSOLUTE_CLOCK` 动画每次 step 按 `(clock - start_time_ns) * speed` 重新计算本地时间（`src/animation/anim_driver.c:1020`）。`lnv_anim_set_speed`（`:847-855`）只改 `speed`，下一次 step 把已经过去的全部时间按新速度重算，值发生跳变，与 `animation.h` 中"without a discontinuous jump"的说明不符；`lnv_anim_retarget`（`:857-920`）把 `local_ns` 清零，但下一次 step 又从原 `start_time_ns` 算起，重定目标后直接跳到（或越过）终点。`lnv_timeline_set_speed` 已经重新锚定（`anim_timeline.c:990-995`），`LnvAnim` 没有 | 修复：`anim_driver.c:865-872` set_speed 移动 `start_time_ns`，使当前时钟时间的本地时间不变；`:928-933` retarget 把 `start_time_ns` 设为当前时钟时间，本地时间从 0 开始。时钟还没有采样时没有"当前时间"可锚定，保持不变。测试 `anim.qa_absolute_clock_speed_retarget_reanchor`（修复前 5 项检查失败：改速后立即 `FINISHED`，重定目标后值跳变）。`KI-104` |
+| AN-06 | `28#30` | 确认 | 低 | 修复前：`src/animation/anim_timeline.c:883,912,979,1042`（`lnv_timeline_cancel`/`finish`/`seek`/`sync_clock`）在回调结束后只调用 `lnv_timeline_driver_flush_pending_`，回调里销毁的 `LnvAnim` 留在 `driver->pending_destroys`，直到下一次 step 或 `LnvAnim` API 调用才释放。不会泄漏（`lnv_anim_driver_destroy` 会全部释放），也不会 UAF（记录已标记 `destroyed`，`lnv_anim_driver_count` 扣除待释放数），只是句柄槽位和关键帧块在这段时间里不能复用，下一个关键帧动画要新分配 | 修复：`anim_driver.c:196-206` 把 `LnvAnim` 的延迟释放函数改为 `lnv_anim_driver_flush_pending_`（它同时释放延迟销毁的时间线），声明在 `anim_internal.h:312`，四个时间线 API 改为调用它（`anim_timeline.c:883,912,979,1042`）。测试 `anim.timeline.qa_api_flushes_deferred_anim_destroys`（跟踪分配器计数；修复前四处都多分配 1 次） |
+| AN-07 | `13#14` | 确认 | 低 | 修复前：`src/animation/anim_driver.c:698,1020,1029`、`src/animation/anim_timeline.c:454,456,458,471,757,992,994` 用普通 `int64_t` 减法计算 `clock - start_time_ns`、`clock - last_sample_time_ns`、`scaled - delay_ns`、`t_now - new_offset`；时钟值和 `start_time_ns` 都由调用方提供，两者相差超过 2^63 时有符号溢出（未定义行为）。UBSan：`signed integer overflow: 1000000 - -9223372036854775798 cannot be represented in type 'int64_t'`。需要极端的时钟值，定为低危 | 修复：`anim_internal.h:58-63` 新增饱和减法 `lnv_anim_sub_sat_i64_`（范围内结果不变，`speed == 1` 的精确路径仍然确定），用于 `anim_driver.c:701,869,871,1050,1059`、`anim_timeline.c:454,456,458,471,757,992,994`。测试 `anim.timeline.qa_clock_difference_saturates` |
 
 ---
 
