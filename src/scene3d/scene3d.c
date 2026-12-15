@@ -228,8 +228,10 @@ LnvResult lnv_s3d_flush_transforms_(LnvScene3D *scene)
             if (n->parent_id != 0u) {
                 const LnvS3dNode_ *p = (const LnvS3dNode_ *)lnv_handle_table_get(&scene->nodes, n->parent_id);
                 n->world_matrix = (p != NULL) ? lnv_mat4_mul(p->world_matrix, n->local_matrix) : n->local_matrix;
+                n->effective_visible = (p != NULL) ? (n->visible && p->effective_visible) : n->visible;
             } else {
                 n->world_matrix = n->local_matrix;
+                n->effective_visible = n->visible;
             }
             n->world_dirty = false;
         }
@@ -496,6 +498,7 @@ LnvResult lnv_s3d_node_create(LnvScene3D *scene, LnvS3dNode parent_or_zero, cons
     n->local_matrix = lnv_mat4_identity();
     n->world_matrix = lnv_mat4_identity();
     n->visible = true;
+    n->effective_visible = (parent != NULL) ? parent->effective_visible : true;
 
     if (name != NULL && name[0] != '\0') {
         size_t len = strlen(name);
@@ -675,7 +678,10 @@ LnvResult lnv_s3d_node_set_visible(LnvScene3D *scene, LnvS3dNode node, bool visi
     if (r != LNV_OK) return r;
     n = (LnvS3dNode_ *)lnv_handle_table_get(&scene->nodes, node.id);
     if (n == NULL) return lnv_context_fail(scene->ctx, LNV_ERR_STALE_HANDLE, "lnv_s3d_node_set_visible: stale node");
-    n->visible = visible;
+    if (n->visible != visible) {
+        n->visible = visible;
+        lnv_s3d_mark_dirty_subtree_(scene, n);
+    }
     return LNV_OK;
 }
 
@@ -913,19 +919,6 @@ void lnv_s3d_skin_destroy(LnvScene3D *scene, LnvS3dSkin skin)
     (void)lnv_handle_table_release(&scene->skins, skin.id);
 }
 
-static bool s3d_node_effective_visible_(const LnvScene3D *scene, const LnvS3dNode_ *n)
-{
-    uint32_t guard = 0u;
-    LnvScene3D *mut = (LnvScene3D *)(uintptr_t)scene;
-    while (n != NULL && guard <= LNV_S3D_MAX_HIERARCHY_DEPTH) {
-        if (!n->visible) return false;
-        if (n->parent_id == 0u) break;
-        n = (const LnvS3dNode_ *)lnv_handle_table_get(&mut->nodes, n->parent_id);
-        guard++;
-    }
-    return true;
-}
-
 LnvResult lnv_s3d_submit(LnvScene3D *scene, LnvR3dFrame *frame)
 {
     uint32_t cursor = 0u;
@@ -941,7 +934,7 @@ LnvResult lnv_s3d_submit(LnvScene3D *scene, LnvR3dFrame *frame)
     while (lnv_handle_table_next(&scene->nodes, &cursor, &h, &payload)) {
         const LnvS3dNode_ *n = (const LnvS3dNode_ *)payload;
         uint32_t s;
-        if (!s3d_node_effective_visible_(scene, n)) continue;
+        if (!n->effective_visible) continue;
 
         if (n->has_light) {
             LnvR3dLight wl = n->light;

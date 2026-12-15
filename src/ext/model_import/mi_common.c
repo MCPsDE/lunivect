@@ -211,12 +211,46 @@ static bool mi_has_uri_scheme_(const char *s)
     return false;
 }
 
+LnvResult lnv_mi_sanitize_rel_path_(const char *base_dir, const char *rel_path, char *out_buf, size_t out_cap)
+{
+    char combined[1024];
+    char joined[1024];
+    size_t norm_len = 0u;
+    LnvResult r;
+    if (rel_path == NULL || rel_path[0] == '\0' || out_buf == NULL || out_cap == 0u) return LNV_ERR_INVALID_ARGUMENT;
+    if (mi_has_uri_scheme_(rel_path)) return LNV_ERR_INVALID_DATA;
+
+    /* Normalize relative path alone first to reject leading slash, '..', drive letters, UNC, reserved names. */
+    r = lnv_path_normalize(rel_path, strlen(rel_path), combined, sizeof(combined), &norm_len);
+    if (r != LNV_OK) return LNV_ERR_INVALID_DATA;
+
+    if (base_dir != NULL && base_dir[0] != '\0') {
+        char norm_base[512];
+        size_t bl, cl;
+        if (lnv_path_normalize(base_dir, strlen(base_dir), norm_base, sizeof(norm_base), &norm_len) != LNV_OK) {
+            return LNV_ERR_INVALID_DATA;
+        }
+        bl = strlen(norm_base);
+        cl = strlen(combined);
+        if (bl + 1u + cl + 1u > sizeof(joined)) return LNV_ERR_LIMIT_EXCEEDED;
+        memcpy(joined, norm_base, bl);
+        joined[bl] = '/';
+        memcpy(joined + bl + 1u, combined, cl + 1u);
+        if (lnv_path_normalize(joined, strlen(joined), out_buf, out_cap, &norm_len) != LNV_OK) {
+            return LNV_ERR_INVALID_DATA;
+        }
+    } else {
+        size_t cl = strlen(combined);
+        if (cl + 1u > out_cap) return LNV_ERR_LIMIT_EXCEEDED;
+        memcpy(out_buf, combined, cl + 1u);
+    }
+    return LNV_OK;
+}
+
 LnvResult lnv_mi_sanitize_uri_path_(const char *base_dir, const char *uri, char *out_buf, size_t out_cap)
 {
     char decoded[1024];
-    char combined[1024];
-    size_t di = 0u, ui = 0u, norm_len = 0u;
-    LnvResult r;
+    size_t di = 0u, ui = 0u;
     if (uri == NULL || uri[0] == '\0' || out_buf == NULL || out_cap == 0u) return LNV_ERR_INVALID_ARGUMENT;
     if (mi_has_uri_scheme_(uri)) return LNV_ERR_INVALID_DATA;
 
@@ -238,32 +272,7 @@ LnvResult lnv_mi_sanitize_uri_path_(const char *base_dir, const char *uri, char 
         decoded[di++] = (char)ch;
     }
     decoded[di] = '\0';
-
-    /* Normalize decoded URI alone first to reject leading slash, '..', drive letters, UNC, reserved names. */
-    r = lnv_path_normalize(decoded, strlen(decoded), combined, sizeof(combined), &norm_len);
-    if (r != LNV_OK) return LNV_ERR_INVALID_DATA;
-
-    if (base_dir != NULL && base_dir[0] != '\0') {
-        char norm_base[512];
-        size_t bl, cl;
-        if (lnv_path_normalize(base_dir, strlen(base_dir), norm_base, sizeof(norm_base), &norm_len) != LNV_OK) {
-            return LNV_ERR_INVALID_DATA;
-        }
-        bl = strlen(norm_base);
-        cl = strlen(combined);
-        if (bl + 1u + cl + 1u > sizeof(decoded)) return LNV_ERR_LIMIT_EXCEEDED;
-        memcpy(decoded, norm_base, bl);
-        decoded[bl] = '/';
-        memcpy(decoded + bl + 1u, combined, cl + 1u);
-        if (lnv_path_normalize(decoded, strlen(decoded), out_buf, out_cap, &norm_len) != LNV_OK) {
-            return LNV_ERR_INVALID_DATA;
-        }
-    } else {
-        size_t cl = strlen(combined);
-        if (cl + 1u > out_cap) return LNV_ERR_LIMIT_EXCEEDED;
-        memcpy(out_buf, combined, cl + 1u);
-    }
-    return LNV_OK;
+    return lnv_mi_sanitize_rel_path_(base_dir, decoded, out_buf, out_cap);
 }
 
 LnvResult lnv_mi_read_sandbox_file_(const LnvFileSystem *fs, const char *path, uint64_t max_bytes,
@@ -281,7 +290,7 @@ LnvResult lnv_mi_read_sandbox_file_(const LnvFileSystem *fs, const char *path, u
     if (fs == NULL || fs->open_read == NULL || fs->read == NULL || fs->close == NULL ||
         path == NULL || out_data == NULL || out_size == NULL) return LNV_ERR_INVALID_ARGUMENT;
 
-    r = lnv_mi_sanitize_uri_path_(NULL, path, norm_path, sizeof(norm_path));
+    r = lnv_mi_sanitize_rel_path_(NULL, path, norm_path, sizeof(norm_path));
     if (r != LNV_OK) return r;
 
     r = fs->open_read(fs->user, norm_path, &file);
