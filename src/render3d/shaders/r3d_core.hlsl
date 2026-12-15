@@ -74,11 +74,28 @@ cbuffer R3dInstanceUBO : register(b3)
     float4 inst_data[640];
 };
 
-// ---- Shadow-pass-only matrix UBO (referenced only by vs_shadow) --------------------------------
+// ---- Shadow-pass-only matrix UBO (referenced only by vs_shadow / vs_shadow_skinned) ------------
 cbuffer R3dShadowPassUBO : register(b6)
 {
     float4 shadow_vp_col[4]; // light cascade P * V
 };
+
+// ---- Group 3: Per-skinned-draw joint palette (3x4 rows, 256*48 = 12,288 B <= 16 KiB) & morphs --
+cbuffer R3dSkinUBO : register(b7)
+{
+    float4 skin_rows[768];
+};
+
+cbuffer R3dMorphUBO : register(b8)
+{
+    float4 morph_w0;    // weights 0..3
+    float4 morph_w1;    // weights 4..7
+    float4 morph_info0; // x = morph_count, y = vertex_count, z = tex_width, w = 0
+    float4 morph_info1; // x = has_skin (0/1), y = joint_count, z = 0, w = 0
+};
+
+ByteAddressBuffer morph_buf : register(t11);
+Texture2D<float4> tex_morph : register(t12);
 
 // ---- Post-process / ToneMap resources (only referenced by vs_fullscreen / ps_tonemap) ----------
 cbuffer R3dPostUBO : register(b4)
@@ -183,6 +200,259 @@ float4 vs_shadow(ShadowVSIn i, uint inst_id : SV_InstanceID) : SV_Position
          + shadow_vp_col[1] * wp.y
          + shadow_vp_col[2] * wp.z
          + shadow_vp_col[3] * wp.w;
+}
+
+// ---- Skinned & Morphed Vertex Shaders (Phase 6d, RFC-0024 §2.2 & §2.8) -------------------------
+struct SkinnedVSIn
+{
+    float3 pos       : TEXCOORD0;
+    float3 normal    : TEXCOORD1;
+    float4 tangent   : TEXCOORD2;
+    float4 uv01      : TEXCOORD3;
+    float4 color     : TEXCOORD4;
+    uint4  joints    : TEXCOORD5;
+    float4 weights   : TEXCOORD6;
+    uint   vertex_id : TEXCOORD7;
+};
+
+struct ShadowSkinnedVSIn
+{
+    float3 pos       : TEXCOORD0;
+    uint4  joints    : TEXCOORD1;
+    float4 weights   : TEXCOORD2;
+    uint   vertex_id : TEXCOORD3;
+};
+
+float r3d_morph_weight(uint t)
+{
+    if (t == 0u) return morph_w0.x;
+    if (t == 1u) return morph_w0.y;
+    if (t == 2u) return morph_w0.z;
+    if (t == 3u) return morph_w0.w;
+    if (t == 4u) return morph_w1.x;
+    if (t == 5u) return morph_w1.y;
+    if (t == 6u) return morph_w1.z;
+    return morph_w1.w;
+}
+
+void r3d_apply_skin(uint4 joints, float4 weights, inout float3 pos, inout float3 norm, inout float3 tang)
+{
+    if (morph_info1.x <= 0.5) return;
+    uint jmax = (uint)max(morph_info1.y - 1.0, 0.0);
+    uint j0 = min(joints.x, jmax);
+    uint j1 = min(joints.y, jmax);
+    uint j2 = min(joints.z, jmax);
+    uint j3 = min(joints.w, jmax);
+    float4 w = weights;
+    float wsum = w.x + w.y + w.z + w.w;
+    w = (wsum > 1e-6) ? (w / wsum) : float4(1.0, 0.0, 0.0, 0.0);
+
+    float4 r0 = skin_rows[j0 * 3u + 0u] * w.x + skin_rows[j1 * 3u + 0u] * w.y
+              + skin_rows[j2 * 3u + 0u] * w.z + skin_rows[j3 * 3u + 0u] * w.w;
+    float4 r1 = skin_rows[j0 * 3u + 1u] * w.x + skin_rows[j1 * 3u + 1u] * w.y
+              + skin_rows[j2 * 3u + 1u] * w.z + skin_rows[j3 * 3u + 1u] * w.w;
+    float4 r2 = skin_rows[j0 * 3u + 2u] * w.x + skin_rows[j1 * 3u + 2u] * w.y
+              + skin_rows[j2 * 3u + 2u] * w.z + skin_rows[j3 * 3u + 2u] * w.w;
+
+    float4 p4 = float4(pos, 1.0);
+    pos = float3(dot(r0, p4), dot(r1, p4), dot(r2, p4));
+
+    /* Cofactor (inverse-transpose) of upper 3x3 for non-uniform joint scales. */
+    float3 c0 = float3(r0.x, r1.x, r2.x);
+    float3 c1 = float3(r0.y, r1.y, r2.y);
+    float3 c2 = float3(r0.z, r1.z, r2.z);
+    float3 cof0 = cross(c1, c2);
+    float3 cof1 = cross(c2, c0);
+    float3 cof2 = cross(c0, c1);
+    float det = dot(c0, cof0);
+    float det_sign = (det < 0.0) ? -1.0 : 1.0;
+    float3 sn = cof0 * norm.x + cof1 * norm.y + cof2 * norm.z;
+    float sn_len = length(sn);
+    norm = (sn_len > 1e-8) ? (sn * (det_sign / sn_len)) : norm;
+
+    float3 st = float3(dot(r0.xyz, tang), dot(r1.xyz, tang), dot(r2.xyz, tang));
+    float st_len = length(st);
+    tang = (st_len > 1e-8) ? (st / st_len) : tang;
+}
+
+VSOut r3d_finish_vs_out(float3 pos, float3 norm, float3 tang, float tang_w, float4 uv01, float4 color)
+{
+    float4 c0 = inst_data[0u];
+    float4 c1 = inst_data[1u];
+    float4 c2 = inst_data[2u];
+    float4 c3 = inst_data[3u];
+    float4 tint = inst_data[4u];
+
+    float4 wp = c0 * pos.x + c1 * pos.y + c2 * pos.z + c3;
+    VSOut o;
+    o.clip_pos = view_proj_col[0] * wp.x
+               + view_proj_col[1] * wp.y
+               + view_proj_col[2] * wp.z
+               + view_proj_col[3] * wp.w;
+    o.world_pos = wp.xyz;
+
+    float3 m0 = c0.xyz;
+    float3 m1 = c1.xyz;
+    float3 m2 = c2.xyz;
+    float3 cof0 = cross(m1, m2);
+    float3 cof1 = cross(m2, m0);
+    float3 cof2 = cross(m0, m1);
+    float det = dot(m0, cof0);
+    float det_sign = (det < 0.0) ? -1.0 : 1.0;
+    float3 wn = cof0 * norm.x + cof1 * norm.y + cof2 * norm.z;
+    float wn_len = length(wn);
+    o.world_normal = (wn_len > 1e-8) ? (wn * (det_sign / wn_len)) : float3(0.0, 1.0, 0.0);
+
+    float3 wt = m0 * tang.x + m1 * tang.y + m2 * tang.z;
+    float wt_len = length(wt);
+    o.world_tangent = float4((wt_len > 1e-8) ? (wt / wt_len) : float3(1.0, 0.0, 0.0), tang_w * det_sign);
+
+    o.uv01 = uv01;
+    o.vert_color = float4(r3d_srgb_to_linear(color.rgb), color.a) * tint;
+    return o;
+}
+
+float4 r3d_finish_shadow_pos(float3 pos)
+{
+    float4 c0 = inst_data[0u];
+    float4 c1 = inst_data[1u];
+    float4 c2 = inst_data[2u];
+    float4 c3 = inst_data[3u];
+    float4 wp = c0 * pos.x + c1 * pos.y + c2 * pos.z + c3;
+    return shadow_vp_col[0] * wp.x
+         + shadow_vp_col[1] * wp.y
+         + shadow_vp_col[2] * wp.z
+         + shadow_vp_col[3] * wp.w;
+}
+
+VSOut vs_skinned(SkinnedVSIn i)
+{
+    float3 pos = i.pos;
+    float3 norm = i.normal;
+    float3 tang = i.tangent.xyz;
+    uint mcount = (uint)(morph_info0.x + 0.5);
+    uint vcount = (uint)(morph_info0.y + 0.5);
+    if (mcount > 0u && vcount > 0u)
+    {
+        [unroll]
+        for (uint t = 0u; t < 8u; ++t)
+        {
+            if (t < mcount)
+            {
+                float mw = r3d_morph_weight(t);
+                if (abs(mw) > 1e-6)
+                {
+                    uint boff = ((t * vcount) + i.vertex_id) * 48u;
+                    float3 dp = asfloat(morph_buf.Load4(boff + 0u)).xyz;
+                    float3 dn = asfloat(morph_buf.Load4(boff + 16u)).xyz;
+                    float3 dt = asfloat(morph_buf.Load4(boff + 32u)).xyz;
+                    pos += dp * mw;
+                    norm += dn * mw;
+                    tang += dt * mw;
+                }
+            }
+        }
+        float nlen = length(norm);
+        if (nlen > 1e-8) norm /= nlen;
+        float tlen = length(tang);
+        if (tlen > 1e-8) tang /= tlen;
+    }
+    r3d_apply_skin(i.joints, i.weights, pos, norm, tang);
+    return r3d_finish_vs_out(pos, norm, tang, i.tangent.w, i.uv01, i.color);
+}
+
+VSOut vs_skinned_tex(SkinnedVSIn i)
+{
+    float3 pos = i.pos;
+    float3 norm = i.normal;
+    float3 tang = i.tangent.xyz;
+    uint mcount = (uint)(morph_info0.x + 0.5);
+    uint vcount = (uint)(morph_info0.y + 0.5);
+    uint tw = max((uint)(morph_info0.z + 0.5), 1u);
+    if (mcount > 0u && vcount > 0u)
+    {
+        [unroll]
+        for (uint t = 0u; t < 8u; ++t)
+        {
+            if (t < mcount)
+            {
+                float mw = r3d_morph_weight(t);
+                if (abs(mw) > 1e-6)
+                {
+                    uint idx0 = ((t * vcount) + i.vertex_id) * 3u;
+                    uint idx1 = idx0 + 1u;
+                    uint idx2 = idx0 + 2u;
+                    float3 dp = tex_morph.Load(int3((int)(idx0 % tw), (int)(idx0 / tw), 0)).xyz;
+                    float3 dn = tex_morph.Load(int3((int)(idx1 % tw), (int)(idx1 / tw), 0)).xyz;
+                    float3 dt = tex_morph.Load(int3((int)(idx2 % tw), (int)(idx2 / tw), 0)).xyz;
+                    pos += dp * mw;
+                    norm += dn * mw;
+                    tang += dt * mw;
+                }
+            }
+        }
+        float nlen = length(norm);
+        if (nlen > 1e-8) norm /= nlen;
+        float tlen = length(tang);
+        if (tlen > 1e-8) tang /= tlen;
+    }
+    r3d_apply_skin(i.joints, i.weights, pos, norm, tang);
+    return r3d_finish_vs_out(pos, norm, tang, i.tangent.w, i.uv01, i.color);
+}
+
+float4 vs_shadow_skinned(ShadowSkinnedVSIn i) : SV_Position
+{
+    float3 pos = i.pos;
+    float3 dummy_n = float3(0.0, 1.0, 0.0);
+    float3 dummy_t = float3(1.0, 0.0, 0.0);
+    uint mcount = (uint)(morph_info0.x + 0.5);
+    uint vcount = (uint)(morph_info0.y + 0.5);
+    if (mcount > 0u && vcount > 0u)
+    {
+        [unroll]
+        for (uint t = 0u; t < 8u; ++t)
+        {
+            if (t < mcount)
+            {
+                float mw = r3d_morph_weight(t);
+                if (abs(mw) > 1e-6)
+                {
+                    uint boff = ((t * vcount) + i.vertex_id) * 48u;
+                    pos += asfloat(morph_buf.Load4(boff)).xyz * mw;
+                }
+            }
+        }
+    }
+    r3d_apply_skin(i.joints, i.weights, pos, dummy_n, dummy_t);
+    return r3d_finish_shadow_pos(pos);
+}
+
+float4 vs_shadow_skinned_tex(ShadowSkinnedVSIn i) : SV_Position
+{
+    float3 pos = i.pos;
+    float3 dummy_n = float3(0.0, 1.0, 0.0);
+    float3 dummy_t = float3(1.0, 0.0, 0.0);
+    uint mcount = (uint)(morph_info0.x + 0.5);
+    uint vcount = (uint)(morph_info0.y + 0.5);
+    uint tw = max((uint)(morph_info0.z + 0.5), 1u);
+    if (mcount > 0u && vcount > 0u)
+    {
+        [unroll]
+        for (uint t = 0u; t < 8u; ++t)
+        {
+            if (t < mcount)
+            {
+                float mw = r3d_morph_weight(t);
+                if (abs(mw) > 1e-6)
+                {
+                    uint idx0 = ((t * vcount) + i.vertex_id) * 3u;
+                    pos += tex_morph.Load(int3((int)(idx0 % tw), (int)(idx0 / tw), 0)).xyz * mw;
+                }
+            }
+        }
+    }
+    r3d_apply_skin(i.joints, i.weights, pos, dummy_n, dummy_t);
+    return r3d_finish_shadow_pos(pos);
 }
 
 // ---- Fragment Shader (glTF 2.0 PBR, Split-Sum IBL, CSM + 9-tap PCF & Unlit) --------------------

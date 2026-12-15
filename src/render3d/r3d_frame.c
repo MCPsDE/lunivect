@@ -148,6 +148,8 @@ LnvResult lnv_r3d_begin(LnvRender3D *r3d, const LnvR3dTarget *target, const LnvR
     lnv_vec_clear(&f->items);
     lnv_vec_clear(&f->instances);
     lnv_vec_clear(&f->order);
+    lnv_vec_clear(&f->skin_draws);
+    lnv_vec_clear(&f->skin_joints);
 
     *out_frame = f;
     return LNV_OK;
@@ -308,6 +310,7 @@ void lnv_r3d_frame_draw_mesh_instanced(LnvR3dFrame *frame, LnvR3dMesh mesh, uint
         item.submesh_index = submesh_index;
         item.inst_offset = inst_start;
         item.inst_count = vis_count;
+        item.skin_index = -1;
         item.view_depth = depth_sum / (float)vis_count;
         item.is_blend = (mt->alpha_mode == LNV_R3D_ALPHA_BLEND) ? 1u : 0u;
         if (lnv_vec_push(&frame->items, &item) != LNV_OK) {
@@ -336,10 +339,143 @@ void lnv_r3d_frame_draw_mesh_skinned(LnvR3dFrame *frame, LnvR3dMesh mesh, uint32
                                      const LnvMat4 *joint_matrices, uint32_t joint_count,
                                      const float *morph_weights, uint32_t morph_count)
 {
-    (void)mesh; (void)submesh_index; (void)mat; (void)world_matrix;
-    (void)joint_matrices; (void)joint_count; (void)morph_weights; (void)morph_count;
-    r3d_frame_fail_(frame, LNV_ERR_NOT_IMPLEMENTED,
-                    "lnv_r3d_frame_draw_mesh_skinned: implemented in T6-R3D-02 (Phase 6d)");
+    LnvRender3D *r3d;
+    const LnvR3dMesh_ *m;
+    const LnvR3dMaterial_ *mt;
+    uint32_t eff_joints, eff_morphs, i;
+    LnvR3dBounds wb;
+    LnvVec3 center;
+    LnvR3dInstanceGpu_ gpu_inst;
+    LnvR3dDrawItem_ item;
+    int32_t skin_idx = -1;
+
+    if (frame == NULL || !frame->active || frame->sticky_error != LNV_OK) return;
+    r3d = frame->r3d;
+    if (lnv_context_check_thread(r3d->ctx) != LNV_OK) {
+        r3d_frame_fail_(frame, LNV_ERR_WRONG_THREAD, "lnv_r3d_frame_draw_mesh_skinned: wrong thread");
+        return;
+    }
+    if (world_matrix == NULL || !lnv_r3d_mat4_is_finite_(world_matrix)) {
+        r3d_frame_fail_(frame, LNV_ERR_INVALID_ARGUMENT,
+                        "lnv_r3d_frame_draw_mesh_skinned: NULL or non-finite world_matrix");
+        return;
+    }
+    if (joint_count > LNV_R3D_MAX_JOINTS) {
+        r3d_frame_fail_(frame, LNV_ERR_LIMIT_EXCEEDED,
+                        "lnv_r3d_frame_draw_mesh_skinned: joint_count exceeds LNV_R3D_MAX_JOINTS");
+        return;
+    }
+    if (joint_count > 0u && joint_matrices == NULL) {
+        r3d_frame_fail_(frame, LNV_ERR_INVALID_ARGUMENT,
+                        "lnv_r3d_frame_draw_mesh_skinned: joint_matrices is NULL with joint_count > 0");
+        return;
+    }
+    if (morph_count > LNV_R3D_MAX_MORPH_TARGETS) {
+        r3d_frame_fail_(frame, LNV_ERR_LIMIT_EXCEEDED,
+                        "lnv_r3d_frame_draw_mesh_skinned: morph_count exceeds LNV_R3D_MAX_MORPH_TARGETS");
+        return;
+    }
+    if (morph_count > 0u && morph_weights == NULL) {
+        r3d_frame_fail_(frame, LNV_ERR_INVALID_ARGUMENT,
+                        "lnv_r3d_frame_draw_mesh_skinned: morph_weights is NULL with morph_count > 0");
+        return;
+    }
+    if (frame->items.count >= (size_t)r3d->max_draw_items) {
+        r3d_frame_fail_(frame, LNV_ERR_LIMIT_EXCEEDED,
+                        "lnv_r3d_frame_draw_mesh_skinned: draw item limit exceeded");
+        return;
+    }
+
+    m = (const LnvR3dMesh_ *)lnv_handle_table_get(&r3d->meshes, mesh.id);
+    if (m == NULL) {
+        r3d_frame_fail_(frame, LNV_ERR_STALE_HANDLE, "lnv_r3d_frame_draw_mesh_skinned: stale LnvR3dMesh handle");
+        return;
+    }
+    if (m->gpu_generation != r3d->gpu_generation) {
+        r3d_frame_fail_(frame, LNV_ERR_DEVICE_LOST,
+                        "lnv_r3d_frame_draw_mesh_skinned: mesh lacks LNV_R3D_MESH_RETAIN_CPU_COPY; call lnv_r3d_mesh_update after recovery");
+        return;
+    }
+    if (submesh_index >= m->submesh_count) {
+        r3d_frame_fail_(frame, LNV_ERR_INVALID_ARGUMENT, "lnv_r3d_frame_draw_mesh_skinned: submesh_index out of range");
+        return;
+    }
+
+    mt = (const LnvR3dMaterial_ *)lnv_handle_table_get(&r3d->materials, mat.id);
+    if (mt == NULL) {
+        r3d_frame_fail_(frame, LNV_ERR_STALE_HANDLE, "lnv_r3d_frame_draw_mesh_skinned: stale LnvR3dMaterial handle");
+        return;
+    }
+    if (!r3d_validate_mat_textures_(frame, mt)) return;
+
+    for (i = 0u; i < joint_count; ++i) {
+        if (!lnv_r3d_mat4_is_finite_(&joint_matrices[i])) {
+            r3d_frame_fail_(frame, LNV_ERR_INVALID_ARGUMENT,
+                            "lnv_r3d_frame_draw_mesh_skinned: non-finite joint matrix");
+            return;
+        }
+    }
+    for (i = 0u; i < morph_count; ++i) {
+        if (!isfinite(morph_weights[i])) {
+            r3d_frame_fail_(frame, LNV_ERR_INVALID_ARGUMENT,
+                            "lnv_r3d_frame_draw_mesh_skinned: non-finite morph weight");
+            return;
+        }
+    }
+
+    eff_joints = (m->has_skin && m->skin_vb.id != 0u) ? joint_count : 0u;
+    eff_morphs = (m->skin_vb.id != 0u && m->morph_target_count > 0u)
+                     ? (morph_count < m->morph_target_count ? morph_count : m->morph_target_count)
+                     : 0u;
+
+    if (eff_joints > 0u || eff_morphs > 0u) {
+        LnvR3dSkinDraw_ sd;
+        memset(&sd, 0, sizeof(sd));
+        sd.joint_offset = (uint32_t)frame->skin_joints.count;
+        sd.joint_count = eff_joints;
+        sd.morph_count = eff_morphs;
+        for (i = 0u; i < eff_morphs; ++i) sd.morph_weights[i] = morph_weights[i];
+        if (eff_joints > 0u) {
+            size_t old_n = frame->skin_joints.count;
+            size_t add_n = (size_t)eff_joints * 12u;
+            if (lnv_vec_resize(&frame->skin_joints, old_n + add_n) != LNV_OK) {
+                r3d_frame_fail_(frame, LNV_ERR_OUT_OF_MEMORY, "lnv_r3d_frame_draw_mesh_skinned: out of memory");
+                return;
+            }
+            lnv_r3d_pack_skin_joints_3x4_(joint_matrices, eff_joints,
+                                          (float *)frame->skin_joints.data + old_n);
+        }
+        skin_idx = (int32_t)frame->skin_draws.count;
+        if (lnv_vec_push(&frame->skin_draws, &sd) != LNV_OK) {
+            r3d_frame_fail_(frame, LNV_ERR_OUT_OF_MEMORY, "lnv_r3d_frame_draw_mesh_skinned: out of memory");
+            return;
+        }
+    }
+
+    memcpy(gpu_inst.world_col, world_matrix->m, sizeof(gpu_inst.world_col));
+    gpu_inst.tint[0] = 1.0f;
+    gpu_inst.tint[1] = 1.0f;
+    gpu_inst.tint[2] = 1.0f;
+    gpu_inst.tint[3] = 1.0f;
+    item.inst_offset = (uint32_t)frame->instances.count;
+    if (lnv_vec_push(&frame->instances, &gpu_inst) != LNV_OK) {
+        r3d_frame_fail_(frame, LNV_ERR_OUT_OF_MEMORY, "lnv_r3d_frame_draw_mesh_skinned: out of memory");
+        return;
+    }
+
+    wb = lnv_r3d_transform_bounds_(m->submeshes[submesh_index].bounds, world_matrix);
+    center = lnv_vec3((wb.min.x + wb.max.x) * 0.5f, (wb.min.y + wb.max.y) * 0.5f, (wb.min.z + wb.max.z) * 0.5f);
+    item.mesh_id = mesh.id;
+    item.mat_id = mat.id;
+    item.submesh_index = submesh_index;
+    item.inst_count = 1u;
+    item.skin_index = skin_idx;
+    item.view_depth = lnv_vec3_dot(lnv_vec3_sub(center, frame->camera_world_pos), frame->camera_forward);
+    item.is_blend = (mt->alpha_mode == LNV_R3D_ALPHA_BLEND) ? 1u : 0u;
+    if (lnv_vec_push(&frame->items, &item) != LNV_OK) {
+        r3d_frame_fail_(frame, LNV_ERR_OUT_OF_MEMORY, "lnv_r3d_frame_draw_mesh_skinned: out of memory");
+        return;
+    }
 }
 
 void lnv_r3d_frame_draw_particles(LnvR3dFrame *frame, LnvR3dParticleSystem particles, const LnvMat4 *world_matrix)
@@ -411,9 +547,63 @@ static uint32_t r3d_triangles_for_draw_(LnvGpuTopology topo, uint32_t index_coun
     return 0u;
 }
 
+static LnvResult r3d_bind_skin_group3_(LnvRender3D *r3d, LnvGpuCommandBuffer *cmd, const LnvR3dMesh_ *mesh,
+                                       const LnvR3dSkinDraw_ *sd, uint32_t ubo_align, LnvR3dStats *stats)
+{
+    LnvGpuTransient skin_tr, morph_tr;
+    LnvR3dMorphUbo_ mubo;
+    LnvGpuBindGroupEntry bg3[3];
+    LnvGpuBindGroupDesc bgd;
+    LnvResult r;
+    uint32_t i;
+
+    r = lnv_gpu_frame_alloc(r3d->device, sizeof(LnvR3dSkinUbo_), ubo_align, &skin_tr);
+    if (r != LNV_OK) return r;
+    if (sd->joint_count > 0u) {
+        size_t copy_bytes = (size_t)sd->joint_count * 12u * sizeof(float);
+        memcpy(skin_tr.data, (const float *)r3d->frame.skin_joints.data + sd->joint_offset, copy_bytes);
+        stats->upload_bytes += (uint64_t)copy_bytes;
+    }
+
+    memset(&mubo, 0, sizeof(mubo));
+    for (i = 0u; i < 4u && i < sd->morph_count; ++i) mubo.morph_w0[i] = sd->morph_weights[i];
+    for (i = 4u; i < 8u && i < sd->morph_count; ++i) mubo.morph_w1[i - 4u] = sd->morph_weights[i];
+    mubo.morph_info0[0] = (float)sd->morph_count;
+    mubo.morph_info0[1] = (float)mesh->vertex_count;
+    mubo.morph_info0[2] = (float)(mesh->morph_tex_width > 0u ? mesh->morph_tex_width : 1u);
+    mubo.morph_info1[0] = (mesh->has_skin && sd->joint_count > 0u) ? 1.0f : 0.0f;
+    mubo.morph_info1[1] = (float)sd->joint_count;
+
+    r = lnv_gpu_frame_alloc(r3d->device, sizeof(LnvR3dMorphUbo_), ubo_align, &morph_tr);
+    if (r != LNV_OK) return r;
+    memcpy(morph_tr.data, &mubo, sizeof(mubo));
+    stats->upload_bytes += sizeof(mubo);
+
+    memset(bg3, 0, sizeof(bg3));
+    bg3[0].binding = 0u;
+    bg3[0].buffer = skin_tr.buffer;
+    bg3[0].offset = skin_tr.offset;
+    bg3[0].range = sizeof(LnvR3dSkinUbo_);
+    bg3[1].binding = 1u;
+    bg3[1].buffer = morph_tr.buffer;
+    bg3[1].offset = morph_tr.offset;
+    bg3[1].range = sizeof(LnvR3dMorphUbo_);
+    bg3[2].binding = 2u;
+    if (r3d->caps.gpu_morph_storage) {
+        bg3[2].buffer = (mesh->morph_buf.id != 0u) ? mesh->morph_buf : r3d->default_morph_buf;
+    } else {
+        bg3[2].texture = (mesh->morph_tex.id != 0u) ? mesh->morph_tex : r3d->default_morph_tex;
+    }
+    bgd.entries = bg3;
+    bgd.entry_count = 3u;
+    lnv_gpu_cmd_set_bind_group(cmd, 3u, &bgd);
+    lnv_gpu_cmd_set_vertex_buffer(cmd, 1u, mesh->skin_vb, 0u);
+    return LNV_OK;
+}
+
 static LnvResult r3d_flush_batch_(LnvRender3D *r3d, LnvGpuCommandBuffer *cmd, const LnvR3dMesh_ *mesh,
                                   uint32_t submesh_index, const LnvR3dMaterial_ *mat,
-                                  const LnvR3dInstanceGpu_ *batch_insts, uint32_t batch_count,
+                                  const LnvR3dInstanceGpu_ *batch_insts, uint32_t batch_count, int32_t skin_index,
                                   LnvGpuPipeline *bound_pipe, uint64_t *bound_mat_id, uint64_t *bound_mesh_id,
                                   LnvR3dStats *stats)
 {
@@ -435,6 +625,7 @@ static LnvResult r3d_flush_batch_(LnvRender3D *r3d, LnvGpuCommandBuffer *cmd, co
     pk.color_format = r3d->caps.hdr_format;
     pk.depth_format = r3d->caps.depth_format;
     pk.reverse_z = r3d->caps.reverse_z_active ? 1u : 0u;
+    pk.skinned = (skin_index >= 0) ? 1u : 0u;
 
     r = lnv_r3d_get_pbr_pipeline_(r3d, &pk, &pipe);
     if (r != LNV_OK) return r;
@@ -481,6 +672,12 @@ static LnvResult r3d_flush_batch_(LnvRender3D *r3d, LnvGpuCommandBuffer *cmd, co
         *bound_mesh_id = (uint64_t)(uintptr_t)mesh;
     }
 
+    if (skin_index >= 0) {
+        const LnvR3dSkinDraw_ *sd = LNV_VEC_AT(&r3d->frame.skin_draws, LnvR3dSkinDraw_, (size_t)skin_index);
+        r = r3d_bind_skin_group3_(r3d, cmd, mesh, sd, ubo_align, stats);
+        if (r != LNV_OK) return r;
+    }
+
     r = lnv_gpu_frame_alloc(r3d->device, sizeof(LnvR3dInstanceUbo_), ubo_align, &inst_tr);
     if (r != LNV_OK) return r;
     memcpy(inst_tr.data, batch_insts, (size_t)batch_count * sizeof(LnvR3dInstanceGpu_));
@@ -511,7 +708,8 @@ static LnvResult r3d_flush_batch_(LnvRender3D *r3d, LnvGpuCommandBuffer *cmd, co
 static LnvResult r3d_flush_shadow_batch_(LnvRender3D *r3d, LnvGpuCommandBuffer *cmd, const LnvR3dMesh_ *mesh,
                                          uint32_t submesh_index, const LnvR3dMaterial_ *mat,
                                          const LnvR3dInstanceGpu_ *batch_insts, uint32_t batch_count,
-                                         LnvGpuPipeline *bound_pipe, uint64_t *bound_mesh_id, LnvR3dStats *stats)
+                                         int32_t skin_index, LnvGpuPipeline *bound_pipe, uint64_t *bound_mesh_id,
+                                         LnvR3dStats *stats)
 {
     const LnvR3dSubmesh *sm = &mesh->submeshes[submesh_index];
     LnvR3dShadowPipeKey_ sk;
@@ -527,6 +725,7 @@ static LnvResult r3d_flush_shadow_batch_(LnvRender3D *r3d, LnvGpuCommandBuffer *
     sk.topology = sm->topology;
     sk.double_sided = mat->double_sided ? 1u : 0u;
     sk.depth_format = r3d->shadow_depth_format;
+    sk.skinned = (skin_index >= 0) ? 1u : 0u;
 
     r = lnv_r3d_get_shadow_pipeline_(r3d, &sk, &pipe);
     if (r != LNV_OK) return r;
@@ -543,6 +742,12 @@ static LnvResult r3d_flush_shadow_batch_(LnvRender3D *r3d, LnvGpuCommandBuffer *
             lnv_gpu_cmd_set_index_buffer(cmd, mesh->ib, 0u, ifmt);
         }
         *bound_mesh_id = (uint64_t)(uintptr_t)mesh;
+    }
+
+    if (skin_index >= 0) {
+        const LnvR3dSkinDraw_ *sd = LNV_VEC_AT(&r3d->frame.skin_draws, LnvR3dSkinDraw_, (size_t)skin_index);
+        r = r3d_bind_skin_group3_(r3d, cmd, mesh, sd, ubo_align, stats);
+        if (r != LNV_OK) return r;
     }
 
     r = lnv_gpu_frame_alloc(r3d->device, sizeof(LnvR3dInstanceUbo_), ubo_align, &inst_tr);
@@ -662,6 +867,7 @@ LnvResult lnv_r3d_end(LnvRender3D *r3d, LnvR3dFrame *frame, LnvGpuCommandBuffer 
                 const LnvR3dMesh_ *batch_mesh = NULL;
                 uint32_t batch_sub = 0u;
                 const LnvR3dMaterial_ *batch_mat = NULL;
+                int32_t batch_skin = -1;
 
                 memset(&dsa, 0, sizeof(dsa));
                 dsa.texture = r3d->csm_depth;
@@ -694,10 +900,11 @@ LnvResult lnv_r3d_end(LnvRender3D *r3d, LnvR3dFrame *frame, LnvGpuCommandBuffer 
                     if (m == NULL || mt == NULL || !mt->cast_shadows) continue;
 
                     if (batch_n > 0u &&
-                        (batch_mesh != m || batch_sub != it->submesh_index ||
+                        (batch_skin >= 0 || it->skin_index >= 0 ||
+                         batch_mesh != m || batch_sub != it->submesh_index ||
                          batch_mat->double_sided != mt->double_sided)) {
                         r = r3d_flush_shadow_batch_(r3d, use_cmd, batch_mesh, batch_sub, batch_mat, batch, batch_n,
-                                                    &bound_pipe, &bound_mesh_id, &stats);
+                                                    batch_skin, &bound_pipe, &bound_mesh_id, &stats);
                         if (r != LNV_OK) {
                             lnv_gpu_cmd_end_render_pass(use_cmd);
                             goto fail;
@@ -707,12 +914,13 @@ LnvResult lnv_r3d_end(LnvRender3D *r3d, LnvR3dFrame *frame, LnvGpuCommandBuffer 
                     batch_mesh = m;
                     batch_sub = it->submesh_index;
                     batch_mat = mt;
+                    batch_skin = it->skin_index;
                     for (k = 0u; k < it->inst_count; ++k) {
                         batch[batch_n++] = *LNV_VEC_AT(&frame->instances, LnvR3dInstanceGpu_,
                                                        (size_t)it->inst_offset + (size_t)k);
                         if (batch_n == LNV_R3D_INST_BATCH_MAX) {
                             r = r3d_flush_shadow_batch_(r3d, use_cmd, batch_mesh, batch_sub, batch_mat, batch, batch_n,
-                                                        &bound_pipe, &bound_mesh_id, &stats);
+                                                        batch_skin, &bound_pipe, &bound_mesh_id, &stats);
                             if (r != LNV_OK) {
                                 lnv_gpu_cmd_end_render_pass(use_cmd);
                                 goto fail;
@@ -723,7 +931,7 @@ LnvResult lnv_r3d_end(LnvRender3D *r3d, LnvR3dFrame *frame, LnvGpuCommandBuffer 
                 }
                 if (batch_n > 0u) {
                     r = r3d_flush_shadow_batch_(r3d, use_cmd, batch_mesh, batch_sub, batch_mat, batch, batch_n,
-                                                &bound_pipe, &bound_mesh_id, &stats);
+                                                batch_skin, &bound_pipe, &bound_mesh_id, &stats);
                     if (r != LNV_OK) {
                         lnv_gpu_cmd_end_render_pass(use_cmd);
                         goto fail;
@@ -757,6 +965,7 @@ LnvResult lnv_r3d_end(LnvRender3D *r3d, LnvR3dFrame *frame, LnvGpuCommandBuffer 
                 const LnvR3dMesh_ *batch_mesh = NULL;
                 uint32_t batch_sub = 0u;
                 const LnvR3dMaterial_ *batch_mat = NULL;
+                int32_t batch_skin = -1;
                 uint32_t ox = (ci & 1u) * tile;
                 uint32_t oy = (ci >> 1u) * tile;
 
@@ -779,10 +988,11 @@ LnvResult lnv_r3d_end(LnvRender3D *r3d, LnvR3dFrame *frame, LnvGpuCommandBuffer 
                     if (m == NULL || mt == NULL || !mt->cast_shadows) continue;
 
                     if (batch_n > 0u &&
-                        (batch_mesh != m || batch_sub != it->submesh_index ||
+                        (batch_skin >= 0 || it->skin_index >= 0 ||
+                         batch_mesh != m || batch_sub != it->submesh_index ||
                          batch_mat->double_sided != mt->double_sided)) {
                         r = r3d_flush_shadow_batch_(r3d, use_cmd, batch_mesh, batch_sub, batch_mat, batch, batch_n,
-                                                    &bound_pipe, &bound_mesh_id, &stats);
+                                                    batch_skin, &bound_pipe, &bound_mesh_id, &stats);
                         if (r != LNV_OK) {
                             lnv_gpu_cmd_end_render_pass(use_cmd);
                             goto fail;
@@ -792,12 +1002,13 @@ LnvResult lnv_r3d_end(LnvRender3D *r3d, LnvR3dFrame *frame, LnvGpuCommandBuffer 
                     batch_mesh = m;
                     batch_sub = it->submesh_index;
                     batch_mat = mt;
+                    batch_skin = it->skin_index;
                     for (k = 0u; k < it->inst_count; ++k) {
                         batch[batch_n++] = *LNV_VEC_AT(&frame->instances, LnvR3dInstanceGpu_,
                                                        (size_t)it->inst_offset + (size_t)k);
                         if (batch_n == LNV_R3D_INST_BATCH_MAX) {
                             r = r3d_flush_shadow_batch_(r3d, use_cmd, batch_mesh, batch_sub, batch_mat, batch, batch_n,
-                                                        &bound_pipe, &bound_mesh_id, &stats);
+                                                        batch_skin, &bound_pipe, &bound_mesh_id, &stats);
                             if (r != LNV_OK) {
                                 lnv_gpu_cmd_end_render_pass(use_cmd);
                                 goto fail;
@@ -808,7 +1019,7 @@ LnvResult lnv_r3d_end(LnvRender3D *r3d, LnvR3dFrame *frame, LnvGpuCommandBuffer 
                 }
                 if (batch_n > 0u) {
                     r = r3d_flush_shadow_batch_(r3d, use_cmd, batch_mesh, batch_sub, batch_mat, batch, batch_n,
-                                                &bound_pipe, &bound_mesh_id, &stats);
+                                                batch_skin, &bound_pipe, &bound_mesh_id, &stats);
                     if (r != LNV_OK) {
                         lnv_gpu_cmd_end_render_pass(use_cmd);
                         goto fail;
@@ -966,6 +1177,7 @@ LnvResult lnv_r3d_end(LnvRender3D *r3d, LnvR3dFrame *frame, LnvGpuCommandBuffer 
             uint32_t batch_sub = 0u;
             const LnvR3dMaterial_ *batch_mat = NULL;
             uint8_t batch_blend = 0u;
+            int32_t batch_skin = -1;
             bool skybox_drawn = false;
 
             for (i = 0u; i < n_items; ++i) {
@@ -978,8 +1190,9 @@ LnvResult lnv_r3d_end(LnvRender3D *r3d, LnvR3dFrame *frame, LnvGpuCommandBuffer 
 
                 if (batch_n > 0u &&
                     (batch_blend != 0u || it->is_blend != 0u ||
+                     batch_skin >= 0 || it->skin_index >= 0 ||
                      batch_mesh != m || batch_sub != it->submesh_index || batch_mat != mt)) {
-                    r = r3d_flush_batch_(r3d, use_cmd, batch_mesh, batch_sub, batch_mat, batch, batch_n,
+                    r = r3d_flush_batch_(r3d, use_cmd, batch_mesh, batch_sub, batch_mat, batch, batch_n, batch_skin,
                                          &bound_pipe, &bound_mat_id, &bound_mesh_id, &stats);
                     if (r != LNV_OK) {
                         lnv_gpu_cmd_end_render_pass(use_cmd);
@@ -1001,12 +1214,13 @@ LnvResult lnv_r3d_end(LnvRender3D *r3d, LnvR3dFrame *frame, LnvGpuCommandBuffer 
                 batch_sub = it->submesh_index;
                 batch_mat = mt;
                 batch_blend = it->is_blend;
+                batch_skin = it->skin_index;
 
                 for (k = 0u; k < it->inst_count; ++k) {
                     batch[batch_n++] = *LNV_VEC_AT(&frame->instances, LnvR3dInstanceGpu_,
                                                    (size_t)it->inst_offset + (size_t)k);
                     if (batch_n == LNV_R3D_INST_BATCH_MAX) {
-                        r = r3d_flush_batch_(r3d, use_cmd, batch_mesh, batch_sub, batch_mat, batch, batch_n,
+                        r = r3d_flush_batch_(r3d, use_cmd, batch_mesh, batch_sub, batch_mat, batch, batch_n, batch_skin,
                                              &bound_pipe, &bound_mat_id, &bound_mesh_id, &stats);
                         if (r != LNV_OK) {
                             lnv_gpu_cmd_end_render_pass(use_cmd);
@@ -1017,7 +1231,7 @@ LnvResult lnv_r3d_end(LnvRender3D *r3d, LnvR3dFrame *frame, LnvGpuCommandBuffer 
                 }
             }
             if (batch_n > 0u) {
-                r = r3d_flush_batch_(r3d, use_cmd, batch_mesh, batch_sub, batch_mat, batch, batch_n,
+                r = r3d_flush_batch_(r3d, use_cmd, batch_mesh, batch_sub, batch_mat, batch, batch_n, batch_skin,
                                      &bound_pipe, &bound_mat_id, &bound_mesh_id, &stats);
                 if (r != LNV_OK) {
                     lnv_gpu_cmd_end_render_pass(use_cmd);

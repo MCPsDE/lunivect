@@ -763,7 +763,9 @@ LNV_API void lnv_r3d_frame_draw_mesh_instanced(LnvR3dFrame *frame, LnvR3dMesh me
 
 /**
  * Submit a skinned and/or morph-target deformed mesh submesh draw (Phase 6d / T6-R3D-02).
- * @return void (sets LNV_ERR_NOT_IMPLEMENTED before T6-R3D-02).
+ * Applies morph targets in object space followed by 3x4 linear-blend GPU skinning, and
+ * deforms shadow-pass geometry consistently when the material casts shadows.
+ * @return void (errors recorded as sticky frame error).
  * @ownership Borrows `frame`, `world_matrix`, `joint_matrices`, `morph_weights`.
  * @thread owner thread of `device`
  * @stability experimental

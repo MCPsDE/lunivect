@@ -52,11 +52,18 @@ void lnv_r3d_mesh_free_payload_(LnvRender3D *r3d, LnvR3dMesh_ *m)
 {
     const LnvAllocator *a = r3d->allocator;
     LnvGpuBuffer zero = {0};
+    LnvGpuTexture zero_tex = {0};
     if (m == NULL) return;
     lnv_gpu_buffer_destroy(r3d->device, m->vb);
     lnv_gpu_buffer_destroy(r3d->device, m->ib);
+    lnv_gpu_buffer_destroy(r3d->device, m->skin_vb);
+    lnv_gpu_buffer_destroy(r3d->device, m->morph_buf);
+    lnv_gpu_texture_destroy(r3d->device, m->morph_tex);
     m->vb = zero;
     m->ib = zero;
+    m->skin_vb = zero;
+    m->morph_buf = zero;
+    m->morph_tex = zero_tex;
     if (m->submeshes != NULL) {
         lnv_free(a, m->submeshes, (size_t)m->submesh_count * sizeof(LnvR3dSubmesh), LNV_ALIGNOF(LnvR3dSubmesh));
         m->submeshes = NULL;
@@ -70,6 +77,16 @@ void lnv_r3d_mesh_free_payload_(LnvRender3D *r3d, LnvR3dMesh_ *m)
         lnv_free(a, m->cpu_indices, m->cpu_indices_bytes, 4u);
         m->cpu_indices = NULL;
         m->cpu_indices_bytes = 0u;
+    }
+    if (m->cpu_skin_verts != NULL) {
+        lnv_free(a, m->cpu_skin_verts, m->cpu_skin_bytes, LNV_ALIGNOF(LnvR3dSkinVertex_));
+        m->cpu_skin_verts = NULL;
+        m->cpu_skin_bytes = 0u;
+    }
+    if (m->cpu_morph_floats != NULL) {
+        lnv_free(a, m->cpu_morph_floats, m->cpu_morph_bytes, LNV_ALIGNOF(float));
+        m->cpu_morph_floats = NULL;
+        m->cpu_morph_bytes = 0u;
     }
 }
 
@@ -88,6 +105,25 @@ LnvResult lnv_r3d_mesh_reupload_retained_(LnvRender3D *r3d, uint64_t new_gen)
                 r = lnv_gpu_buffer_update(r3d->device, m->ib, 0u, m->cpu_indices, (uint64_t)m->cpu_indices_bytes);
                 if (r != LNV_OK) return r;
             }
+            if (m->skin_vb.id != 0u && m->cpu_skin_verts != NULL) {
+                r = lnv_gpu_buffer_update(r3d->device, m->skin_vb, 0u, m->cpu_skin_verts,
+                                          (uint64_t)m->cpu_skin_bytes);
+                if (r != LNV_OK) return r;
+            }
+            if (m->morph_buf.id != 0u && m->cpu_morph_floats != NULL) {
+                r = lnv_gpu_buffer_update(r3d->device, m->morph_buf, 0u, m->cpu_morph_floats,
+                                          (uint64_t)m->cpu_morph_bytes);
+                if (r != LNV_OK) return r;
+            }
+            if (m->morph_tex.id != 0u && m->cpu_morph_floats != NULL) {
+                LnvGpuTextureRegion reg;
+                memset(&reg, 0, sizeof(reg));
+                reg.width = m->morph_tex_width;
+                reg.height = m->morph_tex_height;
+                r = lnv_gpu_texture_update(r3d->device, m->morph_tex, &reg, m->cpu_morph_floats,
+                                           m->morph_tex_width * 16u);
+                if (r != LNV_OK) return r;
+            }
             m->gpu_generation = new_gen;
         }
     }
@@ -99,6 +135,13 @@ static LnvResult r3d_mesh_build_(LnvRender3D *r3d, const LnvR3dMeshDesc *desc, L
     const LnvAllocator *a = r3d->allocator;
     LnvR3dVertex_ *verts = NULL;
     size_t verts_bytes = 0u;
+    LnvR3dSkinVertex_ *skin_verts = NULL;
+    size_t skin_bytes = 0u;
+    float *morph_floats = NULL;
+    size_t morph_bytes = 0u;
+    uint32_t morph_tex_w = 0u;
+    uint32_t morph_tex_h = 0u;
+    bool need_skin_vb = false;
     void *idx_copy = NULL;
     size_t idx_bytes = 0u;
     size_t idx_elem = 0u;
@@ -107,6 +150,9 @@ static LnvResult r3d_mesh_build_(LnvRender3D *r3d, const LnvR3dMeshDesc *desc, L
     LnvR3dBounds total_bounds = r3d_bounds_empty_();
     LnvGpuBuffer new_vb = {0};
     LnvGpuBuffer new_ib = {0};
+    LnvGpuBuffer new_skin_vb = {0};
+    LnvGpuBuffer new_morph_buf = {0};
+    LnvGpuTexture new_morph_tex = {0};
     bool need_rebase = false;
     bool has_base_vertex = (r3d->gpu_caps.features & LNV_GPU_FEATURE_DRAW_BASE_VERTEX) != 0u;
     LnvR3dIndexFormat final_idx_fmt;
@@ -208,6 +254,122 @@ static LnvResult r3d_mesh_build_(LnvRender3D *r3d, const LnvR3dMeshDesc *desc, L
                 r = lnv_context_fail(r3d->ctx, LNV_ERR_INVALID_ARGUMENT, "lnv_r3d_mesh: joint index >= %u",
                                      LNV_R3D_MAX_JOINTS);
                 goto fail;
+            }
+            if (!isfinite(desc->weights[k])) {
+                r = lnv_context_fail(r3d->ctx, LNV_ERR_INVALID_ARGUMENT, "lnv_r3d_mesh: non-finite skin weight");
+                goto fail;
+            }
+        }
+    }
+
+    need_skin_vb = (desc->joints != NULL || desc->morph_target_count > 0u);
+    if (need_skin_vb) {
+        if (lnv_mul_overflow_size((size_t)desc->vertex_count, sizeof(LnvR3dSkinVertex_), &skin_bytes)) {
+            r = lnv_context_fail(r3d->ctx, LNV_ERR_LIMIT_EXCEEDED, "lnv_r3d_mesh: skin vertex buffer size overflow");
+            goto fail;
+        }
+        skin_verts = (LnvR3dSkinVertex_ *)lnv_alloc(a, skin_bytes, LNV_ALIGNOF(LnvR3dSkinVertex_));
+        if (skin_verts == NULL) {
+            r = lnv_context_fail(r3d->ctx, LNV_ERR_OUT_OF_MEMORY, "lnv_r3d_mesh: out of memory");
+            goto fail;
+        }
+        for (i = 0u; i < desc->vertex_count; ++i) {
+            if (desc->joints != NULL) {
+                float w0 = desc->weights[i * 4u + 0u];
+                float w1 = desc->weights[i * 4u + 1u];
+                float w2 = desc->weights[i * 4u + 2u];
+                float w3 = desc->weights[i * 4u + 3u];
+                float sum;
+                if (w0 < 0.0f) w0 = 0.0f;
+                if (w1 < 0.0f) w1 = 0.0f;
+                if (w2 < 0.0f) w2 = 0.0f;
+                if (w3 < 0.0f) w3 = 0.0f;
+                sum = w0 + w1 + w2 + w3;
+                if (sum > 1e-6f) {
+                    float inv = 1.0f / sum;
+                    w0 *= inv; w1 *= inv; w2 *= inv; w3 *= inv;
+                } else {
+                    w0 = 1.0f; w1 = 0.0f; w2 = 0.0f; w3 = 0.0f;
+                }
+                skin_verts[i].joints[0] = (uint8_t)desc->joints[i * 4u + 0u];
+                skin_verts[i].joints[1] = (uint8_t)desc->joints[i * 4u + 1u];
+                skin_verts[i].joints[2] = (uint8_t)desc->joints[i * 4u + 2u];
+                skin_verts[i].joints[3] = (uint8_t)desc->joints[i * 4u + 3u];
+                skin_verts[i].weights[0] = w0;
+                skin_verts[i].weights[1] = w1;
+                skin_verts[i].weights[2] = w2;
+                skin_verts[i].weights[3] = w3;
+            } else {
+                skin_verts[i].joints[0] = 0u; skin_verts[i].joints[1] = 0u;
+                skin_verts[i].joints[2] = 0u; skin_verts[i].joints[3] = 0u;
+                skin_verts[i].weights[0] = 1.0f; skin_verts[i].weights[1] = 0.0f;
+                skin_verts[i].weights[2] = 0.0f; skin_verts[i].weights[3] = 0.0f;
+            }
+            skin_verts[i].vertex_id = i;
+        }
+    }
+
+    if (desc->morph_target_count > 0u) {
+        size_t total_vec4s = 0u, alloc_vec4s = 0u;
+        uint32_t t;
+        for (t = 0u; t < desc->morph_target_count; ++t) {
+            if (desc->morph_targets[t].position_deltas == NULL) {
+                r = lnv_context_fail(r3d->ctx, LNV_ERR_INVALID_ARGUMENT,
+                                     "lnv_r3d_mesh: morph_targets[%u].position_deltas is NULL", t);
+                goto fail;
+            }
+        }
+        if (lnv_mul_overflow_size((size_t)desc->morph_target_count, (size_t)desc->vertex_count, &total_vec4s) ||
+            lnv_mul_overflow_size(total_vec4s, 3u, &total_vec4s)) {
+            r = lnv_context_fail(r3d->ctx, LNV_ERR_LIMIT_EXCEEDED, "lnv_r3d_mesh: morph target table overflow");
+            goto fail;
+        }
+        if (r3d->caps.gpu_morph_storage) {
+            alloc_vec4s = total_vec4s;
+        } else {
+            uint32_t max_2d = r3d->gpu_caps.max_texture_2d >= 256u ? r3d->gpu_caps.max_texture_2d : 2048u;
+            uint32_t max_w = max_2d < 2048u ? max_2d : 2048u;
+            size_t rows;
+            morph_tex_w = total_vec4s < (size_t)max_w ? (uint32_t)total_vec4s : max_w;
+            if (morph_tex_w == 0u) morph_tex_w = 1u;
+            rows = (total_vec4s + (size_t)morph_tex_w - 1u) / (size_t)morph_tex_w;
+            if (rows > (size_t)max_2d) {
+                r = lnv_context_fail(r3d->ctx, LNV_ERR_LIMIT_EXCEEDED,
+                                     "lnv_r3d_mesh: morph target 2D texture height %zu exceeds max_texture_2d %u",
+                                     rows, max_2d);
+                goto fail;
+            }
+            morph_tex_h = (uint32_t)rows;
+            if (lnv_mul_overflow_size((size_t)morph_tex_w, (size_t)morph_tex_h, &alloc_vec4s)) {
+                r = lnv_context_fail(r3d->ctx, LNV_ERR_LIMIT_EXCEEDED, "lnv_r3d_mesh: morph texture size overflow");
+                goto fail;
+            }
+        }
+        if (lnv_mul_overflow_size(alloc_vec4s, 16u, &morph_bytes)) {
+            r = lnv_context_fail(r3d->ctx, LNV_ERR_LIMIT_EXCEEDED, "lnv_r3d_mesh: morph buffer byte overflow");
+            goto fail;
+        }
+        morph_floats = (float *)lnv_alloc(a, morph_bytes, LNV_ALIGNOF(float));
+        if (morph_floats == NULL) {
+            r = lnv_context_fail(r3d->ctx, LNV_ERR_OUT_OF_MEMORY, "lnv_r3d_mesh: out of memory");
+            goto fail;
+        }
+        memset(morph_floats, 0, morph_bytes);
+        for (t = 0u; t < desc->morph_target_count; ++t) {
+            const LnvR3dMorphTargetData *mt = &desc->morph_targets[t];
+            for (i = 0u; i < desc->vertex_count; ++i) {
+                LnvVec3 dp = mt->position_deltas[i];
+                LnvVec3 dn = mt->normal_deltas != NULL ? mt->normal_deltas[i] : lnv_vec3(0.0f, 0.0f, 0.0f);
+                LnvVec3 dt = mt->tangent_deltas != NULL ? mt->tangent_deltas[i] : lnv_vec3(0.0f, 0.0f, 0.0f);
+                float *dst = morph_floats + ((size_t)t * (size_t)desc->vertex_count + (size_t)i) * 12u;
+                if (!lnv_r3d_vec3_is_finite_(dp) || !lnv_r3d_vec3_is_finite_(dn) || !lnv_r3d_vec3_is_finite_(dt)) {
+                    r = lnv_context_fail(r3d->ctx, LNV_ERR_INVALID_ARGUMENT,
+                                         "lnv_r3d_mesh: non-finite morph target delta");
+                    goto fail;
+                }
+                dst[0] = dp.x; dst[1] = dp.y; dst[2] = dp.z; dst[3] = 0.0f;
+                dst[4] = dn.x; dst[5] = dn.y; dst[6] = dn.z; dst[7] = 0.0f;
+                dst[8] = dt.x; dst[9] = dt.y; dst[10] = dt.z; dst[11] = 0.0f;
             }
         }
     }
@@ -328,6 +490,8 @@ static LnvResult r3d_mesh_build_(LnvRender3D *r3d, const LnvR3dMeshDesc *desc, L
     {
         bool can_inplace = is_update && (lnv_gpu_current_frame(r3d->device) != 0u) &&
                            out_m->vb.id != 0u && out_m->vertex_count == desc->vertex_count &&
+                           out_m->skin_vb.id == 0u && !need_skin_vb &&
+                           out_m->morph_target_count == 0u && desc->morph_target_count == 0u &&
                            ((out_m->flags & (LNV_R3D_MESH_DYNAMIC | LNV_R3D_MESH_RETAIN_CPU_COPY)) != 0u) &&
                            ((final_idx_fmt == LNV_R3D_INDEX_NONE && out_m->ib.id == 0u) ||
                             (final_idx_fmt == out_m->index_format && out_m->ib.id != 0u &&
@@ -357,14 +521,46 @@ static LnvResult r3d_mesh_build_(LnvRender3D *r3d, const LnvR3dMeshDesc *desc, L
                 bd.usage = LNV_GPU_BUFFER_INDEX | LNV_GPU_BUFFER_COPY_DST;
                 bd.debug_name = desc->debug_name != NULL ? desc->debug_name : "r3d-mesh-ib";
                 r = lnv_gpu_buffer_create(r3d->device, &bd, idx_copy, &new_ib);
-                if (r != LNV_OK) {
-                    lnv_gpu_buffer_destroy(r3d->device, new_vb);
-                    goto fail;
+                if (r != LNV_OK) goto fail_gpu;
+            }
+            if (skin_verts != NULL) {
+                bd.byte_size = (uint64_t)skin_bytes;
+                bd.usage = LNV_GPU_BUFFER_VERTEX | LNV_GPU_BUFFER_COPY_DST;
+                bd.debug_name = desc->debug_name != NULL ? desc->debug_name : "r3d-mesh-skin-vb";
+                r = lnv_gpu_buffer_create(r3d->device, &bd, skin_verts, &new_skin_vb);
+                if (r != LNV_OK) goto fail_gpu;
+            }
+            if (morph_floats != NULL) {
+                if (r3d->caps.gpu_morph_storage) {
+                    bd.byte_size = (uint64_t)morph_bytes;
+                    bd.usage = LNV_GPU_BUFFER_STORAGE | LNV_GPU_BUFFER_COPY_DST;
+                    bd.debug_name = desc->debug_name != NULL ? desc->debug_name : "r3d-mesh-morph-buf";
+                    r = lnv_gpu_buffer_create(r3d->device, &bd, morph_floats, &new_morph_buf);
+                    if (r != LNV_OK) goto fail_gpu;
+                } else {
+                    LnvGpuTextureDesc td;
+                    LnvGpuTextureData tdata;
+                    memset(&td, 0, sizeof(td));
+                    td.size = (uint32_t)sizeof(td);
+                    td.format = LNV_GPU_FORMAT_RGBA32_FLOAT;
+                    td.width = morph_tex_w;
+                    td.height = morph_tex_h;
+                    td.mip_levels = 1u;
+                    td.sample_count = 1u;
+                    td.usage = LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_DST;
+                    td.debug_name = desc->debug_name != NULL ? desc->debug_name : "r3d-mesh-morph-tex";
+                    tdata.data = morph_floats;
+                    tdata.row_pitch = morph_tex_w * 16u;
+                    r = lnv_gpu_texture_create(r3d->device, &td, &tdata, &new_morph_tex);
+                    if (r != LNV_OK) goto fail_gpu;
                 }
             }
             if (is_update) {
                 lnv_gpu_buffer_destroy(r3d->device, out_m->vb);
                 lnv_gpu_buffer_destroy(r3d->device, out_m->ib);
+                lnv_gpu_buffer_destroy(r3d->device, out_m->skin_vb);
+                lnv_gpu_buffer_destroy(r3d->device, out_m->morph_buf);
+                lnv_gpu_texture_destroy(r3d->device, out_m->morph_tex);
             }
         }
     }
@@ -381,10 +577,23 @@ static LnvResult r3d_mesh_build_(LnvRender3D *r3d, const LnvR3dMeshDesc *desc, L
         if (out_m->cpu_indices != NULL) {
             lnv_free(a, out_m->cpu_indices, out_m->cpu_indices_bytes, 4u);
         }
+        if (out_m->cpu_skin_verts != NULL) {
+            lnv_free(a, out_m->cpu_skin_verts, out_m->cpu_skin_bytes, LNV_ALIGNOF(LnvR3dSkinVertex_));
+        }
+        if (out_m->cpu_morph_floats != NULL) {
+            lnv_free(a, out_m->cpu_morph_floats, out_m->cpu_morph_bytes, LNV_ALIGNOF(float));
+        }
     }
 
     out_m->vb = new_vb;
     out_m->ib = new_ib;
+    out_m->skin_vb = new_skin_vb;
+    out_m->morph_buf = new_morph_buf;
+    out_m->morph_tex = new_morph_tex;
+    out_m->morph_tex_width = morph_tex_w;
+    out_m->morph_tex_height = morph_tex_h;
+    out_m->morph_target_count = desc->morph_target_count;
+    out_m->has_skin = (desc->joints != NULL);
     out_m->index_format = final_idx_fmt;
     out_m->vertex_count = desc->vertex_count;
     out_m->index_count = desc->index_count;
@@ -401,19 +610,37 @@ static LnvResult r3d_mesh_build_(LnvRender3D *r3d, const LnvR3dMeshDesc *desc, L
         out_m->cpu_vertices_bytes = verts_bytes;
         out_m->cpu_indices = idx_copy;
         out_m->cpu_indices_bytes = idx_bytes;
+        out_m->cpu_skin_verts = skin_verts;
+        out_m->cpu_skin_bytes = skin_bytes;
+        out_m->cpu_morph_floats = morph_floats;
+        out_m->cpu_morph_bytes = morph_bytes;
     } else {
         lnv_free(a, verts, verts_bytes, LNV_ALIGNOF(LnvR3dVertex_));
         if (idx_copy != NULL) lnv_free(a, idx_copy, idx_bytes, 4u);
+        if (skin_verts != NULL) lnv_free(a, skin_verts, skin_bytes, LNV_ALIGNOF(LnvR3dSkinVertex_));
+        if (morph_floats != NULL) lnv_free(a, morph_floats, morph_bytes, LNV_ALIGNOF(float));
         out_m->cpu_vertices = NULL;
         out_m->cpu_vertices_bytes = 0u;
         out_m->cpu_indices = NULL;
         out_m->cpu_indices_bytes = 0u;
+        out_m->cpu_skin_verts = NULL;
+        out_m->cpu_skin_bytes = 0u;
+        out_m->cpu_morph_floats = NULL;
+        out_m->cpu_morph_bytes = 0u;
     }
     return LNV_OK;
 
+fail_gpu:
+    lnv_gpu_texture_destroy(r3d->device, new_morph_tex);
+    lnv_gpu_buffer_destroy(r3d->device, new_morph_buf);
+    lnv_gpu_buffer_destroy(r3d->device, new_skin_vb);
+    lnv_gpu_buffer_destroy(r3d->device, new_ib);
+    lnv_gpu_buffer_destroy(r3d->device, new_vb);
 fail:
     if (subs != NULL) lnv_free(a, subs, (size_t)sub_count * sizeof(LnvR3dSubmesh), LNV_ALIGNOF(LnvR3dSubmesh));
     if (idx_copy != NULL) lnv_free(a, idx_copy, idx_bytes, 4u);
+    if (morph_floats != NULL) lnv_free(a, morph_floats, morph_bytes, LNV_ALIGNOF(float));
+    if (skin_verts != NULL) lnv_free(a, skin_verts, skin_bytes, LNV_ALIGNOF(LnvR3dSkinVertex_));
     if (verts != NULL) lnv_free(a, verts, verts_bytes, LNV_ALIGNOF(LnvR3dVertex_));
     return r;
 }

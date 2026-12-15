@@ -1326,6 +1326,269 @@ static void test_r3d_csm_shadows_and_pcf(void)
     LNV_CHECK(ran > 0u);
 }
 
+/* ==== 13. GPU Skeletal Skinning + Morph Targets (Phase 6d / T6-R3D-02) ======================== */
+
+static void test_r3d_skinning_and_morph_targets(void)
+{
+    LnvGpuBackend backends[4];
+    uint32_t nb = r3d_list_backends_(backends);
+    uint32_t bi;
+    int morph_mode;
+    uint32_t ran = 0u;
+
+    /* morph_mode 0: ByteAddressBuffer storage path; morph_mode 1: forced 2D RGBA32_FLOAT texture fallback. */
+    for (morph_mode = 0; morph_mode < 2; ++morph_mode) {
+        r3d_set_env_("LNV_R3D_FORCE_MORPH_TEX", morph_mode == 1 ? "1" : NULL);
+        for (bi = 0u; bi < nb; ++bi) {
+            R3dFx_ f;
+            LnvR3dDesc rd = lnv_r3d_desc_init();
+            LnvR3dCaps rc = lnv_r3d_caps_init();
+            LnvR3dMesh skin_mesh = {0}, ground_mesh = {0}, caster_mesh = {0};
+            LnvR3dMaterial mat_unlit = {0}, mat_recv = {0}, mat_cast = {0};
+            LnvR3dMaterialDesc md;
+            LnvGpuTexture rt;
+            LnvR3dTarget target = lnv_r3d_target_init();
+            LnvR3dCamera cam = lnv_r3d_camera_init();
+            LnvR3dFrame *frame = NULL;
+            LnvMat4 ident = lnv_mat4_identity();
+            LnvMat4 joints[2];
+            float morph_w[1];
+            uint8_t px[64u * 64u * 4u];
+            uint32_t iter;
+
+            rd.shadow_map_size = 512u;
+            if (!r3d_fx_init_(&f, backends[bi], &rd)) continue;
+            ran++;
+
+            LNV_CHECK_OK(lnv_r3d_caps(f.r3d, &rc));
+            if (morph_mode == 1) {
+                LNV_CHECK(!rc.gpu_morph_storage);
+            }
+
+            /* Quad centered at origin (half-extent 0.55), left verts -> joint 0, right verts -> joint 1;
+             * morph target 0 shifts all vertices by (+1.6, 0, 0). */
+            {
+                LnvVec3 pos[4] = {{-0.55f, -0.55f, 0.0f}, { 0.55f, -0.55f, 0.0f},
+                                  { 0.55f,  0.55f, 0.0f}, {-0.55f,  0.55f, 0.0f}};
+                LnvVec3 norm[4] = {{0, 0, 1}, {0, 0, 1}, {0, 0, 1}, {0, 0, 1}};
+                uint16_t jidx[16] = {
+                    0u, 0u, 0u, 0u,
+                    1u, 0u, 0u, 0u,
+                    1u, 0u, 0u, 0u,
+                    0u, 0u, 0u, 0u,
+                };
+                float jw[16] = {
+                    1.0f, 0.0f, 0.0f, 0.0f,
+                    1.0f, 0.0f, 0.0f, 0.0f,
+                    1.0f, 0.0f, 0.0f, 0.0f,
+                    1.0f, 0.0f, 0.0f, 0.0f,
+                };
+                LnvVec3 dp0[4] = {{1.6f, 0.0f, 0.0f}, {1.6f, 0.0f, 0.0f},
+                                  {1.6f, 0.0f, 0.0f}, {1.6f, 0.0f, 0.0f}};
+                LnvR3dMorphTargetData mtd;
+                uint16_t idx[6] = {0u, 1u, 2u, 0u, 2u, 3u};
+                LnvR3dMeshDesc mdesc = lnv_r3d_mesh_desc_init();
+                memset(&mtd, 0, sizeof(mtd));
+                mtd.position_deltas = dp0;
+                mdesc.vertex_count = 4u;
+                mdesc.positions = pos;
+                mdesc.normals = norm;
+                mdesc.joints = jidx;
+                mdesc.weights = jw;
+                mdesc.morph_targets = &mtd;
+                mdesc.morph_target_count = 1u;
+                mdesc.index_format = LNV_R3D_INDEX_UINT16;
+                mdesc.indices = idx;
+                mdesc.index_count = 6u;
+                mdesc.flags = LNV_R3D_MESH_RETAIN_CPU_COPY;
+                LNV_REQUIRE(lnv_r3d_mesh_create(f.r3d, &mdesc, &skin_mesh) == LNV_OK);
+            }
+
+            md = lnv_r3d_material_desc_init();
+            md.kind = LNV_R3D_MATERIAL_UNLIT;
+            md.base_color_factor.r = 0.95f; md.base_color_factor.g = 0.12f; md.base_color_factor.b = 0.12f;
+            md.double_sided = true;
+            LNV_REQUIRE(lnv_r3d_material_create(f.r3d, &md, &mat_unlit) == LNV_OK);
+
+            rt = r3d_make_rt_(f.dev, 64u, 64u, LNV_GPU_FORMAT_RGBA8_UNORM);
+            cam.view = lnv_r3d_mat4_look_at(lnv_vec3(0.0f, 0.0f, 5.0f), lnv_vec3(0.0f, 0.0f, 0.0f),
+                                            lnv_vec3(0.0f, 1.0f, 0.0f));
+            target.color_texture = rt;
+            target.clear_color.r = 0.0f; target.clear_color.g = 0.0f; target.clear_color.b = 0.0f; target.clear_color.a = 1.0f;
+            target.post.tone_map = LNV_R3D_TONEMAP_NONE;
+
+            /* 1. Contract checks (on first iteration only). */
+            if (morph_mode == 0 && bi == 0u) {
+                float bad_nan = 0.0f;
+                bad_nan = (float)nan("");
+                LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+                LNV_REQUIRE(lnv_r3d_begin(f.r3d, &target, &cam, &frame) == LNV_OK);
+                lnv_r3d_frame_draw_mesh_skinned(frame, skin_mesh, 0u, mat_unlit, &ident, NULL, 1u, NULL, 0u);
+                LNV_CHECK(lnv_r3d_frame_error(frame) == LNV_ERR_INVALID_ARGUMENT);
+                LNV_CHECK(lnv_r3d_end(f.r3d, frame, NULL) == LNV_ERR_INVALID_ARGUMENT);
+                LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+
+                LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+                LNV_REQUIRE(lnv_r3d_begin(f.r3d, &target, &cam, &frame) == LNV_OK);
+                lnv_r3d_frame_draw_mesh_skinned(frame, skin_mesh, 0u, mat_unlit, &ident, joints,
+                                                LNV_R3D_MAX_JOINTS + 1u, NULL, 0u);
+                LNV_CHECK(lnv_r3d_end(f.r3d, frame, NULL) == LNV_ERR_LIMIT_EXCEEDED);
+                LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+
+                LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+                LNV_REQUIRE(lnv_r3d_begin(f.r3d, &target, &cam, &frame) == LNV_OK);
+                lnv_r3d_frame_draw_mesh_skinned(frame, skin_mesh, 0u, mat_unlit, &ident, NULL, 0u, &bad_nan, 1u);
+                LNV_CHECK(lnv_r3d_end(f.r3d, frame, NULL) == LNV_ERR_INVALID_ARGUMENT);
+                LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+            }
+
+            /* 2. Bind pose: center (32,32) bright red; left (14,32) and right (50,32) dark. */
+            joints[0] = ident;
+            joints[1] = ident;
+            morph_w[0] = 0.0f;
+            LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+            LNV_REQUIRE(lnv_r3d_begin(f.r3d, &target, &cam, &frame) == LNV_OK);
+            lnv_r3d_frame_draw_mesh_skinned(frame, skin_mesh, 0u, mat_unlit, &ident, joints, 2u, morph_w, 1u);
+            LNV_CHECK_OK(lnv_r3d_end(f.r3d, frame, NULL));
+            LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+            r3d_readback_rgba8_(f.dev, rt, 64u, 64u, px);
+            LNV_CHECK(px[(32u * 64u + 32u) * 4u + 0u] > 200u);
+            LNV_CHECK(px[(32u * 64u + 14u) * 4u + 0u] < 20u);
+            LNV_CHECK(px[(32u * 64u + 50u) * 4u + 0u] < 20u);
+
+            /* 3. GPU Skinning: translate both bones to x = -1.6 -> quad shifts left to ~(14, 32). */
+            joints[0] = lnv_mat4_translate(lnv_vec3(-1.6f, 0.0f, 0.0f));
+            joints[1] = lnv_mat4_translate(lnv_vec3(-1.6f, 0.0f, 0.0f));
+            morph_w[0] = 0.0f;
+            LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+            LNV_REQUIRE(lnv_r3d_begin(f.r3d, &target, &cam, &frame) == LNV_OK);
+            lnv_r3d_frame_draw_mesh_skinned(frame, skin_mesh, 0u, mat_unlit, &ident, joints, 2u, morph_w, 1u);
+            LNV_CHECK_OK(lnv_r3d_end(f.r3d, frame, NULL));
+            LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+            r3d_readback_rgba8_(f.dev, rt, 64u, 64u, px);
+            LNV_CHECK(px[(32u * 64u + 14u) * 4u + 0u] > 200u);
+            LNV_CHECK(px[(32u * 64u + 32u) * 4u + 0u] < 20u);
+
+            /* 4. Morph target: identity joints + morph_w = 1.0 -> quad shifts right to ~(50, 32). */
+            joints[0] = ident;
+            joints[1] = ident;
+            morph_w[0] = 1.0f;
+            LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+            LNV_REQUIRE(lnv_r3d_begin(f.r3d, &target, &cam, &frame) == LNV_OK);
+            lnv_r3d_frame_draw_mesh_skinned(frame, skin_mesh, 0u, mat_unlit, &ident, joints, 2u, morph_w, 1u);
+            LNV_CHECK_OK(lnv_r3d_end(f.r3d, frame, NULL));
+            LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+            r3d_readback_rgba8_(f.dev, rt, 64u, 64u, px);
+            LNV_CHECK(px[(32u * 64u + 50u) * 4u + 0u] > 200u);
+            LNV_CHECK(px[(32u * 64u + 32u) * 4u + 0u] < 20u);
+
+            /* 5. Steady-state zero CPU heap allocations for skinned+morphed draws. */
+            {
+                uint64_t before_allocs;
+                /* Warm all GPU frames-in-flight upload rings first. */
+                for (iter = 0u; iter < 3u; ++iter) {
+                    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+                    LNV_REQUIRE(lnv_r3d_begin(f.r3d, &target, &cam, &frame) == LNV_OK);
+                    lnv_r3d_frame_draw_mesh_skinned(frame, skin_mesh, 0u, mat_unlit, &ident, joints, 2u, morph_w, 1u);
+                    LNV_CHECK_OK(lnv_r3d_end(f.r3d, frame, NULL));
+                    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+                }
+                before_allocs = f.alloc.alloc_count;
+                for (iter = 0u; iter < 6u; ++iter) {
+                    LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+                    LNV_REQUIRE(lnv_r3d_begin(f.r3d, &target, &cam, &frame) == LNV_OK);
+                    lnv_r3d_frame_draw_mesh_skinned(frame, skin_mesh, 0u, mat_unlit, &ident, joints, 2u, morph_w, 1u);
+                    LNV_CHECK_OK(lnv_r3d_end(f.r3d, frame, NULL));
+                    LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+                }
+                LNV_CHECK_EQ_U64(f.alloc.alloc_count, before_allocs);
+            }
+
+            /* 6. Device-loss recovery retains skin_vb and morph buffer/texture via RETAIN_CPU_COPY. */
+            if (bi == 0u) {
+                LNV_CHECK_OK(lnv_gpu_device_simulate_loss(f.dev));
+                LNV_CHECK_OK(lnv_gpu_device_recover(f.dev));
+                LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+                LNV_REQUIRE(lnv_r3d_begin(f.r3d, &target, &cam, &frame) == LNV_OK);
+                lnv_r3d_frame_draw_mesh_skinned(frame, skin_mesh, 0u, mat_unlit, &ident, joints, 2u, morph_w, 1u);
+                LNV_CHECK_OK(lnv_r3d_end(f.r3d, frame, NULL));
+                LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+                r3d_readback_rgba8_(f.dev, rt, 64u, 64u, px);
+                LNV_CHECK(px[(32u * 64u + 50u) * 4u + 0u] > 200u);
+            }
+
+            /* 7. Skinned shadow caster deforms CSM shadow (caster starts at x=+1.5, bone moves it to x=-1.2). */
+            {
+                LnvVec3 gpos[4] = {{-4.0f, 0.0f,  4.0f}, { 4.0f, 0.0f,  4.0f},
+                                   { 4.0f, 0.0f, -4.0f}, {-4.0f, 0.0f, -4.0f}};
+                LnvVec3 gnorm[4] = {{0, 1, 0}, {0, 1, 0}, {0, 1, 0}, {0, 1, 0}};
+                LnvVec3 cpos[4] = {{0.7f, 1.2f,  0.8f}, {2.3f, 1.2f,  0.8f},
+                                   {2.3f, 1.2f, -0.8f}, {0.7f, 1.2f, -0.8f}};
+                uint16_t cjidx[16] = {0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0};
+                float cjw[16] = {1,0,0,0, 1,0,0,0, 1,0,0,0, 1,0,0,0};
+                uint16_t idx[6] = {0u, 1u, 2u, 0u, 2u, 3u};
+                LnvR3dMeshDesc mdesc = lnv_r3d_mesh_desc_init();
+                LnvR3dLight sun = lnv_r3d_light_init();
+                LnvR3dCamera scam = lnv_r3d_camera_init();
+                LnvR3dTarget stgt = lnv_r3d_target_init();
+                LnvMat4 bone_shift = lnv_mat4_translate(lnv_vec3(-2.7f, 0.0f, 0.0f));
+                uint8_t sh_px, lit_px;
+
+                mdesc.vertex_count = 4u; mdesc.positions = gpos; mdesc.normals = gnorm;
+                mdesc.index_format = LNV_R3D_INDEX_UINT16; mdesc.indices = idx; mdesc.index_count = 6u;
+                LNV_REQUIRE(lnv_r3d_mesh_create(f.r3d, &mdesc, &ground_mesh) == LNV_OK);
+
+                mdesc.positions = cpos; mdesc.joints = cjidx; mdesc.weights = cjw;
+                LNV_REQUIRE(lnv_r3d_mesh_create(f.r3d, &mdesc, &caster_mesh) == LNV_OK);
+
+                md = lnv_r3d_material_desc_init();
+                md.base_color_factor.r = 0.85f; md.base_color_factor.g = 0.85f; md.base_color_factor.b = 0.85f;
+                md.metallic_factor = 0.0f; md.roughness_factor = 0.85f;
+                md.cast_shadows = false; md.receive_shadows = true;
+                LNV_REQUIRE(lnv_r3d_material_create(f.r3d, &md, &mat_recv) == LNV_OK);
+
+                md.cast_shadows = true; md.receive_shadows = false; md.double_sided = true;
+                LNV_REQUIRE(lnv_r3d_material_create(f.r3d, &md, &mat_cast) == LNV_OK);
+
+                scam.view = lnv_r3d_mat4_look_at(lnv_vec3(0.0f, 1.6f, 4.8f), lnv_vec3(0.0f, 0.0f, 0.0f),
+                                                 lnv_vec3(0.0f, 1.0f, 0.0f));
+                scam.z_near = 0.1f; scam.z_far = 50.0f;
+                sun.kind = LNV_R3D_LIGHT_DIRECTIONAL;
+                sun.direction = lnv_vec3(0.0f, -1.0f, 0.0f);
+                sun.intensity = 3.0f; sun.cast_shadows = true;
+                stgt.color_texture = rt;
+                stgt.shadows.cascade_count = 3u; stgt.shadows.max_distance = 25.0f;
+
+                LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+                LNV_REQUIRE(lnv_r3d_begin(f.r3d, &stgt, &scam, &frame) == LNV_OK);
+                lnv_r3d_frame_add_light(frame, &sun);
+                lnv_r3d_frame_draw_mesh(frame, ground_mesh, 0u, mat_recv, &ident);
+                lnv_r3d_frame_draw_mesh_skinned(frame, caster_mesh, 0u, mat_cast, &ident, &bone_shift, 1u, NULL, 0u);
+                LNV_CHECK_OK(lnv_r3d_end(f.r3d, frame, NULL));
+                LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+
+                r3d_readback_rgba8_(f.dev, rt, 64u, 64u, px);
+                sh_px = px[(32u * 64u + 18u) * 4u + 0u];
+                lit_px = px[(32u * 64u + 46u) * 4u + 0u];
+                LNV_CHECK(lit_px > 150u);
+                LNV_CHECK(lit_px > sh_px + 60u);
+
+                lnv_r3d_material_destroy(f.r3d, mat_cast);
+                lnv_r3d_material_destroy(f.r3d, mat_recv);
+                lnv_r3d_mesh_destroy(f.r3d, caster_mesh);
+                lnv_r3d_mesh_destroy(f.r3d, ground_mesh);
+            }
+
+            lnv_r3d_material_destroy(f.r3d, mat_unlit);
+            lnv_r3d_mesh_destroy(f.r3d, skin_mesh);
+            lnv_gpu_texture_destroy(f.dev, rt);
+            r3d_fx_destroy_(&f);
+        }
+    }
+    r3d_set_env_("LNV_R3D_FORCE_MORPH_TEX", NULL);
+    LNV_CHECK(ran > 0u);
+}
+
 LNV_TEST_SUITE(render3d) = {
     {"render3d.math_and_camera", test_r3d_math_and_camera},
     {"render3d.caps_and_contracts", test_r3d_caps_and_contracts},
@@ -1339,5 +1602,6 @@ LNV_TEST_SUITE(render3d) = {
     {"render3d.ibl_procedural_sky_and_skybox", test_r3d_ibl_procedural_sky_and_skybox},
     {"render3d.ibl_equirect_and_cubemap", test_r3d_ibl_equirect_and_cubemap},
     {"render3d.csm_shadows_and_pcf", test_r3d_csm_shadows_and_pcf},
+    {"render3d.skinning_and_morph_targets", test_r3d_skinning_and_morph_targets},
 };
 LNV_TEST_SUITE_COUNT(render3d);
