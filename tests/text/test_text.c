@@ -4308,6 +4308,285 @@ static void test_collection_create_wrong_thread(void)
     lnv_context_destroy(ctx);
 }
 
+/* KI-115: layout.c trailing-space trimming, ellipsis cluster trimming, bidi item lookup, and
+ * .notdef counting must scale as O(N log N), not O(N^2). Asserted via deterministic step counters. */
+static void test_layout_linear_complexity(void)
+{
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvFontCollection *col = NULL;
+    uint8_t *ttf = NULL;
+    size_t ttf_sz = 0u;
+    TestFontSpec spec;
+    uint64_t steps_200 = 0u, steps_400 = 0u, notdef_steps = 0u;
+    uint32_t run_n[2] = { 200u, 400u };
+    uint32_t ri;
+
+    memset(&spec, 0, sizeof(spec));
+    spec.family = "PerfSans";
+    spec.weight = 400u;
+    spec.use_typo_metrics = true;
+    spec.hhea_asc = 800; spec.hhea_desc = -200; spec.hhea_gap = 0;
+    spec.typo_asc = 800; spec.typo_desc = -200; spec.typo_gap = 0;
+    spec.cp_start = 0x0020u; spec.cp_end = 0x007Eu;
+    ttf = build_test_ttf(&spec, &ttf_sz);
+    LNV_REQUIRE(ttf != NULL);
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng) == LNV_OK);
+    LNV_REQUIRE(load_single_face_from_ttf(eng, ttf, ttf_sz, &col) != NULL);
+
+    for (ri = 0u; ri < 2u; ++ri) {
+        uint32_t nw = run_n[ri];
+        size_t text_len = (size_t)nw * 3u;
+        char *text = (char *)malloc(text_len + 1u);
+        LnvTextStyle styles[2];
+        LnvTextStyleRun *runs = (LnvTextStyleRun *)malloc((size_t)nw * sizeof(LnvTextStyleRun));
+        LnvTextLayoutDesc ld;
+        LnvTextMetrics tm;
+        LnvTextLayout *lay = NULL;
+        uint32_t wi;
+        LNV_REQUIRE(text != NULL && runs != NULL);
+
+        for (wi = 0u; wi < nw; ++wi) {
+            text[(size_t)wi * 3u + 0u] = 'a';
+            text[(size_t)wi * 3u + 1u] = 'b';
+            text[(size_t)wi * 3u + 2u] = ' ';
+            runs[wi].start = (size_t)wi * 3u;
+            runs[wi].end = (size_t)wi * 3u + 3u;
+            runs[wi].style = wi & 1u;
+        }
+        text[text_len] = '\0';
+
+        memset(styles, 0, sizeof(styles));
+        styles[0].font.family = "PerfSans";
+        styles[0].font.weight = 400u;
+        styles[0].font.stretch = 100.0f;
+        styles[0].size = 16.0f;
+        styles[0].color = lnv_color8(255, 255, 255, 255);
+        styles[1] = styles[0];
+        styles[1].color = lnv_color8(200, 50, 50, 255);
+
+        memset(&ld, 0, sizeof(ld));
+        ld.size = (uint32_t)sizeof(ld);
+        ld.fonts = col;
+        ld.text = text;
+        ld.text_len = text_len;
+        ld.styles = styles;
+        ld.style_count = 2u;
+        ld.runs = runs;
+        ld.run_count = nw;
+        ld.max_width = 24.0f; /* wraps every 2-letter word onto its own soft-wrapped line */
+        ld.overflow = LNV_TEXT_OVERFLOW_ELLIPSIS;
+
+        lnv_text_perf_reset_counters_();
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &lay) == LNV_OK);
+        lnv_text_layout_metrics(lay, &tm);
+        LNV_CHECK(tm.line_count >= nw / 2u);
+        if (ri == 0u) steps_200 = lnv_text_perf_layout_scan_steps_();
+        else steps_400 = lnv_text_perf_layout_scan_steps_();
+
+        lnv_text_layout_destroy(lay);
+        free(runs);
+        free(text);
+    }
+
+    /* Doubling N from 200 -> 400: O(N log N) grows <= 2.6x; O(N^2) grows ~4.0x (> 160k steps). */
+    LNV_CHECK(steps_200 > 0u);
+    LNV_CHECK(steps_400 * 10u <= steps_200 * 26u);
+    LNV_CHECK(steps_400 <= 20000u);
+
+    /* .notdef heavy single run: 400 unmapped codepoints (U+0370 = 0xCD 0xB0 in UTF-8). */
+    {
+        const uint32_t ncp = 400u;
+        uint8_t *utext = (uint8_t *)malloc((size_t)ncp * 2u + 1u);
+        LnvTextStyle st;
+        LnvTextLayoutDesc ld;
+        LnvTextLayout *lay = NULL;
+        LnvTextMetrics tm;
+        uint32_t i;
+        LNV_REQUIRE(utext != NULL);
+        for (i = 0u; i < ncp; ++i) {
+            utext[(size_t)i * 2u + 0u] = 0xCDu;
+            utext[(size_t)i * 2u + 1u] = 0xB0u;
+        }
+        utext[(size_t)ncp * 2u] = 0u;
+        memset(&st, 0, sizeof(st));
+        st.font.family = "PerfSans";
+        st.font.weight = 400u;
+        st.font.stretch = 100.0f;
+        st.size = 16.0f;
+        st.color = lnv_color8(255, 255, 255, 255);
+        memset(&ld, 0, sizeof(ld));
+        ld.size = (uint32_t)sizeof(ld);
+        ld.fonts = col;
+        ld.text = (const char *)utext;
+        ld.text_len = (size_t)ncp * 2u;
+        ld.styles = &st;
+        ld.style_count = 1u;
+
+        lnv_text_perf_reset_counters_();
+        LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &lay) == LNV_OK);
+        notdef_steps = lnv_text_perf_layout_scan_steps_();
+        lnv_text_layout_metrics(lay, &tm);
+        LNV_CHECK_EQ_U64(tm.missing_glyphs, ncp);
+        /* Binary search: ~400 * 9 = 3600 steps; linear scan: ~80,000 steps. */
+        LNV_CHECK(notdef_steps <= 6000u);
+
+        lnv_text_layout_destroy(lay);
+        free(utext);
+    }
+
+    lnv_font_collection_release(col);
+    lnv_text_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    free(ttf);
+}
+
+/* KI-116: caret/hit-test/selection/move must compute grapheme/word boundaries once per line/call
+ * via layout->alloc rather than calling lnv_text_next_grapheme (O(N^2) + system malloc) per cluster. */
+static void test_caret_linear_boundaries_and_alloc(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd;
+    LnvContext *ctx = NULL;
+    LnvTextEngine *eng = NULL;
+    LnvFontCollection *col = NULL;
+    uint8_t *ttf = NULL;
+    size_t ttf_sz = 0u;
+    TestFontSpec spec;
+    LnvTextStyle st;
+    LnvTextLayoutDesc ld;
+    LnvTextMetrics tm;
+    LnvTextLayout *lay = NULL;
+    char text[1201];
+    size_t i;
+    LnvAllocStats st_before, st_after;
+    LnvTextPosition hit_pos, pos, moved;
+    LnvTextCaret ct;
+    LnvRect sel[4];
+    uint32_t nsel;
+
+    memset(&spec, 0, sizeof(spec));
+    spec.family = "CaretSans";
+    spec.weight = 400u;
+    spec.use_typo_metrics = true;
+    spec.hhea_asc = 800; spec.hhea_desc = -200; spec.hhea_gap = 0;
+    spec.typo_asc = 800; spec.typo_desc = -200; spec.typo_gap = 0;
+    spec.cp_start = 0x0020u; spec.cp_end = 0x007Eu;
+    ttf = build_test_ttf(&spec, &ttf_sz);
+    LNV_REQUIRE(ttf != NULL);
+
+    lnv_tracking_allocator_init(&tr, lnv_default_allocator());
+    memset(&cd, 0, sizeof(cd));
+    cd.size = (uint32_t)sizeof(cd);
+    cd.allocator = &tr.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &eng) == LNV_OK);
+    LNV_REQUIRE(load_single_face_from_ttf(eng, ttf, ttf_sz, &col) != NULL);
+
+    /* Single line > 512 bytes (1200 bytes): 600-byte word + space + 599-byte word. */
+    for (i = 0u; i < 600u; ++i) text[i] = (char)('a' + (i % 26u));
+    text[600u] = ' ';
+    for (i = 601u; i < 1200u; ++i) text[i] = (char)('a' + (i % 26u));
+    text[1200u] = '\0';
+
+    memset(&st, 0, sizeof(st));
+    st.font.family = "CaretSans";
+    st.font.weight = 400u;
+    st.font.stretch = 100.0f;
+    st.size = 16.0f;
+    st.color = lnv_color8(255, 255, 255, 255);
+    memset(&ld, 0, sizeof(ld));
+    ld.size = (uint32_t)sizeof(ld);
+    ld.fonts = col;
+    ld.text = text;
+    ld.text_len = 1200u;
+    ld.styles = &st;
+    ld.style_count = 1u;
+    LNV_REQUIRE(lnv_text_layout_create(eng, &ld, &lay) == LNV_OK);
+    lnv_text_layout_metrics(lay, &tm);
+    LNV_CHECK_EQ_U64(tm.line_count, 1u);
+
+    /* Hit test: <= 1 grapheme pass on the 1200-byte line (before fix: 1200 passes + 1200 system mallocs). */
+    lnv_text_perf_reset_counters_();
+    lnv_tracking_allocator_stats(&tr, &st_before);
+    (void)lnv_text_layout_hit_test(lay, lnv_vec2(400.0f, 8.0f), &hit_pos);
+    lnv_tracking_allocator_stats(&tr, &st_after);
+    LNV_CHECK(hit_pos.offset > 0u && hit_pos.offset < 1200u);
+    LNV_CHECK(lnv_text_perf_boundary_passes_() <= 1u);
+    LNV_CHECK_EQ_U64(st_after.live_bytes, st_before.live_bytes);
+    LNV_CHECK(st_after.total_count > st_before.total_count);
+
+    /* Caret query at byte 600: <= 2 boundary passes (snap + line box build), zero leak. */
+    lnv_text_perf_reset_counters_();
+    lnv_tracking_allocator_stats(&tr, &st_before);
+    pos.offset = 600u;
+    pos.affinity = LNV_TEXT_AFFINITY_DOWNSTREAM;
+    lnv_text_layout_caret(lay, pos, &ct);
+    lnv_tracking_allocator_stats(&tr, &st_after);
+    LNV_CHECK(ct.primary.h > 0.0f);
+    LNV_CHECK(lnv_text_perf_boundary_passes_() <= 2u);
+    LNV_CHECK_EQ_U64(st_after.live_bytes, st_before.live_bytes);
+
+    /* Selection rects [100, 900]: <= 3 boundary passes, zero leak. */
+    lnv_text_perf_reset_counters_();
+    lnv_tracking_allocator_stats(&tr, &st_before);
+    nsel = lnv_text_layout_selection_rects(lay, 100u, 900u, sel, 4u);
+    lnv_tracking_allocator_stats(&tr, &st_after);
+    LNV_CHECK_EQ_U64(nsel, 1u);
+    LNV_CHECK(sel[0].w > 0.0f);
+    LNV_CHECK(lnv_text_perf_boundary_passes_() <= 3u);
+    LNV_CHECK_EQ_U64(st_after.live_bytes, st_before.live_bytes);
+
+    /* WORD_RIGHT across a 600-byte word: <= 3 boundary passes (before fix: > 1200 passes). */
+    lnv_text_perf_reset_counters_();
+    lnv_tracking_allocator_stats(&tr, &st_before);
+    pos.offset = 0u;
+    pos.affinity = LNV_TEXT_AFFINITY_DOWNSTREAM;
+    moved = lnv_text_layout_move(lay, pos, LNV_TEXT_MOVE_WORD_RIGHT);
+    lnv_tracking_allocator_stats(&tr, &st_after);
+    LNV_CHECK_EQ_U64(moved.offset, 600u);
+    LNV_CHECK(lnv_text_perf_boundary_passes_() <= 3u);
+    LNV_CHECK_EQ_U64(st_after.live_bytes, st_before.live_bytes);
+
+    /* WORD_LEFT back from 1200 to 601: <= 3 boundary passes. */
+    lnv_text_perf_reset_counters_();
+    pos.offset = 1200u;
+    pos.affinity = LNV_TEXT_AFFINITY_UPSTREAM;
+    moved = lnv_text_layout_move(lay, pos, LNV_TEXT_MOVE_WORD_LEFT);
+    LNV_CHECK_EQ_U64(moved.offset, 601u);
+    LNV_CHECK(lnv_text_perf_boundary_passes_() <= 3u);
+
+    lnv_text_layout_destroy(lay);
+    lnv_font_collection_release(col);
+    lnv_text_engine_destroy(eng);
+    lnv_context_destroy(ctx);
+    lnv_tracking_allocator_stats(&tr, &st_after);
+    LNV_CHECK_EQ_U64(st_after.live_bytes, 0u);
+    lnv_tracking_allocator_destroy(&tr);
+    free(ttf);
+}
+
+/* COLRv1 affine inversion must reject NaN/Inf determinants and non-finite float outputs. */
+static void test_color_colrv1_affine_invert_nonfinite(void)
+{
+    float out[6];
+    float nan_v = (float)NAN;
+    float inf_v = (float)INFINITY;
+
+    LNV_CHECK(!lnv_text_color_affine_invert_for_test_(nan_v, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, out));
+    LNV_CHECK(!lnv_text_color_affine_invert_for_test_(inf_v, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, out));
+    /* det = 1e20 * 1e-20 = 1.0, but out->dy = -(1e20 * 1e25) overflows float to -Inf. */
+    LNV_CHECK(!lnv_text_color_affine_invert_for_test_(1e20f, 0.0f, 0.0f, 1e-20f, 0.0f, 1e25f, out));
+    /* Normal invertible transform still succeeds. */
+    LNV_CHECK(lnv_text_color_affine_invert_for_test_(2.0f, 0.0f, 0.0f, 4.0f, 10.0f, -8.0f, out));
+    LNV_CHECK_NEAR(out[0], 0.5f, 1e-6f);
+    LNV_CHECK_NEAR(out[3], 0.25f, 1e-6f);
+    LNV_CHECK_NEAR(out[4], -5.0f, 1e-6f);
+    LNV_CHECK_NEAR(out[5], 2.0f, 1e-6f);
+}
+
 LNV_TEST_SUITE(text_core) = {
     {"text.engine_validate", test_engine_validate},
     {"text.app_fonts_matching_metrics", test_app_fonts_matching_metrics},
@@ -4339,6 +4618,9 @@ LNV_TEST_SUITE(text_core) = {
     {"text.color_colrv1_unbounded_bbox", test_color_colrv1_unbounded_bbox},
     {"text.glyph_outline_sub_pixel_size", test_glyph_outline_sub_pixel_size},
     {"text.collection_create_wrong_thread", test_collection_create_wrong_thread},
+    {"text.layout_linear_complexity", test_layout_linear_complexity},
+    {"text.caret_linear_boundaries_and_alloc", test_caret_linear_boundaries_and_alloc},
+    {"text.color_colrv1_affine_invert_nonfinite", test_color_colrv1_affine_invert_nonfinite},
 #if defined(_WIN32)
     {"text.win_seguiemj_51_glyphs", test_win_seguiemj_51_glyphs},
 #endif
