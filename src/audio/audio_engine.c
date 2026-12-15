@@ -552,7 +552,11 @@ static LnvResult lnv_audio_swap_graph_(LnvAudioOutput *output, bool allow_heap)
 
     old_snap = output->owner_graph;
     output->owner_graph = snap;
-    lnv_atomic_store_ptr(&output->active_graph, snap, LNV_ORDER_RELEASE);
+    /* While a post-reopen resampler rebuild is pending, keep active_graph NULL so the RT thread
+       renders silence and never touches a stream's resampler until poll finishes rebuilding it. */
+    if (!output->resampler_reconfig_pending) {
+        lnv_atomic_store_ptr(&output->active_graph, snap, LNV_ORDER_RELEASE);
+    }
 
     /* Retire previous snapshot & any objects queued during earlier pool exhaustion. */
     if (old_snap != NULL) {
@@ -1090,7 +1094,9 @@ static LnvResult lnv_audio_output_poll_body_(LnvAudioOutput *output)
     lnv_audio_reclaim_epochs_(output, false);
 
     /* 2. Retry a stream resampler rebuild that failed with OOM after an earlier device switch, and any
-          deferred graph swap that previously waited on snapshot pool availability. */
+          deferred graph swap that previously waited on snapshot pool availability. While
+          resampler_reconfig_pending is true, active_graph stays NULL so the RT thread outputs silence
+          and never races on stream->resampler. */
     if (output->resampler_reconfig_pending) {
         LnvResult rr = lnv_audio_reconfigure_stream_resamplers_(output);
         if (rr == LNV_OK) {
@@ -1101,7 +1107,12 @@ static LnvResult lnv_audio_output_poll_body_(LnvAudioOutput *output)
         }
     }
     if (output->graph_swap_pending) {
-        (void)lnv_audio_swap_graph_(output, false);
+        LnvResult sr = lnv_audio_swap_graph_(output, false);
+        if (sr != LNV_OK && !output->resampler_reconfig_pending && output->owner_graph != NULL
+            && lnv_atomic_load_ptr(&output->active_graph, LNV_ORDER_RELAXED) == NULL) {
+            /* Pool temporarily busy, but resamplers are now valid: publish owner_graph directly. */
+            lnv_atomic_store_ptr(&output->active_graph, output->owner_graph, LNV_ORDER_RELEASE);
+        }
         lnv_audio_reclaim_epochs_(output, false);
     }
 
@@ -1128,7 +1139,9 @@ static LnvResult lnv_audio_output_poll_body_(LnvAudioOutput *output)
                 if (!lnv_audio_dispatch_event_(output, &ev)) return result;
             } else {
                 LnvAudioEvent ev;
-                lnv_atomic_store_ptr(&output->active_graph, output->owner_graph, LNV_ORDER_RELEASE);
+                if (!output->resampler_reconfig_pending) {
+                    lnv_atomic_store_ptr(&output->active_graph, output->owner_graph, LNV_ORDER_RELEASE);
+                }
                 lnv_audio_pause_all_streams_on_disconnect_(output);
                 output->disconnected = true;
                 memset(&ev, 0, sizeof(ev));
@@ -1161,7 +1174,9 @@ static LnvResult lnv_audio_output_poll_body_(LnvAudioOutput *output)
             ev.kind = LNV_AUDIO_EVENT_DEVICE_SWITCHED;
             if (!lnv_audio_dispatch_event_(output, &ev)) return result;
         } else {
-            lnv_atomic_store_ptr(&output->active_graph, output->owner_graph, LNV_ORDER_RELEASE);
+            if (!output->resampler_reconfig_pending) {
+                lnv_atomic_store_ptr(&output->active_graph, output->owner_graph, LNV_ORDER_RELEASE);
+            }
         }
     }
 
@@ -1572,7 +1587,8 @@ LnvResult lnv_audio_stream_seek_reset(LnvAudioOutput *output, LnvAudioStream str
     cmd.i64_arg = content_ns;
     cmd.u32_arg = new_gen;
     if (!lnv_spsc_ring_push(&output->cmd_ring, &cmd)) {
-        lnv_atomic_store_u64(&rt->eos_write_pos, prev_eos, LNV_ORDER_RELEASE);
+        uint64_t expected = UINT64_MAX;
+        (void)lnv_atomic_cas_u64(&rt->eos_write_pos, &expected, prev_eos, LNV_ORDER_RELEASE);
         return LNV_ERR_BUSY;
     }
 
