@@ -192,6 +192,19 @@ static LnvResult tb_pipeline_create(void *self, const LnvGpuPipelineDesc *desc, 
     return tb_simple_create_(tb, LNV_GPU_OBJECT_PIPELINE, out);
 }
 static void tb_pipeline_destroy(void *self, LnvGpuNative n) { tb_destroy_(tb_(self), n, LNV_GPU_OBJECT_PIPELINE); }
+static LnvResult tb_compute_pipeline_create(void *self, const LnvGpuComputePipelineDesc *desc, LnvGpuNative cs,
+                                            LnvGpuNative *out)
+{
+    TestBackend *tb = tb_(self);
+    const TbObject *c = tb_obj(tb, cs);
+    (void)desc;
+    if (c == NULL || !c->alive) tb->use_after_free++;
+    return tb_simple_create_(tb, LNV_GPU_OBJECT_COMPUTE_PIPELINE, out);
+}
+static void tb_compute_pipeline_destroy(void *self, LnvGpuNative n)
+{
+    tb_destroy_(tb_(self), n, LNV_GPU_OBJECT_COMPUTE_PIPELINE);
+}
 
 static void tb_set_debug_name(void *self, LnvGpuObjectType type, LnvGpuNative n, const char *name)
 {
@@ -349,6 +362,24 @@ static LnvResult tb_execute(void *self, uint64_t frame, const LnvGpuCmd *cmds, s
         case LNV_GPU_CMD_DRAW_INDEXED:
             tb->draws++;
             tb->timing_clock_ns += 500u;
+            break;
+        case LNV_GPU_CMD_DRAW_INDIRECT:
+        case LNV_GPU_CMD_DRAW_INDEXED_INDIRECT:
+            (void)tb_use_(tb, c->u.indirect.buffer, frame);
+            tb->draws++;
+            tb->indirect_draws++;
+            tb->timing_clock_ns += 500u;
+            break;
+        case LNV_GPU_CMD_SET_COMPUTE_PIPELINE:
+            (void)tb_use_(tb, c->u.set_pipeline.pipeline, frame);
+            break;
+        case LNV_GPU_CMD_DISPATCH:
+            tb->dispatches++;
+            break;
+        case LNV_GPU_CMD_DISPATCH_INDIRECT:
+            (void)tb_use_(tb, c->u.indirect.buffer, frame);
+            tb->dispatches++;
+            tb->indirect_dispatches++;
             break;
         case LNV_GPU_CMD_TIMESTAMP: {
             uint32_t sidx = (uint32_t)(frame % LNV_GPU_MAX_FRAMES_IN_FLIGHT);
@@ -623,6 +654,9 @@ static LnvGpuFormatFeatures tb_format_features(void *self, LnvGpuFormat format)
         bits |= LNV_GPU_FORMAT_FEATURE_MSAA;
         if (format != LNV_GPU_FORMAT_R32_UINT) bits |= LNV_GPU_FORMAT_FEATURE_MSAA_RESOLVE;
     }
+    if (!info->srgb && (tb->caps.features & LNV_GPU_FEATURE_STORAGE_TEXTURES) != 0u) {
+        bits |= LNV_GPU_FORMAT_FEATURE_STORAGE;
+    }
     return bits;
 }
 
@@ -668,6 +702,8 @@ void tb_init(TestBackend *tb, bool host_completion)
     tb->iface.timing_end_frame = tb_timing_end_frame;
     tb->iface.timing_read = tb_timing_read;
     tb->iface.format_features = tb_format_features;
+    tb->iface.compute_pipeline_create = tb_compute_pipeline_create;
+    tb->iface.compute_pipeline_destroy = tb_compute_pipeline_destroy;
     tb->device_alive = true;
 
     tb->caps.size = (uint32_t)sizeof(LnvGpuCaps);
@@ -683,12 +719,25 @@ void tb_init(TestBackend *tb, bool host_completion)
     tb->caps.features = LNV_GPU_FEATURE_INDEPENDENT_BLEND | LNV_GPU_FEATURE_DRAW_BASE_VERTEX |
                         LNV_GPU_FEATURE_ANISOTROPY | LNV_GPU_FEATURE_DEPTH_CLIP_ZERO_TO_ONE |
                         LNV_GPU_FEATURE_TEXTURE_CUBE_ARRAY | LNV_GPU_FEATURE_TEXTURE_2D_ARRAY_RENDER_TARGET |
-                        LNV_GPU_FEATURE_MSAA_RESOLVE | LNV_GPU_FEATURE_DEPTH_BIAS_CLAMP;
+                        LNV_GPU_FEATURE_MSAA_RESOLVE | LNV_GPU_FEATURE_DEPTH_BIAS_CLAMP |
+                        LNV_GPU_FEATURE_COMPUTE | LNV_GPU_FEATURE_STORAGE_BUFFERS |
+                        LNV_GPU_FEATURE_STORAGE_TEXTURES | LNV_GPU_FEATURE_INDIRECT_DRAW |
+                        LNV_GPU_FEATURE_VERTEX_STORAGE_BUFFERS;
     tb->caps.max_uniform_block_size = LNV_GPU_MAX_UNIFORM_SIZE;
     tb->caps.max_uniform_blocks_per_stage = LNV_GPU_MAX_UNIFORM_SLOTS;
     tb->caps.max_sampled_textures_per_stage = LNV_GPU_MAX_TEXTURE_SLOTS;
     tb->caps.max_samplers_per_stage = LNV_GPU_MAX_SAMPLER_SLOTS;
     tb->caps.max_anisotropy = 16u;
+    tb->caps.storage_offset_alignment = 16u;
+    tb->caps.max_storage_buffers_per_stage = LNV_GPU_MAX_STORAGE_SLOTS;
+    tb->caps.max_storage_textures_per_stage = LNV_GPU_MAX_STORAGE_SLOTS;
+    tb->caps.max_compute_workgroup_size[0] = 1024u;
+    tb->caps.max_compute_workgroup_size[1] = 1024u;
+    tb->caps.max_compute_workgroup_size[2] = 64u;
+    tb->caps.max_compute_workgroup_invocations = 1024u;
+    tb->caps.max_compute_workgroups[0] = 65535u;
+    tb->caps.max_compute_workgroups[1] = 65535u;
+    tb->caps.max_compute_workgroups[2] = 65535u;
     memcpy(tb->caps.device_name, "Lunivect test backend", sizeof("Lunivect test backend"));
 }
 

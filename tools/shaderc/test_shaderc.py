@@ -212,7 +212,8 @@ class ReflectTest(Base):
         self.assertRaisesMsg("'other' has no group/binding", self.reflect, [("other", SIT_TEXTURE, 0, 1)])
 
     def test_unsupported_kind(self):
-        self.assertRaisesMsg("is a RW texture", self.reflect, [("tex", SIT_UAV, 0, 1)])
+        self.assertRaisesMsg("only valid in compute shaders", self.reflect, [("tex", SIT_UAV, 0, 1)])
+        self.assertRaisesMsg("is a structured buffer", self.reflect, [("tex", 5, 0, 1)])
 
     def test_resource_array(self):
         self.assertRaisesMsg("array of 4", self.reflect, [("tex", SIT_TEXTURE, 0, 4)])
@@ -250,13 +251,15 @@ class ReflectTest(Base):
 
 class SpirvTest(Base):
     def test_rewrites_bindings(self):
-        vulkan, cross, io = shaderc.reflect_spirv("ps", "fragment", fragment_module(), FRAG_DECLS, FRAG_CBUFFERS)
+        vulkan, cross, io, wg, has_st = shaderc.reflect_spirv("ps", "fragment", fragment_module(), FRAG_DECLS, FRAG_CBUFFERS)
         vk, cr = shaderc.SpirvModule(S.SpirvModule.pack(vulkan)), shaderc.SpirvModule(S.SpirvModule.pack(cross))
         got_vk = {v: (vk.decoration(v, SET)[1], vk.decoration(v, BIND)[1]) for v in (2, 3, 4)}
         got_cr = {v: (cr.decoration(v, SET)[1], cr.decoration(v, BIND)[1]) for v in (2, 3, 4)}
         self.assertEqual(got_vk, {2: (0, 0), 3: (1, 0), 4: (1, 1)})    # spec group/binding
         self.assertEqual(got_cr, {2: (0, 0), 3: (0, 3), 4: (0, 2)})    # binding = D3D11 register
         self.assertEqual(io, {"in": {"TEXCOORD0": 0}, "out": {"SV_TARGET": 0}})
+        self.assertEqual(wg, (0, 0, 0))
+        self.assertFalse(has_st)
         self.assertEqual(len(vulkan), len(fragment_module()) // 4)        # rewritten in place
 
     def test_register_mismatch(self):
@@ -267,7 +270,7 @@ class SpirvTest(Base):
     def test_texture_array_spirv(self):
         extra = [inst(S.OP_TYPE_IMAGE, 20, 99, S.SPV_DIM_2D, 0, 1, 0, 1, 0)]   # arrayed 2D image
         arr_decls = [(0, 0, UB, 32, 0, "Params"), (1, 0, TEX_ARR, 0, 3, "tex"), (1, 1, SMP, 0, 2, "smp")]
-        vulkan, cross, _ = shaderc.reflect_spirv("ps", "fragment", fragment_module(extra=extra), arr_decls, FRAG_CBUFFERS)
+        vulkan, cross, _, _, _ = shaderc.reflect_spirv("ps", "fragment", fragment_module(extra=extra), arr_decls, FRAG_CBUFFERS)
         vk, cr = shaderc.SpirvModule(S.SpirvModule.pack(vulkan)), shaderc.SpirvModule(S.SpirvModule.pack(cross))
         self.assertEqual((vk.decoration(3, SET)[1], vk.decoration(3, BIND)[1]), (1, 0))
         self.assertEqual((cr.decoration(3, SET)[1], cr.decoration(3, BIND)[1]), (0, 3))
@@ -278,7 +281,7 @@ class SpirvTest(Base):
     def test_texture_cube_spirv(self):
         extra_cube = [inst(S.OP_TYPE_IMAGE, 20, 99, S.SPV_DIM_CUBE, 0, 0, 0, 1, 0)]
         cube_decls = [(0, 0, UB, 32, 0, "Params"), (1, 0, TEX_CUBE, 0, 3, "tex"), (1, 1, SMP, 0, 2, "smp")]
-        vulkan, cross, _ = shaderc.reflect_spirv("ps", "fragment", fragment_module(extra=extra_cube), cube_decls, FRAG_CBUFFERS)
+        vulkan, cross, _, _, _ = shaderc.reflect_spirv("ps", "fragment", fragment_module(extra=extra_cube), cube_decls, FRAG_CBUFFERS)
         vk = shaderc.SpirvModule(S.SpirvModule.pack(vulkan))
         self.assertEqual((vk.decoration(3, SET)[1], vk.decoration(3, BIND)[1]), (1, 0))
         extra_carr = [inst(S.OP_TYPE_IMAGE, 20, 99, S.SPV_DIM_CUBE, 0, 1, 0, 1, 0)]
@@ -299,12 +302,12 @@ class SpirvTest(Base):
                              FRAG_DECLS, missing)
 
     def test_unsupported_storage_class(self):
-        extra = [inst(S.OP_NAME, 40, "buf"), inst(S.OP_VARIABLE, 11, 40, 12)]   # StorageBuffer
-        self.assertRaisesMsg("'buf' uses SPIR-V storage class 12", shaderc.reflect_spirv, "ps", "fragment",
+        extra = [inst(S.OP_NAME, 40, "pc"), inst(S.OP_VARIABLE, 11, 40, 9)]   # PushConstant
+        self.assertRaisesMsg("'pc' uses SPIR-V storage class 9", shaderc.reflect_spirv, "ps", "fragment",
                              fragment_module(extra=extra), FRAG_DECLS, FRAG_CBUFFERS)
 
     def test_vertex_locations(self):
-        _, _, io = shaderc.reflect_spirv("vs", "vertex", vertex_module([("TEXCOORD0", 0), ("TEXCOORD1", 1)]), [], {})
+        _, _, io, _, _ = shaderc.reflect_spirv("vs", "vertex", vertex_module([("TEXCOORD0", 0), ("TEXCOORD1", 1)]), [], {})
         self.assertEqual(io, {"in": {"TEXCOORD0": 0, "TEXCOORD1": 1}, "out": {"TEXCOORD0": 0}})
         self.assertRaisesMsg("vertex input TEXCOORD2 gets SPIR-V location 1", shaderc.reflect_spirv, "vs", "vertex",
                              vertex_module([("TEXCOORD0", 0), ("TEXCOORD2", 1)]), [], {})
@@ -451,6 +454,92 @@ class EndToEndTest(Base):
         spec = self.spec("float4 vs(float2 a : TEXCOORD1, float2 b : TEXCOORD0) : SV_Position { return float4(a + b, 0, 1); }\n",
                          [{"stage": "vertex", "entry": "vs"}], {})
         self.assertRaisesMsg("vertex input TEXCOORD0 gets SPIR-V location 1", shaderc.generate, spec, self.d / "gen", self.tools)
+
+    def test_compile_compute_storage_and_workgroup_size(self):
+        hlsl = (
+            "cbuffer Params : register(b0) { uint add_val; };\n"
+            "ByteAddressBuffer in_buf : register(t0);\n"
+            "Texture2D in_tex : register(t1);\n"
+            "SamplerState smp : register(s0);\n"
+            "RWByteAddressBuffer out_buf : register(u0);\n"
+            "RWTexture2D<float4> out_tex : register(u1);\n"
+            "RWTexture2DArray<float4> out_arr : register(u2);\n"
+            "[numthreads(8, 4, 2)]\n"
+            "void cs_main(uint3 tid : SV_DispatchThreadID) {\n"
+            "  uint v = in_buf.Load(tid.x * 4u);\n"
+            "  float4 c = in_tex.SampleLevel(smp, float2(0.5, 0.5), 0.0);\n"
+            "  out_buf.Store(tid.x * 4u, v + add_val);\n"
+            "  out_tex[tid.xy] = c;\n"
+            "  out_arr[tid] = c;\n"
+            "}\n"
+        )
+        spec = self.spec(
+            hlsl,
+            [{"stage": "compute", "entry": "cs_main"}],
+            {
+                "Params": {"group": 0, "binding": 0},
+                "in_buf": {"group": 0, "binding": 1},
+                "in_tex": {"group": 0, "binding": 2},
+                "smp": {"group": 0, "binding": 3},
+                "out_buf": {"group": 1, "binding": 0},
+                "out_tex": {"group": 1, "binding": 1},
+                "out_arr": {"group": 1, "binding": 2},
+            },
+        )
+        out = shaderc.generate(spec, self.d / "gen_cs", self.tools)
+        text = out.read_text()
+        self.assertIn("out->stage = LNV_GPU_STAGE_COMPUTE;", text)
+        self.assertIn("out->workgroup_size[0] = 8u;", text)
+        self.assertIn("out->workgroup_size[1] = 4u;", text)
+        self.assertIn("out->workgroup_size[2] = 2u;", text)
+        self.assertIn("out->flags = LNV_GPU_SHADER_FLAG_STORAGE_TEXTURES_WRITE_ONLY;", text)
+        self.assertIn("{0, 1, LNV_GPU_BINDING_STORAGE_BUFFER_RO, 0, 0}, /* in_buf */", text)
+        self.assertIn("{1, 0, LNV_GPU_BINDING_STORAGE_BUFFER_RW, 0, 0}, /* out_buf */", text)
+        self.assertIn("{1, 1, LNV_GPU_BINDING_STORAGE_TEXTURE, 0, 1}, /* out_tex */", text)
+        self.assertIn("{1, 2, LNV_GPU_BINDING_STORAGE_TEXTURE_ARRAY, 0, 2}, /* out_arr */", text)
+        c = shaderc.compile_entry(spec, json.loads(spec.read_text()), self.d / "s.hlsl", "compute", "cs_main", self.tools, self.d)
+        self.assertEqual(c["workgroup_size"], (8, 4, 2))
+        self.assertTrue(c["has_storage_tex"])
+        # Non-colliding Metal argument slots: b0->buffer(0), in_buf->buffer(20), out_buf->buffer(21),
+        # in_tex->texture(1), out_tex->texture(65), out_arr->texture(66), smp->sampler(0).
+        for attr in (b"[[buffer(0)]]", b"[[buffer(20)]]", b"[[buffer(21)]]",
+                     b"[[texture(1)]]", b"[[texture(65)]]", b"[[texture(66)]]", b"[[sampler(0)]]"):
+            self.assertIn(attr, c["msl"])
+        # Vulkan SPIR-V carries StorageImageWriteWithoutFormat + NonReadable + ImageFormat=Unknown(0).
+        vk = shaderc.SpirvModule(shaderc.SpirvModule.pack(c["spirv"]))
+        self.assertIn(S.SPV_CAP_STORAGE_IMAGE_WRITE_WITHOUT_FORMAT, vk.capabilities)
+        for img_id, (_dim, _arr, sampled, fmt, _idx) in vk.images.items():
+            if sampled == 2:
+                self.assertEqual(fmt, 0)
+
+    def test_reject_readable_storage_texture(self):
+        hlsl = (
+            "RWTexture2D<float4> rw_tex : register(u0);\n"
+            "[numthreads(1, 1, 1)]\n"
+            "void cs_read(uint3 tid : SV_DispatchThreadID) {\n"
+            "  float4 c = rw_tex[tid.xy];\n"
+            "  rw_tex[tid.xy] = c + float4(1, 0, 0, 0);\n"
+            "}\n"
+        )
+        spec = self.spec(hlsl, [{"stage": "compute", "entry": "cs_read"}], {"rw_tex": {"group": 0, "binding": 0}})
+        self.assertRaisesMsg("only supports write-only storage textures", shaderc.generate, spec, self.d / "gen_rw", self.tools)
+
+    def test_compile_vertex_storage_buffer_ro(self):
+        hlsl = (
+            "ByteAddressBuffer verts : register(t0);\n"
+            "float4 vs(uint vid : SV_VertexID) : SV_Position {\n"
+            "  float x = asfloat(verts.Load(vid * 8u));\n"
+            "  float y = asfloat(verts.Load(vid * 8u + 4u));\n"
+            "  return float4(x, y, 0.0, 1.0);\n"
+            "}\n"
+        )
+        spec = self.spec(hlsl, [{"stage": "vertex", "entry": "vs"}], {"verts": {"group": 0, "binding": 0}})
+        out = shaderc.generate(spec, self.d / "gen_vs_ssbo", self.tools)
+        text = out.read_text()
+        self.assertIn("{0, 0, LNV_GPU_BINDING_STORAGE_BUFFER_RO, 0, 0}, /* verts */", text)
+        self.assertIn("out->flags = 0u;", text)
+        c = shaderc.compile_entry(spec, json.loads(spec.read_text()), self.d / "s.hlsl", "vertex", "vs", self.tools, self.d)
+        self.assertIn(b"[[buffer(20)]]", c["msl"])
 
 
 if __name__ == "__main__":

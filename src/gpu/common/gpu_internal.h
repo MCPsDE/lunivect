@@ -44,6 +44,8 @@ typedef struct LnvGpuShaderCode_ {
     char entry[256];
     uint32_t binding_count;
     LnvGpuBindingDecl bindings[LNV_GPU_MAX_BIND_GROUPS * LNV_GPU_MAX_BINDINGS_PER_GROUP];
+    uint32_t workgroup_size[3];
+    LnvGpuShaderFlags flags;
 } LnvGpuShaderCode_;
 
 typedef struct LnvGpuBufferRec_ {
@@ -72,6 +74,8 @@ typedef struct LnvGpuShaderRec_ {
     LnvGpuShaderStage stage;
     uint32_t binding_count;
     LnvGpuBindingDecl bindings[LNV_GPU_MAX_SHADER_BINDINGS];
+    uint32_t workgroup_size[3];
+    LnvGpuShaderFlags flags;
     LnvGpuShaderCode_ *code;      /* one reference */
     char name[LNV_GPU_DEBUG_NAME_MAX];
 } LnvGpuShaderRec_;
@@ -102,6 +106,14 @@ typedef struct LnvGpuPipelineRec_ {
     LnvGpuDepthStencilState depth_stencil;
     char name[LNV_GPU_DEBUG_NAME_MAX];
 } LnvGpuPipelineRec_;
+
+typedef struct LnvGpuComputePipelineRec_ {
+    LnvGpuNative native;
+    LnvGpuLayout_ layout;
+    LnvGpuShaderCode_ *cs_code;   /* one reference */
+    uint32_t workgroup_size[3];
+    char name[LNV_GPU_DEBUG_NAME_MAX];
+} LnvGpuComputePipelineRec_;
 
 /* ---- Per-frame upload memory ----------------------------------------------------------- */
 typedef struct LnvGpuUploadChunk_ {
@@ -149,11 +161,17 @@ typedef struct LnvGpuTimingHistory_ {
 /* ---- Command buffers ---------------------------------------------------------------------- */
 typedef struct LnvGpuBindState_ {
     uint32_t set_mask;            /* bit b = binding b is set */
+    uint8_t entry_type[LNV_GPU_MAX_BINDINGS_PER_GROUP]; /* 1 = buffer, 2 = texture, 3 = sampler */
+    uint32_t usage[LNV_GPU_MAX_BINDINGS_PER_GROUP];     /* buffer or texture usage bits */
+    LnvGpuTextureDimension dim[LNV_GPU_MAX_BINDINGS_PER_GROUP];
     LnvGpuBindingKind kind[LNV_GPU_MAX_BINDINGS_PER_GROUP];
+    LnvGpuBindingKind emitted_kind[LNV_GPU_MAX_BINDINGS_PER_GROUP];
     uint64_t id[LNV_GPU_MAX_BINDINGS_PER_GROUP];       /* handle id (buffer, texture or sampler) */
     LnvGpuNative native[LNV_GPU_MAX_BINDINGS_PER_GROUP];
     uint64_t offset[LNV_GPU_MAX_BINDINGS_PER_GROUP];
     uint64_t range[LNV_GPU_MAX_BINDINGS_PER_GROUP];
+    uint32_t mip_level[LNV_GPU_MAX_BINDINGS_PER_GROUP];
+    uint32_t array_layer[LNV_GPU_MAX_BINDINGS_PER_GROUP];
 } LnvGpuBindState_;
 
 struct LnvGpuCommandBuffer {
@@ -164,6 +182,9 @@ struct LnvGpuCommandBuffer {
     uint64_t draws;
     /* render pass state */
     bool in_pass;
+    /* compute pass state (RFC-0022) */
+    bool in_compute;
+    uint64_t compute_pipeline;    /* handle id, 0 = none */
     uint32_t pass_count;
     uint32_t pass_width, pass_height;
     uint32_t pass_sample_count;
@@ -233,7 +254,7 @@ struct LnvGpuDevice {
     uint64_t completed;           /* every frame <= completed has finished */
     uint64_t host_completed;      /* reported with lnv_gpu_frame_completed */
 
-    LnvHandleTable buffers, textures, samplers, shaders, pipelines;
+    LnvHandleTable buffers, textures, samplers, shaders, pipelines, compute_pipelines;
     LnvGpuUploadSlot_ slots[LNV_GPU_MAX_FRAMES_IN_FLIGHT];
     LnvVec retired;               /* LnvGpuRetired_, ordered by frame */
     size_t retired_head;
@@ -288,6 +309,7 @@ LnvGpuBufferRec_ *lnv_gpu_buffer_rec_(const LnvGpuDevice *dev, LnvGpuBuffer h);
 LnvGpuTextureRec_ *lnv_gpu_texture_rec_(const LnvGpuDevice *dev, LnvGpuTexture h);
 LnvGpuSamplerRec_ *lnv_gpu_sampler_rec_(const LnvGpuDevice *dev, LnvGpuSampler h);
 LnvGpuPipelineRec_ *lnv_gpu_pipeline_rec_(const LnvGpuDevice *dev, LnvGpuPipeline h);
+LnvGpuComputePipelineRec_ *lnv_gpu_compute_pipeline_rec_(const LnvGpuDevice *dev, LnvGpuComputePipeline h);
 /* Release every remaining user resource (device destroy), logging leaks. */
 void lnv_gpu_resources_release_all_(LnvGpuDevice *dev);
 /* Register a texture whose native object a backend already created (imported host images). The

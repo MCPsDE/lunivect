@@ -18,6 +18,8 @@ void lnv_gpu_cmd_reset_(LnvGpuCommandBuffer *cmd)
     cmd->error = LNV_OK;
     cmd->draws = 0;
     cmd->in_pass = false;
+    cmd->in_compute = false;
+    cmd->compute_pipeline = 0;
     cmd->pass_count = 0;
     cmd->pass_width = cmd->pass_height = 0;
     cmd->pass_sample_count = 1u;
@@ -106,10 +108,26 @@ static bool lnv_gpu_cmd_in_pass_(LnvGpuCommandBuffer *cmd, const char *fn)
     return false;
 }
 
+static bool lnv_gpu_cmd_in_compute_(LnvGpuCommandBuffer *cmd, const char *fn)
+{
+    if (cmd->in_compute) return true;
+    lnv_gpu_cmd_fail_(cmd, LNV_ERR_PRECONDITION, "%s: only valid inside a compute pass", fn);
+    return false;
+}
+
+static bool lnv_gpu_cmd_in_any_pass_(LnvGpuCommandBuffer *cmd, const char *fn)
+{
+    if (cmd->in_pass || cmd->in_compute) return true;
+    lnv_gpu_cmd_fail_(cmd, LNV_ERR_PRECONDITION, "%s: only valid inside a render or compute pass", fn);
+    return false;
+}
+
 static bool lnv_gpu_cmd_outside_pass_(LnvGpuCommandBuffer *cmd, const char *fn)
 {
-    if (!cmd->in_pass) return true;
-    lnv_gpu_cmd_fail_(cmd, LNV_ERR_PRECONDITION, "%s: not allowed inside a render pass", fn);
+    if (!cmd->in_pass && !cmd->in_compute) return true;
+    lnv_gpu_cmd_fail_(cmd, LNV_ERR_PRECONDITION,
+                      cmd->in_compute ? "%s: not allowed inside a compute pass" : "%s: not allowed inside a render pass",
+                      fn);
     return false;
 }
 
@@ -139,6 +157,10 @@ static const char *lnv_gpu_binding_kind_name_(uint32_t kind)
     case LNV_GPU_BINDING_TEXTURE_ARRAY: return "texture array";
     case LNV_GPU_BINDING_TEXTURE_CUBE: return "cube texture";
     case LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY: return "cube texture array";
+    case LNV_GPU_BINDING_STORAGE_BUFFER_RO: return "read-only storage buffer";
+    case LNV_GPU_BINDING_STORAGE_BUFFER_RW: return "read-write storage buffer";
+    case LNV_GPU_BINDING_STORAGE_TEXTURE: return "storage texture";
+    case LNV_GPU_BINDING_STORAGE_TEXTURE_ARRAY: return "storage texture array";
     default: return "nothing";
     }
 }
@@ -166,12 +188,8 @@ void lnv_gpu_cmd_begin_render_pass(LnvGpuCommandBuffer *cmd, const LnvGpuRenderP
     bool have_size = false;
     LnvGpuCmd *c;
     uint32_t i, j, w = 0, h = 0, samples = 1u;
-    if (!lnv_gpu_cmd_usable_(cmd)) return;
+    if (!lnv_gpu_cmd_usable_(cmd) || !lnv_gpu_cmd_outside_pass_(cmd, fn)) return;
     dev = cmd->device;
-    if (cmd->in_pass) {
-        lnv_gpu_cmd_fail_(cmd, LNV_ERR_PRECONDITION, "%s: a render pass is already open", fn);
-        return;
-    }
     if (desc == NULL || desc->size < LNV_GPU_RENDER_PASS_DESC_SIZE_1_0) {
         lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT,
                           "%s: desc must be non-NULL with size >= LNV_GPU_RENDER_PASS_DESC_SIZE_1_0 (%u)", fn,
@@ -612,7 +630,7 @@ void lnv_gpu_cmd_set_index_buffer(LnvGpuCommandBuffer *cmd, LnvGpuBuffer buffer,
 
 static void lnv_gpu_emit_bind_group_(LnvGpuCommandBuffer *cmd, uint32_t group)
 {
-    const LnvGpuBindState_ *st = &cmd->groups[group];
+    LnvGpuBindState_ *st = &cmd->groups[group];
     LnvGpuResolvedBinding *out = NULL;
     LnvGpuCmd *c;
     uint32_t b, n = 0, count = 0;
@@ -633,6 +651,9 @@ static void lnv_gpu_emit_bind_group_(LnvGpuCommandBuffer *cmd, uint32_t group)
             out[n].object = st->native[b];
             out[n].offset = st->offset[b];
             out[n].range = st->range[b];
+            out[n].mip_level = st->mip_level[b];
+            out[n].array_layer = st->array_layer[b];
+            st->emitted_kind[b] = st->kind[b];
             n++;
         }
     }
@@ -646,6 +667,7 @@ static void lnv_gpu_emit_bind_group_(LnvGpuCommandBuffer *cmd, uint32_t group)
 static bool lnv_gpu_texture_is_writable_attachment_(const LnvGpuCommandBuffer *cmd, uint64_t id)
 {
     uint32_t i;
+    if (!cmd->in_pass) return false;
     for (i = 0; i < cmd->pass_count; ++i) {
         if (cmd->pass_textures[i] == id || cmd->pass_resolve_textures[i] == id) return true;
     }
@@ -659,7 +681,7 @@ void lnv_gpu_cmd_set_bind_group(LnvGpuCommandBuffer *cmd, uint32_t group, const 
     LnvGpuDevice *dev;
     LnvGpuBindState_ st;
     uint32_t i;
-    if (!lnv_gpu_cmd_usable_(cmd) || !lnv_gpu_cmd_in_pass_(cmd, fn)) return;
+    if (!lnv_gpu_cmd_usable_(cmd) || !lnv_gpu_cmd_in_any_pass_(cmd, fn)) return;
     dev = cmd->device;
     if (group >= LNV_GPU_MAX_BIND_GROUPS || desc == NULL || desc->entry_count > LNV_GPU_MAX_BINDINGS_PER_GROUP ||
         (desc->entry_count != 0 && desc->entries == NULL)) {
@@ -689,47 +711,80 @@ void lnv_gpu_cmd_set_bind_group(LnvGpuCommandBuffer *cmd, uint32_t group, const 
                 lnv_gpu_cmd_fail_(cmd, LNV_ERR_STALE_HANDLE, "%s: entry %u: invalid buffer handle", fn, (unsigned)i);
                 return;
             }
-            if (!(rec->desc.usage & LNV_GPU_BUFFER_UNIFORM)) {
-                lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: entry %u: buffer '%s' lacks UNIFORM usage", fn, (unsigned)i,
-                                  rec->name);
+            if (rec->desc.usage & LNV_GPU_BUFFER_UNIFORM) {
+                if ((e->offset & (uint64_t)(dev->caps.uniform_offset_alignment - 1u)) != 0 || e->offset >= rec->desc.byte_size) {
+                    lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT,
+                                      "%s: entry %u: offset %llu must be a multiple of %u inside the buffer", fn, (unsigned)i,
+                                      (unsigned long long)e->offset, (unsigned)dev->caps.uniform_offset_alignment);
+                    return;
+                }
+                range = e->range;
+                if (range == 0) {
+                    range = rec->desc.byte_size - e->offset;
+                    if (range > dev->caps.max_uniform_block_size) range = dev->caps.max_uniform_block_size;
+                }
+                if (range > LNV_GPU_MAX_UNIFORM_SIZE || range > rec->desc.byte_size - e->offset) {
+                    lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: entry %u: range %llu exceeds 64 KiB or the buffer", fn,
+                                      (unsigned)i, (unsigned long long)range);
+                    return;
+                }
+                if (range > dev->caps.max_uniform_block_size) {
+                    lnv_gpu_cmd_fail_(cmd, LNV_ERR_LIMIT_EXCEEDED,
+                                      "%s: entry %u: uniform range %llu exceeds device max_uniform_block_size %u", fn,
+                                      (unsigned)i, (unsigned long long)range, (unsigned)dev->caps.max_uniform_block_size);
+                    return;
+                }
+                st.kind[b] = LNV_GPU_BINDING_UNIFORM_BUFFER;
+            } else if (rec->desc.usage & LNV_GPU_BUFFER_STORAGE) {
+                uint32_t align = dev->caps.storage_offset_alignment;
+                if (!(dev->caps.features & LNV_GPU_FEATURE_STORAGE_BUFFERS) || align == 0u) {
+                    lnv_gpu_cmd_fail_(cmd, LNV_ERR_UNSUPPORTED,
+                                      "%s: entry %u: storage buffers require LNV_GPU_FEATURE_STORAGE_BUFFERS", fn, (unsigned)i);
+                    return;
+                }
+                if ((e->offset & (uint64_t)(align - 1u)) != 0 || e->offset >= rec->desc.byte_size) {
+                    lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT,
+                                      "%s: entry %u: storage buffer offset %llu must be a multiple of %u inside the buffer", fn,
+                                      (unsigned)i, (unsigned long long)e->offset, (unsigned)align);
+                    return;
+                }
+                range = e->range != 0 ? e->range : (rec->desc.byte_size - e->offset);
+                if (range == 0 || (range & 3u) != 0 || range > rec->desc.byte_size - e->offset) {
+                    lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT,
+                                      "%s: entry %u: storage buffer range %llu must be a non-zero multiple of 4 within buffer", fn,
+                                      (unsigned)i, (unsigned long long)range);
+                    return;
+                }
+                st.kind[b] = LNV_GPU_BINDING_STORAGE_BUFFER_RO;
+            } else {
+                lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: entry %u: buffer '%s' lacks UNIFORM or STORAGE usage", fn,
+                                  (unsigned)i, rec->name);
                 return;
             }
-            if ((e->offset & (uint64_t)(dev->caps.uniform_offset_alignment - 1u)) != 0 || e->offset >= rec->desc.byte_size) {
-                lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT,
-                                  "%s: entry %u: offset %llu must be a multiple of %u inside the buffer", fn, (unsigned)i,
-                                  (unsigned long long)e->offset, (unsigned)dev->caps.uniform_offset_alignment);
-                return;
-            }
-            range = e->range;
-            if (range == 0) {
-                range = rec->desc.byte_size - e->offset;
-                if (range > dev->caps.max_uniform_block_size) range = dev->caps.max_uniform_block_size;
-            }
-            if (range > LNV_GPU_MAX_UNIFORM_SIZE || range > rec->desc.byte_size - e->offset) {
-                lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: entry %u: range %llu exceeds 64 KiB or the buffer", fn,
-                                  (unsigned)i, (unsigned long long)range);
-                return;
-            }
-            if (range > dev->caps.max_uniform_block_size) {
-                lnv_gpu_cmd_fail_(cmd, LNV_ERR_LIMIT_EXCEEDED,
-                                  "%s: entry %u: uniform range %llu exceeds device max_uniform_block_size %u", fn,
-                                  (unsigned)i, (unsigned long long)range, (unsigned)dev->caps.max_uniform_block_size);
-                return;
-            }
-            st.kind[b] = LNV_GPU_BINDING_UNIFORM_BUFFER;
+            st.entry_type[b] = 1u;
+            st.usage[b] = rec->desc.usage;
             st.id[b] = e->buffer.id;
             st.native[b] = rec->native;
             st.offset[b] = e->offset;
             st.range[b] = range;
         } else if (e->texture.id != 0) {
             const LnvGpuTextureRec_ *rec = lnv_gpu_texture_rec_(dev, e->texture);
+            uint32_t layers;
             if (rec == NULL) {
                 lnv_gpu_cmd_fail_(cmd, LNV_ERR_STALE_HANDLE, "%s: entry %u: invalid texture handle", fn, (unsigned)i);
                 return;
             }
-            if (!(rec->desc.usage & LNV_GPU_TEXTURE_SAMPLED) || rec->native == 0) {
-                lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: entry %u: texture '%s' lacks SAMPLED usage", fn,
+            if (!(rec->desc.usage & (LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_STORAGE)) || rec->native == 0) {
+                lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: entry %u: texture '%s' lacks SAMPLED or STORAGE usage", fn,
                                   (unsigned)i, rec->name);
+                return;
+            }
+            layers = rec->desc.array_layers != 0 ? rec->desc.array_layers : 1u;
+            if (e->mip_level >= rec->desc.mip_levels || e->array_layer >= layers) {
+                lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT,
+                                  "%s: entry %u: mip_level %u / array_layer %u out of bounds (%u mips, %u layers)", fn,
+                                  (unsigned)i, (unsigned)e->mip_level, (unsigned)e->array_layer,
+                                  (unsigned)rec->desc.mip_levels, (unsigned)layers);
                 return;
             }
             if (lnv_gpu_texture_is_writable_attachment_(cmd, e->texture.id)) {
@@ -738,18 +793,29 @@ void lnv_gpu_cmd_set_bind_group(LnvGpuCommandBuffer *cmd, uint32_t group, const 
                                   fn, (unsigned)i, rec->name);
                 return;
             }
-            st.kind[b] = rec->desc.dimension == LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY  ? LNV_GPU_BINDING_TEXTURE_ARRAY
-                       : rec->desc.dimension == LNV_GPU_TEXTURE_DIMENSION_CUBE      ? LNV_GPU_BINDING_TEXTURE_CUBE
-                       : rec->desc.dimension == LNV_GPU_TEXTURE_DIMENSION_CUBE_ARRAY ? LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY
-                                                                                     : LNV_GPU_BINDING_TEXTURE;
+            if (rec->desc.usage & LNV_GPU_TEXTURE_SAMPLED) {
+                st.kind[b] = rec->desc.dimension == LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY  ? LNV_GPU_BINDING_TEXTURE_ARRAY
+                           : rec->desc.dimension == LNV_GPU_TEXTURE_DIMENSION_CUBE      ? LNV_GPU_BINDING_TEXTURE_CUBE
+                           : rec->desc.dimension == LNV_GPU_TEXTURE_DIMENSION_CUBE_ARRAY ? LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY
+                                                                                         : LNV_GPU_BINDING_TEXTURE;
+            } else {
+                st.kind[b] = rec->desc.dimension == LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY ? LNV_GPU_BINDING_STORAGE_TEXTURE_ARRAY
+                                                                                       : LNV_GPU_BINDING_STORAGE_TEXTURE;
+            }
+            st.entry_type[b] = 2u;
+            st.usage[b] = rec->desc.usage;
+            st.dim[b] = rec->desc.dimension;
             st.id[b] = e->texture.id;
             st.native[b] = rec->native;
+            st.mip_level[b] = e->mip_level;
+            st.array_layer[b] = e->array_layer;
         } else {
             const LnvGpuSamplerRec_ *rec = lnv_gpu_sampler_rec_(dev, e->sampler);
             if (rec == NULL) {
                 lnv_gpu_cmd_fail_(cmd, LNV_ERR_STALE_HANDLE, "%s: entry %u: invalid sampler handle", fn, (unsigned)i);
                 return;
             }
+            st.entry_type[b] = 3u;
             st.kind[b] = LNV_GPU_BINDING_SAMPLER;
             st.id[b] = e->sampler.id;
             st.native[b] = rec->native;
@@ -768,7 +834,7 @@ void lnv_gpu_cmd_push_uniforms(LnvGpuCommandBuffer *cmd, uint32_t group, uint32_
     LnvGpuBindState_ *st;
     uint64_t off = 0, padded;
     LnvResult r;
-    if (!lnv_gpu_cmd_usable_(cmd) || !lnv_gpu_cmd_in_pass_(cmd, fn)) return;
+    if (!lnv_gpu_cmd_usable_(cmd) || !lnv_gpu_cmd_in_any_pass_(cmd, fn)) return;
     dev = cmd->device;
     if (group >= LNV_GPU_MAX_BIND_GROUPS || binding >= LNV_GPU_MAX_BINDINGS_PER_GROUP || data == NULL || size == 0 ||
         size > LNV_GPU_MAX_UNIFORM_SIZE) {
@@ -790,25 +856,174 @@ void lnv_gpu_cmd_push_uniforms(LnvGpuCommandBuffer *cmd, uint32_t group, uint32_
     memcpy(chunk->cpu + off, data, size);
     if (padded > size) memset(chunk->cpu + off + size, 0, (size_t)(padded - size));
     st = &cmd->groups[group];
+    st->entry_type[binding] = 1u;
+    st->usage[binding] = LNV_GPU_BUFFER_UNIFORM;
     st->kind[binding] = LNV_GPU_BINDING_UNIFORM_BUFFER;
     st->id[binding] = chunk->handle.id;
     st->native[binding] = chunk->native;
     st->offset[binding] = off;
     st->range[binding] = padded;
+    st->mip_level[binding] = 0u;
+    st->array_layer[binding] = 0u;
     st->set_mask |= 1u << binding;
     if (dev->diag_upload_bytes != 0) lnv_diag_counter_add(dev->ctx, dev->diag_upload_bytes, padded);
     lnv_gpu_emit_bind_group_(cmd, group);
 }
 
-/* ==== Draws ======================================================================================================= */
+/* ==== Draws & Compute ============================================================================================= */
 
-static bool lnv_gpu_validate_draw_(LnvGpuCommandBuffer *cmd, const char *fn, bool indexed, uint32_t count,
+static bool lnv_gpu_validate_layout_groups_(LnvGpuCommandBuffer *cmd, const char *fn, const LnvGpuLayout_ *layout,
+                                            const char *pipe_name, bool is_compute)
+{
+    LnvGpuDevice *dev = cmd->device;
+    uint32_t g, b;
+    /* Track active resource bindings for compute RW/RO conflict detection (RFC-0022 §3.5). */
+    uint64_t active_id[LNV_GPU_MAX_SHADER_BINDINGS];
+    uint32_t active_mip[LNV_GPU_MAX_SHADER_BINDINGS];
+    uint32_t active_layer[LNV_GPU_MAX_SHADER_BINDINGS];
+    uint8_t active_rw[LNV_GPU_MAX_SHADER_BINDINGS];
+    uint8_t active_type[LNV_GPU_MAX_SHADER_BINDINGS];
+    uint32_t active_count = 0u;
+    for (g = 0; g < LNV_GPU_MAX_BIND_GROUPS; ++g) {
+        LnvGpuBindState_ *st = &cmd->groups[g];
+        bool reemit = false;
+        for (b = 0; b < LNV_GPU_MAX_BINDINGS_PER_GROUP; ++b) {
+            uint32_t kind = layout->kind[g][b];
+            bool alive = true;
+            if (kind == 0) continue;
+            if (!(st->set_mask & (1u << b))) {
+                lnv_gpu_cmd_fail_(cmd, LNV_ERR_PRECONDITION, "%s: pipeline '%s' uses binding (%u, %u), a %s, which is not set", fn,
+                                  pipe_name, (unsigned)g, (unsigned)b, lnv_gpu_binding_kind_name_(kind));
+                return false;
+            }
+            if (kind == LNV_GPU_BINDING_UNIFORM_BUFFER) {
+                LnvGpuBuffer h;
+                if (st->entry_type[b] != 1u || !(st->usage[b] & LNV_GPU_BUFFER_UNIFORM)) {
+                    lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: binding (%u, %u) expects a uniform buffer", fn,
+                                      (unsigned)g, (unsigned)b);
+                    return false;
+                }
+                h.id = st->id[b];
+                alive = lnv_gpu_buffer_rec_(dev, h) != NULL;
+                if (alive && st->range[b] < layout->min_size[g][b]) {
+                    lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: binding (%u, %u) binds %llu bytes; the shader reads %u",
+                                      fn, (unsigned)g, (unsigned)b, (unsigned long long)st->range[b],
+                                      (unsigned)layout->min_size[g][b]);
+                    return false;
+                }
+            } else if (kind == LNV_GPU_BINDING_STORAGE_BUFFER_RO || kind == LNV_GPU_BINDING_STORAGE_BUFFER_RW) {
+                LnvGpuBuffer h;
+                if (st->entry_type[b] != 1u || !(st->usage[b] & LNV_GPU_BUFFER_STORAGE)) {
+                    lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: binding (%u, %u) expects a %s", fn, (unsigned)g,
+                                      (unsigned)b, lnv_gpu_binding_kind_name_(kind));
+                    return false;
+                }
+                h.id = st->id[b];
+                alive = lnv_gpu_buffer_rec_(dev, h) != NULL;
+            } else if (kind == LNV_GPU_BINDING_TEXTURE || kind == LNV_GPU_BINDING_TEXTURE_ARRAY ||
+                       kind == LNV_GPU_BINDING_TEXTURE_CUBE || kind == LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY) {
+                LnvGpuTextureDimension want_dim = kind == LNV_GPU_BINDING_TEXTURE_ARRAY      ? LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY
+                                                : kind == LNV_GPU_BINDING_TEXTURE_CUBE       ? LNV_GPU_TEXTURE_DIMENSION_CUBE
+                                                : kind == LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY ? LNV_GPU_TEXTURE_DIMENSION_CUBE_ARRAY
+                                                                                             : LNV_GPU_TEXTURE_DIMENSION_2D;
+                LnvGpuTexture h;
+                if (st->entry_type[b] != 2u || !(st->usage[b] & LNV_GPU_TEXTURE_SAMPLED) || st->dim[b] != want_dim) {
+                    lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: binding (%u, %u) expects a %s but a %s is bound", fn,
+                                      (unsigned)g, (unsigned)b, lnv_gpu_binding_kind_name_(kind),
+                                      lnv_gpu_binding_kind_name_(st->kind[b]));
+                    return false;
+                }
+                if (st->mip_level[b] != 0u || st->array_layer[b] != 0u) {
+                    lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT,
+                                      "%s: binding (%u, %u) sampled texture must have mip_level == 0 and array_layer == 0", fn,
+                                      (unsigned)g, (unsigned)b);
+                    return false;
+                }
+                h.id = st->id[b];
+                alive = lnv_gpu_texture_rec_(dev, h) != NULL;
+            } else if (kind == LNV_GPU_BINDING_STORAGE_TEXTURE || kind == LNV_GPU_BINDING_STORAGE_TEXTURE_ARRAY) {
+                LnvGpuTextureDimension want_dim = kind == LNV_GPU_BINDING_STORAGE_TEXTURE_ARRAY
+                                                      ? LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY
+                                                      : LNV_GPU_TEXTURE_DIMENSION_2D;
+                LnvGpuTexture h;
+                if (st->entry_type[b] != 2u || !(st->usage[b] & LNV_GPU_TEXTURE_STORAGE) || st->dim[b] != want_dim) {
+                    lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT,
+                                      "%s: binding (%u, %u) expects a %s (matching dimension and STORAGE usage)", fn,
+                                      (unsigned)g, (unsigned)b, lnv_gpu_binding_kind_name_(kind));
+                    return false;
+                }
+                if (kind == LNV_GPU_BINDING_STORAGE_TEXTURE_ARRAY && st->array_layer[b] != 0u) {
+                    lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT,
+                                      "%s: binding (%u, %u) STORAGE_TEXTURE_ARRAY binds full array (array_layer must be 0)", fn,
+                                      (unsigned)g, (unsigned)b);
+                    return false;
+                }
+                h.id = st->id[b];
+                alive = lnv_gpu_texture_rec_(dev, h) != NULL;
+            } else {
+                LnvGpuSampler h;
+                if (st->entry_type[b] != 3u) {
+                    lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: binding (%u, %u) expects a sampler but a %s is bound", fn,
+                                      (unsigned)g, (unsigned)b, lnv_gpu_binding_kind_name_(st->kind[b]));
+                    return false;
+                }
+                h.id = st->id[b];
+                alive = lnv_gpu_sampler_rec_(dev, h) != NULL;
+            }
+            if (!alive) {
+                lnv_gpu_cmd_fail_(cmd, LNV_ERR_STALE_HANDLE, "%s: the %s at binding (%u, %u) was destroyed", fn,
+                                  lnv_gpu_binding_kind_name_(kind), (unsigned)g, (unsigned)b);
+                return false;
+            }
+            if (is_compute && st->entry_type[b] != 3u) {
+                bool rw = kind == LNV_GPU_BINDING_STORAGE_BUFFER_RW || kind == LNV_GPU_BINDING_STORAGE_TEXTURE ||
+                          kind == LNV_GPU_BINDING_STORAGE_TEXTURE_ARRAY;
+                uint32_t k;
+                for (k = 0; k < active_count; ++k) {
+                    if (active_id[k] == st->id[b] && (rw || active_rw[k])) {
+                        bool same_sub = true;
+                        if (rw && active_rw[k] && st->entry_type[b] == 2u && active_type[k] == 2u &&
+                            kind == LNV_GPU_BINDING_STORAGE_TEXTURE &&
+                            (active_mip[k] != st->mip_level[b] || active_layer[k] != st->array_layer[b])) {
+                            same_sub = false;
+                        }
+                        if (same_sub) {
+                            lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT,
+                                              "%s: resource at binding (%u, %u) cannot be bound as both writable storage and another binding in the same dispatch",
+                                              fn, (unsigned)g, (unsigned)b);
+                            return false;
+                        }
+                    }
+                }
+                if (active_count < LNV_GPU_MAX_SHADER_BINDINGS) {
+                    active_id[active_count] = st->id[b];
+                    active_mip[active_count] = st->mip_level[b];
+                    active_layer[active_count] = st->array_layer[b];
+                    active_rw[active_count] = rw ? 1u : 0u;
+                    active_type[active_count] = st->entry_type[b];
+                    active_count++;
+                }
+            }
+            if (st->emitted_kind[b] != (LnvGpuBindingKind)kind) {
+                st->kind[b] = (LnvGpuBindingKind)kind;
+                reemit = true;
+            }
+        }
+        if (reemit) {
+            lnv_gpu_emit_bind_group_(cmd, g);
+            if (cmd->error != LNV_OK) return false;
+        }
+    }
+    return true;
+}
+
+static bool lnv_gpu_validate_draw_(LnvGpuCommandBuffer *cmd, const char *fn, bool indexed, bool indirect, uint32_t count,
                                    uint32_t instance_count, uint32_t first, uint32_t first_instance)
 {
     LnvGpuDevice *dev = cmd->device;
     const LnvGpuPipelineRec_ *pipe;
     LnvGpuPipeline ph;
-    uint32_t i, g, b;
+    uint32_t i;
     if (!lnv_gpu_cmd_in_pass_(cmd, fn)) return false;
     if (cmd->pipeline == 0) {
         lnv_gpu_cmd_fail_(cmd, LNV_ERR_PRECONDITION, "%s: no pipeline is set", fn);
@@ -836,22 +1051,24 @@ static bool lnv_gpu_validate_draw_(LnvGpuCommandBuffer *cmd, const char *fn, boo
             lnv_gpu_cmd_fail_(cmd, LNV_ERR_STALE_HANDLE, "%s: the buffer in vertex slot %u was destroyed", fn, (unsigned)i);
             return false;
         }
-        avail = vb->desc.byte_size - cmd->vb_offset[i];
-        if (l->step == LNV_GPU_STEP_INSTANCE) {
-            if (instance_count != 0) need = ((uint64_t)first_instance + instance_count) * l->stride;
-        } else if (!indexed && count != 0) {
-            need = ((uint64_t)first + count) * l->stride;
-        }
-        if (need > avail) {
-            lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: vertex slot %u needs %llu bytes but buffer '%s' has %llu after the offset",
-                              fn, (unsigned)i, (unsigned long long)need, vb->name, (unsigned long long)avail);
-            return false;
+        if (!indirect) {
+            avail = vb->desc.byte_size - cmd->vb_offset[i];
+            if (l->step == LNV_GPU_STEP_INSTANCE) {
+                if (instance_count != 0) need = ((uint64_t)first_instance + instance_count) * l->stride;
+            } else if (!indexed && count != 0) {
+                need = ((uint64_t)first + count) * l->stride;
+            }
+            if (need > avail) {
+                lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT,
+                                  "%s: vertex slot %u needs %llu bytes but buffer '%s' has %llu after the offset", fn,
+                                  (unsigned)i, (unsigned long long)need, vb->name, (unsigned long long)avail);
+                return false;
+            }
         }
     }
     if (indexed) {
         const LnvGpuBufferRec_ *ib;
         LnvGpuBuffer bh;
-        uint64_t need;
         if (cmd->ib_id == 0) {
             lnv_gpu_cmd_fail_(cmd, LNV_ERR_PRECONDITION, "%s: no index buffer is set", fn);
             return false;
@@ -862,58 +1079,16 @@ static bool lnv_gpu_validate_draw_(LnvGpuCommandBuffer *cmd, const char *fn, boo
             lnv_gpu_cmd_fail_(cmd, LNV_ERR_STALE_HANDLE, "%s: the index buffer was destroyed", fn);
             return false;
         }
-        need = ((uint64_t)first + count) * (cmd->ib_format == LNV_GPU_INDEX_U16 ? 2u : 4u);
-        if (need > ib->desc.byte_size - cmd->ib_offset) {
-            lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: indices [%u, %u) exceed index buffer '%s'", fn,
-                              (unsigned)first, (unsigned)(first + count), ib->name);
-            return false;
-        }
-    }
-    for (g = 0; g < LNV_GPU_MAX_BIND_GROUPS; ++g) {
-        const LnvGpuBindState_ *st = &cmd->groups[g];
-        for (b = 0; b < LNV_GPU_MAX_BINDINGS_PER_GROUP; ++b) {
-            uint32_t kind = pipe->layout.kind[g][b];
-            bool alive = true;
-            if (kind == 0) continue;
-            if (!(st->set_mask & (1u << b))) {
-                lnv_gpu_cmd_fail_(cmd, LNV_ERR_PRECONDITION, "%s: pipeline '%s' uses binding (%u, %u), a %s, which is not set", fn,
-                                  pipe->name, (unsigned)g, (unsigned)b, lnv_gpu_binding_kind_name_(kind));
-                return false;
-            }
-            if (st->kind[b] != kind) {
-                lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: binding (%u, %u) expects a %s but a %s is bound", fn,
-                                  (unsigned)g, (unsigned)b, lnv_gpu_binding_kind_name_(kind),
-                                  lnv_gpu_binding_kind_name_(st->kind[b]));
-                return false;
-            }
-            if (kind == LNV_GPU_BINDING_UNIFORM_BUFFER) {
-                LnvGpuBuffer h;
-                h.id = st->id[b];
-                alive = lnv_gpu_buffer_rec_(dev, h) != NULL;
-                if (alive && st->range[b] < pipe->layout.min_size[g][b]) {
-                    lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: binding (%u, %u) binds %llu bytes; the shader reads %u",
-                                      fn, (unsigned)g, (unsigned)b, (unsigned long long)st->range[b],
-                                      (unsigned)pipe->layout.min_size[g][b]);
-                    return false;
-                }
-            } else if (kind == LNV_GPU_BINDING_TEXTURE || kind == LNV_GPU_BINDING_TEXTURE_ARRAY ||
-                       kind == LNV_GPU_BINDING_TEXTURE_CUBE || kind == LNV_GPU_BINDING_TEXTURE_CUBE_ARRAY) {
-                LnvGpuTexture h;
-                h.id = st->id[b];
-                alive = lnv_gpu_texture_rec_(dev, h) != NULL;
-            } else {
-                LnvGpuSampler h;
-                h.id = st->id[b];
-                alive = lnv_gpu_sampler_rec_(dev, h) != NULL;
-            }
-            if (!alive) {
-                lnv_gpu_cmd_fail_(cmd, LNV_ERR_STALE_HANDLE, "%s: the %s at binding (%u, %u) was destroyed", fn,
-                                  lnv_gpu_binding_kind_name_(kind), (unsigned)g, (unsigned)b);
+        if (!indirect) {
+            uint64_t need = ((uint64_t)first + count) * (cmd->ib_format == LNV_GPU_INDEX_U16 ? 2u : 4u);
+            if (need > ib->desc.byte_size - cmd->ib_offset) {
+                lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: indices [%u, %u) exceed index buffer '%s'", fn,
+                                  (unsigned)first, (unsigned)(first + count), ib->name);
                 return false;
             }
         }
     }
-    return true;
+    return lnv_gpu_validate_layout_groups_(cmd, fn, &pipe->layout, pipe->name, false);
 }
 
 void lnv_gpu_cmd_draw(LnvGpuCommandBuffer *cmd, uint32_t vertex_count, uint32_t instance_count, uint32_t first_vertex,
@@ -921,7 +1096,10 @@ void lnv_gpu_cmd_draw(LnvGpuCommandBuffer *cmd, uint32_t vertex_count, uint32_t 
 {
     LnvGpuCmd *c;
     if (!lnv_gpu_cmd_usable_(cmd)) return;
-    if (!lnv_gpu_validate_draw_(cmd, "lnv_gpu_cmd_draw", false, vertex_count, instance_count, first_vertex, first_instance)) return;
+    if (!lnv_gpu_validate_draw_(cmd, "lnv_gpu_cmd_draw", false, false, vertex_count, instance_count, first_vertex,
+                                first_instance)) {
+        return;
+    }
     c = lnv_gpu_cmd_push_(cmd, LNV_GPU_CMD_DRAW);
     if (c == NULL) return;
     c->u.draw.vertex_count = vertex_count;
@@ -942,7 +1120,8 @@ void lnv_gpu_cmd_draw_indexed(LnvGpuCommandBuffer *cmd, uint32_t index_count, ui
                           (int)base_vertex);
         return;
     }
-    if (!lnv_gpu_validate_draw_(cmd, "lnv_gpu_cmd_draw_indexed", true, index_count, instance_count, first_index, first_instance)) {
+    if (!lnv_gpu_validate_draw_(cmd, "lnv_gpu_cmd_draw_indexed", true, false, index_count, instance_count, first_index,
+                                first_instance)) {
         return;
     }
     c = lnv_gpu_cmd_push_(cmd, LNV_GPU_CMD_DRAW_INDEXED);
@@ -953,6 +1132,162 @@ void lnv_gpu_cmd_draw_indexed(LnvGpuCommandBuffer *cmd, uint32_t index_count, ui
     c->u.draw_indexed.base_vertex = base_vertex;
     c->u.draw_indexed.first_instance = first_instance;
     cmd->draws++;
+}
+
+static const LnvGpuBufferRec_ *lnv_gpu_validate_indirect_buf_(LnvGpuCommandBuffer *cmd, const char *fn, LnvGpuBuffer buffer,
+                                                              uint64_t offset, uint64_t arg_bytes)
+{
+    const LnvGpuBufferRec_ *rec;
+    if (!(cmd->device->caps.features & LNV_GPU_FEATURE_INDIRECT_DRAW)) {
+        lnv_gpu_cmd_fail_(cmd, LNV_ERR_UNSUPPORTED, "%s: indirect draw/dispatch requires LNV_GPU_FEATURE_INDIRECT_DRAW", fn);
+        return NULL;
+    }
+    rec = lnv_gpu_buffer_rec_(cmd->device, buffer);
+    if (rec == NULL) {
+        lnv_gpu_cmd_fail_(cmd, LNV_ERR_STALE_HANDLE, "%s: invalid indirect buffer handle", fn);
+        return NULL;
+    }
+    if (!(rec->desc.usage & LNV_GPU_BUFFER_INDIRECT)) {
+        lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT, "%s: buffer '%s' lacks LNV_GPU_BUFFER_INDIRECT usage", fn, rec->name);
+        return NULL;
+    }
+    if ((offset & 3u) != 0 || offset > rec->desc.byte_size || arg_bytes > rec->desc.byte_size - offset) {
+        lnv_gpu_cmd_fail_(cmd, LNV_ERR_INVALID_ARGUMENT,
+                          "%s: offset %llu must be a multiple of 4 with at least %llu bytes remaining in '%s'", fn,
+                          (unsigned long long)offset, (unsigned long long)arg_bytes, rec->name);
+        return NULL;
+    }
+    return rec;
+}
+
+void lnv_gpu_cmd_draw_indirect(LnvGpuCommandBuffer *cmd, LnvGpuBuffer buffer, uint64_t offset)
+{
+    static const char fn[] = "lnv_gpu_cmd_draw_indirect";
+    const LnvGpuBufferRec_ *rec;
+    LnvGpuCmd *c;
+    if (!lnv_gpu_cmd_usable_(cmd)) return;
+    if (!lnv_gpu_validate_draw_(cmd, fn, false, true, 0u, 0u, 0u, 0u)) return;
+    rec = lnv_gpu_validate_indirect_buf_(cmd, fn, buffer, offset, sizeof(LnvGpuDrawIndirectArgs));
+    if (rec == NULL) return;
+    c = lnv_gpu_cmd_push_(cmd, LNV_GPU_CMD_DRAW_INDIRECT);
+    if (c == NULL) return;
+    c->u.indirect.buffer = rec->native;
+    c->u.indirect.offset = offset;
+    cmd->draws++;
+}
+
+void lnv_gpu_cmd_draw_indexed_indirect(LnvGpuCommandBuffer *cmd, LnvGpuBuffer buffer, uint64_t offset)
+{
+    static const char fn[] = "lnv_gpu_cmd_draw_indexed_indirect";
+    const LnvGpuBufferRec_ *rec;
+    LnvGpuCmd *c;
+    if (!lnv_gpu_cmd_usable_(cmd)) return;
+    if (!lnv_gpu_validate_draw_(cmd, fn, true, true, 0u, 0u, 0u, 0u)) return;
+    rec = lnv_gpu_validate_indirect_buf_(cmd, fn, buffer, offset, sizeof(LnvGpuDrawIndexedIndirectArgs));
+    if (rec == NULL) return;
+    c = lnv_gpu_cmd_push_(cmd, LNV_GPU_CMD_DRAW_INDEXED_INDIRECT);
+    if (c == NULL) return;
+    c->u.indirect.buffer = rec->native;
+    c->u.indirect.offset = offset;
+    cmd->draws++;
+}
+
+void lnv_gpu_cmd_begin_compute_pass(LnvGpuCommandBuffer *cmd)
+{
+    static const char fn[] = "lnv_gpu_cmd_begin_compute_pass";
+    if (!lnv_gpu_cmd_usable_(cmd) || !lnv_gpu_cmd_outside_pass_(cmd, fn)) return;
+    if (!(cmd->device->caps.features & LNV_GPU_FEATURE_COMPUTE)) {
+        lnv_gpu_cmd_fail_(cmd, LNV_ERR_UNSUPPORTED, "%s: compute passes require LNV_GPU_FEATURE_COMPUTE", fn);
+        return;
+    }
+    if (lnv_gpu_cmd_push_(cmd, LNV_GPU_CMD_BEGIN_COMPUTE_PASS) == NULL) return;
+    cmd->in_compute = true;
+    cmd->compute_pipeline = 0;
+    memset(cmd->groups, 0, sizeof(cmd->groups));
+}
+
+void lnv_gpu_cmd_end_compute_pass(LnvGpuCommandBuffer *cmd)
+{
+    if (!lnv_gpu_cmd_usable_(cmd) || !lnv_gpu_cmd_in_compute_(cmd, "lnv_gpu_cmd_end_compute_pass")) return;
+    if (lnv_gpu_cmd_push_(cmd, LNV_GPU_CMD_END_COMPUTE_PASS) == NULL) return;
+    cmd->in_compute = false;
+    cmd->compute_pipeline = 0;
+    memset(cmd->groups, 0, sizeof(cmd->groups));
+}
+
+void lnv_gpu_cmd_set_compute_pipeline(LnvGpuCommandBuffer *cmd, LnvGpuComputePipeline pipeline)
+{
+    static const char fn[] = "lnv_gpu_cmd_set_compute_pipeline";
+    const LnvGpuComputePipelineRec_ *rec;
+    LnvGpuCmd *c;
+    if (!lnv_gpu_cmd_usable_(cmd) || !lnv_gpu_cmd_in_compute_(cmd, fn)) return;
+    rec = lnv_gpu_compute_pipeline_rec_(cmd->device, pipeline);
+    if (rec == NULL) {
+        lnv_gpu_cmd_fail_(cmd, LNV_ERR_STALE_HANDLE, "%s: invalid compute pipeline handle", fn);
+        return;
+    }
+    c = lnv_gpu_cmd_push_(cmd, LNV_GPU_CMD_SET_COMPUTE_PIPELINE);
+    if (c == NULL) return;
+    c->u.set_pipeline.pipeline = rec->native;
+    cmd->compute_pipeline = pipeline.id;
+}
+
+static bool lnv_gpu_validate_dispatch_(LnvGpuCommandBuffer *cmd, const char *fn)
+{
+    const LnvGpuComputePipelineRec_ *pipe;
+    LnvGpuComputePipeline ph;
+    if (!lnv_gpu_cmd_in_compute_(cmd, fn)) return false;
+    if (cmd->compute_pipeline == 0) {
+        lnv_gpu_cmd_fail_(cmd, LNV_ERR_PRECONDITION, "%s: no compute pipeline is set", fn);
+        return false;
+    }
+    ph.id = cmd->compute_pipeline;
+    pipe = lnv_gpu_compute_pipeline_rec_(cmd->device, ph);
+    if (pipe == NULL) {
+        lnv_gpu_cmd_fail_(cmd, LNV_ERR_STALE_HANDLE, "%s: the compute pipeline was destroyed after it was set", fn);
+        return false;
+    }
+    return lnv_gpu_validate_layout_groups_(cmd, fn, &pipe->layout, pipe->name, true);
+}
+
+void lnv_gpu_cmd_dispatch(LnvGpuCommandBuffer *cmd, uint32_t groups_x, uint32_t groups_y, uint32_t groups_z)
+{
+    static const char fn[] = "lnv_gpu_cmd_dispatch";
+    LnvGpuCmd *c;
+    if (!lnv_gpu_cmd_usable_(cmd)) return;
+    if (!lnv_gpu_validate_dispatch_(cmd, fn)) return;
+    if (groups_x > cmd->device->caps.max_compute_workgroups[0] ||
+        groups_y > cmd->device->caps.max_compute_workgroups[1] ||
+        groups_z > cmd->device->caps.max_compute_workgroups[2]) {
+        lnv_gpu_cmd_fail_(cmd, LNV_ERR_LIMIT_EXCEEDED,
+                          "%s: dispatch (%u, %u, %u) exceeds device max_compute_workgroups (%u, %u, %u)", fn,
+                          (unsigned)groups_x, (unsigned)groups_y, (unsigned)groups_z,
+                          (unsigned)cmd->device->caps.max_compute_workgroups[0],
+                          (unsigned)cmd->device->caps.max_compute_workgroups[1],
+                          (unsigned)cmd->device->caps.max_compute_workgroups[2]);
+        return;
+    }
+    if (groups_x == 0u || groups_y == 0u || groups_z == 0u) return;
+    c = lnv_gpu_cmd_push_(cmd, LNV_GPU_CMD_DISPATCH);
+    if (c == NULL) return;
+    c->u.dispatch.groups_x = groups_x;
+    c->u.dispatch.groups_y = groups_y;
+    c->u.dispatch.groups_z = groups_z;
+}
+
+void lnv_gpu_cmd_dispatch_indirect(LnvGpuCommandBuffer *cmd, LnvGpuBuffer buffer, uint64_t offset)
+{
+    static const char fn[] = "lnv_gpu_cmd_dispatch_indirect";
+    const LnvGpuBufferRec_ *rec;
+    LnvGpuCmd *c;
+    if (!lnv_gpu_cmd_usable_(cmd)) return;
+    if (!lnv_gpu_validate_dispatch_(cmd, fn)) return;
+    rec = lnv_gpu_validate_indirect_buf_(cmd, fn, buffer, offset, sizeof(LnvGpuDispatchIndirectArgs));
+    if (rec == NULL) return;
+    c = lnv_gpu_cmd_push_(cmd, LNV_GPU_CMD_DISPATCH_INDIRECT);
+    if (c == NULL) return;
+    c->u.indirect.buffer = rec->native;
+    c->u.indirect.offset = offset;
 }
 
 /* ==== Copies ======================================================================================================== */

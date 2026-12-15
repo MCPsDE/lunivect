@@ -1466,6 +1466,557 @@ static void t_cube_and_copy_texture(LnvGpuBackend backend)
     render_fx_destroy(&f, __LINE__);
 }
 
+/* RFC-0022 Part 3: compute pipelines, storage buffers (including VS RO), write-only storage
+ * textures (2D mip 0/1 + 2D_ARRAY), GPU-driven indirect dispatch/draw/draw_indexed with non-zero
+ * first_instance, and device loss recovery on D3D11, Vulkan, and Metal. */
+static void t_compute_and_indirect(LnvGpuBackend backend)
+{
+    typedef struct VsSsboPos { float x, y; } VsSsboPos;
+    typedef struct VsSsboInst { float r, g, b, a; } VsSsboInst;
+    typedef struct CsArrayInst { float rx, ry, sx, sy, layer; } CsArrayInst;
+    RenderFx f;
+    LnvGpuCaps caps;
+    static unsigned char px[RT_SIZE * RT_SIZE * 4];
+    unsigned char mip1_px[4 * 4 * 4];
+    unsigned char tex2_px[4 * 4 * 4];
+    uint32_t out_vals[16];
+    uint32_t align, in_size;
+    LnvGpuShader cs_fill = {0}, cs_arr = {0}, cs_ind = {0}, vs_ssbo = {0}, ps_vcol = {0};
+    LnvGpuShader vs_arr = {0}, ps_arr = {0};
+    LnvGpuComputePipeline cpipe_fill = {0}, cpipe_arr = {0}, cpipe_ind = {0};
+    LnvGpuPipeline pipe_ssbo = {0}, pipe_arr = {0};
+    LnvGpuBuffer in_buf = {0}, out_buf = {0}, ind_in = {0}, ind_buf = {0};
+    LnvGpuBuffer rb_u32 = {0}, rb_px = {0}, vb_left = {0}, vb_right = {0}, vb_inst = {0}, ib = {0};
+    LnvGpuTexture rw_tex = {0}, rw_arr = {0}, rw_tex2 = {0};
+    LnvGpuComputePipelineDesc cpd;
+    LnvGpuBufferDesc bd;
+    LnvGpuTextureDesc td;
+    LnvGpuCommandBuffer *cmd = NULL;
+    LnvGpuBindGroupEntry bge[3];
+    LnvGpuBindGroupDesc bgd;
+    LnvGpuTextureRegion reg;
+    uint32_t i;
+
+    LNV_REQUIRE(render_fx_init(&f, backend));
+    caps = lnv_gpu_caps_init();
+    LNV_REQUIRE(lnv_gpu_device_caps(f.dev, &caps) == LNV_OK);
+    LNV_CHECK((caps.features & LNV_GPU_FEATURE_COMPUTE) != 0u);
+    LNV_CHECK((caps.features & LNV_GPU_FEATURE_STORAGE_BUFFERS) != 0u);
+    LNV_CHECK((caps.features & LNV_GPU_FEATURE_STORAGE_TEXTURES) != 0u);
+    LNV_CHECK((caps.features & LNV_GPU_FEATURE_INDIRECT_DRAW) != 0u);
+    LNV_CHECK((caps.features & LNV_GPU_FEATURE_VERTEX_STORAGE_BUFFERS) != 0u);
+    LNV_CHECK((lnv_gpu_device_format_features(f.dev, LNV_GPU_FORMAT_RGBA8_UNORM) & LNV_GPU_FORMAT_FEATURE_STORAGE) != 0u);
+    LNV_CHECK((lnv_gpu_device_format_features(f.dev, LNV_GPU_FORMAT_RGBA8_UNORM_SRGB) & LNV_GPU_FORMAT_FEATURE_STORAGE) == 0u);
+    LNV_CHECK(caps.storage_offset_alignment >= 4u && caps.storage_offset_alignment <= 256u);
+    LNV_CHECK(caps.max_compute_workgroup_size[0] >= 64u && caps.max_compute_workgroup_invocations >= 64u);
+
+    align = caps.storage_offset_alignment > 32u ? caps.storage_offset_alignment : 32u;
+    in_size = align * 3u;
+
+    /* Create shaders & pipelines */
+    cs_fill = render_shader(f.dev, lnv_shader_basic_cs_fill);
+    cs_arr = render_shader(f.dev, lnv_shader_basic_cs_fill_array);
+    cs_ind = render_shader(f.dev, lnv_shader_basic_cs_write_indirect);
+    vs_ssbo = render_shader(f.dev, lnv_shader_basic_vs_ssbo_inst);
+    ps_vcol = render_shader(f.dev, lnv_shader_basic_ps_vcolor);
+    vs_arr = render_shader(f.dev, lnv_shader_basic_vs_array);
+    ps_arr = render_shader(f.dev, lnv_shader_basic_ps_tex_array);
+    LNV_REQUIRE(cs_fill.id != 0 && cs_arr.id != 0 && cs_ind.id != 0 && vs_ssbo.id != 0 && ps_vcol.id != 0 &&
+                vs_arr.id != 0 && ps_arr.id != 0);
+
+    cpd = lnv_gpu_compute_pipeline_desc_default();
+    cpd.compute_shader = cs_fill;
+    cpd.debug_name = "cpipe_fill";
+    LNV_REQUIRE(lnv_gpu_compute_pipeline_create(f.dev, &cpd, &cpipe_fill) == LNV_OK);
+    cpd.compute_shader = cs_arr;
+    cpd.debug_name = "cpipe_arr";
+    LNV_REQUIRE(lnv_gpu_compute_pipeline_create(f.dev, &cpd, &cpipe_arr) == LNV_OK);
+    cpd.compute_shader = cs_ind;
+    cpd.debug_name = "cpipe_ind";
+    LNV_REQUIRE(lnv_gpu_compute_pipeline_create(f.dev, &cpd, &cpipe_ind) == LNV_OK);
+
+    {
+        LnvGpuVertexBufferLayout vbl[2] = {
+            {sizeof(VsSsboPos), LNV_GPU_STEP_VERTEX},
+            {sizeof(VsSsboInst), LNV_GPU_STEP_INSTANCE},
+        };
+        LnvGpuVertexAttribute va[2] = {
+            {0u, LNV_GPU_VERTEX_FLOAT2, 0u, 0u},
+            {1u, LNV_GPU_VERTEX_FLOAT4, 0u, 1u},
+        };
+        LnvGpuColorTarget ct;
+        LnvGpuPipelineDesc pd;
+        memset(&ct, 0, sizeof(ct));
+        ct.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+        memset(&pd, 0, sizeof(pd));
+        pd.size = (uint32_t)sizeof(pd);
+        pd.vertex_shader = vs_ssbo;
+        pd.fragment_shader = ps_vcol;
+        pd.vertex_buffers = vbl;
+        pd.vertex_buffer_count = 2u;
+        pd.attributes = va;
+        pd.attribute_count = 2u;
+        pd.color_targets = &ct;
+        pd.color_target_count = 1u;
+        LNV_REQUIRE(lnv_gpu_pipeline_create(f.dev, &pd, &pipe_ssbo) == LNV_OK);
+    }
+    {
+        LnvGpuVertexBufferLayout vbl[2] = {
+            {sizeof(Vtx), LNV_GPU_STEP_VERTEX},
+            {sizeof(CsArrayInst), LNV_GPU_STEP_INSTANCE},
+        };
+        LnvGpuVertexAttribute va[4] = {
+            {0u, LNV_GPU_VERTEX_FLOAT2, 0u, 0u},
+            {1u, LNV_GPU_VERTEX_FLOAT2, 8u, 0u},
+            {2u, LNV_GPU_VERTEX_FLOAT4, 0u, 1u},
+            {3u, LNV_GPU_VERTEX_FLOAT, 16u, 1u},
+        };
+        LnvGpuColorTarget ct;
+        LnvGpuPipelineDesc pd;
+        memset(&ct, 0, sizeof(ct));
+        ct.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+        memset(&pd, 0, sizeof(pd));
+        pd.size = (uint32_t)sizeof(pd);
+        pd.vertex_shader = vs_arr;
+        pd.fragment_shader = ps_arr;
+        pd.vertex_buffers = vbl;
+        pd.vertex_buffer_count = 2u;
+        pd.attributes = va;
+        pd.attribute_count = 4u;
+        pd.color_targets = &ct;
+        pd.color_target_count = 1u;
+        LNV_REQUIRE(lnv_gpu_pipeline_create(f.dev, &pd, &pipe_arr) == LNV_OK);
+    }
+
+    /* Storage buffers:
+     * in_buf slice 0: [red (1,0,0,1), blue (0,0,1,1)] (used by cs_fill mip 0 & cs_fill_array)
+     * in_buf slice 1 (offset = align): [blue (0,0,1,1)] (used by cs_fill mip 1)
+     * in_buf slice 2 (offset = 2*align): [green (0,1,0,1)] (used by dispatch_indirect & vs_ssbo_inst white scale) */
+    {
+        unsigned char in_init[256 * 3];
+        float red[4] = {1.0f, 0.0f, 0.0f, 1.0f};
+        float green[4] = {0.0f, 1.0f, 0.0f, 1.0f};
+        float blue[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+        float white[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+        memset(in_init, 0, sizeof(in_init));
+        memcpy(in_init + 0u, red, sizeof(red));
+        memcpy(in_init + 16u, blue, sizeof(blue));
+        memcpy(in_init + align, blue, sizeof(blue));
+        memcpy(in_init + align * 2u, green, sizeof(green));
+        memcpy(in_init + align * 2u + 16u, white, sizeof(white));
+
+        memset(&bd, 0, sizeof(bd));
+        bd.size = (uint32_t)sizeof(bd);
+        bd.byte_size = in_size;
+        bd.memory = LNV_GPU_MEMORY_GPU;
+        bd.usage = LNV_GPU_BUFFER_STORAGE | LNV_GPU_BUFFER_COPY_DST;
+        LNV_REQUIRE(lnv_gpu_buffer_create(f.dev, &bd, in_init, &in_buf) == LNV_OK);
+    }
+    {
+        /* Input args for cs_write_indirect:
+         * offset 0:  DrawIndirect(6, 1, 0, 1) -> left half, first_instance=1 (green)
+         * offset 16: DrawIndexedIndirect(6, 1, 0, 0) + offset 32: first_instance=2 (blue)
+         * offset 48: DispatchIndirect(1, 1, 1, 0) */
+        uint32_t ind_params[16] = {
+            6u, 1u, 0u, 1u,
+            6u, 1u, 0u, 0u,
+            2u, 0u, 0u, 0u,
+            1u, 1u, 1u, 0u,
+        };
+        memset(&bd, 0, sizeof(bd));
+        bd.size = (uint32_t)sizeof(bd);
+        bd.byte_size = sizeof(ind_params);
+        bd.memory = LNV_GPU_MEMORY_GPU;
+        bd.usage = LNV_GPU_BUFFER_STORAGE;
+        LNV_REQUIRE(lnv_gpu_buffer_create(f.dev, &bd, ind_params, &ind_in) == LNV_OK);
+    }
+
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = 64u;
+    bd.memory = LNV_GPU_MEMORY_GPU;
+    bd.usage = LNV_GPU_BUFFER_STORAGE | LNV_GPU_BUFFER_COPY_SRC;
+    LNV_REQUIRE(lnv_gpu_buffer_create(f.dev, &bd, NULL, &out_buf) == LNV_OK);
+
+    bd.byte_size = 128u;
+    bd.usage = LNV_GPU_BUFFER_STORAGE | LNV_GPU_BUFFER_INDIRECT;
+    LNV_REQUIRE(lnv_gpu_buffer_create(f.dev, &bd, NULL, &ind_buf) == LNV_OK);
+
+    bd.byte_size = 64u;
+    bd.memory = LNV_GPU_MEMORY_READBACK;
+    bd.usage = LNV_GPU_BUFFER_COPY_DST;
+    LNV_REQUIRE(lnv_gpu_buffer_create(f.dev, &bd, NULL, &rb_u32) == LNV_OK);
+    bd.byte_size = 4u * LNV_GPU_COPY_PITCH_ALIGNMENT;
+    LNV_REQUIRE(lnv_gpu_buffer_create(f.dev, &bd, NULL, &rb_px) == LNV_OK);
+
+    /* Vertex & index buffers for indirect draw test */
+    {
+        VsSsboPos left_v[6] = {
+            {-1.0f, -1.0f}, {0.0f, -1.0f}, {0.0f, 1.0f},
+            {-1.0f, -1.0f}, {0.0f, 1.0f}, {-1.0f, 1.0f},
+        };
+        VsSsboPos right_v[4] = {
+            {0.0f, -1.0f}, {1.0f, -1.0f}, {1.0f, 1.0f}, {0.0f, 1.0f},
+        };
+        uint16_t right_idx[6] = {0u, 1u, 2u, 0u, 2u, 3u};
+        VsSsboInst inst_v[3] = {
+            {1.0f, 0.0f, 0.0f, 1.0f}, /* instance 0: red */
+            {0.0f, 1.0f, 0.0f, 1.0f}, /* instance 1: green */
+            {0.0f, 0.0f, 1.0f, 1.0f}, /* instance 2: blue */
+        };
+        memset(&bd, 0, sizeof(bd));
+        bd.size = (uint32_t)sizeof(bd);
+        bd.memory = LNV_GPU_MEMORY_GPU;
+        bd.usage = LNV_GPU_BUFFER_VERTEX;
+        bd.byte_size = sizeof(left_v);
+        LNV_REQUIRE(lnv_gpu_buffer_create(f.dev, &bd, left_v, &vb_left) == LNV_OK);
+        bd.byte_size = sizeof(right_v);
+        LNV_REQUIRE(lnv_gpu_buffer_create(f.dev, &bd, right_v, &vb_right) == LNV_OK);
+        bd.byte_size = sizeof(inst_v);
+        LNV_REQUIRE(lnv_gpu_buffer_create(f.dev, &bd, inst_v, &vb_inst) == LNV_OK);
+        bd.usage = LNV_GPU_BUFFER_INDEX;
+        bd.byte_size = sizeof(right_idx);
+        LNV_REQUIRE(lnv_gpu_buffer_create(f.dev, &bd, right_idx, &ib) == LNV_OK);
+    }
+
+    /* Storage textures: 8x8 2-mip 2D, 4x4 2-layer 2D_ARRAY, 4x4 1-mip 2D */
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.width = 8u;
+    td.height = 8u;
+    td.mip_levels = 2u;
+    td.usage = LNV_GPU_TEXTURE_STORAGE | LNV_GPU_TEXTURE_SAMPLED | LNV_GPU_TEXTURE_COPY_SRC;
+    LNV_REQUIRE(lnv_gpu_texture_create(f.dev, &td, NULL, &rw_tex) == LNV_OK);
+
+    td.width = 4u;
+    td.height = 4u;
+    td.mip_levels = 1u;
+    td.dimension = LNV_GPU_TEXTURE_DIMENSION_2D_ARRAY;
+    td.array_layers = 2u;
+    LNV_REQUIRE(lnv_gpu_texture_create(f.dev, &td, NULL, &rw_arr) == LNV_OK);
+
+    td.dimension = LNV_GPU_TEXTURE_DIMENSION_2D;
+    td.array_layers = 1u;
+    LNV_REQUIRE(lnv_gpu_texture_create(f.dev, &td, NULL, &rw_tex2) == LNV_OK);
+
+    /* ---- Part A: Compute fill (2D mip 0/1 + 2D_ARRAY + SSBO) -> Render sample + Readback ---- */
+    {
+        LnvGpuTransient vt, inst_t;
+        Params p;
+        LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_frame_alloc(f.dev, 12u * sizeof(Vtx), 16u, &vt) == LNV_OK);
+        render_quad((Vtx *)vt.data, -1.0f, -1.0f, 0.0f, 1.0f);       /* left half: rw_tex mip 0 */
+        render_quad((Vtx *)vt.data + 6, 0.0f, -1.0f, 1.0f, 1.0f);    /* right half: rw_arr layer 1 */
+        LNV_REQUIRE(lnv_gpu_frame_alloc(f.dev, sizeof(CsArrayInst), 16u, &inst_t) == LNV_OK);
+        {
+            CsArrayInst *ai = (CsArrayInst *)inst_t.data;
+            ai->rx = 0.0f;
+            ai->ry = 0.0f;
+            ai->sx = 1.0f;
+            ai->sy = 1.0f;
+            ai->layer = 1.0f;
+        }
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
+
+        lnv_gpu_cmd_begin_compute_pass(cmd);
+        lnv_gpu_cmd_set_compute_pipeline(cmd, cpipe_fill);
+        /* Dispatch 1: fill rw_tex mip 0 red (8x8 = 2x2 groups of 4x4) */
+        memset(bge, 0, sizeof(bge));
+        bge[0].binding = 1u;
+        bge[0].buffer = in_buf;
+        bge[0].offset = 0u;
+        bge[0].range = 16u;
+        bge[1].binding = 2u;
+        bge[1].buffer = out_buf;
+        bge[1].offset = 0u;
+        bge[1].range = 64u;
+        bgd.entries = bge;
+        bgd.entry_count = 2u;
+        lnv_gpu_cmd_set_bind_group(cmd, 0u, &bgd);
+        memset(bge, 0, sizeof(bge));
+        bge[0].binding = 6u;
+        bge[0].texture = rw_tex;
+        bge[0].mip_level = 0u;
+        bgd.entry_count = 1u;
+        lnv_gpu_cmd_set_bind_group(cmd, 1u, &bgd);
+        lnv_gpu_cmd_dispatch(cmd, 2u, 2u, 1u);
+
+        /* Dispatch 2: fill rw_tex mip 1 blue (4x4 = 1x1 group) + writes out_buf[0..15] = 100..115 */
+        memset(bge, 0, sizeof(bge));
+        bge[0].binding = 1u;
+        bge[0].buffer = in_buf;
+        bge[0].offset = align;
+        bge[0].range = 16u;
+        bge[1].binding = 2u;
+        bge[1].buffer = out_buf;
+        bge[1].offset = 0u;
+        bge[1].range = 64u;
+        bgd.entry_count = 2u;
+        lnv_gpu_cmd_set_bind_group(cmd, 0u, &bgd);
+        memset(bge, 0, sizeof(bge));
+        bge[0].binding = 6u;
+        bge[0].texture = rw_tex;
+        bge[0].mip_level = 1u;
+        bgd.entry_count = 1u;
+        lnv_gpu_cmd_set_bind_group(cmd, 1u, &bgd);
+        lnv_gpu_cmd_dispatch(cmd, 1u, 1u, 1u);
+
+        /* Dispatch 3: fill rw_arr 2 layers (layer 0 = red, layer 1 = blue) */
+        lnv_gpu_cmd_set_compute_pipeline(cmd, cpipe_arr);
+        memset(bge, 0, sizeof(bge));
+        bge[0].binding = 1u;
+        bge[0].buffer = in_buf;
+        bge[0].offset = 0u;
+        bge[0].range = 32u;
+        bgd.entry_count = 1u;
+        lnv_gpu_cmd_set_bind_group(cmd, 0u, &bgd);
+        memset(bge, 0, sizeof(bge));
+        bge[0].binding = 7u;
+        bge[0].texture = rw_arr;
+        bgd.entry_count = 1u;
+        lnv_gpu_cmd_set_bind_group(cmd, 1u, &bgd);
+        lnv_gpu_cmd_dispatch(cmd, 1u, 1u, 2u);
+        lnv_gpu_cmd_end_compute_pass(cmd);
+
+        /* Copy out_buf & rw_tex mip 1 to readback buffers */
+        lnv_gpu_cmd_copy_buffer(cmd, out_buf, 0u, rb_u32, 0u, 64u);
+        memset(&reg, 0, sizeof(reg));
+        reg.mip = 1u;
+        reg.width = 4u;
+        reg.height = 4u;
+        lnv_gpu_cmd_copy_texture_to_buffer(cmd, rw_tex, &reg, rb_px, 0u, LNV_GPU_COPY_PITCH_ALIGNMENT);
+
+        /* Render pass: sample rw_tex (mip 0 -> red) on left half, rw_arr (layer 1 -> blue) on right half */
+        {
+            LnvGpuColorAttachment ca;
+            LnvGpuRenderPassDesc rp;
+            memset(&ca, 0, sizeof(ca));
+            ca.texture = f.rt;
+            ca.load = LNV_GPU_LOAD_CLEAR;
+            ca.clear[3] = 1.0f;
+            rp = lnv_gpu_render_pass_desc_default();
+            rp.color = &ca;
+            rp.color_count = 1u;
+            lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+            lnv_gpu_cmd_set_pipeline(cmd, f.tex);
+            lnv_gpu_cmd_set_vertex_buffer(cmd, 0u, vt.buffer, vt.offset);
+            memset(&p, 0, sizeof(p));
+            lnv_gpu_cmd_push_uniforms(cmd, 0u, 0u, &p, sizeof(p));
+            memset(bge, 0, sizeof(bge));
+            bge[0].binding = 0u;
+            bge[0].texture = rw_tex;
+            bge[1].binding = 1u;
+            bge[1].sampler = f.nearest;
+            bgd.entry_count = 2u;
+            lnv_gpu_cmd_set_bind_group(cmd, 1u, &bgd);
+            lnv_gpu_cmd_draw(cmd, 6u, 1u, 0u, 0u);
+
+            lnv_gpu_cmd_set_pipeline(cmd, pipe_arr);
+            lnv_gpu_cmd_set_vertex_buffer(cmd, 0u, vt.buffer, vt.offset + 6u * sizeof(Vtx));
+            lnv_gpu_cmd_set_vertex_buffer(cmd, 1u, inst_t.buffer, inst_t.offset);
+            memset(bge, 0, sizeof(bge));
+            bge[0].binding = 1u;
+            bge[0].sampler = f.nearest;
+            bge[1].binding = 2u;
+            bge[1].texture = rw_arr;
+            bgd.entry_count = 2u;
+            lnv_gpu_cmd_set_bind_group(cmd, 1u, &bgd);
+            lnv_gpu_cmd_draw(cmd, 6u, 1u, 0u, 0u);
+            lnv_gpu_cmd_end_render_pass(cmd);
+        }
+        LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+        LNV_CHECK_OK(lnv_gpu_wait_idle(f.dev));
+
+        memset(out_vals, 0, sizeof(out_vals));
+        LNV_CHECK_OK(lnv_gpu_buffer_read(f.dev, rb_u32, 0u, out_vals, sizeof(out_vals)));
+        for (i = 0; i < 16u; ++i) LNV_CHECK_EQ_U64(out_vals[i], 100u + i);
+
+        memset(mip1_px, 0, sizeof(mip1_px));
+        LNV_CHECK_OK(lnv_gpu_buffer_read(f.dev, rb_px, 0u, mip1_px, sizeof(mip1_px)));
+        LNV_CHECK_EQ_U64(mip1_px[0], 0u);
+        LNV_CHECK_EQ_U64(mip1_px[1], 0u);
+        LNV_CHECK_EQ_U64(mip1_px[2], 255u);
+        LNV_CHECK_EQ_U64(mip1_px[3], 255u);
+
+        LNV_REQUIRE(render_read_rt(&f, px));
+        CHECK_PX(px, 16, 32, 255, 0, 0, 255); /* rw_tex mip 0 -> red */
+        CHECK_PX(px, 48, 32, 0, 0, 255, 255); /* rw_arr layer 1 -> blue */
+    }
+
+    /* ---- Part B: GPU-driven indirect dispatch + draw_indirect + draw_indexed_indirect + VS SSBO ---- */
+    {
+        LnvGpuBuffer white_buf = {0};
+        float white[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+        LnvGpuColorAttachment ca;
+        LnvGpuRenderPassDesc rp;
+        memset(&bd, 0, sizeof(bd));
+        bd.size = (uint32_t)sizeof(bd);
+        bd.byte_size = sizeof(white);
+        bd.memory = LNV_GPU_MEMORY_GPU;
+        bd.usage = LNV_GPU_BUFFER_STORAGE;
+        LNV_REQUIRE(lnv_gpu_buffer_create(f.dev, &bd, white, &white_buf) == LNV_OK);
+
+        LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
+
+        lnv_gpu_cmd_begin_compute_pass(cmd);
+        /* 1. Compute writes indirect args into ind_buf */
+        lnv_gpu_cmd_set_compute_pipeline(cmd, cpipe_ind);
+        memset(bge, 0, sizeof(bge));
+        bge[0].binding = 1u;
+        bge[0].buffer = ind_in;
+        bge[1].binding = 2u;
+        bge[1].buffer = ind_buf;
+        bgd.entries = bge;
+        bgd.entry_count = 2u;
+        lnv_gpu_cmd_set_bind_group(cmd, 0u, &bgd);
+        lnv_gpu_cmd_dispatch(cmd, 1u, 1u, 1u);
+
+        /* 2. dispatch_indirect reads ind_buf[64] = (1,1,1) and fills rw_tex2 green */
+        lnv_gpu_cmd_set_compute_pipeline(cmd, cpipe_fill);
+        memset(bge, 0, sizeof(bge));
+        bge[0].binding = 1u;
+        bge[0].buffer = in_buf;
+        bge[0].offset = align * 2u;
+        bge[0].range = 16u;
+        bge[1].binding = 2u;
+        bge[1].buffer = out_buf;
+        bgd.entry_count = 2u;
+        lnv_gpu_cmd_set_bind_group(cmd, 0u, &bgd);
+        memset(bge, 0, sizeof(bge));
+        bge[0].binding = 6u;
+        bge[0].texture = rw_tex2;
+        bgd.entry_count = 1u;
+        lnv_gpu_cmd_set_bind_group(cmd, 1u, &bgd);
+        lnv_gpu_cmd_dispatch_indirect(cmd, ind_buf, 64u);
+        lnv_gpu_cmd_end_compute_pass(cmd);
+
+        /* Copy rw_tex2 -> rb_px */
+        memset(&reg, 0, sizeof(reg));
+        reg.width = 4u;
+        reg.height = 4u;
+        lnv_gpu_cmd_copy_texture_to_buffer(cmd, rw_tex2, &reg, rb_px, 0u, LNV_GPU_COPY_PITCH_ALIGNMENT);
+
+        /* 3. Render pass in the SAME frame: draw_indirect (left, first_instance=1 -> green) &
+         *    draw_indexed_indirect (right, first_instance=2 -> blue), reading white scale from VS SSBO. */
+        memset(&ca, 0, sizeof(ca));
+        ca.texture = f.rt;
+        ca.load = LNV_GPU_LOAD_CLEAR;
+        ca.clear[3] = 1.0f;
+        rp = lnv_gpu_render_pass_desc_default();
+        rp.color = &ca;
+        rp.color_count = 1u;
+        lnv_gpu_cmd_begin_render_pass(cmd, &rp);
+        lnv_gpu_cmd_set_pipeline(cmd, pipe_ssbo);
+        memset(bge, 0, sizeof(bge));
+        bge[0].binding = 1u;
+        bge[0].buffer = white_buf;
+        bgd.entries = bge;
+        bgd.entry_count = 1u;
+        lnv_gpu_cmd_set_bind_group(cmd, 0u, &bgd);
+        lnv_gpu_cmd_set_vertex_buffer(cmd, 0u, vb_left, 0u);
+        lnv_gpu_cmd_set_vertex_buffer(cmd, 1u, vb_inst, 0u);
+        lnv_gpu_cmd_draw_indirect(cmd, ind_buf, 0u);
+
+        lnv_gpu_cmd_set_vertex_buffer(cmd, 0u, vb_right, 0u);
+        lnv_gpu_cmd_set_index_buffer(cmd, ib, 0u, LNV_GPU_INDEX_U16);
+        lnv_gpu_cmd_draw_indexed_indirect(cmd, ind_buf, 32u);
+        lnv_gpu_cmd_end_render_pass(cmd);
+
+        LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+        LNV_CHECK_OK(lnv_gpu_wait_idle(f.dev));
+
+        memset(tex2_px, 0, sizeof(tex2_px));
+        LNV_CHECK_OK(lnv_gpu_buffer_read(f.dev, rb_px, 0u, tex2_px, sizeof(tex2_px)));
+        LNV_CHECK_EQ_U64(tex2_px[0], 0u);
+        LNV_CHECK_EQ_U64(tex2_px[1], 255u);
+        LNV_CHECK_EQ_U64(tex2_px[2], 0u);
+        LNV_CHECK_EQ_U64(tex2_px[3], 255u);
+
+        LNV_REQUIRE(render_read_rt(&f, px));
+        CHECK_PX(px, 16, 32, 0, 255, 0, 255); /* draw_indirect first_instance=1 -> green */
+        CHECK_PX(px, 48, 32, 0, 0, 255, 255); /* draw_indexed_indirect first_instance=2 -> blue */
+        lnv_gpu_buffer_destroy(f.dev, white_buf);
+    }
+
+    /* ---- Part C: Device loss recovery with live compute pipeline & storage resources ---- */
+    LNV_CHECK_OK(lnv_gpu_device_simulate_loss(f.dev));
+    LNV_CHECK_OK(lnv_gpu_device_recover(f.dev));
+    {
+        float magenta[4] = {1.0f, 0.0f, 1.0f, 1.0f};
+        LNV_REQUIRE(lnv_gpu_begin_frame(f.dev, NULL) == LNV_OK);
+        LNV_CHECK_OK(lnv_gpu_buffer_update(f.dev, in_buf, 0u, magenta, sizeof(magenta)));
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(f.dev, &cmd) == LNV_OK);
+        lnv_gpu_cmd_begin_compute_pass(cmd);
+        lnv_gpu_cmd_set_compute_pipeline(cmd, cpipe_fill);
+        memset(bge, 0, sizeof(bge));
+        bge[0].binding = 1u;
+        bge[0].buffer = in_buf;
+        bge[0].offset = 0u;
+        bge[0].range = 16u;
+        bge[1].binding = 2u;
+        bge[1].buffer = out_buf;
+        bgd.entries = bge;
+        bgd.entry_count = 2u;
+        lnv_gpu_cmd_set_bind_group(cmd, 0u, &bgd);
+        memset(bge, 0, sizeof(bge));
+        bge[0].binding = 6u;
+        bge[0].texture = rw_tex2;
+        bgd.entry_count = 1u;
+        lnv_gpu_cmd_set_bind_group(cmd, 1u, &bgd);
+        lnv_gpu_cmd_dispatch(cmd, 1u, 1u, 1u);
+        lnv_gpu_cmd_end_compute_pass(cmd);
+        lnv_gpu_cmd_copy_buffer(cmd, out_buf, 0u, rb_u32, 0u, 64u);
+        memset(&reg, 0, sizeof(reg));
+        reg.width = 4u;
+        reg.height = 4u;
+        lnv_gpu_cmd_copy_texture_to_buffer(cmd, rw_tex2, &reg, rb_px, 0u, LNV_GPU_COPY_PITCH_ALIGNMENT);
+        LNV_CHECK_OK(lnv_gpu_submit(f.dev, cmd));
+        LNV_CHECK_OK(lnv_gpu_end_frame(f.dev));
+        LNV_CHECK_OK(lnv_gpu_wait_idle(f.dev));
+
+        memset(out_vals, 0, sizeof(out_vals));
+        LNV_CHECK_OK(lnv_gpu_buffer_read(f.dev, rb_u32, 0u, out_vals, sizeof(out_vals)));
+        for (i = 0; i < 16u; ++i) LNV_CHECK_EQ_U64(out_vals[i], 100u + i);
+        memset(tex2_px, 0, sizeof(tex2_px));
+        LNV_CHECK_OK(lnv_gpu_buffer_read(f.dev, rb_px, 0u, tex2_px, sizeof(tex2_px)));
+        LNV_CHECK_EQ_U64(tex2_px[0], 255u);
+        LNV_CHECK_EQ_U64(tex2_px[1], 0u);
+        LNV_CHECK_EQ_U64(tex2_px[2], 255u);
+        LNV_CHECK_EQ_U64(tex2_px[3], 255u);
+    }
+
+    lnv_gpu_texture_destroy(f.dev, rw_tex2);
+    lnv_gpu_texture_destroy(f.dev, rw_arr);
+    lnv_gpu_texture_destroy(f.dev, rw_tex);
+    lnv_gpu_buffer_destroy(f.dev, ib);
+    lnv_gpu_buffer_destroy(f.dev, vb_inst);
+    lnv_gpu_buffer_destroy(f.dev, vb_right);
+    lnv_gpu_buffer_destroy(f.dev, vb_left);
+    lnv_gpu_buffer_destroy(f.dev, rb_px);
+    lnv_gpu_buffer_destroy(f.dev, rb_u32);
+    lnv_gpu_buffer_destroy(f.dev, ind_buf);
+    lnv_gpu_buffer_destroy(f.dev, ind_in);
+    lnv_gpu_buffer_destroy(f.dev, out_buf);
+    lnv_gpu_buffer_destroy(f.dev, in_buf);
+    lnv_gpu_pipeline_destroy(f.dev, pipe_arr);
+    lnv_gpu_pipeline_destroy(f.dev, pipe_ssbo);
+    lnv_gpu_compute_pipeline_destroy(f.dev, cpipe_ind);
+    lnv_gpu_compute_pipeline_destroy(f.dev, cpipe_arr);
+    lnv_gpu_compute_pipeline_destroy(f.dev, cpipe_fill);
+    lnv_gpu_shader_destroy(f.dev, ps_arr);
+    lnv_gpu_shader_destroy(f.dev, vs_arr);
+    lnv_gpu_shader_destroy(f.dev, ps_vcol);
+    lnv_gpu_shader_destroy(f.dev, vs_ssbo);
+    lnv_gpu_shader_destroy(f.dev, cs_ind);
+    lnv_gpu_shader_destroy(f.dev, cs_arr);
+    lnv_gpu_shader_destroy(f.dev, cs_fill);
+    render_fx_destroy(&f, __LINE__);
+}
+
 #define RENDER_TESTS(X) \
     X(clear)            \
     X(uniform_quad)     \
@@ -1481,7 +2032,8 @@ static void t_cube_and_copy_texture(LnvGpuBackend backend)
     X(stencil_mask)     \
     X(shadow_depth_only_and_pcf) \
     X(msaa_resolve)     \
-    X(cube_and_copy_texture)
+    X(cube_and_copy_texture) \
+    X(compute_and_indirect)
 
 #if defined(LNV_TEST_D3D11)
 #  define D3D11_WRAP(name) static void d3d11_##name(void) { t_##name(LNV_GPU_BACKEND_D3D11); }

@@ -410,6 +410,10 @@ LNV_INLINE bool lnv_shader_render2d_vs_main(LnvGpuShaderFormat format, LnvGpuSha
     out->bindings = lnv_shader_render2d_vs_main_bindings;
     out->binding_count = 1u;
     out->debug_name = "render2d.vs_main";
+    out->workgroup_size[0] = 0u;
+    out->workgroup_size[1] = 0u;
+    out->workgroup_size[2] = 0u;
+    out->flags = 0u;
     switch (format) {
 #if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D11)
     case LNV_GPU_SHADER_DXBC:
@@ -8913,6 +8917,10 @@ LNV_INLINE bool lnv_shader_render2d_ps_main(LnvGpuShaderFormat format, LnvGpuSha
     out->bindings = lnv_shader_render2d_ps_main_bindings;
     out->binding_count = 11u;
     out->debug_name = "render2d.ps_main";
+    out->workgroup_size[0] = 0u;
+    out->workgroup_size[1] = 0u;
+    out->workgroup_size[2] = 0u;
+    out->flags = 0u;
     switch (format) {
 #if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D11)
     case LNV_GPU_SHADER_DXBC:
@@ -9137,6 +9145,10 @@ LNV_INLINE bool lnv_shader_render2d_vs_path(LnvGpuShaderFormat format, LnvGpuSha
     out->bindings = lnv_shader_render2d_vs_path_bindings;
     out->binding_count = 1u;
     out->debug_name = "render2d.vs_path";
+    out->workgroup_size[0] = 0u;
+    out->workgroup_size[1] = 0u;
+    out->workgroup_size[2] = 0u;
+    out->flags = 0u;
     switch (format) {
 #if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D11)
     case LNV_GPU_SHADER_DXBC:
@@ -10221,6 +10233,10 @@ LNV_INLINE bool lnv_shader_render2d_ps_path(LnvGpuShaderFormat format, LnvGpuSha
     out->bindings = lnv_shader_render2d_ps_path_bindings;
     out->binding_count = 6u;
     out->debug_name = "render2d.ps_path";
+    out->workgroup_size[0] = 0u;
+    out->workgroup_size[1] = 0u;
+    out->workgroup_size[2] = 0u;
+    out->flags = 0u;
     switch (format) {
 #if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D11)
     case LNV_GPU_SHADER_DXBC:
@@ -10541,6 +10557,10 @@ LNV_INLINE bool lnv_shader_render2d_vs_custom(LnvGpuShaderFormat format, LnvGpuS
     out->bindings = lnv_shader_render2d_vs_custom_bindings;
     out->binding_count = 1u;
     out->debug_name = "render2d.vs_custom";
+    out->workgroup_size[0] = 0u;
+    out->workgroup_size[1] = 0u;
+    out->workgroup_size[2] = 0u;
+    out->flags = 0u;
     switch (format) {
 #if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D11)
     case LNV_GPU_SHADER_DXBC:

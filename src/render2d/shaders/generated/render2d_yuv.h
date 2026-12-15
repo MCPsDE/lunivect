@@ -399,6 +399,10 @@ LNV_INLINE bool lnv_shader_render2d_yuv_vs_yuv(LnvGpuShaderFormat format, LnvGpu
     out->bindings = lnv_shader_render2d_yuv_vs_yuv_bindings;
     out->binding_count = 1u;
     out->debug_name = "render2d_yuv.vs_yuv";
+    out->workgroup_size[0] = 0u;
+    out->workgroup_size[1] = 0u;
+    out->workgroup_size[2] = 0u;
+    out->flags = 0u;
     switch (format) {
 #if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D11)
     case LNV_GPU_SHADER_DXBC:
@@ -2136,6 +2140,10 @@ LNV_INLINE bool lnv_shader_render2d_yuv_ps_yuv(LnvGpuShaderFormat format, LnvGpu
     out->bindings = lnv_shader_render2d_yuv_ps_yuv_bindings;
     out->binding_count = 8u;
     out->debug_name = "render2d_yuv.ps_yuv";
+    out->workgroup_size[0] = 0u;
+    out->workgroup_size[1] = 0u;
+    out->workgroup_size[2] = 0u;
+    out->flags = 0u;
     switch (format) {
 #if !LNV_SHADER_PRUNE_ || defined(LNV_GPU_HAS_D3D11)
     case LNV_GPU_SHADER_DXBC:

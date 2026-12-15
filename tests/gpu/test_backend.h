@@ -52,6 +52,7 @@ typedef struct TestBackend {
     uint32_t use_after_free;
     uint32_t double_destroys;
     uint32_t executes, draws, presents, wait_calls, flushes;
+    uint32_t dispatches, indirect_draws, indirect_dispatches;
     LnvGpuCmdType last_stream[TB_MAX_STREAM];
     size_t last_stream_count;
     /* fault injection */
