@@ -6584,6 +6584,11 @@
           "stability": "experimental"
         },
         {
+          "name": "LnvGpuCopyTexture",
+          "header": "lunivect/backend/gpu.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvGpuResolvedBinding",
           "header": "lunivect/backend/gpu.h",
           "stability": "experimental"

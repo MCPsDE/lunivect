@@ -1890,27 +1890,28 @@ static void lnv_vk_record_copy_(LnvVk_ *d, const LnvGpuCmd *c)
         d->dt.vkCmdCopyBuffer(d->cb, LNV_VK_PTR(LnvVkBuffer_, c->u.copy_buffer.src)->buffer,
                               LNV_VK_PTR(LnvVkBuffer_, c->u.copy_buffer.dst)->buffer, 1, &bc);
     } else if (c->type == LNV_GPU_CMD_COPY_TEXTURE) {
-        LnvVkTexture_ *src = LNV_VK_PTR(LnvVkTexture_, c->u.copy_tex_to_tex.src);
-        LnvVkTexture_ *dst = LNV_VK_PTR(LnvVkTexture_, c->u.copy_tex_to_tex.dst);
-        bool same_mip = (src == dst && c->u.copy_tex_to_tex.src_region.mip == c->u.copy_tex_to_tex.dst_region.mip);
+        const LnvGpuCopyTexture *ct = c->u.copy_tex_to_tex;
+        LnvVkTexture_ *src = LNV_VK_PTR(LnvVkTexture_, ct->src);
+        LnvVkTexture_ *dst = LNV_VK_PTR(LnvVkTexture_, ct->dst);
+        bool same_mip = (src == dst && ct->src_region.mip == ct->dst_region.mip);
         VkImageLayout sl = same_mip ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
         VkImageLayout dl = same_mip ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
         VkImageCopy ic;
         LNV_VK_ZERO(ic);
         ic.srcSubresource.aspectMask = lnv_vk_aspect_(src->format);
-        ic.srcSubresource.mipLevel = c->u.copy_tex_to_tex.src_region.mip;
-        ic.srcSubresource.baseArrayLayer = c->u.copy_tex_to_tex.src_region.layer;
+        ic.srcSubresource.mipLevel = ct->src_region.mip;
+        ic.srcSubresource.baseArrayLayer = ct->src_region.layer;
         ic.srcSubresource.layerCount = 1u;
-        ic.srcOffset.x = (int32_t)c->u.copy_tex_to_tex.src_region.x;
-        ic.srcOffset.y = (int32_t)c->u.copy_tex_to_tex.src_region.y;
+        ic.srcOffset.x = (int32_t)ct->src_region.x;
+        ic.srcOffset.y = (int32_t)ct->src_region.y;
         ic.dstSubresource.aspectMask = lnv_vk_aspect_(dst->format);
-        ic.dstSubresource.mipLevel = c->u.copy_tex_to_tex.dst_region.mip;
-        ic.dstSubresource.baseArrayLayer = c->u.copy_tex_to_tex.dst_region.layer;
+        ic.dstSubresource.mipLevel = ct->dst_region.mip;
+        ic.dstSubresource.baseArrayLayer = ct->dst_region.layer;
         ic.dstSubresource.layerCount = 1u;
-        ic.dstOffset.x = (int32_t)c->u.copy_tex_to_tex.dst_region.x;
-        ic.dstOffset.y = (int32_t)c->u.copy_tex_to_tex.dst_region.y;
-        ic.extent.width = c->u.copy_tex_to_tex.src_region.width;
-        ic.extent.height = c->u.copy_tex_to_tex.src_region.height;
+        ic.dstOffset.x = (int32_t)ct->dst_region.x;
+        ic.dstOffset.y = (int32_t)ct->dst_region.y;
+        ic.extent.width = ct->src_region.width;
+        ic.extent.height = ct->src_region.height;
         ic.extent.depth = 1u;
         d->dt.vkCmdCopyImage(d->cb, src->image, sl, dst->image, dl, 1u, &ic);
     } else {
@@ -1985,10 +1986,11 @@ static void lnv_vk_copies_(LnvVk_ *d, const LnvGpuCmd *cmds, size_t count)
             dst = LNV_VK_PTR(const LnvVkTexture_, c->u.copy_texture.texture);
             dst_mip = c->u.copy_texture.region.mip;
         } else if (c->type == LNV_GPU_CMD_COPY_TEXTURE) {
-            src = LNV_VK_PTR(const LnvVkTexture_, c->u.copy_tex_to_tex.src);
-            src_mip = c->u.copy_tex_to_tex.src_region.mip;
-            dst = LNV_VK_PTR(const LnvVkTexture_, c->u.copy_tex_to_tex.dst);
-            dst_mip = c->u.copy_tex_to_tex.dst_region.mip;
+            const LnvGpuCopyTexture *ct = c->u.copy_tex_to_tex;
+            src = LNV_VK_PTR(const LnvVkTexture_, ct->src);
+            src_mip = ct->src_region.mip;
+            dst = LNV_VK_PTR(const LnvVkTexture_, ct->dst);
+            dst_mip = ct->dst_region.mip;
         } else {
             src = LNV_VK_PTR(const LnvVkTexture_, c->u.copy_texture.texture);
             src_mip = c->u.copy_texture.region.mip;
@@ -2012,8 +2014,8 @@ static void lnv_vk_copies_(LnvVk_ *d, const LnvGpuCmd *cmds, size_t count)
             lnv_vk_transition_(d, LNV_VK_PTR(LnvVkTexture_, c->u.copy_texture.texture), src_mip, 1,
                                VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, false);
         } else if (c->type == LNV_GPU_CMD_COPY_TEXTURE) {
-            LnvVkTexture_ *st = LNV_VK_PTR(LnvVkTexture_, c->u.copy_tex_to_tex.src);
-            LnvVkTexture_ *dt = LNV_VK_PTR(LnvVkTexture_, c->u.copy_tex_to_tex.dst);
+            LnvVkTexture_ *st = LNV_VK_PTR(LnvVkTexture_, c->u.copy_tex_to_tex->src);
+            LnvVkTexture_ *dt = LNV_VK_PTR(LnvVkTexture_, c->u.copy_tex_to_tex->dst);
             if (st == dt && src_mip == dst_mip) {
                 lnv_vk_transition_(d, st, src_mip, 1, VK_IMAGE_LAYOUT_GENERAL, false);
             } else {
@@ -2053,8 +2055,8 @@ static void lnv_vk_add_wait_(LnvVk_ *d, LnvVkTexture_ *t)
 static size_t lnv_vk_prepare_pass_(LnvVk_ *d, const LnvGpuCmd *cmds, size_t begin, size_t count)
 {
     const LnvGpuCmd *bp = &cmds[begin];
-    const LnvVkTexture_ *ro_depth = (bp->u.begin_pass.has_depth && bp->u.begin_pass.depth.depth_read_only)
-                                        ? LNV_VK_PTR(const LnvVkTexture_, bp->u.begin_pass.depth.texture)
+    const LnvVkTexture_ *ro_depth = (bp->u.begin_pass.depth != NULL && bp->u.begin_pass.depth->depth_read_only)
+                                        ? LNV_VK_PTR(const LnvVkTexture_, bp->u.begin_pass.depth->texture)
                                         : NULL;
     size_t i;
     uint32_t a;
@@ -2088,8 +2090,8 @@ static size_t lnv_vk_prepare_pass_(LnvVk_ *d, const LnvGpuCmd *cmds, size_t begi
             lnv_vk_transition_(d, rt, att->resolve_mip, 1, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, rt->layers <= 1u);
         }
     }
-    if (bp->u.begin_pass.has_depth) {
-        const LnvGpuPassDepthAttachment *dp = &bp->u.begin_pass.depth;
+    if (bp->u.begin_pass.depth != NULL) {
+        const LnvGpuPassDepthAttachment *dp = bp->u.begin_pass.depth;
         LnvVkTexture_ *dt = LNV_VK_PTR(LnvVkTexture_, dp->texture);
         VkImageLayout dlayout = dp->depth_read_only ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
                                                     : VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
@@ -2157,8 +2159,8 @@ static void lnv_vk_begin_pass_(LnvVk_ *d, const LnvGpuCmd *c)
     ri.layerCount = 1;
     ri.colorAttachmentCount = c->u.begin_pass.count;
     ri.pColorAttachments = c->u.begin_pass.count != 0u ? att : NULL;
-    if (c->u.begin_pass.has_depth) {
-        const LnvGpuPassDepthAttachment *dp = &c->u.begin_pass.depth;
+    if (c->u.begin_pass.depth != NULL) {
+        const LnvGpuPassDepthAttachment *dp = c->u.begin_pass.depth;
         LnvVkTexture_ *dt = LNV_VK_PTR(LnvVkTexture_, dp->texture);
         VkImageView dview = lnv_vk_slice_view_(d, dt, dp->mip_level, dp->array_layer);
         VkImageLayout dlayout = dp->depth_read_only ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL

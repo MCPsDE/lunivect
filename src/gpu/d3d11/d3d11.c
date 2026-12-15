@@ -1589,8 +1589,8 @@ static LnvResult lnv_d3d_begin_pass_(LnvD3D11_ *d, const LnvGpuCmd *c)
             d->pass_rtv_temp[i] = true;
         }
     }
-    if (c->u.begin_pass.has_depth) {
-        const LnvGpuPassDepthAttachment *da = &c->u.begin_pass.depth;
+    if (c->u.begin_pass.depth != NULL) {
+        const LnvGpuPassDepthAttachment *da = c->u.begin_pass.depth;
         const LnvD3DTexture_ *dt = LNV_D3D_PTR(const LnvD3DTexture_, da->texture);
         if (da->mip_level == 0 && da->array_layer == 0 && !da->depth_read_only && dt->dsv != NULL) {
             d->pass_dsv = dt->dsv;
@@ -1612,8 +1612,8 @@ static LnvResult lnv_d3d_begin_pass_(LnvD3D11_ *d, const LnvGpuCmd *c)
         if (a->load == LNV_GPU_LOAD_CLEAR) LNV_COM(d->context, ClearRenderTargetView, d->pass_rtvs[i], a->clear);
         else if (a->load == LNV_GPU_LOAD_DONT_CARE) LNV_COM(d->context1, DiscardView, (ID3D11View *)d->pass_rtvs[i]);
     }
-    if (c->u.begin_pass.has_depth) {
-        const LnvGpuPassDepthAttachment *da = &c->u.begin_pass.depth;
+    if (c->u.begin_pass.depth != NULL) {
+        const LnvGpuPassDepthAttachment *da = c->u.begin_pass.depth;
         UINT clear_flags = 0u;
         bool has_stencil = lnv_gpu_format_has_stencil_(da->format);
         if (da->depth_load == LNV_GPU_LOAD_CLEAR) clear_flags |= D3D11_CLEAR_DEPTH;
@@ -1663,10 +1663,10 @@ static void lnv_d3d_end_pass_(LnvD3D11_ *d, const LnvGpuCmd *begin)
                 LNV_COM(d->context1, DiscardView, (ID3D11View *)d->pass_rtvs[i]);
             }
         }
-        if (begin->u.begin_pass.has_depth && d->pass_dsv != NULL && !begin->u.begin_pass.depth.depth_read_only &&
-            begin->u.begin_pass.depth.depth_store == LNV_GPU_STORE_DONT_CARE &&
-            (!lnv_gpu_format_has_stencil_(begin->u.begin_pass.depth.format) ||
-             begin->u.begin_pass.depth.stencil_store == LNV_GPU_STORE_DONT_CARE)) {
+        if (begin->u.begin_pass.depth != NULL && d->pass_dsv != NULL && !begin->u.begin_pass.depth->depth_read_only &&
+            begin->u.begin_pass.depth->depth_store == LNV_GPU_STORE_DONT_CARE &&
+            (!lnv_gpu_format_has_stencil_(begin->u.begin_pass.depth->format) ||
+             begin->u.begin_pass.depth->stencil_store == LNV_GPU_STORE_DONT_CARE)) {
             LNV_COM(d->context1, DiscardView, (ID3D11View *)d->pass_dsv);
         }
     }
@@ -1942,10 +1942,11 @@ static LnvResult lnv_d3d_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
         }
         case LNV_GPU_CMD_COPY_TEXTURE_TO_BUFFER: r = lnv_d3d_copy_to_readback_(d, frame, c); break;
         case LNV_GPU_CMD_COPY_TEXTURE: {
-            const LnvD3DTexture_ *src = LNV_D3D_PTR(const LnvD3DTexture_, c->u.copy_tex_to_tex.src);
-            const LnvD3DTexture_ *dst = LNV_D3D_PTR(const LnvD3DTexture_, c->u.copy_tex_to_tex.dst);
-            const LnvGpuTextureRegion *sr = &c->u.copy_tex_to_tex.src_region;
-            const LnvGpuTextureRegion *dr = &c->u.copy_tex_to_tex.dst_region;
+            const LnvGpuCopyTexture *ct = c->u.copy_tex_to_tex;
+            const LnvD3DTexture_ *src = LNV_D3D_PTR(const LnvD3DTexture_, ct->src);
+            const LnvD3DTexture_ *dst = LNV_D3D_PTR(const LnvD3DTexture_, ct->dst);
+            const LnvGpuTextureRegion *sr = &ct->src_region;
+            const LnvGpuTextureRegion *dr = &ct->dst_region;
             D3D11_BOX box;
             box.left = sr->x;
             box.right = sr->x + sr->width;

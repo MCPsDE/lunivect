@@ -33,6 +33,7 @@ typedef struct TbPendingOp {
     uint64_t frame;
     LnvGpuCmd cmd;
     LnvGpuPassAttachment atts[LNV_GPU_MAX_COLOR_TARGETS];
+    LnvGpuCopyTexture copy_tex;
 } TbPendingOp;
 
 typedef struct TestBackend {

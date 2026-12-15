@@ -155,14 +155,15 @@ static void lnv_gpu_mip_dims_(const LnvGpuTextureDesc *desc, uint32_t mip, uint3
 
 LNV_STATIC_ASSERT(LNV_GPU_RENDER_PASS_DESC_SIZE_1_0 <= sizeof(LnvGpuRenderPassDesc),
                   "LNV_GPU_RENDER_PASS_DESC_SIZE_1_0 must never exceed sizeof(LnvGpuRenderPassDesc)");
+LNV_STATIC_ASSERT(sizeof(LnvGpuCmd) <= 64u, "LnvGpuCmd must stay within the 64-byte command budget");
 
 void lnv_gpu_cmd_begin_render_pass(LnvGpuCommandBuffer *cmd, const LnvGpuRenderPassDesc *desc)
 {
     static const char fn[] = "lnv_gpu_cmd_begin_render_pass";
     LnvGpuDevice *dev;
     LnvGpuPassAttachment *atts = NULL;
-    LnvGpuPassDepthAttachment depth_att;
-    bool has_depth = false, have_size = false;
+    LnvGpuPassDepthAttachment *depth_att = NULL;
+    bool have_size = false;
     LnvGpuCmd *c;
     uint32_t i, j, w = 0, h = 0, samples = 1u;
     if (!lnv_gpu_cmd_usable_(cmd)) return;
@@ -327,7 +328,6 @@ void lnv_gpu_cmd_begin_render_pass(LnvGpuCommandBuffer *cmd, const LnvGpuRenderP
         cmd->pass_textures[i] = a->texture.id;
     }
 
-    memset(&depth_att, 0, sizeof(depth_att));
     if (desc->depth_stencil != NULL) {
         const LnvGpuDepthStencilAttachment *da = desc->depth_stencil;
         const LnvGpuTextureRec_ *drec = lnv_gpu_texture_rec_(dev, da->texture);
@@ -380,38 +380,42 @@ void lnv_gpu_cmd_begin_render_pass(LnvGpuCommandBuffer *cmd, const LnvGpuRenderP
                               (unsigned)samples);
             return;
         }
-        has_depth = true;
-        depth_att.texture = drec->native;
-        depth_att.format = drec->desc.format;
-        depth_att.mip_level = da->mip_level;
-        depth_att.array_layer = da->array_layer;
-        depth_att.depth_load = da->depth_load;
-        depth_att.depth_store = da->depth_store;
-        depth_att.clear_depth = da->clear_depth;
-        depth_att.stencil_load = da->stencil_load;
-        depth_att.stencil_store = da->stencil_store;
-        depth_att.clear_stencil = da->clear_stencil & 0xFFu;
-        depth_att.depth_read_only = da->depth_read_only;
+        depth_att = (LnvGpuPassDepthAttachment *)lnv_arena_alloc_zero(
+            &dev->frame_arena, sizeof(LnvGpuPassDepthAttachment), LNV_ALIGNOF(LnvGpuPassDepthAttachment));
+        if (depth_att == NULL) {
+            lnv_gpu_cmd_fail_(cmd, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
+            return;
+        }
+        depth_att->texture = drec->native;
+        depth_att->format = drec->desc.format;
+        depth_att->mip_level = da->mip_level;
+        depth_att->array_layer = da->array_layer;
+        depth_att->depth_load = da->depth_load;
+        depth_att->depth_store = da->depth_store;
+        depth_att->clear_depth = da->clear_depth;
+        depth_att->stencil_load = da->stencil_load;
+        depth_att->stencil_store = da->stencil_store;
+        depth_att->clear_stencil = da->clear_stencil & 0xFFu;
+        depth_att->depth_read_only = da->depth_read_only;
     }
 
     c = lnv_gpu_cmd_push_(cmd, LNV_GPU_CMD_BEGIN_PASS);
     if (c == NULL) return;
     c->u.begin_pass.attachments = atts;
+    c->u.begin_pass.depth = depth_att;
     c->u.begin_pass.count = desc->color_count;
     c->u.begin_pass.width = w;
     c->u.begin_pass.height = h;
     c->u.begin_pass.sample_count = samples;
-    c->u.begin_pass.has_depth = has_depth;
-    c->u.begin_pass.depth = depth_att;
     cmd->in_pass = true;
     cmd->pass_count = desc->color_count;
     cmd->pass_width = w;
     cmd->pass_height = h;
     cmd->pass_sample_count = samples;
-    cmd->pass_has_depth = has_depth;
-    cmd->pass_depth_read_only = has_depth ? depth_att.depth_read_only : false;
-    cmd->pass_depth_format = has_depth ? depth_att.format : LNV_GPU_FORMAT_UNDEFINED;
-    cmd->pass_depth_texture = has_depth ? desc->depth_stencil->texture.id : 0;
+    cmd->pass_has_depth = depth_att != NULL;
+    cmd->pass_depth_read_only = depth_att != NULL ? depth_att->depth_read_only : false;
+    cmd->pass_depth_format = depth_att != NULL ? depth_att->format : LNV_GPU_FORMAT_UNDEFINED;
+    cmd->pass_depth_texture = depth_att != NULL ? desc->depth_stencil->texture.id : 0;
     cmd->pipeline = 0;
     memset(cmd->vb_id, 0, sizeof(cmd->vb_id));
     cmd->ib_id = 0;
@@ -1112,13 +1116,22 @@ void lnv_gpu_cmd_copy_texture(LnvGpuCommandBuffer *cmd, LnvGpuTexture src, const
                           "%s: source and destination rectangles overlap on the same subresource", fn);
         return;
     }
-    c = lnv_gpu_cmd_push_(cmd, LNV_GPU_CMD_COPY_TEXTURE);
-    if (c == NULL) return;
-    c->u.copy_tex_to_tex.src = s->native;
-    c->u.copy_tex_to_tex.src_region = sr;
-    c->u.copy_tex_to_tex.dst = d->native;
-    c->u.copy_tex_to_tex.dst_region = dr;
-    c->u.copy_tex_to_tex.format = s->desc.format;
+    {
+        LnvGpuCopyTexture *ct = (LnvGpuCopyTexture *)lnv_arena_alloc_zero(
+            &dev->frame_arena, sizeof(LnvGpuCopyTexture), LNV_ALIGNOF(LnvGpuCopyTexture));
+        if (ct == NULL) {
+            lnv_gpu_cmd_fail_(cmd, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
+            return;
+        }
+        c = lnv_gpu_cmd_push_(cmd, LNV_GPU_CMD_COPY_TEXTURE);
+        if (c == NULL) return;
+        ct->src = s->native;
+        ct->src_region = sr;
+        ct->dst = d->native;
+        ct->dst_region = dr;
+        ct->format = s->desc.format;
+        c->u.copy_tex_to_tex = ct;
+    }
 }
 
 /* ==== GPU timing scopes (RFC-0005) ============================================================================ */

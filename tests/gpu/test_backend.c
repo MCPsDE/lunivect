@@ -221,8 +221,14 @@ static void tb_queue_(TestBackend *tb, uint64_t frame, const LnvGpuCmd *c)
     op->frame = frame;
     op->cmd = *c;
     if (c->type == LNV_GPU_CMD_BEGIN_PASS) {
-        memcpy(op->atts, c->u.begin_pass.attachments, c->u.begin_pass.count * sizeof(LnvGpuPassAttachment));
+        if (c->u.begin_pass.count != 0u) {
+            memcpy(op->atts, c->u.begin_pass.attachments, c->u.begin_pass.count * sizeof(LnvGpuPassAttachment));
+        }
         op->cmd.u.begin_pass.attachments = NULL;
+        op->cmd.u.begin_pass.depth = NULL;
+    } else if (c->type == LNV_GPU_CMD_COPY_TEXTURE) {
+        op->copy_tex = *c->u.copy_tex_to_tex;
+        op->cmd.u.copy_tex_to_tex = NULL;
     }
 }
 
@@ -278,10 +284,10 @@ static void tb_run_(TestBackend *tb, TbPendingOp *op)
         break;
     }
     case LNV_GPU_CMD_COPY_TEXTURE: {
-        TbObject *s = tb_use_(tb, c->u.copy_tex_to_tex.src, op->frame);
-        TbObject *d = tb_use_(tb, c->u.copy_tex_to_tex.dst, op->frame);
-        const LnvGpuTextureRegion *sr = &c->u.copy_tex_to_tex.src_region;
-        const LnvGpuTextureRegion *dr = &c->u.copy_tex_to_tex.dst_region;
+        TbObject *s = tb_use_(tb, op->copy_tex.src, op->frame);
+        TbObject *d = tb_use_(tb, op->copy_tex.dst, op->frame);
+        const LnvGpuTextureRegion *sr = &op->copy_tex.src_region;
+        const LnvGpuTextureRegion *dr = &op->copy_tex.dst_region;
         if (s == NULL || d == NULL || s->data == NULL || d->data == NULL || sr->mip != 0 || dr->mip != 0) break;
         for (y = 0; y < sr->height; ++y) {
             const unsigned char *sp = s->data + ((size_t)(sr->y + y) * s->width + sr->x) * s->bpp;
@@ -327,7 +333,7 @@ static LnvResult tb_execute(void *self, uint64_t frame, const LnvGpuCmd *cmds, s
                     (void)tb_use_(tb, c->u.begin_pass.attachments[k].resolve_texture, frame);
                 }
             }
-            if (c->u.begin_pass.has_depth) (void)tb_use_(tb, c->u.begin_pass.depth.texture, frame);
+            if (c->u.begin_pass.depth != NULL) (void)tb_use_(tb, c->u.begin_pass.depth->texture, frame);
             tb_queue_(tb, frame, c);
             break;
         case LNV_GPU_CMD_SET_STENCIL_REF:
@@ -370,8 +376,8 @@ static LnvResult tb_execute(void *self, uint64_t frame, const LnvGpuCmd *cmds, s
             tb_queue_(tb, frame, c);
             break;
         case LNV_GPU_CMD_COPY_TEXTURE:
-            (void)tb_use_(tb, c->u.copy_tex_to_tex.src, frame);
-            (void)tb_use_(tb, c->u.copy_tex_to_tex.dst, frame);
+            (void)tb_use_(tb, c->u.copy_tex_to_tex->src, frame);
+            (void)tb_use_(tb, c->u.copy_tex_to_tex->dst, frame);
             tb->copy_textures++;
             tb_queue_(tb, frame, c);
             break;

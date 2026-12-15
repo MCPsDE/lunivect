@@ -1417,8 +1417,8 @@ static LnvResult lnv_mtl_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
                     ca.clearColor = MTLClearColorMake((double)a->clear[0], (double)a->clear[1],
                                                       (double)a->clear[2], (double)a->clear[3]);
                 }
-                if (c->u.begin_pass.has_depth) {
-                    const LnvGpuPassDepthAttachment *dp = &c->u.begin_pass.depth;
+                if (c->u.begin_pass.depth != NULL) {
+                    const LnvGpuPassDepthAttachment *dp = c->u.begin_pass.depth;
                     const LnvMtlTexture_ *dtex = LNV_MTL_PTR(const LnvMtlTexture_, dp->texture);
                     MTLRenderPassDepthAttachmentDescriptor *da = rpd.depthAttachment;
                     da.texture = dtex->texture;
@@ -1609,10 +1609,11 @@ static LnvResult lnv_mtl_execute(void *self, uint64_t frame, const LnvGpuCmd *cm
                 break;
             }
             case LNV_GPU_CMD_COPY_TEXTURE: {
-                const LnvMtlTexture_ *src = LNV_MTL_PTR(const LnvMtlTexture_, c->u.copy_tex_to_tex.src);
-                const LnvMtlTexture_ *dst = LNV_MTL_PTR(const LnvMtlTexture_, c->u.copy_tex_to_tex.dst);
-                const LnvGpuTextureRegion *sr = &c->u.copy_tex_to_tex.src_region;
-                const LnvGpuTextureRegion *dr = &c->u.copy_tex_to_tex.dst_region;
+                const LnvGpuCopyTexture *ct = c->u.copy_tex_to_tex;
+                const LnvMtlTexture_ *src = LNV_MTL_PTR(const LnvMtlTexture_, ct->src);
+                const LnvMtlTexture_ *dst = LNV_MTL_PTR(const LnvMtlTexture_, ct->dst);
+                const LnvGpuTextureRegion *sr = &ct->src_region;
+                const LnvGpuTextureRegion *dr = &ct->dst_region;
                 if (blit == nil) blit = [cb blitCommandEncoder];
                 [blit copyFromTexture:src->texture
                           sourceSlice:(NSUInteger)sr->layer

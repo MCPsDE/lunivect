@@ -104,6 +104,18 @@ typedef struct LnvGpuPassDepthAttachment {
 } LnvGpuPassDepthAttachment;
 ```
 
+#### `LnvGpuCopyTexture`
+
+```c
+typedef struct LnvGpuCopyTexture {
+    LnvGpuNative src;
+    LnvGpuTextureRegion src_region;
+    LnvGpuNative dst;
+    LnvGpuTextureRegion dst_region;
+    LnvGpuFormat format;
+} LnvGpuCopyTexture;
+```
+
 #### `LnvGpuResolvedBinding`
 
 ```c
@@ -124,11 +136,10 @@ typedef struct LnvGpuCmd {
     union {
         struct {
             const LnvGpuPassAttachment *attachments;
+            const LnvGpuPassDepthAttachment *depth;   /* NULL when no depth/stencil attachment */
             uint32_t count;
             uint32_t width, height;
             uint32_t sample_count;
-            bool has_depth;
-            LnvGpuPassDepthAttachment depth;
         } begin_pass;
         struct { LnvGpuNative pipeline; } set_pipeline;
         struct { float x, y, width, height, min_depth, max_depth; } viewport;
@@ -145,11 +156,7 @@ typedef struct LnvGpuCmd {
             LnvGpuNative buffer; uint64_t buffer_offset; LnvGpuNative texture;
             uint32_t row_pitch; LnvGpuFormat format; LnvGpuTextureRegion region;
         } copy_texture;
-        struct {
-            LnvGpuNative src; LnvGpuTextureRegion src_region;
-            LnvGpuNative dst; LnvGpuTextureRegion dst_region;
-            LnvGpuFormat format;
-        } copy_tex_to_tex;
+        const LnvGpuCopyTexture *copy_tex_to_tex;
         struct { uint32_t index; } timestamp;
     } u;
 } LnvGpuCmd;
