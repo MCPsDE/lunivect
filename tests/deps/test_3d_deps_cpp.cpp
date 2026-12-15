@@ -94,19 +94,19 @@ static int test_d3d12ma_smoke_()
     IDXGIFactory4 *factory = nullptr;
     IDXGIAdapter *warp = nullptr;
     ID3D12Device *device = nullptr;
-    if (FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))) || factory == nullptr) {
+    if (FAILED(CreateDXGIFactory1(IID_IDXGIFactory4, reinterpret_cast<void **>(&factory))) || factory == nullptr) {
         FreeLibrary(d3d12_mod);
         std::printf("deps.3d: CreateDXGIFactory1 failed\n");
         return 1;
     }
-    HRESULT hr = factory->EnumWarpAdapter(IID_PPV_ARGS(&warp));
+    HRESULT hr = factory->EnumWarpAdapter(IID_IDXGIAdapter, reinterpret_cast<void **>(&warp));
     if (FAILED(hr) || warp == nullptr) {
         factory->Release();
         FreeLibrary(d3d12_mod);
         std::printf("deps.3d: WARP adapter unavailable; D3D12MA link verified only\n");
         return 0;
     }
-    hr = pfn_create(warp, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device));
+    hr = pfn_create(warp, D3D_FEATURE_LEVEL_11_0, IID_ID3D12Device, reinterpret_cast<void **>(&device));
     if (FAILED(hr) || device == nullptr) {
         warp->Release();
         factory->Release();
@@ -167,7 +167,7 @@ static int test_d3d12ma_smoke_()
     D3D12MA::Allocation *allocation = nullptr;
     ID3D12Resource *resource = nullptr;
     hr = allocator->CreateResource(&ralloc, &rdesc, D3D12_RESOURCE_STATE_COMMON, nullptr, &allocation,
-                                   IID_PPV_ARGS(&resource));
+                                   IID_ID3D12Resource, reinterpret_cast<void **>(&resource));
     if (FAILED(hr) || allocation == nullptr || resource == nullptr) {
         std::printf("deps.3d: D3D12MA::CreateResource failed (0x%08lX)\n", static_cast<unsigned long>(hr));
         allocator->Release();
