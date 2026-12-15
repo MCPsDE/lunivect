@@ -194,6 +194,38 @@ class KnownIssuesTest(unittest.TestCase):
             self.assertNotIn("KI-003", out_open)
             self.assertIn("Total: 1 entries (open only)", out_open)
 
+    def test_backtick_unescaped_pipes_do_not_split_cells(self):
+        # Regression test (PR #248): unescaped `|` / `||` inside inline code spans must not split columns.
+        table = (
+            "| ID | 描述 | 影响 | 状态 | 登记 |\n"
+            "|---|---|---|---|---|\n"
+            "| KI-126 | 条件 `a || b` 与位掩码 `FLAG_A | FLAG_B` 不应切分列 | `media` / `r2d` | 已解决（2026-12-15）：检查 `x | y` | 2026-12-15 |\n"
+            "| KI-127 | 混合 `p | q` 与转义 \\| 符号 | core | open | 2026-12-15 |\n"
+        )
+        entries, errs = ki.parse_table_rows(table)
+        self.assertEqual(errs, [])
+        self.assertEqual(len(entries), 2)
+        self.assertEqual(entries[0].id, "KI-126")
+        self.assertEqual(entries[0].desc, "条件 `a || b` 与位掩码 `FLAG_A | FLAG_B` 不应切分列")
+        self.assertEqual(entries[0].impact, "`media` / `r2d`")
+        self.assertEqual(entries[0].status, "已解决（2026-12-15）：检查 `x | y`")
+        self.assertEqual(entries[1].id, "KI-127")
+        self.assertEqual(entries[1].desc, "混合 `p | q` 与转义 | 符号")
+
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            src = _write(root / "KNOWN_ISSUES.md", table)
+            ki_dir = root / "docs" / "known-issues"
+            written, mig_errs = ki.migrate_table(src, ki_dir)
+            self.assertEqual(mig_errs, [])
+            self.assertEqual(written, 2)
+            loaded, load_errs = ki.load_entries(ki_dir)
+            self.assertEqual(load_errs, [])
+            rendered = ki.render_table(loaded)
+            reparsed, reparse_errs = ki.parse_table_rows(rendered)
+            self.assertEqual(reparse_errs, [])
+            self.assertEqual([e.to_dict() for e in reparsed], [e.to_dict() for e in entries])
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
