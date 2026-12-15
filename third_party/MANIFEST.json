@@ -673,6 +673,49 @@
         "src/win32/thread.c"
       ],
       "tree_sha256": "9536e94a7841502264cbec0951d65424d7cb195d42b5e472f855bcc1763d74c9"
+    },
+    {
+      "name": "cgltf",
+      "dir": "cgltf",
+      "version": "1.15",
+      "upstream": "https://github.com/jkuhlmann/cgltf",
+      "tag": "v1.15",
+      "commit": "360db1a95480fe102ae9c69b27c5d101167ff5ba",
+      "spdx": "MIT",
+      "license_files": [
+        "LICENSE"
+      ],
+      "reviewed": "2026-12-15: MIT (LICENSE), Copyright (c) 2018-2025 Johannes Kuhlmann. Chosen in ADR-0022 (Accepted 2026-12-15) for optional Ext::ModelImport glTF 2.0 parsing (single private C17 TU with hidden visibility, LnvAllocator size-prefix memory hooks, and sandboxed LnvFileSystem file hooks). Vendored: LICENSE and cgltf.h only.",
+      "modules": [
+        "ext_model_import (glTF 2.0 parsing, ADR-0022, T6-DEP-01)"
+      ],
+      "files": [
+        "LICENSE",
+        "cgltf.h"
+      ],
+      "tree_sha256": "ef70d730821f0816aca2727f678794fd815f86ad718d72a24b458a9dde976e83"
+    },
+    {
+      "name": "D3D12 Memory Allocator",
+      "dir": "d3d12ma",
+      "version": "3.3.1",
+      "upstream": "https://github.com/GPUOpen-LibrariesAndSDKs/D3D12MemoryAllocator",
+      "tag": "v3.3.1",
+      "commit": "effc7adce42a12b4fec956826baaff19d7e26b19",
+      "spdx": "MIT",
+      "license_files": [
+        "LICENSE.txt"
+      ],
+      "reviewed": "2026-12-15: MIT (LICENSE.txt), Copyright (c) 2019-2026 Advanced Micro Devices, Inc. Chosen in ADR-0019 (Accepted 2026-12-14, Rev 2 2026-12-15) for the Windows Direct3D 12 GPU backend memory sub-allocator (static internal library lnv_d3d12ma with hidden/no-dllexport visibility and D3D12MA::ALLOCATION_CALLBACKS routed to LnvAllocator). Vendored: LICENSE.txt, include/D3D12MemAlloc.h, and src/D3D12MemAlloc.cpp only.",
+      "modules": [
+        "gpu (D3D12 backend memory allocator, ADR-0019, T6-DEP-01)"
+      ],
+      "files": [
+        "LICENSE.txt",
+        "include/D3D12MemAlloc.h",
+        "src/D3D12MemAlloc.cpp"
+      ],
+      "tree_sha256": "ba12f26c857e2b0e9fc3ce108f0dc41f039c4b487ea9ac543083b341b26b5c09"
     }
   ],
   "shared_notices": [

@@ -958,6 +958,20 @@ if(TARGET lnv_dr_libs)
     set_tests_properties(deps.media PROPERTIES TIMEOUT 60 LABELS "unit")
 endif()
 
+if(TARGET lnv_cgltf)
+    # The 3D third-party stack (T6-DEP-01, ADR-0019, ADR-0022): cgltf v1.15 (C17 + C++17) on all
+    # platforms, plus D3D12 Memory Allocator v3.3.1 (C++17 + WARP smoke) on Windows.
+    add_executable(lnv_deps_3d_tests deps/test_3d_deps.c deps/test_3d_deps_cpp.cpp)
+    target_link_libraries(lnv_deps_3d_tests PRIVATE Lunivect::Core lnv_cgltf)
+    if(TARGET lnv_d3d12ma)
+        target_link_libraries(lnv_deps_3d_tests PRIVATE lnv_d3d12ma dxgi dxguid)
+        target_compile_definitions(lnv_deps_3d_tests PRIVATE LNV_DEPS_HAS_D3D12MA=1)
+    endif()
+    lnv_apply_defaults(lnv_deps_3d_tests)
+    add_test(NAME deps.3d COMMAND lnv_deps_3d_tests)
+    set_tests_properties(deps.3d PROPERTIES TIMEOUT 60 LABELS "unit")
+endif()
+
 # ---- Amalgamated distribution (T1-AMAL-01) -------------------------------------------------------
 # tools/amalgamate generates the render2d profile at build time; the Core and GPU tests run against it.
 if(TARGET Lunivect::GPU)

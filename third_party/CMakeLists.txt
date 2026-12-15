@@ -750,3 +750,21 @@ if(LNV_ENABLE_MEDIA)
             RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
     endif()
 endif()
+
+# ---- 3D stack: cgltf and D3D12 Memory Allocator (T6-DEP-01, ADR-0019, ADR-0022) ----------------
+# cgltf 1.15 (ADR-0022): single-header pure-C glTF 2.0 parser compiled inside one private TU of
+# Lunivect::Ext::ModelImport (hidden visibility, LnvAllocator + LnvFileSystem callbacks).
+add_library(lnv_cgltf INTERFACE)
+target_include_directories(lnv_cgltf SYSTEM INTERFACE
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/cgltf>)
+
+# D3D12 Memory Allocator 3.3.1 (ADR-0019): Windows Direct3D 12 sub-allocator built as a static
+# internal library with no dllexport (D3D12MA_EXPORTS is never defined). Not linked into
+# Lunivect::GPU or installed into LunivectTargets until T6-GPU-02 introduces LNV_GPU_D3D12.
+if(WIN32 AND LNV_ENABLE_GPU)
+    add_library(lnv_d3d12ma STATIC d3d12ma/src/D3D12MemAlloc.cpp)
+    target_include_directories(lnv_d3d12ma SYSTEM PUBLIC
+        $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/d3d12ma/include>)
+    target_compile_definitions(lnv_d3d12ma PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+    lnv_apply_third_party_defaults(lnv_d3d12ma)
+endif()
