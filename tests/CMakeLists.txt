@@ -857,6 +857,7 @@ if(TARGET Lunivect::UI)
         ui/widgets/test_widgets_extended.c
         ui/widgets/test_widgets_overlays.c
         ui/widgets/test_video_view.c
+        ui/widgets/test_widgets_pro.c
         unit/lnv_test_runner.c)
     target_include_directories(lnv_ui_tests PRIVATE unit "${CMAKE_SOURCE_DIR}/src/ui")
     target_link_libraries(lnv_ui_tests PRIVATE Lunivect::UI)
@@ -883,6 +884,8 @@ if(TARGET Lunivect::UI)
     set_tests_properties(ui.widgets.overlays PROPERTIES TIMEOUT 60 LABELS "unit")
     add_test(NAME ui.video_view COMMAND lnv_ui_tests ui.video_view)
     set_tests_properties(ui.video_view PROPERTIES TIMEOUT 60 LABELS "unit")
+    add_test(NAME ui.pro COMMAND lnv_ui_tests ui.pro.)
+    set_tests_properties(ui.pro PROPERTIES TIMEOUT 60 LABELS "unit")
 endif()
 
 # ---- Game2D core tests (T4-G2D-01, RFC-0020) ---------------------------------------------
@@ -1162,6 +1165,7 @@ if(LNV_BUILD_SHARED)
     if(LNV_ENABLE_UI)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui.h")
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui_widgets.h")
+        list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/ui_pro.h")
     endif()
     if(LNV_ENABLE_LAYOUT)
         list(APPEND _lnv_api_headers "${PROJECT_SOURCE_DIR}/include/lunivect/layout.h")
@@ -1225,8 +1229,9 @@ if(TARGET Lunivect::Text)
     set(LNV_FUZZ_LIB_text_layout Lunivect::Text)
 endif()
 if(TARGET Lunivect::UI)
-    list(APPEND LNV_FUZZ_TARGETS text_field)             # T2-UI-02
+    list(APPEND LNV_FUZZ_TARGETS text_field text_area)   # T2-UI-02, T5-UI-05
     set(LNV_FUZZ_LIB_text_field Lunivect::UI)
+    set(LNV_FUZZ_LIB_text_area Lunivect::UI)
 endif()
 if(TARGET Lunivect::Media)
     # T3-MED-01 (ADR-0015 §3, RFC-0013) + T4-MED-02 (ADR-0008, RFC-0019): audio, metadata & video container fuzzers.

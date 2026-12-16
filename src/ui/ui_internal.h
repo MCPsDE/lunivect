@@ -564,6 +564,7 @@ extern const LnvWidgetClassDesc lnv_meta_widget_progress_bar_;
 extern const LnvWidgetClassDesc lnv_meta_widget_slider_;
 extern const LnvWidgetClassDesc lnv_meta_widget_tooltip_;
 extern const LnvWidgetClassDesc lnv_meta_widget_text_field_;
+extern const LnvWidgetClassDesc lnv_meta_widget_text_area_;
 extern const LnvWidgetClassDesc lnv_meta_widget_list_view_;
 extern const LnvWidgetClassDesc lnv_meta_widget_split_view_;
 extern const LnvWidgetClassDesc lnv_meta_widget_menu_;
@@ -785,6 +786,10 @@ LnvResult lnv_w_tab_view_set_semantic_value_(LnvUi *ui, LnvNode tab_node, const 
 
 /* widgets/widget_video_view.c (RFC-0019 §6.1) */
 LnvRect lnv_wvv_compute_fit_rect_(LnvRect cr, float nat_w, float nat_h, uint32_t fit);
+
+/* widgets/widget_text_area.c (internal test/fuzz hooks, T5-UI-05) */
+LnvResult lnv_text_area_set_undo_budget_for_test_(LnvUi *ui, LnvNode node, size_t max_bytes);
+LnvResult lnv_text_area_verify_for_test_(const LnvUi *ui, LnvNode node);
 
 /* Saturating signed int64 addition for nanosecond deadlines (prevents UB/negative wrap near INT64_MAX). */
 static inline int64_t lnv_ui_deadline_add_(int64_t base, int64_t delta)

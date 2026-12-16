@@ -795,7 +795,7 @@ static LnvWidgetCallbacks g_masked_pwd_cb = {
     masked_pwd_sem_info,
     nullptr,
     nullptr,
-    nullptr,
+    nullptr, NULL, NULL, NULL
 };
 
 static void test_a11y_text_units_and_password(void)

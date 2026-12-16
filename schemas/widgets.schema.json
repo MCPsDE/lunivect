@@ -33,6 +33,7 @@
     "Switch",
     "TabView",
     "Text",
+    "TextArea",
     "TextField",
     "Tooltip",
     "VideoView",
@@ -626,6 +627,39 @@
       ],
       "events": [],
       "states": []
+    },
+    "TextArea": {
+      "id": 33,
+      "base": "Control",
+      "abstract": false,
+      "category": "input",
+      "content": "none",
+      "focusable": true,
+      "summary": "Multi-line UTF-8 text editor with soft wrap, selection, undo/redo, and IME composition.",
+      "properties": [
+        "text",
+        "placeholder",
+        "readOnly",
+        "maxLength",
+        "lineHeight",
+        "wordWrap",
+        "tabSize",
+        "acceptTab",
+        "minLines",
+        "maxVisibleLines"
+      ],
+      "events": [
+        "onChange",
+        "onSelectionChange",
+        "onScroll"
+      ],
+      "states": [
+        "hover",
+        "focused",
+        "focusVisible",
+        "disabled",
+        "invalid"
+      ]
     },
     "TextField": {
       "id": 22,

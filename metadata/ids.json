@@ -31,7 +31,8 @@
     "MenuItem": 29,
     "MenuSeparator": 30,
     "TabView": 31,
-    "VideoView": 32
+    "VideoView": 32,
+    "TextArea": 33
   },
   "properties": {
     "Absolute.bottom": 1,
@@ -153,7 +154,12 @@
     "subtitleFontSize": 117,
     "subtitleColor": 118,
     "subtitleBackground": 119,
-    "subtitleMarginBottom": 120
+    "subtitleMarginBottom": 120,
+    "acceptTab": 121,
+    "maxVisibleLines": 122,
+    "minLines": 123,
+    "tabSize": 124,
+    "wordWrap": 125
   },
   "events": {
     "onChange": 256,

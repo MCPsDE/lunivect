@@ -45,6 +45,7 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_widgets_[] = {
     {"MenuSeparator", LNV_WIDGET_MENU_SEPARATOR},
     {"TabView", LNV_WIDGET_TAB_VIEW},
     {"VideoView", LNV_WIDGET_VIDEO_VIEW},
+    {"TextArea", LNV_WIDGET_TEXT_AREA},
 };
 
 static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
@@ -163,6 +164,11 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
     {"tabPlacement", LNV_PROP_TAB_PLACEMENT},
     {"accessibleLiveRegion", LNV_PROP_ACCESSIBLE_LIVE_REGION},
     {"sampling", LNV_PROP_SAMPLING},
+    {"acceptTab", LNV_PROP_ACCEPT_TAB},
+    {"maxVisibleLines", LNV_PROP_MAX_VISIBLE_LINES},
+    {"minLines", LNV_PROP_MIN_LINES},
+    {"tabSize", LNV_PROP_TAB_SIZE},
+    {"wordWrap", LNV_PROP_WORD_WRAP},
     {"showSubtitles", LNV_PROP_SHOW_SUBTITLES},
     {"subtitleFontSize", LNV_PROP_SUBTITLE_FONT_SIZE},
     {"subtitleColor", LNV_PROP_SUBTITLE_COLOR},
@@ -438,6 +444,18 @@ static void lnv_uireg_merge_callbacks_(LnvWidgetCallbacks *dst, const LnvWidgetC
         if (LNV_DESC_HAS(over, LnvWidgetCallbacks, semantic_hit_test_sub_id) &&
             over->semantic_hit_test_sub_id != NULL) {
             dst->semantic_hit_test_sub_id = over->semantic_hit_test_sub_id;
+        }
+        if (LNV_DESC_HAS(over, LnvWidgetCallbacks, semantic_text_unit_range) &&
+            over->semantic_text_unit_range != NULL) {
+            dst->semantic_text_unit_range = over->semantic_text_unit_range;
+        }
+        if (LNV_DESC_HAS(over, LnvWidgetCallbacks, semantic_text_rects) &&
+            over->semantic_text_rects != NULL) {
+            dst->semantic_text_rects = over->semantic_text_rects;
+        }
+        if (LNV_DESC_HAS(over, LnvWidgetCallbacks, semantic_text_hit_test) &&
+            over->semantic_text_hit_test != NULL) {
+            dst->semantic_text_hit_test = over->semantic_text_hit_test;
         }
     }
 }

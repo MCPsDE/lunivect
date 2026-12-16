@@ -13370,6 +13370,7 @@
     "ui": {
       "headers": [
         "lunivect/ui.h",
+        "lunivect/ui_pro.h",
         "lunivect/ui_widgets.h"
       ],
       "functions": [
@@ -14088,6 +14089,24 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_ui_semantic_text_unit_range",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_semantic_text_unit_range(const LnvUi *ui, LnvSemanticId id, uint32_t unit, uint32_t byte_offset, uint32_t *out_start_byte, uint32_t *out_end_byte);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_semantic_text_rects",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_semantic_text_rects(const LnvUi *ui, LnvSemanticId id, uint32_t start_byte, uint32_t end_byte, LnvRect *out_rects, uint32_t max_rects, uint32_t *out_total);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_ui_semantic_text_hit_test",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_semantic_text_hit_test(const LnvUi *ui, LnvSemanticId id, LnvVec2 point_dip, uint32_t *out_byte_offset);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_list_view_set_model",
           "header": "lunivect/ui.h",
           "signature": "LNV_API LnvResult lnv_list_view_set_model(LnvUi *ui, LnvNode list_view, LnvListModel *model);",
@@ -14187,6 +14206,60 @@
           "name": "lnv_video_view_set_subtitle",
           "header": "lunivect/ui.h",
           "signature": "LNV_API LnvResult lnv_video_view_set_subtitle(LnvUi *ui, LnvNode node, const LnvVideoSubtitleCue *cues, uint32_t cue_count);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_text_area_set_text",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_text_area_set_text(LnvUi *ui, LnvNode node, const char *utf8, size_t len);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_text_area_byte_length",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_text_area_byte_length(const LnvUi *ui, LnvNode node, size_t *out_len);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_text_area_get_text",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_text_area_get_text(const LnvUi *ui, LnvNode node, size_t byte_offset, char *out_buf, size_t buf_cap, size_t *out_written);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_text_area_get_selection",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_text_area_get_selection(const LnvUi *ui, LnvNode node, LnvTextRange *out_range);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_text_area_set_selection",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_text_area_set_selection(LnvUi *ui, LnvNode node, LnvTextRange range);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_text_area_replace_range",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_text_area_replace_range(LnvUi *ui, LnvNode node, LnvTextRange range, const char *utf8, size_t len);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_text_area_scroll_to_line",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_text_area_scroll_to_line(LnvUi *ui, LnvNode node, uint32_t line_index);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_text_area_undo",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_text_area_undo(LnvUi *ui, LnvNode node);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_text_area_redo",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_text_area_redo(LnvUi *ui, LnvNode node);",
           "stability": "experimental"
         },
         {
@@ -14338,6 +14411,12 @@
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_text(LnvUi *ui);",
           "stability": "stable"
+        },
+        {
+          "name": "lnv_ui_register_widget_text_area",
+          "header": "lunivect/ui_widgets.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_widget_text_area(LnvUi *ui);",
+          "stability": "experimental"
         },
         {
           "name": "lnv_ui_register_widget_text_field",
@@ -14793,6 +14872,11 @@
         {
           "name": "LnvVideoSubtitleCue",
           "header": "lunivect/ui.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvTextRange",
+          "header": "lunivect/ui_pro.h",
           "stability": "experimental"
         },
         {
@@ -15619,6 +15703,72 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_ROLE_TEXT_AREA",
+          "header": "lunivect/ui.h",
+          "value": "26u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_ROLE_COMBO_BOX",
+          "header": "lunivect/ui.h",
+          "value": "27u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_ROLE_TOAST",
+          "header": "lunivect/ui.h",
+          "value": "28u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_ROLE_TREE",
+          "header": "lunivect/ui.h",
+          "value": "29u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_ROLE_TREE_ITEM",
+          "header": "lunivect/ui.h",
+          "value": "30u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_ROLE_TABLE",
+          "header": "lunivect/ui.h",
+          "value": "31u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_ROLE_TABLE_ROW",
+          "header": "lunivect/ui.h",
+          "value": "32u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_ROLE_TABLE_CELL",
+          "header": "lunivect/ui.h",
+          "value": "33u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_ROLE_TABLE_HEADER",
+          "header": "lunivect/ui.h",
+          "value": "34u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_ROLE_DOCK_SPACE",
+          "header": "lunivect/ui.h",
+          "value": "35u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_ROLE_GRAPH",
+          "header": "lunivect/ui.h",
+          "value": "36u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_SEM_STATE_CHECKED",
           "header": "lunivect/ui.h",
           "value": "0x001u",
@@ -16027,6 +16177,12 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_WIDGETS_PRO",
+          "header": "lunivect/ui.h",
+          "value": "0x8u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_LIST_NO_INDEX",
           "header": "lunivect/ui.h",
           "value": "UINT32_MAX",
@@ -16150,6 +16306,18 @@
           "name": "LNV_VIDEO_SUB_STYLE_COLOR",
           "header": "lunivect/ui.h",
           "value": "(1u << 3)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_TEXT_AREA_MAX_BYTES",
+          "header": "lunivect/ui_pro.h",
+          "value": "(64u << 20)",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_TEXT_AREA_MAX_LINES",
+          "header": "lunivect/ui_pro.h",
+          "value": "1000000u",
           "stability": "experimental"
         },
         {
@@ -16342,6 +16510,12 @@
           "name": "LNV_WIDGET_VIDEO_VIEW",
           "header": "lunivect/ui_widgets.h",
           "value": "32u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_WIDGET_TEXT_AREA",
+          "header": "lunivect/ui_widgets.h",
+          "value": "33u",
           "stability": "stable"
         },
         {
@@ -17062,6 +17236,36 @@
           "name": "LNV_PROP_SUBTITLE_MARGIN_BOTTOM",
           "header": "lunivect/ui_widgets.h",
           "value": "120u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_ACCEPT_TAB",
+          "header": "lunivect/ui_widgets.h",
+          "value": "121u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_MAX_VISIBLE_LINES",
+          "header": "lunivect/ui_widgets.h",
+          "value": "122u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_MIN_LINES",
+          "header": "lunivect/ui_widgets.h",
+          "value": "123u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_TAB_SIZE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "124u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_WORD_WRAP",
+          "header": "lunivect/ui_widgets.h",
+          "value": "125u",
           "stability": "stable"
         },
         {

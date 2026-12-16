@@ -1614,32 +1614,39 @@ static LnvResult lnv_scroll_semantic_action_(const LnvWidgetSelf *self, uint32_t
 static const LnvWidgetCallbacks lnv_cb_row_ = {(uint32_t)sizeof(LnvWidgetCallbacks),
                                                NULL, NULL, lnv_row_measure_, lnv_row_arrange_,
                                                NULL, NULL, NULL, NULL, NULL,
-                                               NULL, NULL, NULL, NULL, NULL};
+                                               NULL, NULL, NULL, NULL, NULL,
+                                               NULL, NULL, NULL};
 static const LnvWidgetCallbacks lnv_cb_col_ = {(uint32_t)sizeof(LnvWidgetCallbacks),
                                                NULL, NULL, lnv_col_measure_, lnv_col_arrange_,
                                                NULL, NULL, NULL, NULL, NULL,
-                                               NULL, NULL, NULL, NULL, NULL};
+                                               NULL, NULL, NULL, NULL, NULL,
+                                               NULL, NULL, NULL};
 static const LnvWidgetCallbacks lnv_cb_grid_ = {(uint32_t)sizeof(LnvWidgetCallbacks),
                                                 NULL, NULL, lnv_grid_measure_, lnv_grid_arrange_,
                                                 NULL, NULL, NULL, NULL, NULL,
-                                                NULL, NULL, NULL, NULL, NULL};
+                                                NULL, NULL, NULL, NULL, NULL,
+                                                NULL, NULL, NULL};
 static const LnvWidgetCallbacks lnv_cb_stack_ = {(uint32_t)sizeof(LnvWidgetCallbacks),
                                                  NULL, NULL, lnv_stack_measure_, lnv_stack_arrange_,
                                                  NULL, NULL, NULL, NULL, NULL,
-                                                 NULL, NULL, NULL, NULL, NULL};
+                                                 NULL, NULL, NULL, NULL, NULL,
+                                                 NULL, NULL, NULL};
 static const LnvWidgetCallbacks lnv_cb_absolute_ = {(uint32_t)sizeof(LnvWidgetCallbacks),
                                                     NULL, NULL, lnv_absolute_measure_, lnv_absolute_arrange_,
                                                     NULL, NULL, NULL, NULL, NULL,
-                                                    NULL, NULL, NULL, NULL, NULL};
+                                                    NULL, NULL, NULL, NULL, NULL,
+                                                    NULL, NULL, NULL};
 static const LnvWidgetCallbacks lnv_cb_dock_ = {(uint32_t)sizeof(LnvWidgetCallbacks),
                                                 NULL, NULL, lnv_dock_measure_, lnv_dock_arrange_,
                                                 NULL, NULL, NULL, NULL, NULL,
-                                                NULL, NULL, NULL, NULL, NULL};
+                                                NULL, NULL, NULL, NULL, NULL,
+                                                NULL, NULL, NULL};
 static const LnvWidgetCallbacks lnv_cb_scroll_ = {(uint32_t)sizeof(LnvWidgetCallbacks),
                                                   NULL, NULL, lnv_scroll_measure_, lnv_scroll_arrange_,
                                                   NULL, NULL, NULL, NULL, NULL,
                                                   NULL, lnv_scroll_semantic_info_, lnv_scroll_semantic_action_,
-                                                  NULL, NULL};
+                                                  NULL, NULL,
+                                                  NULL, NULL, NULL};
 
 LnvResult lnv_ui_register_widget_row(LnvUi *ui)
 {
@@ -1677,7 +1684,7 @@ LnvResult lnv_ui_register_builtin_widgets(LnvUi *ui, uint32_t groups)
     LNV_VERIFY_ARG(ui != NULL);
     r = lnv_ui_enter_(ui, "lnv_ui_register_builtin_widgets");
     if (r != LNV_OK) return r;
-    if ((groups & ~(LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED)) != 0u) {
+    if ((groups & ~(LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO)) != 0u) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_register_builtin_widgets: unknown group bit");
     }
     if ((groups & LNV_WIDGETS_LAYOUT) != 0u) {
@@ -1720,6 +1727,10 @@ LnvResult lnv_ui_register_builtin_widgets(LnvUi *ui, uint32_t groups)
             r = fns[i](ui);
             if (r != LNV_OK && r != LNV_ERR_ALREADY_EXISTS) return r;
         }
+    }
+    if ((groups & LNV_WIDGETS_PRO) != 0u) {
+        r = lnv_ui_register_widget_text_area(ui);
+        if (r != LNV_OK && r != LNV_ERR_ALREADY_EXISTS) return r;
     }
     return LNV_OK;
 }

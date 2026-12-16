@@ -35,6 +35,7 @@ TARGETS = [
     "font",
     "text_layout",
     "text_field",
+    "text_area",
     "layout_syntax",
     "layout_bind",
     "layout_sema_inc",

@@ -23,6 +23,7 @@
     "TabView.disabled",
     "TabView.iconName",
     "TabView.title",
+    "acceptTab",
     "accessibleDescription",
     "accessibleLiveRegion",
     "accessibleName",
@@ -69,9 +70,11 @@
     "maxHeight",
     "maxLength",
     "maxLines",
+    "maxVisibleLines",
     "maxWidth",
     "min",
     "minHeight",
+    "minLines",
     "minWidth",
     "mirror",
     "modal",
@@ -108,6 +111,7 @@
     "tabIndex",
     "tabOverflow",
     "tabPlacement",
+    "tabSize",
     "text",
     "textAlign",
     "textOverflow",
@@ -123,6 +127,7 @@
     "visibility",
     "width",
     "windowChrome",
+    "wordWrap",
     "wrap",
     "zIndex"
   ],
@@ -385,6 +390,19 @@
       "affects": [
         "measure",
         "render",
+        "semantics"
+      ]
+    },
+    "acceptTab": {
+      "id": 121,
+      "owner": "TextArea",
+      "type": "Bool",
+      "default": false,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
         "semantics"
       ]
     },
@@ -1057,9 +1075,9 @@
     },
     "maxLength": {
       "id": 48,
-      "owner": "TextField",
+      "owner": "TextArea",
       "type": "Int32",
-      "default": 65536,
+      "default": 0,
       "attached": false,
       "inherits": false,
       "bindable": true,
@@ -1081,6 +1099,20 @@
       "affects": [
         "measure",
         "render"
+      ],
+      "min": 0
+    },
+    "maxVisibleLines": {
+      "id": 122,
+      "owner": "TextArea",
+      "type": "Int32",
+      "default": 0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure"
       ],
       "min": 0
     },
@@ -1123,6 +1155,20 @@
       "affects": [
         "measure"
       ]
+    },
+    "minLines": {
+      "id": 123,
+      "owner": "TextArea",
+      "type": "Int32",
+      "default": 3,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure"
+      ],
+      "min": 1
     },
     "minWidth": {
       "id": 53,
@@ -1242,7 +1288,7 @@
     },
     "placeholder": {
       "id": 59,
-      "owner": "TextField",
+      "owner": "TextArea",
       "type": "String",
       "default": "",
       "attached": false,
@@ -1256,7 +1302,7 @@
     },
     "readOnly": {
       "id": 60,
-      "owner": "TextField",
+      "owner": "TextArea",
       "type": "Bool",
       "default": false,
       "attached": false,
@@ -1680,6 +1726,22 @@
         "end"
       ]
     },
+    "tabSize": {
+      "id": 124,
+      "owner": "TextArea",
+      "type": "Int32",
+      "default": 4,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "render"
+      ],
+      "min": 1,
+      "max": 16
+    },
     "text": {
       "id": 70,
       "owner": "Button",
@@ -1932,6 +1994,21 @@
         "minimize",
         "maximize",
         "close"
+      ]
+    },
+    "wordWrap": {
+      "id": 125,
+      "owner": "TextArea",
+      "type": "Bool",
+      "default": true,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "render",
+        "semantics"
       ]
     },
     "wrap": {

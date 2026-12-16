@@ -418,7 +418,10 @@ def test_negative_rules():
 
 def test_real_repo_and_determinism():
     model = metagen.load_and_validate(ROOT, update_ids=False)
-    assert len(model["widgets"]) == 32, f"expected 32 built-in widgets, got {len(model['widgets'])}"
+    expected_widgets = len(list((ROOT / "metadata" / "widgets").glob("*.json")))
+    assert len(model["widgets"]) == expected_widgets, (
+        f"expected {expected_widgets} built-in widgets, got {len(model['widgets'])}"
+    )
     assert len(model["themes"]) == 3, f"expected 3 built-in themes, got {len(model['themes'])}"
     assert model["ids"]["events"]["onClick"] == 14
     assert model["ids"]["events"]["onScroll"] == 20
