@@ -1,93 +1,40 @@
 /*
- * lnvl-ls - Restricted C17 RFC 8259 JSON DOM parser & serializer (T4-LSP-01, ADR-0017 §2.3).
+ * lnvl-ls - Thin compatibility alias over Core's internal JSON parser (RFC-0023 §2.7).
  * SPDX-License-Identifier: MIT
- *
- * Tool-only (tools/lnvl-ls/): NEVER linked into runtime libraries (Lunivect::Core/UI/Layout).
- * Enforces hard untrusted-input limits (16 MiB text, depth <= 64, nodes <= 262144), strict UTF-8
- * & UTF-16 surrogate-pair validation, and exact int64_t parsing for JSON-RPC IDs.
  */
 #ifndef LNVL_LS_JSON_H
 #define LNVL_LS_JSON_H
 
-#include "lunivect/core.h"
+#include "../../src/core/core_json_internal.h"
 
-#include <stdbool.h>
-#include <stddef.h>
-#include <stdint.h>
+#define LNVL_JSON_MAX_BYTES LNV_JSON_DEFAULT_MAX_BYTES
+#define LNVL_JSON_MAX_DEPTH LNV_JSON_DEFAULT_MAX_DEPTH
+#define LNVL_JSON_MAX_NODES LNV_JSON_DEFAULT_MAX_NODES
+#define LNVL_JSON_MAX_ARENA LNV_JSON_DEFAULT_MAX_ARENA
 
-LNV_EXTERN_C_BEGIN
+#define LNVL_JSON_NULL   LNV_JSON_NULL
+#define LNVL_JSON_BOOL   LNV_JSON_BOOL
+#define LNVL_JSON_INT64  LNV_JSON_INT64
+#define LNVL_JSON_DOUBLE LNV_JSON_DOUBLE
+#define LNVL_JSON_STRING LNV_JSON_STRING
+#define LNVL_JSON_ARRAY  LNV_JSON_ARRAY
+#define LNVL_JSON_OBJECT LNV_JSON_OBJECT
 
-#define LNVL_JSON_MAX_BYTES     (16u * 1024u * 1024u)
-#define LNVL_JSON_MAX_DEPTH     64u
-#define LNVL_JSON_MAX_NODES     262144u
-#define LNVL_JSON_MAX_ARENA     (64u * 1024u * 1024u)
+typedef LnvJsonKind   LnvlJsonKind;
+typedef LnvJsonVal    LnvlJsonVal;
+typedef LnvJsonMember LnvlJsonMember;
+typedef LnvJsonDoc    LnvlJsonDoc;
 
-typedef enum LnvlJsonKind {
-    LNVL_JSON_NULL = 0,
-    LNVL_JSON_BOOL,
-    LNVL_JSON_INT64,
-    LNVL_JSON_DOUBLE,
-    LNVL_JSON_STRING,
-    LNVL_JSON_ARRAY,
-    LNVL_JSON_OBJECT
-} LnvlJsonKind;
-
-typedef struct LnvlJsonVal LnvlJsonVal;
-
-typedef struct LnvlJsonMember {
-    const char  *key;
-    uint32_t     key_len;
-    LnvlJsonVal *val;
-} LnvlJsonMember;
-
-struct LnvlJsonVal {
-    LnvlJsonKind kind;
-    union {
-        bool     b;
-        int64_t  i64;
-        double   f64;
-        struct {
-            const char *data; /* NUL-terminated UTF-8 owned by doc arena */
-            uint32_t    len;
-        } str;
-        struct {
-            LnvlJsonVal **items;
-            uint32_t      count;
-        } arr;
-        struct {
-            LnvlJsonMember *members;
-            uint32_t        count;
-        } obj;
-    } u;
-};
-
-typedef struct LnvlJsonDoc {
-    LnvArena     arena;
-    LnvlJsonVal *root;
-    uint32_t     node_count;
-} LnvlJsonDoc;
-
-/* Parse a complete UTF-8 RFC 8259 JSON document into `out_doc`.
- * On error returns LNV_ERR_PARSE, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or
- * LNV_ERR_INVALID_ARGUMENT and leaves `out_doc` destroyed/zeroed. */
-LnvResult lnvl_json_parse(const LnvAllocator *alloc, const char *data, size_t len,
-                          LnvlJsonDoc *out_doc);
-
-void lnvl_json_doc_destroy(LnvlJsonDoc *doc);
-
-/* Query helpers (NULL-safe). */
-const LnvlJsonVal *lnvl_json_obj_get(const LnvlJsonVal *obj, const char *key);
-bool               lnvl_json_get_str(const LnvlJsonVal *v, const char **out_s, uint32_t *out_len);
-bool               lnvl_json_get_i64(const LnvlJsonVal *v, int64_t *out_i);
-bool               lnvl_json_get_u32(const LnvlJsonVal *v, uint32_t *out_u);
-bool               lnvl_json_get_bool(const LnvlJsonVal *v, bool *out_b);
-
-/* Serialization helpers on top of LnvStrBuf. */
-LnvResult lnvl_json_write_str(LnvStrBuf *buf, const char *s, size_t len);
-LnvResult lnvl_json_write_cstr(LnvStrBuf *buf, const char *s);
-LnvResult lnvl_json_write_i64(LnvStrBuf *buf, int64_t v);
-LnvResult lnvl_json_write_u64(LnvStrBuf *buf, uint64_t v);
-
-LNV_EXTERN_C_END
+#define lnvl_json_parse       lnv_json_parse
+#define lnvl_json_doc_destroy lnv_json_doc_destroy
+#define lnvl_json_obj_get     lnv_json_obj_get
+#define lnvl_json_get_str     lnv_json_get_str
+#define lnvl_json_get_i64     lnv_json_get_i64
+#define lnvl_json_get_u32     lnv_json_get_u32
+#define lnvl_json_get_bool    lnv_json_get_bool
+#define lnvl_json_write_str   lnv_json_write_str
+#define lnvl_json_write_cstr  lnv_json_write_cstr
+#define lnvl_json_write_i64   lnv_json_write_i64
+#define lnvl_json_write_u64   lnv_json_write_u64
 
 #endif /* LNVL_LS_JSON_H */
