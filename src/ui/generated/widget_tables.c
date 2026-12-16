@@ -539,6 +539,25 @@ const LnvWidgetClassDesc lnv_meta_widget_radio_button_ = {
     NULL, 0u, 0u
 };
 
+static const LnvPropertyDesc lnv_meta_rich_text_props_[] = {
+    { "selectable", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
+};
+static const LnvEventDesc lnv_meta_rich_text_events_[] = {
+    { "onSelectionChange", LNV_ROUTING_BUBBLE },
+};
+const LnvWidgetClassDesc lnv_meta_widget_rich_text_ = {
+    (uint32_t)sizeof(LnvWidgetClassDesc),
+    "RichText",
+    "Control",
+    LNV_CONTENT_NONE,
+    lnv_meta_rich_text_props_, 1u,
+    lnv_meta_rich_text_events_, 1u,
+    LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
+    LNV_ROLE_TEXT,
+    false,
+    NULL, 0u, 0u
+};
+
 const LnvWidgetClassDesc lnv_meta_widget_root_ = {
     (uint32_t)sizeof(LnvWidgetClassDesc),
     "Root",
@@ -924,6 +943,7 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_PANEL, &lnv_meta_widget_panel_ },
     { LNV_WIDGET_PROGRESS_BAR, &lnv_meta_widget_progress_bar_ },
     { LNV_WIDGET_RADIO_BUTTON, &lnv_meta_widget_radio_button_ },
+    { LNV_WIDGET_RICH_TEXT, &lnv_meta_widget_rich_text_ },
     { LNV_WIDGET_ROOT, &lnv_meta_widget_root_ },
     { LNV_WIDGET_ROW, &lnv_meta_widget_row_ },
     { LNV_WIDGET_SCROLL_VIEW, &lnv_meta_widget_scroll_view_ },
@@ -941,4 +961,4 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_VIDEO_VIEW, &lnv_meta_widget_video_view_ },
     { LNV_WIDGET_WINDOW, &lnv_meta_widget_window_ },
 };
-const uint32_t lnv_meta_builtin_widget_count_ = 36u;
+const uint32_t lnv_meta_builtin_widget_count_ = 37u;
