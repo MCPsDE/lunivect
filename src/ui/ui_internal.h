@@ -147,6 +147,7 @@ typedef struct LnvUiClassEntry_ {
     uint32_t states;
     uint32_t semantic_role;
     bool focusable;
+    bool uses_builtin_strs;
     LnvWidgetCallbacks resolved_cb;
     size_t state_size;
     size_t state_align;
@@ -538,8 +539,9 @@ struct LnvUi {
     LnvSemanticId sem_last_focus;/* last observed semantic focus */
 
     /* Built-in UI string override table (RFC-0023 §8.3) */
-    char *string_overrides[8];
-    size_t string_override_caps[8];
+#define LNV_UI_BUILTIN_STR_COUNT_ 8u
+    char *string_overrides[LNV_UI_BUILTIN_STR_COUNT_];
+    size_t string_override_caps[LNV_UI_BUILTIN_STR_COUNT_];
 };
 
 /* ==== Generated Built-in Widget & Theme Tables =============================================== */

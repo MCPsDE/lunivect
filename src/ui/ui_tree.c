@@ -1304,7 +1304,7 @@ void *lnv_node_user(const LnvUi *ui, LnvNode node)
 
 /* ==== Built-in UI String Override Table (RFC-0023 §8.3) ====================================== */
 
-static const char *const k_lnv_builtin_strs_[8] = {
+static const char *const k_lnv_builtin_strs_[LNV_UI_BUILTIN_STR_COUNT_] = {
     "Cut",        /* LNV_UI_STR_CUT */
     "Copy",       /* LNV_UI_STR_COPY */
     "Paste",      /* LNV_UI_STR_PASTE */
@@ -1315,9 +1315,12 @@ static const char *const k_lnv_builtin_strs_[8] = {
     "Decrement",  /* LNV_UI_STR_SPIN_DECREMENT */
 };
 
+typedef char lnv_builtin_str_count_check_[
+    (sizeof(k_lnv_builtin_strs_) / sizeof(k_lnv_builtin_strs_[0]) == LNV_UI_BUILTIN_STR_COUNT_) ? 1 : -1];
+
 const char *lnv_ui_get_builtin_str_(const LnvUi *ui, LnvUiStringId id)
 {
-    if (id < 8u) {
+    if (id < LNV_UI_BUILTIN_STR_COUNT_) {
         if (ui != NULL && ui->string_overrides[id] != NULL) return ui->string_overrides[id];
         return k_lnv_builtin_strs_[id];
     }
@@ -1326,9 +1329,9 @@ const char *lnv_ui_get_builtin_str_(const LnvUi *ui, LnvUiStringId id)
 
 LnvResult lnv_ui_set_string_overrides(LnvUi *ui, const LnvUiStringEntry *entries, uint32_t count)
 {
-    char *next_strs[8];
-    size_t next_caps[8];
-    bool seen[8];
+    char *next_strs[LNV_UI_BUILTIN_STR_COUNT_];
+    size_t next_caps[LNV_UI_BUILTIN_STR_COUNT_];
+    bool seen[LNV_UI_BUILTIN_STR_COUNT_];
     size_t total_bytes = 0u;
     uint32_t i, cursor = 0u;
     uint64_t raw = 0u;
@@ -1362,7 +1365,7 @@ LnvResult lnv_ui_set_string_overrides(LnvUi *ui, const LnvUiStringEntry *entries
             r = LNV_ERR_INVALID_DATA;
             goto fail;
         }
-        if (id < 8u) {
+        if (id < LNV_UI_BUILTIN_STR_COUNT_) {
             if (seen[id]) {
                 r = LNV_ERR_INVALID_ARGUMENT;
                 goto fail;
@@ -1376,10 +1379,10 @@ LnvResult lnv_ui_set_string_overrides(LnvUi *ui, const LnvUiStringEntry *entries
             }
             memcpy(next_strs[id], s, len + 1u);
         }
-        /* Unknown future IDs (>= 8u) are validated above and ignored per RFC-0023 §8.4 Rev2-OQ-3. */
+        /* Unknown future IDs (>= LNV_UI_BUILTIN_STR_COUNT_) are validated above and ignored per RFC-0023 §8.4 Rev2-OQ-3. */
     }
 
-    for (i = 0u; i < 8u; ++i) {
+    for (i = 0u; i < LNV_UI_BUILTIN_STR_COUNT_; ++i) {
         if (ui->string_overrides[i] != NULL) {
             lnv_free(ui->alloc, ui->string_overrides[i], ui->string_override_caps[i], 1u);
         }
@@ -1389,16 +1392,19 @@ LnvResult lnv_ui_set_string_overrides(LnvUi *ui, const LnvUiStringEntry *entries
 
     while (lnv_handle_table_next(&ui->nodes, &cursor, &raw, &payload)) {
         LnvUiNode_ *n = (LnvUiNode_ *)payload;
-        if (n != NULL && n->widget_id >= LNV_WIDGET_TEXT_FIELD) {
-            LnvNode node_h = {raw};
-            lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
-            lnv_uisem_notify_name_(ui, lnv_semantic_id_node(node_h));
+        if (n != NULL) {
+            const LnvUiClassEntry_ *cls = lnv_uireg_class_by_slot_(ui, n->class_slot);
+            if (cls != NULL && cls->uses_builtin_strs) {
+                LnvNode node_h = {raw};
+                lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
+                lnv_uisem_notify_name_(ui, lnv_semantic_id_node(node_h));
+            }
         }
     }
     return LNV_OK;
 
 fail:
-    for (i = 0u; i < 8u; ++i) {
+    for (i = 0u; i < LNV_UI_BUILTIN_STR_COUNT_; ++i) {
         if (next_strs[i] != NULL) lnv_free(ui->alloc, next_strs[i], next_caps[i], 1u);
     }
     return r;

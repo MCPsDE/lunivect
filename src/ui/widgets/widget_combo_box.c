@@ -525,12 +525,31 @@ static void lnv_wcb_semantics_(const LnvWidgetSelf *self, LnvSemantics *out)
 {
     const LnvUiComboBoxState_ *st = (const LnvUiComboBoxState_ *)self->state;
     out->role = LNV_ROLE_COMBO_BOX;
+    out->actions = LNV_SEM_ACTION_EXPAND | LNV_SEM_ACTION_COLLAPSE;
     if (st != NULL) {
         if (st->is_open) out->states |= LNV_SEM_STATE_EXPANDED;
         if (st->model == NULL && st->selected_index >= 0 && (uint32_t)st->selected_index < st->item_count) {
             out->value_text = st->items[st->selected_index];
         }
     }
+}
+
+static LnvResult lnv_wcb_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id, uint32_t action, const LnvValue *arg)
+{
+    LnvUiComboBoxState_ *st = (LnvUiComboBoxState_ *)self->state;
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    LNV_UNUSED(arg);
+    if (st == NULL || n == NULL) return LNV_ERR_STALE_HANDLE;
+    if (sub_id != 0u) return LNV_ERR_NOT_FOUND;
+    if ((n->states & LNV_STATE_DISABLED) != 0u) return LNV_ERR_PRECONDITION;
+    if (action == LNV_SEM_ACTION_EXPAND) {
+        return lnv_wcb_open_popup_internal_(self->ui, self->node, st);
+    }
+    if (action == LNV_SEM_ACTION_COLLAPSE) {
+        lnv_wcb_close_popup_internal_(self->ui, self->node, st);
+        return LNV_OK;
+    }
+    return LNV_ERR_UNSUPPORTED;
 }
 
 static void lnv_wcb_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
@@ -648,7 +667,7 @@ static const LnvWidgetCallbacks lnv_cb_combo_box_ = {
     (uint32_t)sizeof(LnvWidgetCallbacks),
     lnv_wcb_init_, lnv_wcb_fini_, lnv_wcb_measure_, NULL, lnv_wcb_draw_,
     lnv_wcb_event_, lnv_wcb_semantics_, lnv_wcb_prop_changed_, NULL,
-    NULL, NULL, NULL, NULL, NULL,
+    NULL, NULL, lnv_wcb_sem_action_, NULL, NULL,
     NULL, NULL, NULL,
 };
 
