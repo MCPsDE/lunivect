@@ -32,7 +32,9 @@
     "MenuSeparator": 30,
     "TabView": 31,
     "VideoView": 32,
-    "TextArea": 33
+    "TextArea": 33,
+    "ComboBox": 34,
+    "Toast": 35
   },
   "properties": {
     "Absolute.bottom": 1,
@@ -159,7 +161,15 @@
     "maxVisibleLines": 122,
     "minLines": 123,
     "tabSize": 124,
-    "wordWrap": 125
+    "wordWrap": 125,
+    "durationMs": 126,
+    "editable": 127,
+    "filterable": 128,
+    "maxDropdownHeight": 129,
+    "maxVisible": 130,
+    "open": 131,
+    "placement": 132,
+    "severity": 133
   },
   "events": {
     "onChange": 256,

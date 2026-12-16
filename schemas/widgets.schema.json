@@ -13,6 +13,7 @@
     "Canvas",
     "CheckBox",
     "Column",
+    "ComboBox",
     "Dialog",
     "Dock",
     "Grid",
@@ -35,6 +36,7 @@
     "Text",
     "TextArea",
     "TextField",
+    "Toast",
     "Tooltip",
     "VideoView",
     "Window"
@@ -217,6 +219,34 @@
       ],
       "events": [],
       "states": []
+    },
+    "ComboBox": {
+      "id": 34,
+      "base": "Control",
+      "abstract": false,
+      "category": "input",
+      "content": "none",
+      "focusable": true,
+      "summary": "Single-selection dropdown combo box with optional editable/filterable input and virtualized popup list.",
+      "properties": [
+        "selectedIndex",
+        "placeholder",
+        "editable",
+        "filterable",
+        "maxDropdownHeight",
+        "open"
+      ],
+      "events": [
+        "onChange",
+        "onSelectionChange"
+      ],
+      "states": [
+        "hover",
+        "pressed",
+        "focused",
+        "focusVisible",
+        "disabled"
+      ]
     },
     "Dialog": {
       "id": 27,
@@ -686,6 +716,30 @@
         "focusVisible",
         "disabled",
         "invalid"
+      ]
+    },
+    "Toast": {
+      "id": 35,
+      "base": "Control",
+      "abstract": false,
+      "category": "display",
+      "content": "none",
+      "focusable": false,
+      "summary": "Non-intrusive timed notification host and toast stack with severity styling and screen-reader live announcements.",
+      "properties": [
+        "severity",
+        "durationMs",
+        "dismissible",
+        "placement",
+        "maxVisible"
+      ],
+      "events": [
+        "onClick",
+        "onClose"
+      ],
+      "states": [
+        "hover",
+        "disabled"
       ]
     },
     "Tooltip": {

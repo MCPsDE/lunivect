@@ -14263,6 +14263,42 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_combo_box_set_model",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_combo_box_set_model(LnvUi *ui, LnvNode node, LnvListModel *model, LnvResult (*format_item)(void *user, const LnvListModel *model, uint32_t index, LnvStrBuf *out), void *user);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_combo_box_set_items",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_combo_box_set_items(LnvUi *ui, LnvNode node, const char *const *utf8_items, uint32_t count);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_combo_box_set_open",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_combo_box_set_open(LnvUi *ui, LnvNode node, bool open);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_toast_host_push",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_toast_host_push(LnvUi *ui, LnvNode host, const LnvToastDesc *desc, uint64_t *out_toast_id);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_toast_host_dismiss",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_toast_host_dismiss(LnvUi *ui, LnvNode host, uint64_t toast_id);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_toast_host_clear",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_toast_host_clear(LnvUi *ui, LnvNode host);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_ui_register_widget_menu_separator",
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_menu_separator(LnvUi *ui);",
@@ -14297,6 +14333,12 @@
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_column(LnvUi *ui);",
           "stability": "stable"
+        },
+        {
+          "name": "lnv_ui_register_widget_combo_box",
+          "header": "lunivect/ui_widgets.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_widget_combo_box(LnvUi *ui);",
+          "stability": "experimental"
         },
         {
           "name": "lnv_ui_register_widget_dialog",
@@ -14423,6 +14465,12 @@
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_text_field(LnvUi *ui);",
           "stability": "stable"
+        },
+        {
+          "name": "lnv_ui_register_widget_toast",
+          "header": "lunivect/ui_widgets.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_widget_toast(LnvUi *ui);",
+          "stability": "experimental"
         },
         {
           "name": "lnv_ui_register_widget_tooltip",
@@ -14876,6 +14924,16 @@
         },
         {
           "name": "LnvTextRange",
+          "header": "lunivect/ui_pro.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvToastSeverity",
+          "header": "lunivect/ui_pro.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvToastDesc",
           "header": "lunivect/ui_pro.h",
           "stability": "experimental"
         },
@@ -16321,6 +16379,36 @@
           "stability": "experimental"
         },
         {
+          "name": "LNV_TOAST_INFO",
+          "header": "lunivect/ui_pro.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_TOAST_SUCCESS",
+          "header": "lunivect/ui_pro.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_TOAST_WARNING",
+          "header": "lunivect/ui_pro.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_TOAST_ERROR",
+          "header": "lunivect/ui_pro.h",
+          "value": "3u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_TOAST_LIVE_AUTO",
+          "header": "lunivect/ui_pro.h",
+          "value": "UINT32_MAX",
+          "stability": "experimental"
+        },
+        {
           "name": "LNV_WIDGET_NODE",
           "header": "lunivect/ui_widgets.h",
           "value": "1u",
@@ -16516,6 +16604,18 @@
           "name": "LNV_WIDGET_TEXT_AREA",
           "header": "lunivect/ui_widgets.h",
           "value": "33u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_WIDGET_COMBO_BOX",
+          "header": "lunivect/ui_widgets.h",
+          "value": "34u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_WIDGET_TOAST",
+          "header": "lunivect/ui_widgets.h",
+          "value": "35u",
           "stability": "stable"
         },
         {
@@ -17266,6 +17366,54 @@
           "name": "LNV_PROP_WORD_WRAP",
           "header": "lunivect/ui_widgets.h",
           "value": "125u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_DURATION_MS",
+          "header": "lunivect/ui_widgets.h",
+          "value": "126u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_EDITABLE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "127u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_FILTERABLE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "128u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_MAX_DROPDOWN_HEIGHT",
+          "header": "lunivect/ui_widgets.h",
+          "value": "129u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_MAX_VISIBLE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "130u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_OPEN",
+          "header": "lunivect/ui_widgets.h",
+          "value": "131u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_PLACEMENT",
+          "header": "lunivect/ui_widgets.h",
+          "value": "132u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_SEVERITY",
+          "header": "lunivect/ui_widgets.h",
+          "value": "133u",
           "stability": "stable"
         },
         {

@@ -41,8 +41,11 @@
     "cursor",
     "direction",
     "dismissible",
+    "durationMs",
+    "editable",
     "enabled",
     "estimatedItemExtent",
+    "filterable",
     "fit",
     "focusScope",
     "focusable",
@@ -67,9 +70,11 @@
     "mainAlign",
     "margin",
     "max",
+    "maxDropdownHeight",
     "maxHeight",
     "maxLength",
     "maxLines",
+    "maxVisible",
     "maxVisibleLines",
     "maxWidth",
     "min",
@@ -79,11 +84,13 @@
     "mirror",
     "modal",
     "opacity",
+    "open",
     "orientation",
     "overscan",
     "padding",
     "password",
     "placeholder",
+    "placement",
     "readOnly",
     "rowGap",
     "rows",
@@ -95,6 +102,7 @@
     "selectable",
     "selectedIndex",
     "selectionMode",
+    "severity",
     "shortcutText",
     "showCloseButton",
     "showSubtitles",
@@ -667,6 +675,34 @@
       "animatable": false,
       "affects": []
     },
+    "durationMs": {
+      "id": 126,
+      "owner": "Toast",
+      "type": "Int32",
+      "default": 4000,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "semantics"
+      ],
+      "min": 0
+    },
+    "editable": {
+      "id": 127,
+      "owner": "ComboBox",
+      "type": "Bool",
+      "default": false,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render",
+        "semantics"
+      ]
+    },
     "enabled": {
       "id": 24,
       "owner": "Node",
@@ -695,6 +731,20 @@
         "arrange"
       ],
       "min": 1.0
+    },
+    "filterable": {
+      "id": 128,
+      "owner": "ComboBox",
+      "type": "Bool",
+      "default": false,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render",
+        "semantics"
+      ]
     },
     "fit": {
       "id": 25,
@@ -1060,6 +1110,19 @@
         "semantics"
       ]
     },
+    "maxDropdownHeight": {
+      "id": 129,
+      "owner": "ComboBox",
+      "type": "Length",
+      "default": "280dp",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure"
+      ]
+    },
     "maxHeight": {
       "id": 47,
       "owner": "Node",
@@ -1101,6 +1164,23 @@
         "render"
       ],
       "min": 0
+    },
+    "maxVisible": {
+      "id": 130,
+      "owner": "Toast",
+      "type": "Int32",
+      "default": 5,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "arrange",
+        "render"
+      ],
+      "min": 1,
+      "max": 32
     },
     "maxVisibleLines": {
       "id": 122,
@@ -1225,6 +1305,20 @@
       "min": 0.0,
       "max": 1.0
     },
+    "open": {
+      "id": 131,
+      "owner": "ComboBox",
+      "type": "Bool",
+      "default": false,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render",
+        "semantics"
+      ]
+    },
     "orientation": {
       "id": 56,
       "owner": "ListView",
@@ -1288,7 +1382,7 @@
     },
     "placeholder": {
       "id": 59,
-      "owner": "TextArea",
+      "owner": "ComboBox",
       "type": "String",
       "default": "",
       "attached": false,
@@ -1296,8 +1390,29 @@
       "bindable": true,
       "animatable": false,
       "affects": [
+        "measure",
         "render",
         "semantics"
+      ]
+    },
+    "placement": {
+      "id": 132,
+      "owner": "Toast",
+      "type": "Enum",
+      "default": "topRight",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "arrange",
+        "render"
+      ],
+      "values": [
+        "topRight",
+        "topCenter",
+        "bottomRight",
+        "bottomCenter"
       ]
     },
     "readOnly": {
@@ -1451,16 +1566,15 @@
     },
     "selectedIndex": {
       "id": 107,
-      "owner": "TabView",
+      "owner": "ComboBox",
       "type": "Int32",
-      "default": 0,
+      "default": -1,
       "attached": false,
       "inherits": false,
       "bindable": true,
       "animatable": false,
       "affects": [
         "measure",
-        "arrange",
         "render",
         "semantics"
       ],
@@ -1482,6 +1596,26 @@
         "none",
         "single",
         "multiple"
+      ]
+    },
+    "severity": {
+      "id": 133,
+      "owner": "Toast",
+      "type": "Enum",
+      "default": "info",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render",
+        "semantics"
+      ],
+      "values": [
+        "info",
+        "success",
+        "warning",
+        "error"
       ]
     },
     "shortcutText": {
