@@ -796,22 +796,23 @@ LNV_API LnvResult lnv_ui_semantic_text_hit_test(const LnvUi *ui, LnvSemanticId i
 
 ---
 
-## 8. 增量修订（Draft，待审查：`Rev2-OQ-1` 至 `Rev2-OQ-3`）：`SpinBox`、只读 `RichText` 与内置文案覆写表
+## 8. 增量修订（已定案，`Rev2-OQ-1` 至 `Rev2-OQ-3`）：`SpinBox`、只读 `RichText` 与内置文案覆写表
 
-> **状态：Draft**（本节为 `T5-UI-05` 补齐 `17-gaps.md` #1 / #2 / #14 的增量 API 草案，**不影响** `RFC-0023` §1–§7 已定案部分的实现；以下新增符号全部标注 `@stability experimental`，不改动 `specs/abi-1.0.json` 既有 `stable` 基线）。
+> **状态：已定案（Claude，2026-12-16）**（本节为 `T5-UI-05` 补齐 `17-gaps.md` #1 / #2 / #14 的增量 API 修订；以下新增符号全部标注 `@stability experimental`，不改动 `specs/abi-1.0.json` 既有 `stable` 基线）。
 
 ### 8.1 `SpinBox`（`T5-UI-05`）
 
 - **定位与模块归属**：归属 `Lunivect::UI`（`LNV_WIDGETS_PRO`，`metadata/widgets/SpinBox.json` + `include/lunivect/ui_pro.h`），创建方式、生命周期、事件与属性风格对齐既有 `Slider`。
 - **元数据属性**（`metadata/widgets/SpinBox.json`）：
   - `value`（`Float`，默认 `0.0`）、`min`（`Float`，默认 `0.0`）、`max`（`Float`，默认 `100.0`）、`step`（`Float`，默认 `1.0`）、`decimals`（`Int32`，默认 `0`，范围 `0..15`）；
-  - 通用 `LnvValue` 当前仅含单精度 `float`，因此 `SpinBox` 内部与下列 C API 统一使用 **`double`** 保存与计算（同时双向同步 `Float` 属性以兼容 `.lnvl` 声明式绑定，避免修改已冻结的 `LnvValue` ABI）。
+  - **`double` 为唯一真实值**：通用 `LnvValue` 当前仅含单精度 `float`，因此 `SpinBox` 内部状态与下列 C API 统一以 **`double`** 作为唯一真实值（避免修改已冻结的 `LnvValue` ABI）。读取 `LNV_PROP_VALUE`（以及 `min`/`max`/`step`）`Float` 属性时返回 `(float)double_value`；通过 `LNV_PROP_VALUE` 写入 `Float` 属性等价于调用 `lnv_spin_box_set_value(ui, node, (double)f)`。
 - **交互与解析规则**：
   - 键盘：`Up`/`Down` 按 `step` 增减；`PageUp`/`PageDown` 按 `10.0 * step` 增减；`Home`/`End` 跳至 `min`/`max`；
   - 鼠标滚轮：**仅在控件拥有键盘焦点时生效**（未聚焦时事件正常向父级滚动容器冒泡）；
+  - 步进舍入：每次按 `step` 或 `10.0 * step` 步进后，按当前 `decimals` 位小数做十进制四舍五入（`round(v * 10^decimals) / 10^decimals`，再夹紧至 `[min, max]`），避免二进制浮点步进累积出 `0.30000000000000004` 等误差；
   - 手动文本输入：使用与 `LC_NUMERIC` locale 无关的 `lnv_parse_f64` / `lnv_format_f64` 解析与格式化；非法输入在失焦或按 `Enter` 提交时回退到上一个合法值；
   - 范围钳制：任意赋值或步进超出 `[min, max]`（或 `NaN`）时静默夹紧至 `[min, max]`（`NaN` 退回 `min`），不返回错误；
-  - 事件：步进/输入值变化派发 `onChange`（`LNV_UI_EVENT_CHANGE`）与 `onValueCommitted`（`LNV_UI_EVENT_VALUE_COMMITTED`）。
+  - 事件（与 `Slider` 保持一致）：**仅用户交互**（键盘步进、滚轮、递增/递减按钮、手动文本提交）使值变化时派发 `onChange`（`LNV_UI_EVENT_CHANGE`）与 `onValueCommitted`（`LNV_UI_EVENT_VALUE_COMMITTED`）；程序调用 `lnv_spin_box_set_value`、`lnv_spin_box_set_range` 或直接写入 `LNV_PROP_VALUE` 只更新状态（及同步属性），**不**派发 `onChange` 或 `onValueCommitted`。
 - **新增语义角色与 UIA 映射**：
   - `include/lunivect/ui.h` 新增 `#define LNV_ROLE_SPIN_BUTTON 37u`（见 `Rev2-OQ-1`）；
   - Windows `a11y_win32.cpp` 映射至 `UIA_SpinnerControlTypeId` + `IRangeValueProvider`（`Value`/`Minimum`/`Maximum`/`SmallChange`/`LargeChange`）+ `IValueProvider`。
@@ -819,6 +820,7 @@ LNV_API LnvResult lnv_ui_semantic_text_hit_test(const LnvUi *ui, LnvSemanticId i
   ```c
   /**
    * Set the SpinBox numeric value (clamped to [min, max]; NaN falls back to min).
+   * Updates state and synced Float property without dispatching onChange (matches Slider).
    * @thread ui-thread
    * @ownership borrows ui
    * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_STALE_HANDLE
@@ -835,7 +837,10 @@ LNV_API LnvResult lnv_ui_semantic_text_hit_test(const LnvUi *ui, LnvSemanticId i
 
   /**
    * Configure SpinBox range, step, and display decimal places (0..15).
-   * If min_val > max_val, returns LNV_ERR_INVALID_ARGUMENT without mutating state.
+   * Requires isfinite(min_val), isfinite(max_val), min_val <= max_val,
+   * isfinite(step), step > 0.0, and 0 <= decimals <= 15; otherwise returns
+   * LNV_ERR_INVALID_ARGUMENT without mutating state.
+   * Re-clamps current value to [min_val, max_val] without dispatching onChange.
    * @thread ui-thread
    * @ownership borrows ui
    * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_STALE_HANDLE
@@ -850,10 +855,11 @@ LNV_API LnvResult lnv_ui_semantic_text_hit_test(const LnvUi *ui, LnvSemanticId i
 - **定位与 1.0 范围边界**：归属 `Lunivect::UI`（`LNV_WIDGETS_PRO`，`metadata/widgets/RichText.json` + `include/lunivect/ui_pro.h`）。1.0 **仅支持结构化文本段数组**，**不做任何标记语言解析**（不解析 HTML 子集、Markdown 或 BBCode）。
 - **硬上限**：单控件最多 **`LNV_RICH_TEXT_MAX_SPANS = 65536u`** 个段、拼接后纯文本总字节数上限 **`LNV_RICH_TEXT_MAX_BYTES = LNV_UI_MAX_STRING_BYTES`**（16 MiB）。
 - **功能与交互**：
-  - 每段支持 UTF-8 文本、粗体/斜体/下划线/删除线、前景色、字号倍率（`<= 0.0f` 默认 `1.0f`，上限 `16.0f`）、可选 `uint64_t link_id`（`0` 表示普通文本，`!= 0` 表示可点击超链接）；
+  - 每段支持 UTF-8 文本、粗体/斜体/下划线/删除线、前景色、字号倍率（`NaN` 或 `<= 0.0f` 默认 `1.0f`，夹紧至 `[0.1f, 16.0f]`）、可选 `uint64_t link_id`（`0` 表示普通文本，`!= 0` 表示可点击超链接）；
   - 控件支持文本选区与纯文本复制（Ctrl/Cmd+C）；
-  - 链接段支持键盘 Tab / 方向键聚焦，指针点击或 `Enter`/`Space` 激活并触发链接回调（参数为 `link_id`）；
-  - 无障碍语义：容器复用 `LNV_ROLE_TEXT`，每个链接段作为虚拟子项暴露为 `LNV_ROLE_LINK`；语义文本单元与矩形/命中测试直接复用 §4.2 已定的 `lnv_ui_semantic_text_unit_range` / `lnv_ui_semantic_text_rects` / `lnv_ui_semantic_text_hit_test`。
+  - **Tab 顺序与键盘焦点**：当控件内存在至少一个链接段（`link_id != 0`）时，各链接段按文档顺序作为 Tab 停靠点，从最后一个链接按 Tab 离开控件；当控件内**没有链接段**时，控件**不是** Tab 停靠点；
+  - 链接激活与重入安全：指针点击或 `Enter`/`Space` 激活当前焦点链接段并触发链接回调（参数为 `link_id`）；触发链接回调遵守 `src/ui` 既有重入规则（升高 `callback_depth`，允许回调内销毁节点或修改文本段，回调返回后按句柄重新查找节点与状态）；
+  - 无障碍语义：容器复用 `LNV_ROLE_TEXT`，每个链接段作为虚拟子项暴露为 `LNV_ROLE_LINK`，其虚拟子项 **`sub_id` 为该链接在段数组中的从 1 开始的链接序号**（第 1 个链接 `sub_id = 1u`，第 2 个 `sub_id = 2u`，依此类推，不使用可能超出 32 位或重复的 `link_id`）；语义文本单元与矩形/命中测试直接复用 §4.2 已定的 `lnv_ui_semantic_text_unit_range` / `lnv_ui_semantic_text_rects` / `lnv_ui_semantic_text_hit_test`。
 - **公共 C API（`include/lunivect/ui_pro.h`，`@stability experimental`）**：
   ```c
   typedef uint32_t LnvRichTextStyleFlags;
@@ -864,12 +870,11 @@ LNV_API LnvResult lnv_ui_semantic_text_hit_test(const LnvUi *ui, LnvSemanticId i
   #define LNV_RICH_TEXT_CUSTOM_COLOR  0x10u
 
   typedef struct LnvRichTextSpan {
-      uint32_t size;                  /* sizeof(LnvRichTextSpan) (RFC-0021) */
       const char *text_utf8;          /* valid UTF-8; NULL allowed only when text_len == 0 */
       uint32_t text_len;              /* byte length (0 -> empty span) */
       LnvRichTextStyleFlags style;
       LnvColor8 color;                /* used when LNV_RICH_TEXT_CUSTOM_COLOR is set */
-      float font_scale;               /* <= 0.0f -> 1.0f; clamped to [0.1f, 16.0f] */
+      float font_scale;               /* NaN or <= 0.0f -> 1.0f; clamped to [0.1f, 16.0f] */
       uint64_t link_id;               /* 0 = plain text; non-zero = focusable/clickable link */
   } LnvRichTextSpan;
 
@@ -889,6 +894,7 @@ LNV_API LnvResult lnv_ui_semantic_text_hit_test(const LnvUi *ui, LnvSemanticId i
 
   /**
    * Set or clear the callback invoked when a link span (link_id != 0) is clicked or activated via Enter.
+   * Callback obeys UI reentry rules (may destroy node or mutate spans).
    * @thread ui-thread
    * @ownership borrows ui and user (user must outlive callback registration or be cleared with fn=NULL)
    * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_STALE_HANDLE
@@ -898,6 +904,8 @@ LNV_API LnvResult lnv_ui_semantic_text_hit_test(const LnvUi *ui, LnvSemanticId i
 
   /**
    * Copy concatenated plain UTF-8 text into caller buffer (NUL-terminated when buf_cap > 0).
+   * When out_buf is NULL or buf_cap < required + 1, writes required byte count (excluding NUL)
+   * into *out_len and returns LNV_ERR_BUFFER_TOO_SMALL.
    * @thread ui-thread
    * @ownership borrows ui; writes into caller-owned out_buf and *out_len
    * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_BUFFER_TOO_SMALL
@@ -909,30 +917,34 @@ LNV_API LnvResult lnv_ui_semantic_text_hit_test(const LnvUi *ui, LnvSemanticId i
 ### 8.3 内置 UI 文案覆写表（`T5-UI-05`）
 
 - **定位与边界**：归属 `Lunivect::UI`（`include/lunivect/ui.h`）。不在 Lunivect 内做语言探测或自动选择，由应用按自身 Locale 一次性传入覆写表；未覆写的枚举 ID 回退到内置英文默认文案。
-- **稳定枚举 ID（`LnvUiStringId`，只追加不重排；不暴露公共 `*_COUNT` 宏）**：
+- **稳定枚举 ID 与使用控件（`LnvUiStringId`，只追加不重排；不暴露公共 `*_COUNT` 宏）**：
   ```c
   typedef uint32_t LnvUiStringId;
-  #define LNV_UI_STR_CUT           0u /* "Cut" */
-  #define LNV_UI_STR_COPY          1u /* "Copy" */
-  #define LNV_UI_STR_PASTE         2u /* "Paste" */
-  #define LNV_UI_STR_SELECT_ALL    3u /* "Select All" */
-  #define LNV_UI_STR_COMBO_EMPTY   4u /* "No items" */
-  #define LNV_UI_STR_TOAST_DISMISS 5u /* "Dismiss" */
-  #define LNV_UI_STR_DIALOG_OK     6u /* "OK" */
-  #define LNV_UI_STR_DIALOG_CANCEL 7u /* "Cancel" */
+  #define LNV_UI_STR_CUT            0u /* "Cut"        — TextField / TextArea context menu & command */
+  #define LNV_UI_STR_COPY           1u /* "Copy"       — TextField / TextArea / RichText context menu & command */
+  #define LNV_UI_STR_PASTE          2u /* "Paste"      — TextField / TextArea context menu & command */
+  #define LNV_UI_STR_SELECT_ALL     3u /* "Select All" — TextField / TextArea context menu & command */
+  #define LNV_UI_STR_COMBO_EMPTY    4u /* "No items"   — ComboBox empty dropdown placeholder */
+  #define LNV_UI_STR_TOAST_DISMISS  5u /* "Dismiss"    — Toast dismiss button label & accessible name */
+  #define LNV_UI_STR_SPIN_INCREMENT 6u /* "Increment"  — SpinBox increment button accessible name (screen reader) */
+  #define LNV_UI_STR_SPIN_DECREMENT 7u /* "Decrement"  — SpinBox decrement button accessible name (screen reader) */
   ```
-- **硬上限与数据结构**：单条上限 **`LNV_UI_STR_MAX_ENTRY_BYTES = 1024u`**、单表最多 **`LNV_UI_STR_MAX_ENTRIES = 256u`** 条、单表总字节上限 **`LNV_UI_STR_MAX_TOTAL_BYTES = 65536u`**。
+- **硬上限、校验与刷新**：
+  - 单条上限 **`LNV_UI_STR_MAX_ENTRY_BYTES = 1024u`**、单表最多 **`LNV_UI_STR_MAX_ENTRIES = 256u`** 条、单表总字节上限 **`LNV_UI_STR_MAX_TOTAL_BYTES = 65536u`**；
+  - 同一次调用中若出现**重复的已知 `LnvUiStringId`**，返回 **`LNV_ERR_INVALID_ARGUMENT`** 且不修改现有覆写表；未知的高版本 `id` 按 `Rev2-OQ-3` 忽略；
+  - 覆写表变更成功后，标记受影响的内置控件节点为脏，触发重新排版与无障碍语义树刷新。
 - **公共 C API（`include/lunivect/ui.h`，`@stability experimental`）**：
   ```c
   typedef struct LnvUiStringEntry {
-      uint32_t size;      /* sizeof(LnvUiStringEntry) (RFC-0021) */
       LnvUiStringId id;
       const char *utf8;   /* valid NUL-terminated UTF-8 string */
   } LnvUiStringEntry;
 
   /**
    * Replace the UI's built-in string override table with a validated deep copy of `entries[0..count-1]`.
-   * Unspecified IDs fall back to built-in English. Passing (ui, NULL, 0) clears all overrides.
+   * Unspecified IDs fall back to built-in English; unknown future IDs are ignored.
+   * Duplicate known IDs in the same call return LNV_ERR_INVALID_ARGUMENT.
+   * Passing (ui, NULL, 0) clears all overrides. Marks affected widgets dirty for layout and semantics.
    * On validation or allocation failure, the previous override table remains intact.
    * @thread ui-thread
    * @ownership copies all UTF-8 strings into ui-owned storage; caller may free entries immediately
@@ -945,13 +957,7 @@ LNV_API LnvResult lnv_ui_semantic_text_hit_test(const LnvUi *ui, LnvSemanticId i
 
 ### 8.4 ABI 影响与开放问题（`Rev2-OQ-1` 至 `Rev2-OQ-3`）
 
-- **ABI 影响**：本节全部函数、结构体与枚举常量均标为 `@stability experimental`，仅增量追加，不改变 `specs/abi-1.0.json` 已冻结的 `stable` 签名与既有结构体布局；`LnvRichTextSpan` 与 `LnvUiStringEntry` 均以 `uint32_t size` 开头（遵循 `RFC-0021`）。
-- **`Rev2-OQ-1`（`SpinBox` 语义角色）**：
-  - **方案 A（推荐）**：新增 `LNV_ROLE_SPIN_BUTTON = 37u`，Windows UIA 映射至 `UIA_SpinnerControlTypeId` + `IRangeValueProvider` + `IValueProvider`。
-  - **方案 B**：复用 `LNV_ROLE_SLIDER`。
-- **`Rev2-OQ-2`（`RichText` 链接激活回调方式）**：
-  - **方案 A（推荐）**：提供专用 `lnv_rich_text_set_link_callback` 直接把 `uint64_t link_id` 传给应用回调。
-  - **方案 B**：复用通用 `onClick` 节点事件，再通过辅助函数查询最后点击的 `link_id`。
-- **`Rev2-OQ-3`（文案覆写表遇到未知 `LnvUiStringId` 的处理）**：
-  - **方案 A（推荐）**：忽略未知的高版本 `id`（仅校验 `utf8` 合法性与长度上限），其余合法条目正常生效，保证较新应用向旧版库传表时的向前兼容。
-  - **方案 B**：遇未知 `id` 返回 `LNV_ERR_INVALID_ARGUMENT`。
+- **ABI 影响**：本节全部函数、结构体与枚举常量均标为 `@stability experimental`，仅增量追加，不改变 `specs/abi-1.0.json` 已冻结的 `stable` 签名与既有结构体布局。`LnvRichTextSpan` 与 `LnvUiStringEntry` 作为数组元素，按 `RFC-0021` §3 第 ③ 类规范**不带 `uint32_t size` 字段**；其在 `@stability experimental` 期间布局可调整，晋升为 `stable` 时冻结布局。
+- **`Rev2-OQ-1`（已定案，Claude，2026-12-16：采用方案 A）**：新增 `LNV_ROLE_SPIN_BUTTON = 37u`，Windows UIA 映射至 `UIA_SpinnerControlTypeId` + `IRangeValueProvider` + `IValueProvider`。
+- **`Rev2-OQ-2`（已定案，Claude，2026-12-16：采用方案 A）**：提供专用 `lnv_rich_text_set_link_callback` 直接把 `uint64_t link_id` 传给应用回调。
+- **`Rev2-OQ-3`（已定案，Claude，2026-12-16：采用方案 A）**：忽略未知的高版本 `id`（仅校验 `utf8` 合法性与长度上限），其余合法条目正常生效，保证较新应用向旧版库传表时的向前兼容。
