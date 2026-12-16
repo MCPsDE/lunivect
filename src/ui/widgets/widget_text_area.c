@@ -12,6 +12,10 @@
 #define LNV_WTA_MAX_UNDO_STEPS 1024u
 #define LNV_WTA_MAX_UNDO_BYTES (16u << 20)
 #define LNV_WTA_VIS_CACHE_CAP 64u
+#define LNV_WTA_INIT_GAP_CAP 64u
+#define LNV_WTA_GAP_GROW_PAD 4096u
+#define LNV_WTA_INIT_LINE_CAP 16u
+#define LNV_WTA_PROP_SYNC_MAX_BYTES 4096u
 
 typedef struct LnvWtaUndoEntry_ {
     size_t pos;
@@ -38,10 +42,15 @@ typedef struct LnvUiTextAreaState_ {
     char *buf;
     size_t len;
     size_t cap;
+    size_t gap_start;
+    size_t gap_end;
 
-    uint32_t *line_starts; /* line_starts[0] == 0, count == line_count */
+    uint32_t *line_starts; /* logical line_starts[0] == 0, count == line_count */
     uint32_t line_count;
     uint32_t line_cap;
+    uint32_t line_gap_start;
+    uint32_t line_gap_end;
+    int64_t line_tail_bias;
 
     uint32_t caret;
     uint32_t anchor;
@@ -58,6 +67,11 @@ typedef struct LnvUiTextAreaState_ {
     uint32_t undo_count;
     uint32_t undo_pos;
     size_t undo_bytes;
+    size_t undo_byte_limit;
+
+    char *sem_snapshot;
+    size_t sem_snapshot_cap;
+    bool sem_dirty;
 
     LnvWtaVisLine_ vis_cache[LNV_WTA_VIS_CACHE_CAP];
     LnvUiTextCache_ placeholder_cache;
@@ -117,37 +131,97 @@ static const char *lnv_wta_str_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId 
     return "";
 }
 
-static bool lnv_wta_is_cp_boundary_(const char *buf, size_t len, size_t off)
+static inline char lnv_wta_byte_at_(const LnvUiTextAreaState_ *st, size_t off)
 {
-    if (off > len) return false;
-    if (off == 0u || off == len) return true;
-    return (((uint8_t)buf[off]) & 0xC0u) != 0x80u;
+    return (off < st->gap_start) ? st->buf[off] : st->buf[off + (st->gap_end - st->gap_start)];
 }
 
-static size_t lnv_wta_prev_cp_(const char *buf, size_t off)
+static void lnv_wta_copy_range_(const LnvUiTextAreaState_ *st, size_t start, size_t count, char *dst)
+{
+    if (count == 0u || st->buf == NULL) return;
+    if (start + count <= st->gap_start) {
+        memcpy(dst, st->buf + start, count);
+    } else if (start >= st->gap_start) {
+        memcpy(dst, st->buf + start + (st->gap_end - st->gap_start), count);
+    } else {
+        size_t part1 = st->gap_start - start;
+        memcpy(dst, st->buf + start, part1);
+        memcpy(dst + part1, st->buf + st->gap_end, count - part1);
+    }
+}
+
+static void lnv_wta_move_gap_(LnvUiTextAreaState_ *st, size_t pos)
+{
+    if (pos < st->gap_start) {
+        size_t move = st->gap_start - pos;
+        memmove(st->buf + st->gap_end - move, st->buf + pos, move);
+        st->gap_start -= move;
+        st->gap_end -= move;
+    } else if (pos > st->gap_start) {
+        size_t move = pos - st->gap_start;
+        memmove(st->buf + st->gap_start, st->buf + st->gap_end, move);
+        st->gap_start += move;
+        st->gap_end += move;
+    }
+}
+
+static LnvResult lnv_wta_ensure_gap_(const LnvAllocator *alloc, LnvUiTextAreaState_ *st, size_t needed)
+{
+    size_t gap_len = st->gap_end - st->gap_start;
+    size_t new_cap, suffix_len;
+    char *new_buf;
+    if (gap_len >= needed) return LNV_OK;
+    new_cap = st->cap > 0u ? st->cap * 2u : LNV_WTA_INIT_GAP_CAP;
+    if (new_cap < st->len + needed + LNV_WTA_GAP_GROW_PAD) {
+        new_cap = st->len + needed + LNV_WTA_GAP_GROW_PAD;
+    }
+    if (new_cap > LNV_TEXT_AREA_MAX_BYTES + LNV_WTA_GAP_GROW_PAD) {
+        new_cap = LNV_TEXT_AREA_MAX_BYTES + LNV_WTA_GAP_GROW_PAD;
+    }
+    if (new_cap < st->len + needed) new_cap = st->len + needed;
+    new_buf = (char *)lnv_alloc(alloc, new_cap, 1u);
+    if (new_buf == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    if (st->gap_start > 0u) memcpy(new_buf, st->buf, st->gap_start);
+    suffix_len = st->cap - st->gap_end;
+    if (suffix_len > 0u) memcpy(new_buf + (new_cap - suffix_len), st->buf + st->gap_end, suffix_len);
+    if (st->buf != NULL) lnv_free(alloc, st->buf, st->cap, 1u);
+    st->buf = new_buf;
+    st->cap = new_cap;
+    st->gap_end = new_cap - suffix_len;
+    return LNV_OK;
+}
+
+static bool lnv_wta_is_cp_boundary_(const LnvUiTextAreaState_ *st, size_t off)
+{
+    if (off > st->len) return false;
+    if (off == 0u || off == st->len) return true;
+    return (((uint8_t)lnv_wta_byte_at_(st, off)) & 0xC0u) != 0x80u;
+}
+
+static size_t lnv_wta_prev_cp_(const LnvUiTextAreaState_ *st, size_t off)
 {
     if (off == 0u) return 0u;
     --off;
-    while (off > 0u && (((uint8_t)buf[off]) & 0xC0u) == 0x80u) --off;
+    while (off > 0u && (((uint8_t)lnv_wta_byte_at_(st, off)) & 0xC0u) == 0x80u) --off;
     return off;
 }
 
-static size_t lnv_wta_next_cp_(const char *buf, size_t len, size_t off)
+static size_t lnv_wta_next_cp_(const LnvUiTextAreaState_ *st, size_t off)
 {
-    if (off >= len) return len;
+    if (off >= st->len) return st->len;
     ++off;
-    while (off < len && (((uint8_t)buf[off]) & 0xC0u) == 0x80u) ++off;
+    while (off < st->len && (((uint8_t)lnv_wta_byte_at_(st, off)) & 0xC0u) == 0x80u) ++off;
     return off;
 }
 
-static uint32_t lnv_wta_count_cps_(const char *buf, size_t len)
+static uint32_t lnv_wta_count_cps_range_(const LnvUiTextAreaState_ *st, size_t start, size_t count)
 {
-    uint32_t count = 0u;
+    uint32_t cps = 0u;
     size_t i;
-    for (i = 0u; i < len; ++i) {
-        if ((((uint8_t)buf[i]) & 0xC0u) != 0x80u) ++count;
+    for (i = 0u; i < count; ++i) {
+        if ((((uint8_t)lnv_wta_byte_at_(st, start + i)) & 0xC0u) != 0x80u) ++cps;
     }
-    return count;
+    return cps;
 }
 
 /* Sanitize arbitrary bytes to valid UTF-8 (invalid sequences -> U+FFFD), optionally truncating
@@ -260,42 +334,79 @@ static void lnv_wta_invalidate_vis_cache_(LnvUiTextAreaState_ *st)
     }
 }
 
-static LnvResult lnv_wta_rebuild_lines_(const LnvAllocator *alloc, const char *buf, size_t len,
-                                        uint32_t **io_starts, uint32_t *io_count, uint32_t *io_cap)
+static uint32_t lnv_wta_line_start_at_(const LnvUiTextAreaState_ *st, uint32_t idx)
 {
-    uint32_t count = 1u;
-    size_t i;
-    uint32_t *starts;
-    for (i = 0u; i < len; ++i) {
-        if (buf[i] == '\n') {
-            if (count >= LNV_TEXT_AREA_MAX_LINES) return LNV_ERR_LIMIT_EXCEEDED;
-            ++count;
+    if (idx < st->line_gap_start) return st->line_starts[idx];
+    return (uint32_t)((int64_t)st->line_starts[idx + (st->line_gap_end - st->line_gap_start)] - st->line_tail_bias);
+}
+
+static void lnv_wta_normalize_line_tail_(LnvUiTextAreaState_ *st)
+{
+    uint32_t p;
+    if (st->line_tail_bias == 0) return;
+    for (p = st->line_gap_end; p < st->line_cap; ++p) {
+        st->line_starts[p] = (uint32_t)((int64_t)st->line_starts[p] - st->line_tail_bias);
+    }
+    st->line_tail_bias = 0;
+}
+
+static void lnv_wta_move_line_gap_(LnvUiTextAreaState_ *st, uint32_t idx)
+{
+    if (idx < st->line_gap_start) {
+        uint32_t move = st->line_gap_start - idx;
+        if (st->line_tail_bias < -(1LL << 28) || st->line_tail_bias > (1LL << 28)) {
+            lnv_wta_normalize_line_tail_(st);
+        }
+        while (move > 0u) {
+            --st->line_gap_start;
+            --st->line_gap_end;
+            st->line_starts[st->line_gap_end] =
+                (uint32_t)((int64_t)st->line_starts[st->line_gap_start] + st->line_tail_bias);
+            --move;
+        }
+    } else if (idx > st->line_gap_start) {
+        uint32_t move = idx - st->line_gap_start;
+        while (move > 0u) {
+            st->line_starts[st->line_gap_start] =
+                (uint32_t)((int64_t)st->line_starts[st->line_gap_end] - st->line_tail_bias);
+            ++st->line_gap_start;
+            ++st->line_gap_end;
+            --move;
         }
     }
-    if (count > *io_cap || *io_starts == NULL) {
-        uint32_t new_cap = *io_cap > 0u ? *io_cap : 16u;
-        while (new_cap < count) {
-            if (new_cap > LNV_TEXT_AREA_MAX_LINES / 2u) { new_cap = LNV_TEXT_AREA_MAX_LINES; break; }
-            new_cap *= 2u;
+}
+
+static LnvResult lnv_wta_ensure_line_gap_(const LnvAllocator *alloc, LnvUiTextAreaState_ *st, uint32_t needed)
+{
+    uint32_t gap_len = st->line_gap_end - st->line_gap_start;
+    uint32_t new_cap, tail_count;
+    uint32_t *new_starts;
+    if (gap_len >= needed) return LNV_OK;
+    new_cap = st->line_cap > 0u ? st->line_cap * 2u : LNV_WTA_INIT_LINE_CAP;
+    while (new_cap < st->line_count + needed) {
+        if (new_cap > (LNV_TEXT_AREA_MAX_LINES + 64u) / 2u) {
+            new_cap = LNV_TEXT_AREA_MAX_LINES + 64u;
+            break;
         }
-        starts = (uint32_t *)lnv_alloc(alloc, (size_t)new_cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
-        if (starts == NULL) return LNV_ERR_OUT_OF_MEMORY;
-        if (*io_starts != NULL) lnv_free(alloc, *io_starts, (size_t)(*io_cap) * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
-        *io_starts = starts;
-        *io_cap = new_cap;
-    } else {
-        starts = *io_starts;
+        new_cap *= 2u;
     }
-    starts[0] = 0u;
-    {
-        uint32_t li = 1u;
-        for (i = 0u; i < len; ++i) {
-            if (buf[i] == '\n') {
-                starts[li++] = (uint32_t)(i + 1u);
-            }
-        }
+    if (new_cap < st->line_count + needed) new_cap = st->line_count + needed;
+    new_starts = (uint32_t *)lnv_alloc(alloc, (size_t)new_cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+    if (new_starts == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    if (st->line_gap_start > 0u) {
+        memcpy(new_starts, st->line_starts, (size_t)st->line_gap_start * sizeof(uint32_t));
     }
-    *io_count = count;
+    tail_count = st->line_cap - st->line_gap_end;
+    if (tail_count > 0u) {
+        memcpy(new_starts + (new_cap - tail_count), st->line_starts + st->line_gap_end,
+               (size_t)tail_count * sizeof(uint32_t));
+    }
+    if (st->line_starts != NULL) {
+        lnv_free(alloc, st->line_starts, (size_t)st->line_cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+    }
+    st->line_starts = new_starts;
+    st->line_cap = new_cap;
+    st->line_gap_end = new_cap - tail_count;
     return LNV_OK;
 }
 
@@ -305,7 +416,7 @@ static uint32_t lnv_wta_line_for_offset_(const LnvUiTextAreaState_ *st, uint32_t
     uint32_t hi = st->line_count;
     while (lo + 1u < hi) {
         uint32_t mid = lo + (hi - lo) / 2u;
-        if (st->line_starts[mid] <= off) lo = mid;
+        if (lnv_wta_line_start_at_(st, mid) <= off) lo = mid;
         else hi = mid;
     }
     return lo;
@@ -314,10 +425,10 @@ static uint32_t lnv_wta_line_for_offset_(const LnvUiTextAreaState_ *st, uint32_t
 static void lnv_wta_line_bounds_(const LnvUiTextAreaState_ *st, uint32_t line_idx,
                                  uint32_t *out_start, uint32_t *out_end_excl_nl)
 {
-    uint32_t s = st->line_starts[line_idx];
-    uint32_t e = (line_idx + 1u < st->line_count) ? st->line_starts[line_idx + 1u] : (uint32_t)st->len;
-    if (e > s && st->buf[e - 1u] == '\n') --e;
-    if (e > s && st->buf[e - 1u] == '\r') --e;
+    uint32_t s = lnv_wta_line_start_at_(st, line_idx);
+    uint32_t e = (line_idx + 1u < st->line_count) ? lnv_wta_line_start_at_(st, line_idx + 1u) : (uint32_t)st->len;
+    if (e > s && lnv_wta_byte_at_(st, e - 1u) == '\n') --e;
+    if (e > s && lnv_wta_byte_at_(st, e - 1u) == '\r') --e;
     *out_start = s;
     *out_end_excl_nl = e;
 }
@@ -348,25 +459,83 @@ static void lnv_wta_clear_undo_(const LnvAllocator *alloc, LnvUiTextAreaState_ *
     st->undo_bytes = 0u;
 }
 
-static void lnv_wta_push_undo_(const LnvAllocator *alloc, LnvUiTextAreaState_ *st,
-                               size_t pos, const char *old_s, size_t old_len,
-                               const char *new_s, size_t new_len,
-                               uint32_t before_c, uint32_t before_a,
-                               uint32_t after_c, uint32_t after_a)
+static LnvResult lnv_wta_prepare_undo_(const LnvAllocator *alloc, const LnvUiTextAreaState_ *st,
+                                           size_t pos, size_t old_len, const char *new_s, size_t new_len,
+                                           uint32_t before_c, uint32_t before_a,
+                                           uint32_t after_c, uint32_t after_a,
+                                           LnvWtaUndoEntry_ *out_entry,
+                                           LnvWtaUndoEntry_ **out_arr, uint32_t *out_cap)
 {
+    size_t budget = st->undo_byte_limit > 0u ? st->undo_byte_limit : LNV_WTA_MAX_UNDO_BYTES;
     size_t entry_bytes = old_len + new_len + 2u;
-    LnvWtaUndoEntry_ e;
-    uint32_t i;
-    if (entry_bytes > LNV_WTA_MAX_UNDO_BYTES) return;
+    uint32_t post_count = st->undo_pos;
+    size_t post_bytes = st->undo_bytes;
+    uint32_t k;
 
-    /* Discard redo tail [undo_pos, undo_count). */
+    memset(out_entry, 0, sizeof(*out_entry));
+    *out_arr = NULL;
+    *out_cap = 0u;
+
+    for (k = st->undo_pos; k < st->undo_count; ++k) {
+        post_bytes -= (st->undo[k].old_len + st->undo[k].new_len + 2u);
+    }
+    k = 0u;
+    while ((post_count >= LNV_WTA_MAX_UNDO_STEPS || post_bytes + entry_bytes > budget) && post_count > 0u) {
+        post_bytes -= (st->undo[k].old_len + st->undo[k].new_len + 2u);
+        ++k;
+        --post_count;
+    }
+
+    if (post_count >= st->undo_cap) {
+        uint32_t new_cap = st->undo_cap > 0u ? st->undo_cap * 2u : 16u;
+        LnvWtaUndoEntry_ *arr;
+        if (new_cap > LNV_WTA_MAX_UNDO_STEPS) new_cap = LNV_WTA_MAX_UNDO_STEPS;
+        arr = (LnvWtaUndoEntry_ *)lnv_alloc(alloc, (size_t)new_cap * sizeof(LnvWtaUndoEntry_),
+                                            LNV_ALIGNOF(LnvWtaUndoEntry_));
+        if (arr == NULL) return LNV_ERR_OUT_OF_MEMORY;
+        *out_arr = arr;
+        *out_cap = new_cap;
+    }
+
+    out_entry->pos = pos;
+    out_entry->old_len = old_len;
+    out_entry->new_len = new_len;
+    out_entry->before_caret = before_c;
+    out_entry->before_anchor = before_a;
+    out_entry->after_caret = after_c;
+    out_entry->after_anchor = after_a;
+    out_entry->old_text = (char *)lnv_alloc(alloc, old_len + 1u, 1u);
+    out_entry->new_text = (char *)lnv_alloc(alloc, new_len + 1u, 1u);
+    if (out_entry->old_text == NULL || out_entry->new_text == NULL) {
+        lnv_wta_free_undo_entry_(alloc, out_entry);
+        if (*out_arr != NULL) {
+            lnv_free(alloc, *out_arr, (size_t)(*out_cap) * sizeof(LnvWtaUndoEntry_), LNV_ALIGNOF(LnvWtaUndoEntry_));
+            *out_arr = NULL;
+            *out_cap = 0u;
+        }
+        return LNV_ERR_OUT_OF_MEMORY;
+    }
+    lnv_wta_copy_range_(st, pos, old_len, out_entry->old_text);
+    out_entry->old_text[old_len] = '\0';
+    if (new_len > 0u && new_s != NULL) memcpy(out_entry->new_text, new_s, new_len);
+    out_entry->new_text[new_len] = '\0';
+    return LNV_OK;
+}
+
+static void lnv_wta_commit_undo_(const LnvAllocator *alloc, LnvUiTextAreaState_ *st,
+                                 LnvWtaUndoEntry_ *entry, LnvWtaUndoEntry_ *new_arr, uint32_t new_cap)
+{
+    size_t budget = st->undo_byte_limit > 0u ? st->undo_byte_limit : LNV_WTA_MAX_UNDO_BYTES;
+    size_t entry_bytes = entry->old_len + entry->new_len + 2u;
+    uint32_t i;
+
     for (i = st->undo_pos; i < st->undo_count; ++i) {
         st->undo_bytes -= (st->undo[i].old_len + st->undo[i].new_len + 2u);
         lnv_wta_free_undo_entry_(alloc, &st->undo[i]);
     }
     st->undo_count = st->undo_pos;
 
-    while ((st->undo_count >= LNV_WTA_MAX_UNDO_STEPS || st->undo_bytes + entry_bytes > LNV_WTA_MAX_UNDO_BYTES) &&
+    while ((st->undo_count >= LNV_WTA_MAX_UNDO_STEPS || st->undo_bytes + entry_bytes > budget) &&
            st->undo_count > 0u) {
         st->undo_bytes -= (st->undo[0].old_len + st->undo[0].new_len + 2u);
         lnv_wta_free_undo_entry_(alloc, &st->undo[0]);
@@ -377,42 +546,17 @@ static void lnv_wta_push_undo_(const LnvAllocator *alloc, LnvUiTextAreaState_ *s
         --st->undo_pos;
     }
 
-    if (st->undo_count >= st->undo_cap) {
-        uint32_t new_cap = st->undo_cap > 0u ? st->undo_cap * 2u : 16u;
-        LnvWtaUndoEntry_ *arr;
-        if (new_cap > LNV_WTA_MAX_UNDO_STEPS) new_cap = LNV_WTA_MAX_UNDO_STEPS;
-        arr = (LnvWtaUndoEntry_ *)lnv_alloc(alloc, (size_t)new_cap * sizeof(LnvWtaUndoEntry_),
-                                            LNV_ALIGNOF(LnvWtaUndoEntry_));
-        if (arr == NULL) return;
+    if (new_arr != NULL) {
         if (st->undo != NULL) {
-            memcpy(arr, st->undo, (size_t)st->undo_count * sizeof(LnvWtaUndoEntry_));
+            memcpy(new_arr, st->undo, (size_t)st->undo_count * sizeof(LnvWtaUndoEntry_));
             lnv_free(alloc, st->undo, (size_t)st->undo_cap * sizeof(LnvWtaUndoEntry_),
                      LNV_ALIGNOF(LnvWtaUndoEntry_));
         }
-        st->undo = arr;
+        st->undo = new_arr;
         st->undo_cap = new_cap;
     }
 
-    memset(&e, 0, sizeof(e));
-    e.pos = pos;
-    e.old_len = old_len;
-    e.new_len = new_len;
-    e.before_caret = before_c;
-    e.before_anchor = before_a;
-    e.after_caret = after_c;
-    e.after_anchor = after_a;
-    e.old_text = (char *)lnv_alloc(alloc, old_len + 1u, 1u);
-    e.new_text = (char *)lnv_alloc(alloc, new_len + 1u, 1u);
-    if (e.old_text == NULL || e.new_text == NULL) {
-        lnv_wta_free_undo_entry_(alloc, &e);
-        return;
-    }
-    if (old_len > 0u) memcpy(e.old_text, old_s, old_len);
-    e.old_text[old_len] = '\0';
-    if (new_len > 0u) memcpy(e.new_text, new_s, new_len);
-    e.new_text[new_len] = '\0';
-
-    st->undo[st->undo_count++] = e;
+    st->undo[st->undo_count++] = *entry;
     st->undo_pos = st->undo_count;
     st->undo_bytes += entry_bytes;
 }
@@ -423,9 +567,12 @@ static void lnv_wta_sync_prop_and_events_(LnvUi *ui, LnvNode node, LnvUiTextArea
                                           bool text_changed, bool sel_changed)
 {
     LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
-    if (text_changed && st->len <= LNV_UI_MAX_STRING_BYTES) {
+    if (text_changed && st->len <= LNV_WTA_PROP_SYNC_MAX_BYTES) {
+        char tmp[LNV_WTA_PROP_SYNC_MAX_BYTES + 1u];
+        lnv_wta_copy_range_(st, 0u, st->len, tmp);
+        tmp[st->len] = '\0';
         st->internal_text_write = true;
-        (void)lnv_node_set_string(ui, node, LNV_PROP_TEXT, st->buf != NULL ? st->buf : "");
+        (void)lnv_node_set_string(ui, node, LNV_PROP_TEXT, tmp);
         st->internal_text_write = false;
     }
     if (text_changed) {
@@ -445,50 +592,115 @@ static LnvResult lnv_wta_apply_splice_(LnvUi *ui, LnvNode node, LnvUiTextAreaSta
                                        size_t start, size_t end, const char *ins, size_t ins_len,
                                        uint32_t next_caret, uint32_t next_anchor, bool record_undo)
 {
-    size_t del_len = end - start;
-    size_t new_len;
-    char *new_buf;
-    uint32_t *new_starts = NULL;
-    uint32_t new_line_count = 0u, new_line_cap = 0u;
+    size_t del_len, new_len, text_gap_len;
+    uint32_t l_del_begin, l_del_end, del_lines, ins_lines = 0u, new_line_count, line_gap_len;
+    int64_t delta;
+    size_t i;
+    bool clear_undo_budget = false;
+    bool has_undo_entry = false;
+    LnvWtaUndoEntry_ undo_entry;
+    LnvWtaUndoEntry_ *undo_arr = NULL;
+    uint32_t undo_cap = 0u;
     LnvResult r;
     (void)node;
 
+    if (start > end || end > st->len) return LNV_ERR_INVALID_ARGUMENT;
+    del_len = end - start;
     if (ins_len > LNV_TEXT_AREA_MAX_BYTES || st->len - del_len > LNV_TEXT_AREA_MAX_BYTES - ins_len) {
         return LNV_ERR_LIMIT_EXCEEDED;
     }
     new_len = st->len - del_len + ins_len;
-    new_buf = (char *)lnv_alloc(ui->alloc, new_len + 1u, 1u);
-    if (new_buf == NULL) return LNV_ERR_OUT_OF_MEMORY;
-    if (start > 0u && st->buf != NULL) memcpy(new_buf, st->buf, start);
-    if (ins_len > 0u && ins != NULL) memcpy(new_buf + start, ins, ins_len);
-    if (end < st->len && st->buf != NULL) memcpy(new_buf + start + ins_len, st->buf + end, st->len - end);
-    new_buf[new_len] = '\0';
 
-    r = lnv_wta_rebuild_lines_(ui->alloc, new_buf, new_len, &new_starts, &new_line_count, &new_line_cap);
-    if (r != LNV_OK) {
-        lnv_free(ui->alloc, new_buf, new_len + 1u, 1u);
-        return r;
+    l_del_begin = lnv_wta_line_for_offset_(st, (uint32_t)start) + 1u;
+    l_del_end = lnv_wta_line_for_offset_(st, (uint32_t)end) + 1u;
+    del_lines = l_del_end - l_del_begin;
+    for (i = 0u; i < ins_len; ++i) {
+        if (ins[i] == '\n') ++ins_lines;
     }
+    if (st->line_count - del_lines > LNV_TEXT_AREA_MAX_LINES - ins_lines) {
+        return LNV_ERR_LIMIT_EXCEEDED;
+    }
+    new_line_count = st->line_count - del_lines + ins_lines;
 
     if (record_undo) {
-        lnv_wta_push_undo_(ui->alloc, st, start,
-                           (st->buf != NULL ? st->buf + start : ""), del_len,
-                           (ins != NULL ? ins : ""), ins_len,
-                           st->caret, st->anchor, next_caret, next_anchor);
+        size_t budget = st->undo_byte_limit > 0u ? st->undo_byte_limit : LNV_WTA_MAX_UNDO_BYTES;
+        size_t entry_bytes = del_len + ins_len + 2u;
+        if (entry_bytes > budget) {
+            clear_undo_budget = true;
+        } else {
+            r = lnv_wta_prepare_undo_(ui->alloc, st, start, del_len, ins, ins_len,
+                                      st->caret, st->anchor, next_caret, next_anchor,
+                                      &undo_entry, &undo_arr, &undo_cap);
+            if (r != LNV_OK) return r;
+            has_undo_entry = true;
+        }
     }
 
-    if (st->buf != NULL) lnv_free(ui->alloc, st->buf, st->cap, 1u);
-    if (st->line_starts != NULL) {
-        lnv_free(ui->alloc, st->line_starts, (size_t)st->line_cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+    text_gap_len = st->gap_end - st->gap_start;
+    if (ins_len > del_len + text_gap_len) {
+        r = lnv_wta_ensure_gap_(ui->alloc, st, ins_len - del_len);
+        if (r != LNV_OK) {
+            if (has_undo_entry) {
+                lnv_wta_free_undo_entry_(ui->alloc, &undo_entry);
+                if (undo_arr != NULL) {
+                    lnv_free(ui->alloc, undo_arr, (size_t)undo_cap * sizeof(LnvWtaUndoEntry_),
+                             LNV_ALIGNOF(LnvWtaUndoEntry_));
+                }
+            }
+            return r;
+        }
     }
-    st->buf = new_buf;
+
+    line_gap_len = st->line_gap_end - st->line_gap_start;
+    if (ins_lines > del_lines + line_gap_len) {
+        r = lnv_wta_ensure_line_gap_(ui->alloc, st, ins_lines - del_lines);
+        if (r != LNV_OK) {
+            if (has_undo_entry) {
+                lnv_wta_free_undo_entry_(ui->alloc, &undo_entry);
+                if (undo_arr != NULL) {
+                    lnv_free(ui->alloc, undo_arr, (size_t)undo_cap * sizeof(LnvWtaUndoEntry_),
+                             LNV_ALIGNOF(LnvWtaUndoEntry_));
+                }
+            }
+            return r;
+        }
+    }
+
+    if (clear_undo_budget) {
+        lnv_wta_clear_undo_(ui->alloc, st);
+    } else if (has_undo_entry) {
+        lnv_wta_commit_undo_(ui->alloc, st, &undo_entry, undo_arr, undo_cap);
+    }
+
+    lnv_wta_move_gap_(st, start);
+    st->gap_end += del_len;
+    if (ins_len > 0u && ins != NULL) {
+        memcpy(st->buf + st->gap_start, ins, ins_len);
+        st->gap_start += ins_len;
+    }
     st->len = new_len;
-    st->cap = new_len + 1u;
-    st->line_starts = new_starts;
+
+    lnv_wta_move_line_gap_(st, l_del_begin);
+    st->line_gap_end += del_lines;
+    for (i = 0u; i < ins_len; ++i) {
+        if (ins[i] == '\n') {
+            st->line_starts[st->line_gap_start++] = (uint32_t)(start + i + 1u);
+        }
+    }
+    delta = (int64_t)ins_len - (int64_t)del_len;
+    if (delta != 0) {
+        int64_t next_bias = st->line_tail_bias - delta;
+        if (next_bias < -(1LL << 28) || next_bias > (1LL << 28)) {
+            lnv_wta_normalize_line_tail_(st);
+            next_bias = -delta;
+        }
+        st->line_tail_bias = next_bias;
+    }
     st->line_count = new_line_count;
-    st->line_cap = new_line_cap;
+
     st->caret = next_caret;
     st->anchor = next_anchor;
+    st->sem_dirty = true;
     lnv_wta_invalidate_vis_cache_(st);
     return LNV_OK;
 }
@@ -501,17 +713,28 @@ static LnvResult lnv_wta_init_(const LnvWidgetSelf *self)
     LnvUiTextAreaState_ *st = (LnvUiTextAreaState_ *)self->state;
     if (n == NULL || st == NULL) return LNV_ERR_STALE_HANDLE;
     memset(st, 0, sizeof(*st));
-    st->buf = (char *)lnv_alloc(self->ui->alloc, 1u, 1u);
+    st->buf = (char *)lnv_alloc(self->ui->alloc, LNV_WTA_INIT_GAP_CAP, 1u);
     if (st->buf == NULL) return LNV_ERR_OUT_OF_MEMORY;
-    st->buf[0] = '\0';
+    st->cap = LNV_WTA_INIT_GAP_CAP;
+    st->gap_start = 0u;
+    st->gap_end = LNV_WTA_INIT_GAP_CAP;
     st->len = 0u;
-    st->cap = 1u;
-    if (lnv_wta_rebuild_lines_(self->ui->alloc, st->buf, 0u,
-                               &st->line_starts, &st->line_count, &st->line_cap) != LNV_OK) {
-        lnv_free(self->ui->alloc, st->buf, 1u, 1u);
+
+    st->line_starts = (uint32_t *)lnv_alloc(self->ui->alloc, (size_t)LNV_WTA_INIT_LINE_CAP * sizeof(uint32_t),
+                                            LNV_ALIGNOF(uint32_t));
+    if (st->line_starts == NULL) {
+        lnv_free(self->ui->alloc, st->buf, st->cap, 1u);
         st->buf = NULL;
+        st->cap = 0u;
         return LNV_ERR_OUT_OF_MEMORY;
     }
+    st->line_starts[0] = 0u;
+    st->line_cap = LNV_WTA_INIT_LINE_CAP;
+    st->line_gap_start = 1u;
+    st->line_gap_end = LNV_WTA_INIT_LINE_CAP;
+    st->line_count = 1u;
+    st->undo_byte_limit = LNV_WTA_MAX_UNDO_BYTES;
+    st->sem_dirty = true;
     return LNV_OK;
 }
 
@@ -522,6 +745,11 @@ static void lnv_wta_fini_(const LnvWidgetSelf *self)
     lnv_wta_invalidate_vis_cache_(st);
     lnv_w_text_cache_fini_(self->ui, &st->placeholder_cache);
     lnv_wta_clear_undo_(self->ui->alloc, st);
+    if (st->sem_snapshot != NULL) {
+        lnv_free(self->ui->alloc, st->sem_snapshot, st->sem_snapshot_cap, 1u);
+        st->sem_snapshot = NULL;
+        st->sem_snapshot_cap = 0u;
+    }
     if (st->preedit != NULL) { lnv_free(self->ui->alloc, st->preedit, st->preedit_cap, 1u); st->preedit = NULL; }
     if (st->line_starts != NULL) {
         lnv_free(self->ui->alloc, st->line_starts, (size_t)st->line_cap * sizeof(uint32_t),
@@ -623,13 +851,34 @@ static void lnv_wta_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
             lnv_wta_line_bounds_(st, li, &ls, &le);
             if (le > ls) {
                 LnvUiTextParams_ p;
-                memset(&p, 0, sizeof(p));
-                p.text = st->buf + ls;
-                p.text_len = le - ls;
-                p.max_width = lnv_wta_bool_(self->ui, n, LNV_PROP_WORD_WRAP) ? cr.w : 1e6f;
-                p.wrap = lnv_wta_bool_(self->ui, n, LNV_PROP_WORD_WRAP) ? 1u : 0u;
-                (void)lnv_w_text_cache_measure_(self->ui, n, &row_tc, &p);
-                lnv_w_text_cache_draw_(self->ui, canvas, &row_tc, lnv_vec2(cr.x - st->scroll_x, y), cr, false, fg);
+                char stack_line[512];
+                char *heap_line = NULL;
+                const char *line_ptr = NULL;
+                uint32_t line_len = le - ls;
+                if (le <= st->gap_start) {
+                    line_ptr = st->buf + ls;
+                } else if (ls >= st->gap_start) {
+                    line_ptr = st->buf + ls + (st->gap_end - st->gap_start);
+                } else if (line_len <= sizeof(stack_line)) {
+                    lnv_wta_copy_range_(st, ls, line_len, stack_line);
+                    line_ptr = stack_line;
+                } else {
+                    heap_line = (char *)lnv_alloc(self->ui->alloc, line_len, 1u);
+                    if (heap_line != NULL) {
+                        lnv_wta_copy_range_(st, ls, line_len, heap_line);
+                        line_ptr = heap_line;
+                    }
+                }
+                if (line_ptr != NULL) {
+                    memset(&p, 0, sizeof(p));
+                    p.text = line_ptr;
+                    p.text_len = line_len;
+                    p.max_width = lnv_wta_bool_(self->ui, n, LNV_PROP_WORD_WRAP) ? cr.w : 1e6f;
+                    p.wrap = lnv_wta_bool_(self->ui, n, LNV_PROP_WORD_WRAP) ? 1u : 0u;
+                    (void)lnv_w_text_cache_measure_(self->ui, n, &row_tc, &p);
+                    lnv_w_text_cache_draw_(self->ui, canvas, &row_tc, lnv_vec2(cr.x - st->scroll_x, y), cr, false, fg);
+                }
+                if (heap_line != NULL) lnv_free(self->ui->alloc, heap_line, line_len, 1u);
             }
         }
         lnv_w_text_cache_fini_(self->ui, &row_tc);
@@ -690,7 +939,7 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         if (k == LNV_KEY_BACKSPACE && !ro) {
             uint32_t s = st->caret < st->anchor ? st->caret : st->anchor;
             uint32_t e = st->caret > st->anchor ? st->caret : st->anchor;
-            if (s == e && s > 0u) s = (uint32_t)lnv_wta_prev_cp_(st->buf, s);
+            if (s == e && s > 0u) s = (uint32_t)lnv_wta_prev_cp_(st, s);
             if (e > s && lnv_wta_apply_splice_(self->ui, self->node, st, s, e, "", 0u, s, s, true) == LNV_OK) {
                 lnv_wta_sync_prop_and_events_(self->ui, self->node, st, true, true);
             }
@@ -699,7 +948,7 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         if (k == LNV_KEY_DELETE && !ro) {
             uint32_t s = st->caret < st->anchor ? st->caret : st->anchor;
             uint32_t e = st->caret > st->anchor ? st->caret : st->anchor;
-            if (s == e && e < st->len) e = (uint32_t)lnv_wta_next_cp_(st->buf, st->len, e);
+            if (s == e && e < st->len) e = (uint32_t)lnv_wta_next_cp_(st, e);
             if (e > s && lnv_wta_apply_splice_(self->ui, self->node, st, s, e, "", 0u, s, s, true) == LNV_OK) {
                 lnv_wta_sync_prop_and_events_(self->ui, self->node, st, true, true);
             }
@@ -714,14 +963,14 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             return true;
         }
         if (k == LNV_KEY_LEFT) {
-            size_t next = lnv_wta_prev_cp_(st->buf, st->caret);
+            size_t next = lnv_wta_prev_cp_(st, st->caret);
             st->caret = (uint32_t)next;
             if ((mods & LNV_MOD_SHIFT) == 0u) st->anchor = st->caret;
             lnv_wta_sync_prop_and_events_(self->ui, self->node, st, false, true);
             return true;
         }
         if (k == LNV_KEY_RIGHT) {
-            size_t next = lnv_wta_next_cp_(st->buf, st->len, st->caret);
+            size_t next = lnv_wta_next_cp_(st, st->caret);
             st->caret = (uint32_t)next;
             if ((mods & LNV_MOD_SHIFT) == 0u) st->anchor = st->caret;
             lnv_wta_sync_prop_and_events_(self->ui, self->node, st, false, true);
@@ -747,10 +996,30 @@ static bool lnv_wta_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
 static void lnv_wta_semantics_(const LnvWidgetSelf *self, LnvSemantics *out)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
-    const LnvUiTextAreaState_ *st = (const LnvUiTextAreaState_ *)self->state;
+    LnvUiTextAreaState_ *st = (LnvUiTextAreaState_ *)self->state;
     out->role = LNV_ROLE_TEXT_AREA;
     if (n != NULL && st != NULL && st->len <= LNV_UI_MAX_STRING_BYTES) {
-        out->value_text = st->buf;
+        if (st->sem_dirty || st->sem_snapshot == NULL) {
+            size_t need = st->len + 1u;
+            if (need > st->sem_snapshot_cap) {
+                char *snap = (char *)lnv_alloc(self->ui->alloc, need, 1u);
+                if (snap != NULL) {
+                    if (st->sem_snapshot != NULL) {
+                        lnv_free(self->ui->alloc, st->sem_snapshot, st->sem_snapshot_cap, 1u);
+                    }
+                    st->sem_snapshot = snap;
+                    st->sem_snapshot_cap = need;
+                }
+            }
+            if (st->sem_snapshot != NULL && st->sem_snapshot_cap >= need) {
+                lnv_wta_copy_range_(st, 0u, st->len, st->sem_snapshot);
+                st->sem_snapshot[st->len] = '\0';
+                st->sem_dirty = false;
+            }
+        }
+        if (!st->sem_dirty && st->sem_snapshot != NULL) {
+            out->value_text = st->sem_snapshot;
+        }
     }
     if (n != NULL && lnv_wta_bool_(self->ui, n, LNV_PROP_READ_ONLY)) {
         out->states |= LNV_SEM_STATE_READ_ONLY;
@@ -784,7 +1053,7 @@ static LnvResult lnv_wta_sem_unit_range_(const LnvWidgetSelf *self, uint32_t sub
     uint32_t li, ls, le;
     (void)sub_id;
     (void)unit;
-    if (st == NULL || !lnv_wta_is_cp_boundary_(st->buf, st->len, byte_offset)) {
+    if (st == NULL || !lnv_wta_is_cp_boundary_(st, byte_offset)) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
     if (st->len == 0u) {
@@ -795,8 +1064,8 @@ static LnvResult lnv_wta_sem_unit_range_(const LnvWidgetSelf *self, uint32_t sub
     {
         uint32_t probe = (byte_offset == (uint32_t)st->len) ? (byte_offset - 1u) : byte_offset;
         li = lnv_wta_line_for_offset_(st, probe);
-        ls = st->line_starts[li];
-        le = (li + 1u < st->line_count) ? st->line_starts[li + 1u] : (uint32_t)st->len;
+        ls = lnv_wta_line_start_at_(st, li);
+        le = (li + 1u < st->line_count) ? lnv_wta_line_start_at_(st, li + 1u) : (uint32_t)st->len;
         *out_start_byte = ls;
         *out_end_byte = le;
     }
@@ -814,8 +1083,8 @@ static LnvResult lnv_wta_sem_rects_(const LnvWidgetSelf *self, uint32_t sub_id,
     uint32_t l0, l1, li, total = 0u;
     (void)sub_id;
     if (n == NULL || st == NULL || start_byte > end_byte ||
-        !lnv_wta_is_cp_boundary_(st->buf, st->len, start_byte) ||
-        !lnv_wta_is_cp_boundary_(st->buf, st->len, end_byte)) {
+        !lnv_wta_is_cp_boundary_(st, start_byte) ||
+        !lnv_wta_is_cp_boundary_(st, end_byte)) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
     cr = lnv_w_content_rect_(n, n->layout.bounds);
@@ -871,7 +1140,7 @@ static LnvResult lnv_wta_sem_hit_test_(const LnvWidgetSelf *self, uint32_t sub_i
             if (t > 1.0f) t = 1.0f;
             off = ls + (uint32_t)(t * (float)(le - ls) + 0.5f);
             if (off > le) off = le;
-            while (off > ls && off < le && (((uint8_t)st->buf[off]) & 0xC0u) == 0x80u) --off;
+            while (off > ls && off < le && (((uint8_t)lnv_wta_byte_at_(st, off)) & 0xC0u) == 0x80u) --off;
             *out_byte_offset = off;
         }
     }
@@ -951,7 +1220,7 @@ LnvResult lnv_text_area_get_text(const LnvUi *ui, LnvNode node, size_t byte_offs
         return LNV_OK;
     }
     copy_len = avail < (buf_cap - 1u) ? avail : (buf_cap - 1u);
-    if (copy_len > 0u && st->buf != NULL) memcpy(out_buf, st->buf + byte_offset, copy_len);
+    lnv_wta_copy_range_(st, byte_offset, copy_len, out_buf);
     out_buf[copy_len] = '\0';
     if (out_written != NULL) *out_written = copy_len;
     return LNV_OK;
@@ -975,8 +1244,8 @@ LnvResult lnv_text_area_set_selection(LnvUi *ui, LnvNode node, LnvTextRange rang
     LnvResult r = lnv_wta_resolve_(ui, node, &st, NULL);
     if (r != LNV_OK) return r;
     if (range.start_byte > range.end_byte ||
-        !lnv_wta_is_cp_boundary_(st->buf, st->len, range.start_byte) ||
-        !lnv_wta_is_cp_boundary_(st->buf, st->len, range.end_byte)) {
+        !lnv_wta_is_cp_boundary_(st, range.start_byte) ||
+        !lnv_wta_is_cp_boundary_(st, range.end_byte)) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
     st->anchor = range.start_byte;
@@ -999,17 +1268,17 @@ LnvResult lnv_text_area_replace_range(LnvUi *ui, LnvNode node, LnvTextRange rang
     r = lnv_wta_resolve_(ui, node, &st, &n);
     if (r != LNV_OK) return r;
     if (range.start_byte > range.end_byte ||
-        !lnv_wta_is_cp_boundary_(st->buf, st->len, range.start_byte) ||
-        !lnv_wta_is_cp_boundary_(st->buf, st->len, range.end_byte)) {
+        !lnv_wta_is_cp_boundary_(st, range.start_byte) ||
+        !lnv_wta_is_cp_boundary_(st, range.end_byte)) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
     max_len = lnv_wta_int_(ui, n, LNV_PROP_MAX_LENGTH, 0);
     {
         uint32_t max_cps = 0u;
         if (max_len > 0) {
-            uint32_t cur_cps = lnv_wta_count_cps_(st->buf, st->len);
-            uint32_t rep_cps = lnv_wta_count_cps_(st->buf + range.start_byte,
-                                                  range.end_byte - range.start_byte);
+            uint32_t cur_cps = lnv_wta_count_cps_range_(st, 0u, st->len);
+            uint32_t rep_cps = lnv_wta_count_cps_range_(st, range.start_byte,
+                                                        range.end_byte - range.start_byte);
             uint32_t kept = cur_cps >= rep_cps ? (cur_cps - rep_cps) : 0u;
             if ((uint32_t)max_len <= kept) {
                 clean = (char *)lnv_alloc(ui->alloc, 1u, 1u);
@@ -1082,6 +1351,15 @@ LnvResult lnv_text_area_redo(LnvUi *ui, LnvNode node)
         ++st->undo_pos;
         lnv_wta_sync_prop_and_events_(ui, node, st, true, true);
     }
+    return LNV_OK;
+}
+
+LnvResult lnv_text_area_set_undo_budget_for_test_(LnvUi *ui, LnvNode node, size_t max_bytes)
+{
+    LnvUiTextAreaState_ *st = NULL;
+    LnvResult r = lnv_wta_resolve_(ui, node, &st, NULL);
+    if (r != LNV_OK) return r;
+    st->undo_byte_limit = max_bytes > 0u ? max_bytes : LNV_WTA_MAX_UNDO_BYTES;
     return LNV_OK;
 }
 

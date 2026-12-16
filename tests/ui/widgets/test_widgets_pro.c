@@ -4,27 +4,36 @@
  */
 #include "lnv_test.h"
 #include "lunivect/ui_pro.h"
+#include "ui_internal.h"
 
 #include <stdlib.h>
 #include <string.h>
 
 typedef struct ProAllocStats_ {
     int64_t live_allocs;
+    size_t total_alloc_bytes;
+    int64_t fail_after; /* < 0: disabled; 0: fail next alloc; > 0: countdown */
 } ProAllocStats_;
 
 static void *pro_alloc_(void *user, size_t size, size_t align)
 {
     ProAllocStats_ *s = (ProAllocStats_ *)user;
     LNV_UNUSED(align);
+    if (s->fail_after == 0) return NULL;
+    if (s->fail_after > 0) --s->fail_after;
     s->live_allocs++;
+    s->total_alloc_bytes += size;
     return malloc(size == 0u ? 1u : size);
 }
 
 static void *pro_realloc_(void *user, void *ptr, size_t old_size, size_t new_size, size_t align)
 {
-    LNV_UNUSED(user);
+    ProAllocStats_ *s = (ProAllocStats_ *)user;
     LNV_UNUSED(old_size);
     LNV_UNUSED(align);
+    if (s->fail_after == 0) return NULL;
+    if (s->fail_after > 0) --s->fail_after;
+    s->total_alloc_bytes += new_size;
     return realloc(ptr, new_size == 0u ? 1u : new_size);
 }
 
@@ -52,6 +61,7 @@ static bool pro_fx_init_(ProFx_ *f)
     LnvUiDesc udesc = lnv_ui_desc_default();
     LnvContextDesc cdesc = lnv_context_desc_default();
     memset(f, 0, sizeof(*f));
+    f->stats.fail_after = -1;
     f->alloc = lnv_allocator_init();
     f->alloc.user = &f->stats;
     f->alloc.alloc = pro_alloc_;
@@ -208,8 +218,162 @@ static void test_pro_semantic_text_queries_and_password(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+static void test_pro_text_area_undo_over_budget_clears_history(void)
+{
+    ProFx_ f;
+    LnvNode ta = {0};
+    char buf[1024];
+    size_t len = 0u, written = 0u;
+    LnvTextRange rng = {0u, 0u};
+    char big[256];
+    LNV_REQUIRE(pro_fx_init_(&f));
+
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TEXT_AREA, &ta) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, ta));
+    LNV_CHECK_OK(lnv_text_area_set_undo_budget_for_test_(f.ui, ta, 64u));
+
+    /* Push one undoable edit within budget. */
+    LNV_CHECK_OK(lnv_text_area_set_text(f.ui, ta, "alpha", 5u));
+    rng.start_byte = 5u;
+    rng.end_byte = 5u;
+    LNV_CHECK_OK(lnv_text_area_replace_range(f.ui, ta, rng, "beta", 4u));
+
+    /* Large insert exceeding undo budget (256 + 2 > 64) must clear undo history. */
+    memset(big, 'x', sizeof(big));
+    rng.start_byte = 0u;
+    rng.end_byte = 9u;
+    LNV_CHECK_OK(lnv_text_area_replace_range(f.ui, ta, rng, big, sizeof(big)));
+
+    /* Over-budget delete exceeding undo budget: must succeed and clear history. */
+    rng.start_byte = 0u;
+    rng.end_byte = 200u;
+    LNV_CHECK_OK(lnv_text_area_replace_range(f.ui, ta, rng, "", 0u));
+
+    /* Undo must be a clean no-op leaving document unchanged (no OOB / crash under ASan). */
+    LNV_CHECK_OK(lnv_text_area_undo(f.ui, ta));
+    LNV_CHECK_OK(lnv_text_area_byte_length(f.ui, ta, &len));
+    LNV_CHECK(len == 56u);
+    LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, 0u, buf, sizeof(buf), &written));
+    LNV_CHECK(written == 56u && buf[0] == 'x');
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
+typedef struct TaOomEvCount_ {
+    uint32_t change_count;
+    uint32_t sel_count;
+} TaOomEvCount_;
+
+static void ta_oom_on_event_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    TaOomEvCount_ *c = (TaOomEvCount_ *)user;
+    LNV_UNUSED(ui);
+    if (ev->type == LNV_UI_EVENT_CHANGE) ++c->change_count;
+    if (ev->type == LNV_UI_EVENT_SELECTION_CHANGE) ++c->sel_count;
+}
+
+static void test_pro_text_area_oom_atomic_rollback(void)
+{
+    ProFx_ f;
+    LnvNode ta = {0};
+    TaOomEvCount_ evc = {0u, 0u};
+    LnvTextRange rng = {0u, 0u};
+    char buf[64];
+    size_t len = 0u, written = 0u;
+    int64_t fail_step;
+    bool saw_oom = false;
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TEXT_AREA, &ta) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, ta));
+    LNV_CHECK_OK(lnv_node_on(f.ui, ta, LNV_UI_EVENT_CHANGE, LNV_ROUTING_BUBBLE, ta_oom_on_event_, &evc, NULL));
+    LNV_CHECK_OK(lnv_node_on(f.ui, ta, LNV_UI_EVENT_SELECTION_CHANGE, LNV_ROUTING_BUBBLE, ta_oom_on_event_, &evc, NULL));
+
+    /* Sweep fail_after from 0..4 so both sanitize/undo/gap-buffer OOMs are exercised. */
+    for (fail_step = 0; fail_step <= 4; ++fail_step) {
+        char payload[128];
+        LnvResult r;
+        LNV_CHECK_OK(lnv_text_area_set_text(f.ui, ta, "base", 4u));
+        rng.start_byte = 4u;
+        rng.end_byte = 4u;
+        LNV_CHECK_OK(lnv_text_area_replace_range(f.ui, ta, rng, "12", 2u));
+        rng.start_byte = 1u;
+        rng.end_byte = 3u;
+        LNV_CHECK_OK(lnv_text_area_set_selection(f.ui, ta, rng));
+
+        evc.change_count = 0u;
+        evc.sel_count = 0u;
+        memset(payload, 'A', sizeof(payload));
+        f.stats.fail_after = fail_step;
+        r = lnv_text_area_replace_range(f.ui, ta, rng, payload, sizeof(payload));
+        f.stats.fail_after = -1;
+
+        if (r == LNV_ERR_OUT_OF_MEMORY) {
+            saw_oom = true;
+            /* Document, selection, and undo stack must be completely untouched, with zero events. */
+            LNV_CHECK(evc.change_count == 0u && evc.sel_count == 0u);
+            LNV_CHECK_OK(lnv_text_area_byte_length(f.ui, ta, &len));
+            LNV_CHECK(len == 6u);
+            LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, 0u, buf, sizeof(buf), &written));
+            LNV_CHECK(written == 6u && strcmp(buf, "base12") == 0);
+            LNV_CHECK_OK(lnv_text_area_get_selection(f.ui, ta, &rng));
+            LNV_CHECK(rng.start_byte == 1u && rng.end_byte == 3u);
+            /* Undo from the pre-OOM edit ("base12" -> "base") must still work! */
+            LNV_CHECK_OK(lnv_text_area_undo(f.ui, ta));
+            LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, 0u, buf, sizeof(buf), &written));
+            LNV_CHECK(written == 4u && strcmp(buf, "base") == 0);
+        }
+    }
+    LNV_CHECK(saw_oom);
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
+static void test_pro_text_area_gap_buffer_16mib(void)
+{
+    ProFx_ f;
+    LnvNode ta = {0};
+    const size_t doc_size = 16u << 20;
+    char *doc = (char *)malloc(doc_size);
+    size_t i, mid, len = 0u;
+    size_t alloc_before, alloc_after, alloc_delta;
+
+    LNV_REQUIRE(doc != NULL);
+    for (i = 0u; i < doc_size; ++i) {
+        doc[i] = ((i & 63u) == 63u) ? '\n' : 'a';
+    }
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TEXT_AREA, &ta) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, ta));
+    LNV_CHECK_OK(lnv_text_area_set_text(f.ui, ta, doc, doc_size));
+    free(doc);
+
+    /* Measure total allocated bytes for 100 single-char inserts in the middle of 16 MiB doc. */
+    mid = doc_size / 2u;
+    alloc_before = f.stats.total_alloc_bytes;
+    for (i = 0u; i < 100u; ++i) {
+        LnvTextRange rng = {(uint32_t)(mid + i), (uint32_t)(mid + i)};
+        LNV_CHECK_OK(lnv_text_area_replace_range(f.ui, ta, rng, "Z", 1u));
+    }
+    alloc_after = f.stats.total_alloc_bytes;
+    alloc_delta = alloc_after - alloc_before;
+    LNV_CHECK(alloc_delta < (1u << 20));
+
+    LNV_CHECK_OK(lnv_text_area_byte_length(f.ui, ta, &len));
+    LNV_CHECK(len == doc_size + 100u);
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
+    {"ui.pro.text_area_undo_over_budget_clears_history", test_pro_text_area_undo_over_budget_clears_history},
+    {"ui.pro.text_area_oom_atomic_rollback", test_pro_text_area_oom_atomic_rollback},
+    {"ui.pro.text_area_gap_buffer_16mib", test_pro_text_area_gap_buffer_16mib},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

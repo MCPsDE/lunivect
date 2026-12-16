@@ -8,6 +8,8 @@
 #include <stdint.h>
 #include <stdlib.h>
 
+extern LnvResult lnv_text_area_set_undo_budget_for_test_(LnvUi *ui, LnvNode node, size_t max_bytes);
+
 static LnvContext *g_fuzz_ta_ctx = NULL;
 static LnvUi *g_fuzz_ta_ui = NULL;
 static LnvNode g_fuzz_ta_node = {0};
@@ -52,6 +54,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     if (!fuzz_ta_init_()) return 0;
 
     (void)lnv_node_set_int(g_fuzz_ta_ui, g_fuzz_ta_node, LNV_PROP_MAX_LENGTH, 0);
+    (void)lnv_text_area_set_undo_budget_for_test_(g_fuzz_ta_ui, g_fuzz_ta_node, 0u);
     (void)lnv_text_area_set_text(g_fuzz_ta_ui, g_fuzz_ta_node, "", 0u);
 
     while (pos < size && steps < 256u) {
@@ -120,10 +123,16 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             (void)lnv_node_set_bool(g_fuzz_ta_ui, g_fuzz_ta_node, LNV_PROP_WORD_WRAP, (op & 8u) != 0u);
             break;
         default: {
-            uint32_t s = 0u, e = 0u;
-            LnvSemanticId sid = lnv_semantic_id_node(g_fuzz_ta_node);
-            uint32_t off = (len > 0u && pos < size) ? ((uint32_t)data[pos++] % (uint32_t)(len + 1u)) : 0u;
-            (void)lnv_ui_semantic_text_unit_range(g_fuzz_ta_ui, sid, (op >> 3u) & 1u, off, &s, &e);
+            if ((op & 8u) != 0u) {
+                /* Small undo budget mode: exercise over-budget undo history clear + undo/redo. */
+                size_t budget = (pos < size) ? (size_t)((data[pos++] & 0x3Fu) + 1u) : 16u;
+                (void)lnv_text_area_set_undo_budget_for_test_(g_fuzz_ta_ui, g_fuzz_ta_node, budget);
+            } else {
+                uint32_t s = 0u, e = 0u;
+                LnvSemanticId sid = lnv_semantic_id_node(g_fuzz_ta_node);
+                uint32_t off = (len > 0u && pos < size) ? ((uint32_t)data[pos++] % (uint32_t)(len + 1u)) : 0u;
+                (void)lnv_ui_semantic_text_unit_range(g_fuzz_ta_ui, sid, (op >> 3u) & 1u, off, &s, &e);
+            }
             break;
         }
         }
