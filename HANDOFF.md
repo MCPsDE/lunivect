@@ -5,6 +5,21 @@
 
 ---
 
+## 2026-12-16 · Neon · 汇总：`T5-UI-05` 专业控件首批、三后端 Golden 与 Windows UIA 富文本补齐完成
+
+### 当前 `main` 已合并里程碑（截至 `ed18830c`，只记录已合并事实）
+
+- **`T5-UI-05` 全部完成（`done (CI)`，PR `#290`、`#292`–`#297`）**：
+  - `TextArea`（16 MiB 间隙缓冲、撤销栈与 `fuzz_text_area`）、`ComboBox`、`Toast`、`SpinBox`（双精度值域、增减虚拟子项与定点小数格式化）、只读 `RichText`（`LnvHashMapU64` 样式去重、65536 段测试与 `bench-rich-text`）、输入框右键菜单及内置文案覆写表（`LNV_UI_STR_*`）全部合入；
+  - `ui_rich_text_100` 与 `ui_widgets_pro_100` 三后端 Golden（D3D11 / D3D12 / Vulkan / Metal）及 Windows 真实 `IUIAutomation` 客户端自动化全部通过；
+  - Windows UIA `ITextRangeProvider` / `ITextProvider` 补齐 `TextUnit_Line` / `TextUnit_Paragraph`、`GetBoundingRectangles`、`RangeFromPoint` 及密码字段 4 条不变量，关闭 `#156` 遗留；本 PR 顺带修复 `GetBoundingRectangles` 在 `total > 256` 时改为堆分配重查避免截断。
+
+### 接下来工作方向
+1. 推进 `T5-UI-06`（`TreeView`、`TableView` 后台排序与 `PropertyGrid`，`RFC-0023`）。
+2. 推进 `T5-UI-07`（`DockSpace`）及并行 `T7-GPU-01`（GLES 3.0 / GL 3.3 后端）。
+
+---
+
 ## 2026-12-16 · Neon · 汇总：Phase 6 GPU/D3D12/Render3D/Scene3D/ModelImport 合入、`KNOWN_ISSUES` 逐条化与 `T5-QA-01` 完成
 
 ### 当前 `main` 已合并里程碑（截至 `e46c0993`，只记录已合并事实）
