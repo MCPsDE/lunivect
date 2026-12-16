@@ -664,14 +664,35 @@ public:
         if (!read_textfield_value(ui, id_, &info, &text, &len)) return UIA_E_ELEMENTNOTAVAILABLE;
         clamp_to_len(len);
 
-        LnvRect rects[256];
+        LnvRect sbuf[256];
+        LnvRect *rects = sbuf;
+        LnvRect *heap_rects = nullptr;
         uint32_t total = 0u;
-        if (lnv_ui_semantic_text_rects(ui, id_, (uint32_t)start_, (uint32_t)end_, rects, 256u, &total) != LNV_OK) {
+        if (lnv_ui_semantic_text_rects(ui, id_, (uint32_t)start_, (uint32_t)end_, sbuf, 256u, &total) != LNV_OK) {
             total = 0u;
         }
-        uint32_t n = total < 256u ? total : 256u;
+        uint32_t n = total;
+        if (total > 256u) {
+            uint32_t cap = total <= 65536u ? total : 65536u;
+            heap_rects = static_cast<LnvRect *>(malloc(static_cast<size_t>(cap) * sizeof(LnvRect)));
+            if (heap_rects != nullptr) {
+                uint32_t total2 = 0u;
+                if (lnv_ui_semantic_text_rects(ui, id_, (uint32_t)start_, (uint32_t)end_, heap_rects, cap, &total2) ==
+                    LNV_OK) {
+                    rects = heap_rects;
+                    n = total2 < cap ? total2 : cap;
+                } else {
+                    n = 256u;
+                }
+            } else {
+                n = 256u;
+            }
+        }
         SAFEARRAY *sa = SafeArrayCreateVector(VT_R8, 0, static_cast<ULONG>(n * 4u));
-        if (sa == nullptr) return E_OUTOFMEMORY;
+        if (sa == nullptr) {
+            free(heap_rects);
+            return E_OUTOFMEMORY;
+        }
         if (n > 0u) {
             POINT origin = {0, 0};
             if (core_->hwnd != nullptr) ClientToScreen(core_->hwnd, &origin);
@@ -680,6 +701,7 @@ public:
             double *dst = nullptr;
             if (FAILED(SafeArrayAccessData(sa, reinterpret_cast<void **>(&dst)))) {
                 SafeArrayDestroy(sa);
+                free(heap_rects);
                 return E_FAIL;
             }
             for (uint32_t i = 0u; i < n; ++i) {
@@ -690,6 +712,7 @@ public:
             }
             (void)SafeArrayUnaccessData(sa);
         }
+        free(heap_rects);
         *ret = sa;
         return S_OK;
     }

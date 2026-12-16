@@ -799,6 +799,37 @@ static LnvWidgetCallbacks g_masked_pwd_cb = {
     nullptr, NULL, NULL, NULL
 };
 
+static LnvResult many_rect_sem_info(const LnvWidgetSelf *, uint32_t sub_id, LnvSemanticInfo *io_info)
+{
+    if (sub_id != 0u) return LNV_ERR_NOT_FOUND;
+    io_info->base.role = LNV_ROLE_TEXT_FIELD;
+    io_info->base.name = "Many Rect Text";
+    io_info->base.value_text = "many";
+    return LNV_OK;
+}
+
+static LnvResult many_rect_sem_rects(const LnvWidgetSelf *, uint32_t, uint32_t, uint32_t,
+                                     LnvRect *out_rects, uint32_t max_rects, uint32_t *out_total)
+{
+    const uint32_t k_total = 300u;
+    uint32_t i;
+    if (out_total != nullptr) *out_total = k_total;
+    if (out_rects != nullptr) {
+        uint32_t n = max_rects < k_total ? max_rects : k_total;
+        for (i = 0u; i < n; ++i) {
+            out_rects[i] = lnv_rect(4.0f, static_cast<float>(i) * 10.0f, 50.0f, 8.0f);
+        }
+    }
+    return LNV_OK;
+}
+
+static LnvWidgetCallbacks g_many_rect_cb = {
+    static_cast<uint32_t>(sizeof(LnvWidgetCallbacks)),
+    nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+    nullptr, many_rect_sem_info, nullptr, nullptr, nullptr,
+    nullptr, many_rect_sem_rects, nullptr
+};
+
 static void test_a11y_text_units_and_password(void)
 {
     HRESULT co_hr = OleInitialize(nullptr);
@@ -820,10 +851,21 @@ static void test_a11y_text_units_and_password(void)
     LnvWidgetClassId pwd_cls = 0u;
     LNV_REQUIRE(lnv_ui_register_widget(ui, &pwd_desc, &pwd_cls) == LNV_OK);
 
+    LnvWidgetClassDesc many_desc = {};
+    many_desc.size = static_cast<uint32_t>(sizeof(many_desc));
+    many_desc.name = "TestManyRectText";
+    many_desc.content = LNV_CONTENT_NONE;
+    many_desc.semantic_role = LNV_ROLE_TEXT_FIELD;
+    many_desc.focusable = true;
+    many_desc.callbacks = &g_many_rect_cb;
+    LnvWidgetClassId many_cls = 0u;
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &many_desc, &many_cls) == LNV_OK);
+
     LnvNode root = lnv_ui_root(ui);
     LnvNode tf = {0u};
     LnvNode pw = {0u};
     LnvNode pw2 = {0u};
+    LnvNode many_n = {0u};
     LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf));
     LNV_CHECK_OK(lnv_node_set_string(ui, tf, LNV_PROP_ACCESSIBLE_NAME, "Bio"));
     LNV_CHECK_OK(lnv_node_set_string(ui, tf, LNV_PROP_TEXT, "Hello \xE4\xB8\x96\xE7\x95\x8C foo hello"));
@@ -843,6 +885,11 @@ static void test_a11y_text_units_and_password(void)
     LNV_CHECK_OK(lnv_node_set_length(ui, pw2, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
     LNV_CHECK_OK(lnv_node_set_length(ui, pw2, LNV_PROP_HEIGHT, lnv_length_dp(32.0f)));
     LNV_CHECK_OK(lnv_node_append(ui, root, pw2));
+
+    LNV_CHECK_OK(lnv_node_create(ui, many_cls, &many_n));
+    LNV_CHECK_OK(lnv_node_set_length(ui, many_n, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, many_n, LNV_PROP_HEIGHT, lnv_length_dp(32.0f)));
+    LNV_CHECK_OK(lnv_node_append(ui, root, many_n));
 
     LnvUiFrameInfo fi = lnv_ui_frame_info_default();
     fi.width = 400.0f;
@@ -1135,6 +1182,34 @@ static void test_a11y_text_units_and_password(void)
     pw2_tp->Release();
     pw2_tp_unk->Release();
     pw2_simple->Release();
+
+    /* Verify GetBoundingRectangles heap-reallocates without 256-rect truncation when total > 256. */
+    {
+        IRawElementProviderFragment *many_frag = nullptr;
+        LNV_REQUIRE(SUCCEEDED(pw2_frag->Navigate(NavigateDirection_NextSibling, &many_frag)) && many_frag != nullptr);
+        IRawElementProviderSimple *many_simple = nullptr;
+        LNV_REQUIRE(SUCCEEDED(many_frag->QueryInterface(IID_IRawElementProviderSimple,
+                                                        reinterpret_cast<void **>(&many_simple))));
+        IUnknown *many_tp_unk = nullptr;
+        LNV_REQUIRE(SUCCEEDED(many_simple->GetPatternProvider(UIA_TextPatternId, &many_tp_unk)) &&
+                    many_tp_unk != nullptr);
+        ITextProvider *many_tp = nullptr;
+        LNV_REQUIRE(SUCCEEDED(many_tp_unk->QueryInterface(IID_ITextProvider, reinterpret_cast<void **>(&many_tp))));
+        ITextRangeProvider *many_doc = nullptr;
+        LNV_REQUIRE(SUCCEEDED(many_tp->get_DocumentRange(&many_doc)) && many_doc != nullptr);
+        SAFEARRAY *many_sa = nullptr;
+        LNV_REQUIRE(SUCCEEDED(many_doc->GetBoundingRectangles(&many_sa)) && many_sa != nullptr);
+        LONG lb = 0, ub = -1;
+        LNV_CHECK(SUCCEEDED(SafeArrayGetLBound(many_sa, 1, &lb)) &&
+                  SUCCEEDED(SafeArrayGetUBound(many_sa, 1, &ub)));
+        LNV_CHECK((ub - lb + 1) == 300 * 4);
+        SafeArrayDestroy(many_sa);
+        many_doc->Release();
+        many_tp->Release();
+        many_tp_unk->Release();
+        many_simple->Release();
+        many_frag->Release();
+    }
     pw2_frag->Release();
 
     w_rng->Release();
