@@ -755,6 +755,35 @@ const LnvWidgetClassDesc lnv_meta_widget_tab_view_ = {
     NULL, 0u, 0u
 };
 
+static const char *const lnv_meta_table_view_selection_mode_vals_[] = { "none", "single", "multiple" };
+static const char *const lnv_meta_table_view_scroll_bar_visibility_vals_[] = { "auto", "always", "never" };
+static const LnvPropertyDesc lnv_meta_table_view_props_[] = {
+    { "rowHeight", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(28.0f), NULL, 0u, 8.0f, INFINITY },
+    { "headerHeight", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(30.0f), NULL, 0u, 12.0f, INFINITY },
+    { "showHeader", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
+    { "selectionMode", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(1u), lnv_meta_table_view_selection_mode_vals_, 3u, -INFINITY, INFINITY },
+    { "scrollOffset", LNV_VALUE_POINT, LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_POINT_(0.0f, 0.0f), NULL, 0u, -INFINITY, INFINITY },
+    { "scrollBarVisibility", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_table_view_scroll_bar_visibility_vals_, 3u, -INFINITY, INFINITY },
+};
+static const LnvEventDesc lnv_meta_table_view_events_[] = {
+    { "onSelectionChange", LNV_ROUTING_BUBBLE },
+    { "onItemActivate", LNV_ROUTING_BUBBLE },
+    { "onScroll", LNV_ROUTING_BUBBLE },
+    { "onSortRequest", LNV_ROUTING_BUBBLE },
+};
+const LnvWidgetClassDesc lnv_meta_widget_table_view_ = {
+    (uint32_t)sizeof(LnvWidgetClassDesc),
+    "TableView",
+    "Control",
+    LNV_CONTENT_NONE,
+    lnv_meta_table_view_props_, 6u,
+    lnv_meta_table_view_events_, 4u,
+    LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
+    LNV_ROLE_TABLE,
+    true,
+    NULL, 0u, 0u
+};
+
 static const char *const lnv_meta_text_text_align_vals_[] = { "start", "center", "end", "justify" };
 static const char *const lnv_meta_text_text_wrap_vals_[] = { "none", "word", "character" };
 static const char *const lnv_meta_text_text_overflow_vals_[] = { "clip", "ellipsis" };
@@ -876,6 +905,33 @@ const LnvWidgetClassDesc lnv_meta_widget_tooltip_ = {
     NULL, 0u, 0u
 };
 
+static const char *const lnv_meta_tree_view_selection_mode_vals_[] = { "none", "single", "multiple" };
+static const char *const lnv_meta_tree_view_scroll_bar_visibility_vals_[] = { "auto", "always", "never" };
+static const LnvPropertyDesc lnv_meta_tree_view_props_[] = {
+    { "itemExtent", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(28.0f), NULL, 0u, 8.0f, INFINITY },
+    { "indent", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(18.0f), NULL, 0u, 4.0f, INFINITY },
+    { "selectionMode", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(1u), lnv_meta_tree_view_selection_mode_vals_, 3u, -INFINITY, INFINITY },
+    { "scrollOffset", LNV_VALUE_POINT, LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_POINT_(0.0f, 0.0f), NULL, 0u, -INFINITY, INFINITY },
+    { "scrollBarVisibility", LNV_VALUE_ENUM, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_ENUM_(0u), lnv_meta_tree_view_scroll_bar_visibility_vals_, 3u, -INFINITY, INFINITY },
+};
+static const LnvEventDesc lnv_meta_tree_view_events_[] = {
+    { "onSelectionChange", LNV_ROUTING_BUBBLE },
+    { "onItemActivate", LNV_ROUTING_BUBBLE },
+    { "onScroll", LNV_ROUTING_BUBBLE },
+};
+const LnvWidgetClassDesc lnv_meta_widget_tree_view_ = {
+    (uint32_t)sizeof(LnvWidgetClassDesc),
+    "TreeView",
+    "Control",
+    LNV_CONTENT_NONE,
+    lnv_meta_tree_view_props_, 5u,
+    lnv_meta_tree_view_events_, 3u,
+    LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
+    LNV_ROLE_TREE,
+    true,
+    NULL, 0u, 0u
+};
+
 static const char *const lnv_meta_video_view_fit_vals_[] = { "contain", "cover", "fill", "none", "scaleDown" };
 static const char *const lnv_meta_video_view_sampling_vals_[] = { "linear", "nearest" };
 static const LnvPropertyDesc lnv_meta_video_view_props_[] = {
@@ -953,12 +1009,14 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_STACK, &lnv_meta_widget_stack_ },
     { LNV_WIDGET_SWITCH, &lnv_meta_widget_switch_ },
     { LNV_WIDGET_TAB_VIEW, &lnv_meta_widget_tab_view_ },
+    { LNV_WIDGET_TABLE_VIEW, &lnv_meta_widget_table_view_ },
     { LNV_WIDGET_TEXT, &lnv_meta_widget_text_ },
     { LNV_WIDGET_TEXT_AREA, &lnv_meta_widget_text_area_ },
     { LNV_WIDGET_TEXT_FIELD, &lnv_meta_widget_text_field_ },
     { LNV_WIDGET_TOAST, &lnv_meta_widget_toast_ },
     { LNV_WIDGET_TOOLTIP, &lnv_meta_widget_tooltip_ },
+    { LNV_WIDGET_TREE_VIEW, &lnv_meta_widget_tree_view_ },
     { LNV_WIDGET_VIDEO_VIEW, &lnv_meta_widget_video_view_ },
     { LNV_WIDGET_WINDOW, &lnv_meta_widget_window_ },
 };
-const uint32_t lnv_meta_builtin_widget_count_ = 37u;
+const uint32_t lnv_meta_builtin_widget_count_ = 39u;

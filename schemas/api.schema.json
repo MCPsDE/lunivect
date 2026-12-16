@@ -14341,6 +14341,114 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_tree_view_set_model",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_tree_view_set_model(LnvUi *ui, LnvNode tree_view, LnvTreeModel *model);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_tree_view_set_delegate",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_tree_view_set_delegate(LnvUi *ui, LnvNode tree_view, const LnvTreeViewDelegate *delegate);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_tree_view_expand",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_tree_view_expand(LnvUi *ui, LnvNode tree_view, uint64_t node_id);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_tree_view_collapse",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_tree_view_collapse(LnvUi *ui, LnvNode tree_view, uint64_t node_id);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_tree_view_is_expanded",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_tree_view_is_expanded(const LnvUi *ui, LnvNode tree_view, uint64_t node_id, bool *out_expanded);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_tree_view_visible_count",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_tree_view_visible_count(const LnvUi *ui, LnvNode tree_view, uint32_t *out_count);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_tree_view_get_visible_node",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_tree_view_get_visible_node(const LnvUi *ui, LnvNode tree_view, uint32_t visible_index, uint64_t *out_node_id, uint32_t *out_depth);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_tree_view_select_node",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_tree_view_select_node(LnvUi *ui, LnvNode tree_view, uint64_t node_id, bool clear_others);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_tree_view_get_selected",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_tree_view_get_selected(const LnvUi *ui, LnvNode tree_view, uint64_t *out_ids, uint32_t max_ids, uint32_t *out_total);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_table_view_set_columns",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_table_view_set_columns(LnvUi *ui, LnvNode table_view, const LnvTableColumnDesc *columns, uint32_t count);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_table_view_set_model",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_table_view_set_model(LnvUi *ui, LnvNode table_view, LnvListModel *model);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_table_view_set_delegate",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_table_view_set_delegate(LnvUi *ui, LnvNode table_view, const LnvTableCellDelegate *delegate);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_table_view_request_sort",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_table_view_request_sort(LnvUi *ui, LnvNode table_view, uint32_t column_id, LnvSortDirection dir, uint64_t *out_sort_epoch);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_table_view_commit_sort",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_table_view_commit_sort(LnvUi *ui, LnvNode table_view, uint64_t sort_epoch, uint32_t column_id, LnvSortDirection dir, bool *out_committed);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_table_view_get_sort_state",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_table_view_get_sort_state(const LnvUi *ui, LnvNode table_view, uint32_t *out_column_id, LnvSortDirection *out_dir, uint64_t *out_epoch, bool *out_pending);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_table_view_set_selected_row",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_table_view_set_selected_row(LnvUi *ui, LnvNode table_view, uint32_t row_index, bool clear_others);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_table_view_get_selected_rows",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_table_view_get_selected_rows(const LnvUi *ui, LnvNode table_view, uint32_t *out_rows, uint32_t max_rows, uint32_t *out_total);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_table_sort_index_async",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_table_sort_index_async(const LnvJobExecutor *executor, LnvJobGroup *group, const LnvAllocator *allocator, uint32_t *indices, uint32_t *scratch, uint32_t count, LnvTableSortCmpFn cmp, void *cmp_user, const LnvAtomicU64 *cancel_epoch, uint64_t expected_epoch, LnvTableSortDoneFn on_done, void *done_user);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_ui_register_widget_menu_separator",
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_menu_separator(LnvUi *ui);",
@@ -14503,6 +14611,12 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_ui_register_widget_table_view",
+          "header": "lunivect/ui_widgets.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_widget_table_view(LnvUi *ui);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_ui_register_widget_text",
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_text(LnvUi *ui);",
@@ -14531,6 +14645,12 @@
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_tooltip(LnvUi *ui);",
           "stability": "stable"
+        },
+        {
+          "name": "lnv_ui_register_widget_tree_view",
+          "header": "lunivect/ui_widgets.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_widget_tree_view(LnvUi *ui);",
+          "stability": "experimental"
         },
         {
           "name": "lnv_ui_register_widget_video_view",
@@ -15013,6 +15133,61 @@
         },
         {
           "name": "LnvRichTextLinkFn",
+          "header": "lunivect/ui_pro.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvTreeModel",
+          "header": "lunivect/ui_pro.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvTreeChange",
+          "header": "lunivect/ui_pro.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvTreeModelChangedFn",
+          "header": "lunivect/ui_pro.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvTreeModelVtbl",
+          "header": "lunivect/ui_pro.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvTreeViewDelegate",
+          "header": "lunivect/ui_pro.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvSortDirection",
+          "header": "lunivect/ui_pro.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvTableColumnDesc",
+          "header": "lunivect/ui_pro.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvTableCellDelegate",
+          "header": "lunivect/ui_pro.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvTableSortRequestArgs",
+          "header": "lunivect/ui_pro.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvTableSortCmpFn",
+          "header": "lunivect/ui_pro.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvTableSortDoneFn",
           "header": "lunivect/ui_pro.h",
           "stability": "experimental"
         },
@@ -16602,6 +16777,72 @@
           "stability": "experimental"
         },
         {
+          "name": "LNV_TREE_ROOT_ID",
+          "header": "lunivect/ui_pro.h",
+          "value": "0ull",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_TREE_MAX_DEPTH",
+          "header": "lunivect/ui_pro.h",
+          "value": "256u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_TREE_MAX_VISIBLE_ROWS",
+          "header": "lunivect/ui_pro.h",
+          "value": "10000000u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_TREE_CHANGE_RESET",
+          "header": "lunivect/ui_pro.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_TREE_CHANGE_CHILDREN_INSERT",
+          "header": "lunivect/ui_pro.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_TREE_CHANGE_CHILDREN_REMOVE",
+          "header": "lunivect/ui_pro.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_TREE_CHANGE_NODE_UPDATE",
+          "header": "lunivect/ui_pro.h",
+          "value": "3u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_TABLE_MAX_COLUMNS",
+          "header": "lunivect/ui_pro.h",
+          "value": "256u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SORT_NONE",
+          "header": "lunivect/ui_pro.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SORT_ASC",
+          "header": "lunivect/ui_pro.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_SORT_DESC",
+          "header": "lunivect/ui_pro.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
           "name": "LNV_WIDGET_NODE",
           "header": "lunivect/ui_widgets.h",
           "value": "1u",
@@ -16821,6 +17062,18 @@
           "name": "LNV_WIDGET_RICH_TEXT",
           "header": "lunivect/ui_widgets.h",
           "value": "37u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_WIDGET_TABLE_VIEW",
+          "header": "lunivect/ui_widgets.h",
+          "value": "38u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_WIDGET_TREE_VIEW",
+          "header": "lunivect/ui_widgets.h",
+          "value": "39u",
           "stability": "stable"
         },
         {
@@ -17628,6 +17881,30 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_PROP_HEADER_HEIGHT",
+          "header": "lunivect/ui_widgets.h",
+          "value": "135u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_INDENT",
+          "header": "lunivect/ui_widgets.h",
+          "value": "136u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_ROW_HEIGHT",
+          "header": "lunivect/ui_widgets.h",
+          "value": "137u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_SHOW_HEADER",
+          "header": "lunivect/ui_widgets.h",
+          "value": "138u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_UI_EVENT_CLICK",
           "header": "lunivect/ui_widgets.h",
           "value": "14u",
@@ -17691,6 +17968,12 @@
           "name": "LNV_UI_EVENT_TAB_CLOSE_REQUESTED",
           "header": "lunivect/ui_widgets.h",
           "value": "264u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_EVENT_SORT_REQUEST",
+          "header": "lunivect/ui_widgets.h",
+          "value": "265u",
           "stability": "stable"
         }
       ]

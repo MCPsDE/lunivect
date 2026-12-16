@@ -528,6 +528,29 @@
       ]
     },
     {
+      "name": "TableView",
+      "id": 38,
+      "base": "Control",
+      "abstract": false,
+      "category": "advanced",
+      "content": "none",
+      "summary": "Virtualized multi-column data table supporting 1M+ rows, sticky headers, and non-blocking background column sorting.",
+      "properties": [
+        "rowHeight",
+        "headerHeight",
+        "showHeader",
+        "selectionMode",
+        "scrollOffset",
+        "scrollBarVisibility"
+      ],
+      "events": [
+        "onSelectionChange",
+        "onItemActivate",
+        "onScroll",
+        "onSortRequest"
+      ]
+    },
+    {
       "name": "Text",
       "id": 21,
       "base": "Control",
@@ -624,6 +647,27 @@
         "text"
       ],
       "events": []
+    },
+    {
+      "name": "TreeView",
+      "id": 39,
+      "base": "Control",
+      "abstract": false,
+      "category": "advanced",
+      "content": "none",
+      "summary": "Virtualized hierarchical tree view supporting 100k+ nodes, incremental expand/collapse, and cycle protection.",
+      "properties": [
+        "itemExtent",
+        "indent",
+        "selectionMode",
+        "scrollOffset",
+        "scrollBarVisibility"
+      ],
+      "events": [
+        "onSelectionChange",
+        "onItemActivate",
+        "onScroll"
+      ]
     },
     {
       "name": "VideoView",

@@ -1,0 +1,24 @@
+{
+  "name": "TreeView",
+  "since": "0.5",
+  "stability": "experimental",
+  "category": "advanced",
+  "summary": "Virtualized hierarchical tree view supporting 100k+ nodes, incremental expand/collapse, and cycle protection.",
+  "base": "Control",
+  "content": "none",
+  "focusable": true,
+  "semantics": { "role": "tree" },
+  "properties": [
+    { "name": "itemExtent", "type": "Float", "default": 28.0, "min": 8.0, "affects": ["measure", "arrange", "render"], "bindable": true, "doc": "Fixed row height in DIP." },
+    { "name": "indent", "type": "Float", "default": 18.0, "min": 4.0, "affects": ["arrange", "render"], "bindable": true, "doc": "Horizontal indentation per tree depth level in DIP." },
+    { "name": "selectionMode", "type": "Enum", "default": "single", "values": ["none", "single", "multiple"], "affects": ["semantics"], "bindable": true, "doc": "Tree item selection policy." },
+    { "name": "scrollOffset", "type": "Point", "default": [0.0, 0.0], "affects": ["arrange", "render"], "bindable": true, "animatable": true, "doc": "Current scroll offset in DIP." },
+    { "name": "scrollBarVisibility", "type": "Enum", "default": "auto", "values": ["auto", "always", "never"], "affects": ["render"], "bindable": true, "doc": "Main-axis scrollbar display policy." }
+  ],
+  "events": [
+    { "name": "onSelectionChange", "args": null, "routing": "bubble", "doc": "Raised when the selected tree item set changes." },
+    { "name": "onItemActivate", "args": null, "routing": "bubble", "doc": "Raised when a tree item is activated by double-click or Enter." },
+    { "name": "onScroll", "args": null, "routing": "bubble", "doc": "Raised when scrollOffset changes." }
+  ],
+  "states": ["hover", "focused", "focusVisible", "disabled"]
+}

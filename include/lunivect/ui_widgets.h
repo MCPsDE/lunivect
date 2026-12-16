@@ -53,6 +53,8 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_TOAST 35u
 #define LNV_WIDGET_SPIN_BOX 36u
 #define LNV_WIDGET_RICH_TEXT 37u
+#define LNV_WIDGET_TABLE_VIEW 38u
+#define LNV_WIDGET_TREE_VIEW 39u
 
 /* ==== Built-in property IDs ================================================================ */
 
@@ -190,6 +192,10 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_PLACEMENT 132u
 #define LNV_PROP_SEVERITY 133u
 #define LNV_PROP_DECIMALS 134u
+#define LNV_PROP_HEADER_HEIGHT 135u
+#define LNV_PROP_INDENT 136u
+#define LNV_PROP_ROW_HEIGHT 137u
+#define LNV_PROP_SHOW_HEADER 138u
 
 /* ==== Built-in widget event IDs ============================================================ */
 
@@ -204,6 +210,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_UI_EVENT_CLOSE 262u
 #define LNV_UI_EVENT_TAB_CHANGE 263u
 #define LNV_UI_EVENT_TAB_CLOSE_REQUESTED 264u
+#define LNV_UI_EVENT_SORT_REQUEST 265u
 
 /* ==== Per-widget registration (linker strips unused widgets) ================================ */
 
@@ -424,6 +431,14 @@ LNV_API LnvResult lnv_ui_register_widget_switch(LnvUi *ui);
  */
 LNV_API LnvResult lnv_ui_register_widget_tab_view(LnvUi *ui);
 /**
+ * Register the built-in `TableView` widget class on `ui` (RFC-0011 §6).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; static class metadata is owned by the library.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_register_widget_table_view(LnvUi *ui);
+/**
  * Register the built-in `Text` widget class on `ui` (RFC-0011 §6).
  * @thread ui-thread
  * @ownership Borrows `ui`; static class metadata is owned by the library.
@@ -463,6 +478,14 @@ LNV_API LnvResult lnv_ui_register_widget_toast(LnvUi *ui);
  * @stability stable
  */
 LNV_API LnvResult lnv_ui_register_widget_tooltip(LnvUi *ui);
+/**
+ * Register the built-in `TreeView` widget class on `ui` (RFC-0011 §6).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; static class metadata is owned by the library.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_register_widget_tree_view(LnvUi *ui);
 /**
  * Register the built-in `VideoView` widget class on `ui` (RFC-0011 §6).
  * @thread ui-thread

@@ -50,6 +50,8 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_widgets_[] = {
     {"Toast", LNV_WIDGET_TOAST},
     {"SpinBox", LNV_WIDGET_SPIN_BOX},
     {"RichText", LNV_WIDGET_RICH_TEXT},
+    {"TreeView", LNV_WIDGET_TREE_VIEW},
+    {"TableView", LNV_WIDGET_TABLE_VIEW},
 };
 
 static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
@@ -187,6 +189,9 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
     {"placement", LNV_PROP_PLACEMENT},
     {"severity", LNV_PROP_SEVERITY},
     {"decimals", LNV_PROP_DECIMALS},
+    {"headerHeight", LNV_PROP_HEADER_HEIGHT},
+    {"rowHeight", LNV_PROP_ROW_HEIGHT},
+    {"showHeader", LNV_PROP_SHOW_HEADER},
 };
 
 typedef struct LnvUiCoreEventSeed_ {
@@ -229,6 +234,7 @@ static const LnvUiCoreEventSeed_ lnv_uireg_core_events_[] = {
     {"onClose", LNV_UI_EVENT_CLOSE, LNV_ROUTING_DIRECT},
     {"onTabChange", LNV_UI_EVENT_TAB_CHANGE, LNV_ROUTING_BUBBLE},
     {"onTabCloseRequested", LNV_UI_EVENT_TAB_CLOSE_REQUESTED, LNV_ROUTING_BUBBLE},
+    {"onSortRequest", LNV_UI_EVENT_SORT_REQUEST, LNV_ROUTING_BUBBLE},
 };
 
 static uint32_t lnv_uireg_lookup_map_(const LnvUiBuiltinIdMap_ *map, size_t count, const char *name)

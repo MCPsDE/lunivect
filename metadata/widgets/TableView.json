@@ -1,0 +1,26 @@
+{
+  "name": "TableView",
+  "since": "0.5",
+  "stability": "experimental",
+  "category": "advanced",
+  "summary": "Virtualized multi-column data table supporting 1M+ rows, sticky headers, and non-blocking background column sorting.",
+  "base": "Control",
+  "content": "none",
+  "focusable": true,
+  "semantics": { "role": "table" },
+  "properties": [
+    { "name": "rowHeight", "type": "Float", "default": 28.0, "min": 8.0, "affects": ["measure", "arrange", "render"], "bindable": true, "doc": "Fixed data row height in DIP." },
+    { "name": "headerHeight", "type": "Float", "default": 30.0, "min": 12.0, "affects": ["measure", "arrange", "render"], "bindable": true, "doc": "Header row height in DIP." },
+    { "name": "showHeader", "type": "Bool", "default": true, "affects": ["measure", "arrange", "render"], "bindable": true, "doc": "Whether the sticky column header row is visible." },
+    { "name": "selectionMode", "type": "Enum", "default": "single", "values": ["none", "single", "multiple"], "affects": ["semantics"], "bindable": true, "doc": "Row selection policy." },
+    { "name": "scrollOffset", "type": "Point", "default": [0.0, 0.0], "affects": ["arrange", "render"], "bindable": true, "animatable": true, "doc": "Current scroll offset in DIP." },
+    { "name": "scrollBarVisibility", "type": "Enum", "default": "auto", "values": ["auto", "always", "never"], "affects": ["render"], "bindable": true, "doc": "Main-axis scrollbar display policy." }
+  ],
+  "events": [
+    { "name": "onSelectionChange", "args": null, "routing": "bubble", "doc": "Raised when the selected row set changes." },
+    { "name": "onItemActivate", "args": null, "routing": "bubble", "doc": "Raised when a row is activated by double-click or Enter." },
+    { "name": "onScroll", "args": null, "routing": "bubble", "doc": "Raised when scrollOffset changes." },
+    { "name": "onSortRequest", "args": "LnvTableSortRequestArgs", "routing": "bubble", "doc": "Raised when a sortable column header is clicked or sort is requested; sorting runs off the UI thread." }
+  ],
+  "states": ["hover", "focused", "focusVisible", "disabled"]
+}

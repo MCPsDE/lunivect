@@ -35,11 +35,13 @@
     "Stack",
     "Switch",
     "TabView",
+    "TableView",
     "Text",
     "TextArea",
     "TextField",
     "Toast",
     "Tooltip",
+    "TreeView",
     "VideoView",
     "Window"
   ],
@@ -688,6 +690,35 @@
         "disabled"
       ]
     },
+    "TableView": {
+      "id": 38,
+      "base": "Control",
+      "abstract": false,
+      "category": "advanced",
+      "content": "none",
+      "focusable": true,
+      "summary": "Virtualized multi-column data table supporting 1M+ rows, sticky headers, and non-blocking background column sorting.",
+      "properties": [
+        "rowHeight",
+        "headerHeight",
+        "showHeader",
+        "selectionMode",
+        "scrollOffset",
+        "scrollBarVisibility"
+      ],
+      "events": [
+        "onSelectionChange",
+        "onItemActivate",
+        "onScroll",
+        "onSortRequest"
+      ],
+      "states": [
+        "hover",
+        "focused",
+        "focusVisible",
+        "disabled"
+      ]
+    },
     "Text": {
       "id": 21,
       "base": "Control",
@@ -805,6 +836,33 @@
       ],
       "events": [],
       "states": []
+    },
+    "TreeView": {
+      "id": 39,
+      "base": "Control",
+      "abstract": false,
+      "category": "advanced",
+      "content": "none",
+      "focusable": true,
+      "summary": "Virtualized hierarchical tree view supporting 100k+ nodes, incremental expand/collapse, and cycle protection.",
+      "properties": [
+        "itemExtent",
+        "indent",
+        "selectionMode",
+        "scrollOffset",
+        "scrollBarVisibility"
+      ],
+      "events": [
+        "onSelectionChange",
+        "onItemActivate",
+        "onScroll"
+      ],
+      "states": [
+        "hover",
+        "focused",
+        "focusVisible",
+        "disabled"
+      ]
     },
     "VideoView": {
       "id": 32,
