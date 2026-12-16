@@ -712,6 +712,36 @@ const LnvWidgetClassDesc lnv_meta_widget_text_ = {
     NULL, 0u, 0u
 };
 
+static const LnvPropertyDesc lnv_meta_text_area_props_[] = {
+    { "text", LNV_VALUE_STRING, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
+    { "placeholder", LNV_VALUE_STRING, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
+    { "readOnly", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
+    { "maxLength", LNV_VALUE_INT32, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_INT32_(0), NULL, 0u, 0.0f, INFINITY },
+    { "lineHeight", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(0.0f), NULL, 0u, 0.0f, INFINITY },
+    { "wordWrap", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
+    { "tabSize", LNV_VALUE_INT32, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_INT32_(4), NULL, 0u, 1.0f, 16.0f },
+    { "acceptTab", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
+    { "minLines", LNV_VALUE_INT32, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_BINDABLE, LNV_VAL_INT32_(3), NULL, 0u, 1.0f, INFINITY },
+    { "maxVisibleLines", LNV_VALUE_INT32, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_BINDABLE, LNV_VAL_INT32_(0), NULL, 0u, 0.0f, INFINITY },
+};
+static const LnvEventDesc lnv_meta_text_area_events_[] = {
+    { "onChange", LNV_ROUTING_BUBBLE },
+    { "onSelectionChange", LNV_ROUTING_BUBBLE },
+    { "onScroll", LNV_ROUTING_BUBBLE },
+};
+const LnvWidgetClassDesc lnv_meta_widget_text_area_ = {
+    (uint32_t)sizeof(LnvWidgetClassDesc),
+    "TextArea",
+    "Control",
+    LNV_CONTENT_NONE,
+    lnv_meta_text_area_props_, 10u,
+    lnv_meta_text_area_events_, 3u,
+    LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED | LNV_STATE_INVALID,
+    LNV_ROLE_TEXT_AREA,
+    true,
+    NULL, 0u, 0u
+};
+
 static const LnvPropertyDesc lnv_meta_text_field_props_[] = {
     { "text", LNV_VALUE_STRING, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
     { "placeholder", LNV_VALUE_STRING, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
@@ -827,9 +857,10 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_SWITCH, &lnv_meta_widget_switch_ },
     { LNV_WIDGET_TAB_VIEW, &lnv_meta_widget_tab_view_ },
     { LNV_WIDGET_TEXT, &lnv_meta_widget_text_ },
+    { LNV_WIDGET_TEXT_AREA, &lnv_meta_widget_text_area_ },
     { LNV_WIDGET_TEXT_FIELD, &lnv_meta_widget_text_field_ },
     { LNV_WIDGET_TOOLTIP, &lnv_meta_widget_tooltip_ },
     { LNV_WIDGET_VIDEO_VIEW, &lnv_meta_widget_video_view_ },
     { LNV_WIDGET_WINDOW, &lnv_meta_widget_window_ },
 };
-const uint32_t lnv_meta_builtin_widget_count_ = 32u;
+const uint32_t lnv_meta_builtin_widget_count_ = 33u;

@@ -2229,7 +2229,7 @@ static const LnvWidgetCallbacks lnv_cb_list_view_ = {
     lnv_wlv_sem_info_,
     lnv_wlv_sem_action_,
     NULL,
-    NULL,
+    NULL, NULL, NULL, NULL
 };
 
 LnvResult lnv_ui_register_widget_list_view(LnvUi *ui)

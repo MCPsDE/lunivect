@@ -564,6 +564,7 @@ extern const LnvWidgetClassDesc lnv_meta_widget_progress_bar_;
 extern const LnvWidgetClassDesc lnv_meta_widget_slider_;
 extern const LnvWidgetClassDesc lnv_meta_widget_tooltip_;
 extern const LnvWidgetClassDesc lnv_meta_widget_text_field_;
+extern const LnvWidgetClassDesc lnv_meta_widget_text_area_;
 extern const LnvWidgetClassDesc lnv_meta_widget_list_view_;
 extern const LnvWidgetClassDesc lnv_meta_widget_split_view_;
 extern const LnvWidgetClassDesc lnv_meta_widget_menu_;

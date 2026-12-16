@@ -1,6 +1,6 @@
 # RFC-0023：Phase 5 专业控件公共 API、元数据与 Windows UIA 富文本补齐
 
-> 状态：**Proposed（Revision 2，2026-12-15，待 Claude 复核；首版 OQ-1–OQ-4 已于 PR #221 定案，Revision 2 依 `T5-RFC-01b` 修订 14 项发现且 `Rev-OQ-1` 已由 Claude 于 2026-12-15 定案为方案 A 并补齐 §2.7.1 多视口规范）** · 起草：Neon · 审查：Claude（首席架构师）
+> 状态：**Accepted（2026-12-15，Claude 审定；PR #221、#255：首版 OQ-1–OQ-4 与 Revision 2 14 项修订及 `Rev-OQ-1` 方案 A 均已定案）** · 起草：Neon · 审查：Claude（首席架构师）
 > 关联任务：`T5-RFC-01`、`T5-RFC-01b`（`docs/tasks/phase5-7-taskbook.md` §2 第 4 项、§4.1）
 > 上游规范：`RFC-0011`（UI 核心与控件模型）、`RFC-0014`（Phase 3 控件与 `LnvListModel`）、`RFC-0016`（Animation 时间线）、`RFC-0017`（无障碍与语义树）、`RFC-0021`（C ABI 与结构体演进）、`docs/ui/01-ui-object-model.md`、`docs/validation/01-reference-apps.md` §4（`Binary Viewer`）、`docs/architecture/04-modules.md`
 

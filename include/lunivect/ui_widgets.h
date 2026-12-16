@@ -48,6 +48,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_MENU_SEPARATOR 30u
 #define LNV_WIDGET_TAB_VIEW 31u
 #define LNV_WIDGET_VIDEO_VIEW 32u
+#define LNV_WIDGET_TEXT_AREA 33u
 
 /* ==== Built-in property IDs ================================================================ */
 
@@ -171,6 +172,11 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_SUBTITLE_COLOR 118u
 #define LNV_PROP_SUBTITLE_BACKGROUND 119u
 #define LNV_PROP_SUBTITLE_MARGIN_BOTTOM 120u
+#define LNV_PROP_ACCEPT_TAB 121u
+#define LNV_PROP_MAX_VISIBLE_LINES 122u
+#define LNV_PROP_MIN_LINES 123u
+#define LNV_PROP_TAB_SIZE 124u
+#define LNV_PROP_WORD_WRAP 125u
 
 /* ==== Built-in widget event IDs ============================================================ */
 
@@ -388,6 +394,14 @@ LNV_API LnvResult lnv_ui_register_widget_tab_view(LnvUi *ui);
  * @stability stable
  */
 LNV_API LnvResult lnv_ui_register_widget_text(LnvUi *ui);
+/**
+ * Register the built-in `TextArea` widget class on `ui` (RFC-0011 §6).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; static class metadata is owned by the library.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_register_widget_text_area(LnvUi *ui);
 /**
  * Register the built-in `TextField` widget class on `ui` (RFC-0011 §6).
  * @thread ui-thread

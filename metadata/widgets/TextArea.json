@@ -1,0 +1,29 @@
+{
+  "name": "TextArea",
+  "since": "0.5",
+  "stability": "experimental",
+  "category": "input",
+  "summary": "Multi-line UTF-8 text editor with soft wrap, selection, undo/redo, and IME composition.",
+  "base": "Control",
+  "content": "none",
+  "focusable": true,
+  "semantics": { "role": "text_area", "valueFrom": "text" },
+  "properties": [
+    { "name": "text", "type": "String", "default": "", "affects": ["measure", "render", "semantics"], "bindable": true, "doc": "UTF-8 text content (synced up to 16 MiB; larger documents up to 64 MiB use lnv_text_area_*)." },
+    { "name": "placeholder", "type": "String", "default": "", "affects": ["render", "semantics"], "bindable": true, "doc": "Placeholder hint shown when text is empty." },
+    { "name": "readOnly", "type": "Bool", "default": false, "affects": ["render", "semantics"], "bindable": true, "doc": "Prevent edits while still allowing focus, selection, and scrolling." },
+    { "name": "maxLength", "type": "Int32", "default": 0, "min": 0, "affects": ["semantics"], "bindable": true, "doc": "Maximum code point count (0 = unlimited up to 64 MiB)." },
+    { "name": "lineHeight", "type": "Float", "default": 0.0, "min": 0.0, "affects": ["measure", "render"], "bindable": true, "doc": "Line height multiplier (0 = font metrics default)." },
+    { "name": "wordWrap", "type": "Bool", "default": true, "affects": ["measure", "render", "semantics"], "bindable": true, "doc": "Soft-wrap lines to the viewport width." },
+    { "name": "tabSize", "type": "Int32", "default": 4, "min": 1, "max": 16, "affects": ["measure", "render"], "bindable": true, "doc": "Tab stop width in spaces (1..16)." },
+    { "name": "acceptTab", "type": "Bool", "default": false, "affects": ["semantics"], "bindable": true, "doc": "When true, Tab inserts a tab character instead of moving focus." },
+    { "name": "minLines", "type": "Int32", "default": 3, "min": 1, "affects": ["measure"], "bindable": true, "doc": "Minimum visible lines for intrinsic height measurement." },
+    { "name": "maxVisibleLines", "type": "Int32", "default": 0, "min": 0, "affects": ["measure"], "bindable": true, "doc": "Maximum visible lines for intrinsic height measurement (0 = unconstrained)." }
+  ],
+  "events": [
+    { "name": "onChange", "args": null, "routing": "bubble", "doc": "Raised when committed text changes." },
+    { "name": "onSelectionChange", "args": null, "routing": "bubble", "doc": "Raised when caret or selection changes." },
+    { "name": "onScroll", "args": null, "routing": "bubble", "doc": "Raised when scroll offset changes." }
+  ],
+  "states": ["hover", "focused", "focusVisible", "disabled", "invalid"]
+}

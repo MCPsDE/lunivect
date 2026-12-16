@@ -132,6 +132,17 @@ ROLE_C = {
     "tab_list": "LNV_ROLE_TAB_LIST",
     "tab": "LNV_ROLE_TAB",
     "tab_panel": "LNV_ROLE_TAB_PANEL",
+    "text_area": "LNV_ROLE_TEXT_AREA",
+    "combo_box": "LNV_ROLE_COMBO_BOX",
+    "toast": "LNV_ROLE_TOAST",
+    "tree": "LNV_ROLE_TREE",
+    "tree_item": "LNV_ROLE_TREE_ITEM",
+    "table": "LNV_ROLE_TABLE",
+    "table_row": "LNV_ROLE_TABLE_ROW",
+    "table_cell": "LNV_ROLE_TABLE_CELL",
+    "table_header": "LNV_ROLE_TABLE_HEADER",
+    "dock_space": "LNV_ROLE_DOCK_SPACE",
+    "graph": "LNV_ROLE_GRAPH",
 }
 
 LENGTH_RE = re.compile(r"^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(dp|px|%|em|\*)$")
