@@ -1,6 +1,6 @@
 # RFC-0023：Phase 5 专业控件公共 API、元数据与 Windows UIA 富文本补齐
 
-> 状态：**Accepted（2026-12-15，Claude 审定；PR #221、#255、#289；含 Revision 3 增量修订 Draft，待审定 `Rev3-OQ-1`）** · 起草：Neon · 审查：Claude（首席架构师）
+> 状态：**Accepted（2026-12-15，Claude 审定；PR #221、#255、#289；2026-12-16 Revision 3 由 Claude 审定 `Rev3-OQ-1` 方案 A）** · 起草：Neon · 审查：Claude（首席架构师）
 > 关联任务：`T5-RFC-01`、`T5-RFC-01b`（`docs/tasks/phase5-7-taskbook.md` §2 第 4 项、§4.1）
 > 上游规范：`RFC-0011`（UI 核心与控件模型）、`RFC-0014`（Phase 3 控件与 `LnvListModel`）、`RFC-0016`（Animation 时间线）、`RFC-0017`（无障碍与语义树）、`RFC-0021`（C ABI 与结构体演进）、`docs/ui/01-ui-object-model.md`、`docs/validation/01-reference-apps.md` §4（`Binary Viewer`）、`docs/architecture/04-modules.md`
 
@@ -362,8 +362,8 @@
     - `@thread ui-thread`；`@ownership` 借用 `ui`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_OUT_OF_MEMORY`、`LNV_ERR_WRONG_THREAD`。
   - `LnvResult lnv_table_view_get_selected_rows(const LnvUi *ui, LnvNode table_view, uint32_t *out_rows, uint32_t max_rows, uint32_t *out_total)`
     - `@thread ui-thread`；`@ownership` 借用 `ui`，写入调用方缓冲 `out_rows` 与 `*out_total`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_WRONG_THREAD`。
-  - `LnvResult lnv_table_sort_index_async(...)`（见 `Rev3-OQ-1` 确定分配器/上下文存储参数）：
-    - `@thread any`；`@ownership` 借用 `executor`、`indices`、`scratch`（长度至少 `count`）、`cancel_epoch` 与回调用户指针，直到 `on_done` 返回或 `lnv_job_group_wait` 结束；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_OUT_OF_MEMORY` 或 `executor` 提交错误；任务被取消时 `on_done` 收到 `LNV_ERR_PRECONDITION`。
+  - `LnvResult lnv_table_sort_index_async(const LnvJobExecutor *executor, LnvJobGroup *group, const LnvAllocator *allocator, uint32_t *indices, uint32_t *scratch, uint32_t count, LnvTableSortCmpFn cmp, void *cmp_user, const LnvAtomicU64 *cancel_epoch, uint64_t expected_epoch, LnvTableSortDoneFn on_done, void *done_user)`（`Rev3-OQ-1` 方案 A：`allocator` 为 `NULL` 时回退 `lnv_default_allocator()`；任务上下文在工作线程上释放，调用方传入的 `allocator` 必须可跨线程安全使用）：
+    - `@thread any`；`@ownership` 借用 `executor`、`allocator`（须持续有效且线程安全，直到 `on_done` 返回或 `lnv_job_group_wait` 结束）、`indices`、`scratch`（长度至少 `count`）、`cancel_epoch` 与回调用户指针；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_OUT_OF_MEMORY` 或 `executor` 提交错误；任务被取消时 `on_done` 收到 `LNV_ERR_PRECONDITION`。
 
 ### 2.6 `PropertyGrid`（`T5-UI-06`）
 
@@ -1089,7 +1089,4 @@ LNV_API LnvResult lnv_ui_semantic_text_hit_test(const LnvUi *ui, LnvSemanticId i
 
 本修订（Revision 3）将 `T5-UI-06`（`TreeView`、`TableView`、`PropertyGrid`）实现所需但原 §2.4–§2.6 尚未逐一列出的控件函数、类型、常量与元数据属性全部补入规范，确保公共头文件严格对应已接受 RFC。
 
-- **`Rev3-OQ-1`（待定案）：`lnv_table_sort_index_async` 的任务上下文存储策略**
-  - **问题**：`lnv_table_sort_index_async` 异步提交到 `LnvJobExecutor` 时需要一个在工作函数开始前保持有效的 `LnvJob` 及参数上下文，原签名未指定分配器或调用方存储。
-  - **方案 A（推荐）：增加 `const LnvAllocator *allocator` 参数**（与 `LnvJobPoolDesc`、`lnv_pak_builder_write_memory` 等 Core API 一致；传 `NULL` 时回退 `lnv_default_allocator()`，调用方传自定义/计数分配器时完全受控）。
-  - **方案 B：调用方提供不透明上下文存储 `LnvTableSortJob *job_storage`**（零堆分配，与 `LnvJob` 语义一致，要求调用方保持 `job_storage` 有效直至 `on_done` 返回或 `lnv_job_group_wait` 结束）。
+- **`Rev3-OQ-1`（已定案，Claude，2026-12-16：采用方案 A）**：`lnv_table_sort_index_async` 增加 `const LnvAllocator *allocator` 参数（传 `NULL` 时回退 `lnv_default_allocator()`）。任务上下文在工作线程上释放，调用方传入的 `allocator` 必须能跨线程安全使用（`@thread any-thread`）。
