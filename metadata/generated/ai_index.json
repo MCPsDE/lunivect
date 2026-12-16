@@ -339,6 +339,25 @@
       "events": []
     },
     {
+      "name": "PropertyGrid",
+      "id": 40,
+      "base": "Control",
+      "abstract": false,
+      "category": "advanced",
+      "content": "none",
+      "summary": "Grouped, searchable property inspector supporting metadata-driven UI node reflection and inline editing.",
+      "properties": [
+        "filterText",
+        "showDescriptions",
+        "nameColumnRatio",
+        "rowHeight",
+        "scrollOffset"
+      ],
+      "events": [
+        "onPropertyChange"
+      ]
+    },
+    {
       "name": "RadioButton",
       "id": 14,
       "base": "Control",

@@ -9,6 +9,7 @@
     "onClick",
     "onClose",
     "onItemActivate",
+    "onPropertyChange",
     "onResize",
     "onScroll",
     "onSelectionChange",
@@ -46,6 +47,13 @@
       "routing": "bubble",
       "args": "LnvListItemEventArgs",
       "doc": "Raised when an item is activated by double-click or Enter."
+    },
+    "onPropertyChange": {
+      "id": 266,
+      "macro": "LNV_UI_EVENT_PROPERTY_CHANGE",
+      "routing": "bubble",
+      "args": null,
+      "doc": "Raised when a property value is edited through the PropertyGrid."
     },
     "onResize": {
       "id": 260,

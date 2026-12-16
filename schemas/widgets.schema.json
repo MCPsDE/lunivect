@@ -24,6 +24,7 @@
     "MenuItem",
     "Panel",
     "ProgressBar",
+    "PropertyGrid",
     "RadioButton",
     "RichText",
     "Root",
@@ -448,6 +449,31 @@
       ],
       "events": [],
       "states": []
+    },
+    "PropertyGrid": {
+      "id": 40,
+      "base": "Control",
+      "abstract": false,
+      "category": "advanced",
+      "content": "none",
+      "focusable": true,
+      "summary": "Grouped, searchable property inspector supporting metadata-driven UI node reflection and inline editing.",
+      "properties": [
+        "filterText",
+        "showDescriptions",
+        "nameColumnRatio",
+        "rowHeight",
+        "scrollOffset"
+      ],
+      "events": [
+        "onPropertyChange"
+      ],
+      "states": [
+        "hover",
+        "focused",
+        "focusVisible",
+        "disabled"
+      ]
     },
     "RadioButton": {
       "id": 14,

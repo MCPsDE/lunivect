@@ -1876,6 +1876,301 @@ static void ui_g_run_pro_widgets_scene(LnvGpuBackend backend)
     lnv_context_destroy(ctx);
 }
 
+typedef struct GoldenT506Tree_ {
+    LnvTreeModel base;
+} GoldenT506Tree_;
+
+static uint32_t gt506_tree_count_(const LnvTreeModel *m, uint64_t parent_id)
+{
+    LNV_UNUSED(m);
+    if (parent_id == LNV_TREE_ROOT_ID) return 3u;
+    if (parent_id == 1ull) return 2u;
+    return 0u;
+}
+
+static uint64_t gt506_tree_id_(const LnvTreeModel *m, uint64_t parent_id, uint32_t idx)
+{
+    LNV_UNUSED(m);
+    if (parent_id == LNV_TREE_ROOT_ID) return (uint64_t)idx + 1ull;
+    return 10ull + (uint64_t)idx + 1ull;
+}
+
+static bool gt506_tree_has_kids_(const LnvTreeModel *m, uint64_t id)
+{
+    return gt506_tree_count_(m, id) > 0u;
+}
+
+static LnvResult gt506_tree_create_(LnvUi *ui, uint32_t vt, void *user, LnvNode *out_node)
+{
+    LNV_UNUSED(vt);
+    LNV_UNUSED(user);
+    return lnv_node_create(ui, LNV_WIDGET_TEXT, out_node);
+}
+
+static void gt506_tree_bind_(LnvUi *ui, LnvNode item, const LnvTreeModel *m, uint64_t id,
+                             uint32_t depth, bool expanded, bool has_children, void *user)
+{
+    char buf[32];
+    LNV_UNUSED(m);
+    LNV_UNUSED(depth);
+    LNV_UNUSED(user);
+    (void)snprintf(buf, sizeof(buf), "%s Node %llu",
+                   has_children ? (expanded ? "[-]" : "[+]") : " . ", (unsigned long long)id);
+    (void)lnv_node_set_string(ui, item, LNV_PROP_TEXT, buf);
+}
+
+static const LnvTreeModelVtbl gt506_tree_vtbl_ = {
+    (uint32_t)sizeof(LnvTreeModelVtbl),
+    gt506_tree_count_, gt506_tree_id_, gt506_tree_has_kids_, NULL, NULL, NULL,
+};
+
+typedef struct GoldenT506Table_ {
+    LnvListModel base;
+} GoldenT506Table_;
+
+static uint32_t gt506_tbl_count_(const LnvListModel *m) { LNV_UNUSED(m); return 6u; }
+
+static const LnvListModelVtbl gt506_tbl_vtbl_ = {
+    (uint32_t)sizeof(LnvListModelVtbl),
+    gt506_tbl_count_, NULL, NULL, NULL, NULL, NULL,
+};
+
+static LnvResult gt506_tbl_create_(LnvUi *ui, uint32_t col_id, void *user, LnvNode *out_node)
+{
+    LNV_UNUSED(col_id);
+    LNV_UNUSED(user);
+    return lnv_node_create(ui, LNV_WIDGET_TEXT, out_node);
+}
+
+static void gt506_tbl_bind_(LnvUi *ui, LnvNode cell, const LnvListModel *m, uint32_t row,
+                            uint32_t col_id, void *user)
+{
+    char buf[32];
+    LNV_UNUSED(m);
+    LNV_UNUSED(user);
+    if (col_id == 1u) (void)snprintf(buf, sizeof(buf), "Item %u", (unsigned)row);
+    else (void)snprintf(buf, sizeof(buf), "%.1f", (double)(row + 1u) * 12.5);
+    (void)lnv_node_set_string(ui, cell, LNV_PROP_TEXT, buf);
+}
+
+static void ui_g_run_t5_06_scene(LnvGpuBackend backend)
+{
+    const uint32_t W = 640u;
+    const uint32_t H = 320u;
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *dev = NULL;
+    LnvRender2D *r2d = NULL;
+    LnvTextEngine *te = NULL;
+    LnvFontCollection *fc = NULL;
+    void *ttf = NULL;
+    size_t ttf_size = 0u;
+    LnvUi *ui = NULL;
+    LnvGpuTexture tex = {0u};
+    LnvGpuBuffer readback = {0u};
+    LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+    LnvGpuTextureDesc td;
+    LnvGpuBufferDesc bd;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    LnvRender2DTarget rt_target;
+    LnvCanvas *canvas = NULL;
+    LnvNode root, win, row, tree, table, pgrid, target_btn;
+    GoldenT506Tree_ tmodel;
+    LnvTreeViewDelegate tdel;
+    GoldenT506Table_ tblmodel;
+    LnvTableColumnDesc cols[2];
+    LnvTableCellDelegate tbldel;
+    LnvPropertySource *psrc = NULL;
+    size_t row_bytes, total_bytes;
+    unsigned char *rgba = NULL;
+    char msg[256];
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    gd.backend = backend;
+    gd.flags = ui_g_device_flags(backend);
+    LNV_REQUIRE(lnv_gpu_device_create(ctx, &gd, &dev) == LNV_OK);
+    LNV_REQUIRE(lnv_render2d_create(dev, NULL, &r2d) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &te) == LNV_OK);
+
+    {
+        FILE *fp = fopen(LNV_GOLDEN_FONT_PATH, "rb");
+        long fsz = 0;
+        LNV_REQUIRE(fp != NULL);
+        LNV_REQUIRE(fseek(fp, 0, SEEK_END) == 0);
+        fsz = ftell(fp);
+        LNV_REQUIRE(fsz > 0 && fseek(fp, 0, SEEK_SET) == 0);
+        ttf_size = (size_t)fsz;
+        ttf = malloc(ttf_size);
+        LNV_REQUIRE(ttf != NULL);
+        LNV_REQUIRE(fread(ttf, 1u, ttf_size, fp) == ttf_size);
+        fclose(fp);
+    }
+    {
+        LnvFontSource src;
+        LnvFontCollectionDesc fcd;
+        memset(&src, 0, sizeof(src));
+        memset(&fcd, 0, sizeof(fcd));
+        src.data = (const uint8_t *)ttf;
+        src.data_size = ttf_size;
+        fcd.size = (uint32_t)sizeof(fcd);
+        fcd.sources = &src;
+        fcd.source_count = 1u;
+        fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+        LNV_REQUIRE(lnv_font_collection_create(te, &fcd, &fc) == LNV_OK);
+    }
+
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.width = W;
+    td.height = H;
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+    LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, NULL, &tex) == LNV_OK);
+
+    row_bytes = (((size_t)W * 4u) + 255u) & ~(size_t)255u;
+    total_bytes = row_bytes * (size_t)H;
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = (uint64_t)total_bytes;
+    bd.usage = LNV_GPU_BUFFER_COPY_DST;
+    bd.memory = LNV_GPU_MEMORY_READBACK;
+    LNV_REQUIRE(lnv_gpu_buffer_create(dev, &bd, NULL, &readback) == LNV_OK);
+
+    ud.text = te;
+    ud.fonts = fc;
+    ud.render2d = r2d;
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(
+                    ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_PRO) == LNV_OK);
+    root = lnv_ui_root(ui);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_WINDOW, &win) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, root, win) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_ROW, &row) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, win, row) == LNV_OK);
+    {
+        LnvValue pv;
+        memset(&pv, 0, sizeof(pv));
+        pv.type = LNV_VALUE_THICKNESS;
+        pv.u.thickness = lnv_thickness_all(12.0f);
+        LNV_CHECK_OK(lnv_node_set(ui, row, LNV_PROP_PADDING, &pv));
+    }
+    LNV_CHECK_OK(lnv_node_set_float(ui, row, LNV_PROP_GAP, 10.0f));
+
+    /* 1. TreeView */
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TREE_VIEW, &tree) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, row, tree) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, tree, LNV_PROP_WIDTH, lnv_length_dp(180.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, tree, LNV_PROP_HEIGHT, lnv_length_dp(290.0f)));
+    tmodel.base.vtbl = &gt506_tree_vtbl_;
+    tdel = lnv_tree_view_delegate_default();
+    tdel.create_item = gt506_tree_create_;
+    tdel.bind_item = gt506_tree_bind_;
+    LNV_CHECK_OK(lnv_tree_view_set_delegate(ui, tree, &tdel));
+    LNV_CHECK_OK(lnv_tree_view_set_model(ui, tree, &tmodel.base));
+    LNV_CHECK_OK(lnv_tree_view_expand(ui, tree, 1ull));
+    LNV_CHECK_OK(lnv_tree_view_select_node(ui, tree, 11ull, true));
+
+    /* 2. TableView */
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TABLE_VIEW, &table) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, row, table) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, table, LNV_PROP_WIDTH, lnv_length_dp(200.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, table, LNV_PROP_HEIGHT, lnv_length_dp(290.0f)));
+    cols[0] = lnv_table_column_desc_default();
+    cols[0].column_id = 1u;
+    cols[0].title_utf8 = "Name";
+    cols[0].width_dip = 110.0f;
+    cols[1] = lnv_table_column_desc_default();
+    cols[1].column_id = 2u;
+    cols[1].title_utf8 = "Score";
+    cols[1].width_dip = 86.0f;
+    cols[1].sortable = true;
+    LNV_CHECK_OK(lnv_table_view_set_columns(ui, table, cols, 2u));
+    tblmodel.base.vtbl = &gt506_tbl_vtbl_;
+    tbldel = lnv_table_cell_delegate_default();
+    tbldel.create_cell = gt506_tbl_create_;
+    tbldel.bind_cell = gt506_tbl_bind_;
+    LNV_CHECK_OK(lnv_table_view_set_delegate(ui, table, &tbldel));
+    LNV_CHECK_OK(lnv_table_view_set_model(ui, table, &tblmodel.base));
+    LNV_CHECK_OK(lnv_table_view_set_selected_row(ui, table, 1u, true));
+    LNV_CHECK_OK(lnv_table_view_request_sort(ui, table, 2u, LNV_SORT_ASC, NULL));
+
+    /* 3. PropertyGrid */
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &target_btn) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, target_btn, LNV_PROP_TEXT, "Inspect"));
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PROPERTY_GRID, &pgrid) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, row, pgrid) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, pgrid, LNV_PROP_WIDTH, lnv_length_dp(216.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, pgrid, LNV_PROP_HEIGHT, lnv_length_dp(290.0f)));
+    LNV_CHECK_OK(lnv_property_source_from_ui_node(ui, target_btn, &psrc));
+    LNV_CHECK_OK(lnv_property_grid_set_source(ui, pgrid, psrc));
+
+    fi.width = (float)W;
+    fi.height = (float)H;
+    fi.content_scale = 1.0f;
+    fi.time_ns = 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+
+    LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+    memset(&rt_target, 0, sizeof(rt_target));
+    rt_target.size = (uint32_t)sizeof(rt_target);
+    rt_target.texture = tex;
+    rt_target.load = LNV_GPU_LOAD_CLEAR;
+    rt_target.clear_color = lnv_color8(20u, 24u, 32u, 255u);
+    rt_target.content_scale = 1.0f;
+    rt_target.time_ns = fi.time_ns;
+    LNV_REQUIRE(lnv_render2d_begin(r2d, &rt_target, &canvas) == LNV_OK);
+    LNV_CHECK_OK(lnv_ui_draw(ui, canvas));
+    LNV_CHECK_EQ_INT(lnv_canvas_error(canvas), LNV_OK);
+    LNV_CHECK_OK(lnv_render2d_end(r2d, canvas, NULL));
+    {
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuTextureRegion reg;
+        memset(&reg, 0, sizeof(reg));
+        reg.width = W;
+        reg.height = H;
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+        lnv_gpu_cmd_copy_texture_to_buffer(cmd, tex, &reg, readback, 0u, (uint32_t)row_bytes);
+        LNV_REQUIRE(lnv_gpu_submit(dev, cmd) == LNV_OK);
+    }
+    LNV_REQUIRE(lnv_gpu_end_frame(dev) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_wait_idle(dev) == LNV_OK);
+
+    rgba = (unsigned char *)malloc((size_t)W * (size_t)H * 4u);
+    LNV_REQUIRE(rgba != NULL);
+    {
+        unsigned char *raw = (unsigned char *)malloc(total_bytes);
+        uint32_t y;
+        LNV_REQUIRE(raw != NULL);
+        LNV_REQUIRE(lnv_gpu_buffer_read(dev, readback, 0u, raw, (uint64_t)total_bytes) == LNV_OK);
+        for (y = 0u; y < H; ++y) {
+            memcpy(rgba + (size_t)y * (size_t)W * 4u, raw + (size_t)y * row_bytes, (size_t)W * 4u);
+        }
+        free(raw);
+    }
+
+    if (!golden_check(ui_g_backend_name(backend), "ui_t5_06_100", rgba, W, H, msg, sizeof(msg))) {
+        lnv_test_failf(__FILE__, __LINE__, "%s", msg);
+    }
+    free(rgba);
+
+    LNV_CHECK_OK(lnv_tree_view_set_model(ui, tree, NULL));
+    LNV_CHECK_OK(lnv_table_view_set_model(ui, table, NULL));
+    LNV_CHECK_OK(lnv_property_grid_set_source(ui, pgrid, NULL));
+    lnv_property_source_destroy(psrc);
+    (void)lnv_node_destroy(ui, target_btn);
+    lnv_ui_destroy(ui);
+    lnv_font_collection_release(fc);
+    free(ttf);
+    lnv_text_engine_destroy(te);
+    lnv_gpu_buffer_destroy(dev, readback);
+    lnv_gpu_texture_destroy(dev, tex);
+    lnv_render2d_destroy(r2d);
+    lnv_gpu_device_destroy(dev);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 #if defined(LNV_GOLDEN_D3D11)
 static void test_golden_ui_d3d11_p1(void) { ui_g_run_p1_scene(LNV_GPU_BACKEND_D3D11); }
 static void test_golden_ui_d3d11_p2(void) { ui_g_run_p2_scene(LNV_GPU_BACKEND_D3D11); }
@@ -1884,6 +2179,7 @@ static void test_golden_ui_d3d11_real_font(void) { ui_g_run_real_font_scene(LNV_
 static void test_golden_ui_d3d11_video_view(void) { ui_g_run_video_view_scene(LNV_GPU_BACKEND_D3D11); }
 static void test_golden_ui_d3d11_rich_text(void) { ui_g_run_rich_text_scene(LNV_GPU_BACKEND_D3D11); }
 static void test_golden_ui_d3d11_pro(void) { ui_g_run_pro_widgets_scene(LNV_GPU_BACKEND_D3D11); }
+static void test_golden_ui_d3d11_t5_06(void) { ui_g_run_t5_06_scene(LNV_GPU_BACKEND_D3D11); }
 LNV_TEST_SUITE(golden_ui_d3d11) = {
     {"golden.d3d11.ui_widgets_p1_100", test_golden_ui_d3d11_p1},
     {"golden.d3d11.ui_widgets_p2_100", test_golden_ui_d3d11_p2},
@@ -1892,6 +2188,7 @@ LNV_TEST_SUITE(golden_ui_d3d11) = {
     {"golden.d3d11.ui_video_view_100", test_golden_ui_d3d11_video_view},
     {"golden.d3d11.ui_rich_text_100", test_golden_ui_d3d11_rich_text},
     {"golden.d3d11.ui_widgets_pro_100", test_golden_ui_d3d11_pro},
+    {"golden.d3d11.ui_t5_06_100", test_golden_ui_d3d11_t5_06},
 };
 LNV_TEST_SUITE_COUNT(golden_ui_d3d11);
 #endif
@@ -1904,6 +2201,7 @@ static void test_golden_ui_d3d12_real_font(void) { ui_g_run_real_font_scene(LNV_
 static void test_golden_ui_d3d12_video_view(void) { ui_g_run_video_view_scene(LNV_GPU_BACKEND_D3D12); }
 static void test_golden_ui_d3d12_rich_text(void) { ui_g_run_rich_text_scene(LNV_GPU_BACKEND_D3D12); }
 static void test_golden_ui_d3d12_pro(void) { ui_g_run_pro_widgets_scene(LNV_GPU_BACKEND_D3D12); }
+static void test_golden_ui_d3d12_t5_06(void) { ui_g_run_t5_06_scene(LNV_GPU_BACKEND_D3D12); }
 LNV_TEST_SUITE(golden_ui_d3d12) = {
     {"golden.d3d12.ui_widgets_p1_100", test_golden_ui_d3d12_p1},
     {"golden.d3d12.ui_widgets_p2_100", test_golden_ui_d3d12_p2},
@@ -1912,6 +2210,7 @@ LNV_TEST_SUITE(golden_ui_d3d12) = {
     {"golden.d3d12.ui_video_view_100", test_golden_ui_d3d12_video_view},
     {"golden.d3d12.ui_rich_text_100", test_golden_ui_d3d12_rich_text},
     {"golden.d3d12.ui_widgets_pro_100", test_golden_ui_d3d12_pro},
+    {"golden.d3d12.ui_t5_06_100", test_golden_ui_d3d12_t5_06},
 };
 LNV_TEST_SUITE_COUNT(golden_ui_d3d12);
 #endif
@@ -1924,6 +2223,7 @@ static void test_golden_ui_vulkan_real_font(void) { ui_g_run_real_font_scene(LNV
 static void test_golden_ui_vulkan_video_view(void) { ui_g_run_video_view_scene(LNV_GPU_BACKEND_VULKAN); }
 static void test_golden_ui_vulkan_rich_text(void) { ui_g_run_rich_text_scene(LNV_GPU_BACKEND_VULKAN); }
 static void test_golden_ui_vulkan_pro(void) { ui_g_run_pro_widgets_scene(LNV_GPU_BACKEND_VULKAN); }
+static void test_golden_ui_vulkan_t5_06(void) { ui_g_run_t5_06_scene(LNV_GPU_BACKEND_VULKAN); }
 LNV_TEST_SUITE(golden_ui_vulkan) = {
     {"golden.vulkan.ui_widgets_p1_100", test_golden_ui_vulkan_p1},
     {"golden.vulkan.ui_widgets_p2_100", test_golden_ui_vulkan_p2},
@@ -1932,6 +2232,7 @@ LNV_TEST_SUITE(golden_ui_vulkan) = {
     {"golden.vulkan.ui_video_view_100", test_golden_ui_vulkan_video_view},
     {"golden.vulkan.ui_rich_text_100", test_golden_ui_vulkan_rich_text},
     {"golden.vulkan.ui_widgets_pro_100", test_golden_ui_vulkan_pro},
+    {"golden.vulkan.ui_t5_06_100", test_golden_ui_vulkan_t5_06},
 };
 LNV_TEST_SUITE_COUNT(golden_ui_vulkan);
 #endif
@@ -1944,6 +2245,7 @@ static void test_golden_ui_metal_real_font(void) { ui_g_run_real_font_scene(LNV_
 static void test_golden_ui_metal_video_view(void) { ui_g_run_video_view_scene(LNV_GPU_BACKEND_METAL); }
 static void test_golden_ui_metal_rich_text(void) { ui_g_run_rich_text_scene(LNV_GPU_BACKEND_METAL); }
 static void test_golden_ui_metal_pro(void) { ui_g_run_pro_widgets_scene(LNV_GPU_BACKEND_METAL); }
+static void test_golden_ui_metal_t5_06(void) { ui_g_run_t5_06_scene(LNV_GPU_BACKEND_METAL); }
 LNV_TEST_SUITE(golden_ui_metal) = {
     {"golden.metal.ui_widgets_p1_100", test_golden_ui_metal_p1},
     {"golden.metal.ui_widgets_p2_100", test_golden_ui_metal_p2},
@@ -1952,6 +2254,7 @@ LNV_TEST_SUITE(golden_ui_metal) = {
     {"golden.metal.ui_video_view_100", test_golden_ui_metal_video_view},
     {"golden.metal.ui_rich_text_100", test_golden_ui_metal_rich_text},
     {"golden.metal.ui_widgets_pro_100", test_golden_ui_metal_pro},
+    {"golden.metal.ui_t5_06_100", test_golden_ui_metal_t5_06},
 };
 LNV_TEST_SUITE_COUNT(golden_ui_metal);
 #endif

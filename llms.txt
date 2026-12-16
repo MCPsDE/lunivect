@@ -55,6 +55,7 @@
 - [MenuItem](docs/api/widgets/MenuItem.md): Interactive menu entry supporting icon, command sync, shortcut text, checkable toggle, and cascading submenu.
 - [Panel](docs/api/widgets/Panel.md): Styled single-child surface container with background, border, corner radius, and padding.
 - [ProgressBar](docs/api/widgets/ProgressBar.md): Determinate or indeterminate linear progress indicator.
+- [PropertyGrid](docs/api/widgets/PropertyGrid.md): Grouped, searchable property inspector supporting metadata-driven UI node reflection and inline editing.
 - [RadioButton](docs/api/widgets/RadioButton.md): Mutually exclusive option control grouped by groupName within an enclosing container.
 - [RichText](docs/api/widgets/RichText.md): Read-only structured rich-text span viewer with styled runs, selection, plain-text copy, and focusable link spans.
 - [Root](docs/api/widgets/Root.md): Built-in root container node created automatically with every LnvUi instance.

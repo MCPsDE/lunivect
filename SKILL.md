@@ -966,6 +966,7 @@ Key verification targets shipped in Phase 3:
 | `MenuItem` | `LNV_WIDGET_MENU_ITEM` | `Control` | `basic` | `none` | yes | Interactive menu entry supporting icon, command sync, shortcut text, checkable toggle, and cascading submenu. |
 | `Panel` | `LNV_WIDGET_PANEL` | `Control` | `container` | `single` | no | Styled single-child surface container with background, border, corner radius, and padding. |
 | `ProgressBar` | `LNV_WIDGET_PROGRESS_BAR` | `Control` | `display` | `none` | no | Determinate or indeterminate linear progress indicator. |
+| `PropertyGrid` | `LNV_WIDGET_PROPERTY_GRID` | `Control` | `advanced` | `none` | yes | Grouped, searchable property inspector supporting metadata-driven UI node reflection and inline editing. |
 | `RadioButton` | `LNV_WIDGET_RADIO_BUTTON` | `Control` | `input` | `none` | yes | Mutually exclusive option control grouped by groupName within an enclosing container. |
 | `RichText` | `LNV_WIDGET_RICH_TEXT` | `Control` | `display` | `none` | no | Read-only structured rich-text span viewer with styled runs, selection, plain-text copy, and focusable link spans. |
 | `Root` | `LNV_WIDGET_ROOT` | `Control` | `container` | `multiple` | no | Built-in root container node created automatically with every LnvUi instance. |
@@ -1016,4 +1017,4 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | `render3d` | `lunivect/render3d.h` | 30 | 39 |
 | `scene3d` | `lunivect/scene3d.h` | 32 | 13 |
 | `text` | `lunivect/text.h` | 30 | 35 |
-| `ui` | `lunivect/ui.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h` | 215 | 106 |
+| `ui` | `lunivect/ui.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h` | 224 | 109 |
