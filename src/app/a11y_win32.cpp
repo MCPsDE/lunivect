@@ -321,7 +321,8 @@ static bool is_textfield_readonly(const LnvSemanticInfo &info)
     return (info.base.states & (LNV_SEM_STATE_READ_ONLY | LNV_SEM_STATE_DISABLED)) != 0u;
 }
 
-static size_t step_unit_forward(const char *text, size_t len, size_t pos, TextUnit unit)
+static size_t step_unit_forward(LnvUi *ui, LnvSemanticId id, const char *text, size_t len, size_t pos,
+                                 TextUnit unit)
 {
     if (pos >= len) return len;
     switch (unit) {
@@ -329,9 +330,16 @@ static size_t step_unit_forward(const char *text, size_t len, size_t pos, TextUn
         return lnv_text_next_grapheme(text, len, pos);
     case TextUnit_Word:
         return lnv_text_next_word(text, len, pos, nullptr);
-    case TextUnit_Format:
     case TextUnit_Line:
-    case TextUnit_Paragraph:
+    case TextUnit_Paragraph: {
+        uint32_t u = (unit == TextUnit_Line) ? 0u : 1u;
+        uint32_t sb = 0u, eb = 0u;
+        if (lnv_ui_semantic_text_unit_range(ui, id, u, (uint32_t)pos, &sb, &eb) == LNV_OK) {
+            if (eb > pos) return (size_t)eb;
+        }
+        return len;
+    }
+    case TextUnit_Format:
     case TextUnit_Page:
     case TextUnit_Document:
     default:
@@ -339,7 +347,8 @@ static size_t step_unit_forward(const char *text, size_t len, size_t pos, TextUn
     }
 }
 
-static size_t step_unit_backward(const char *text, size_t len, size_t pos, TextUnit unit)
+static size_t step_unit_backward(LnvUi *ui, LnvSemanticId id, const char *text, size_t len, size_t pos,
+                                  TextUnit unit)
 {
     if (pos == 0u) return 0u;
     switch (unit) {
@@ -347,9 +356,20 @@ static size_t step_unit_backward(const char *text, size_t len, size_t pos, TextU
         return lnv_text_prev_grapheme(text, len, pos);
     case TextUnit_Word:
         return lnv_text_prev_word(text, len, pos, nullptr);
-    case TextUnit_Format:
     case TextUnit_Line:
-    case TextUnit_Paragraph:
+    case TextUnit_Paragraph: {
+        uint32_t u = (unit == TextUnit_Line) ? 0u : 1u;
+        uint32_t sb = 0u, eb = 0u;
+        if (lnv_ui_semantic_text_unit_range(ui, id, u, (uint32_t)pos, &sb, &eb) == LNV_OK) {
+            if ((size_t)sb < pos) return (size_t)sb;
+            size_t prev_cp = lnv_text_prev_grapheme(text, len, pos);
+            if (lnv_ui_semantic_text_unit_range(ui, id, u, (uint32_t)prev_cp, &sb, &eb) == LNV_OK) {
+                return (size_t)sb;
+            }
+        }
+        return 0u;
+    }
+    case TextUnit_Format:
     case TextUnit_Page:
     case TextUnit_Document:
     default:
@@ -480,8 +500,7 @@ public:
         clamp_to_len(len);
 
         const TextUnit eff = effective_text_unit(unit, (info.flags & LNV_SEM_FLAG_IS_PASSWORD) != 0u);
-        if (eff == TextUnit_Document || eff == TextUnit_Line || eff == TextUnit_Paragraph ||
-            eff == TextUnit_Page || eff == TextUnit_Format) {
+        if (eff == TextUnit_Document || eff == TextUnit_Page || eff == TextUnit_Format) {
             start_ = 0u;
             end_ = len;
             return S_OK;
@@ -491,7 +510,7 @@ public:
             end_ = 0u;
             return S_OK;
         }
-        size_t anchor = start_ < len ? start_ : step_unit_backward(text, len, len, eff);
+        size_t anchor = start_ < len ? start_ : step_unit_backward(ui, id_, text, len, len, eff);
         if (eff == TextUnit_Character) {
             /* Snap anchor to grapheme start if mid-grapheme. */
             size_t next = lnv_text_next_grapheme(text, len, anchor);
@@ -507,6 +526,17 @@ public:
             }
             start_ = prev;
             end_ = next;
+        } else if (eff == TextUnit_Line || eff == TextUnit_Paragraph) {
+            uint32_t u = (eff == TextUnit_Line) ? 0u : 1u;
+            uint32_t sb = 0u, eb = 0u;
+            uint32_t q = (start_ < len) ? (uint32_t)start_ : (uint32_t)lnv_text_prev_grapheme(text, len, len);
+            if (lnv_ui_semantic_text_unit_range(ui, id_, u, q, &sb, &eb) == LNV_OK) {
+                start_ = (size_t)sb;
+                end_ = (size_t)eb;
+            } else {
+                start_ = 0u;
+                end_ = len;
+            }
         }
         return S_OK;
     }
@@ -628,8 +658,40 @@ public:
         *ret = nullptr;
         LnvUi *ui = nullptr;
         if (!core_->usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
-        /* Per-glyph bounding rectangles are deferred to Phase 5 (RFC-0017 §4.3). */
-        return E_NOTIMPL;
+        LnvSemanticInfo info;
+        const char *text = nullptr;
+        size_t len = 0u;
+        if (!read_textfield_value(ui, id_, &info, &text, &len)) return UIA_E_ELEMENTNOTAVAILABLE;
+        clamp_to_len(len);
+
+        LnvRect rects[256];
+        uint32_t total = 0u;
+        if (lnv_ui_semantic_text_rects(ui, id_, (uint32_t)start_, (uint32_t)end_, rects, 256u, &total) != LNV_OK) {
+            total = 0u;
+        }
+        uint32_t n = total < 256u ? total : 256u;
+        SAFEARRAY *sa = SafeArrayCreateVector(VT_R8, 0, static_cast<ULONG>(n * 4u));
+        if (sa == nullptr) return E_OUTOFMEMORY;
+        if (n > 0u) {
+            POINT origin = {0, 0};
+            if (core_->hwnd != nullptr) ClientToScreen(core_->hwnd, &origin);
+            float scale = core_->current_scale();
+            if (!(scale > 0.0f)) scale = 1.0f;
+            double *dst = nullptr;
+            if (FAILED(SafeArrayAccessData(sa, reinterpret_cast<void **>(&dst)))) {
+                SafeArrayDestroy(sa);
+                return E_FAIL;
+            }
+            for (uint32_t i = 0u; i < n; ++i) {
+                dst[i * 4u + 0u] = static_cast<double>(origin.x) + static_cast<double>(rects[i].x) * static_cast<double>(scale);
+                dst[i * 4u + 1u] = static_cast<double>(origin.y) + static_cast<double>(rects[i].y) * static_cast<double>(scale);
+                dst[i * 4u + 2u] = static_cast<double>(rects[i].w) * static_cast<double>(scale);
+                dst[i * 4u + 3u] = static_cast<double>(rects[i].h) * static_cast<double>(scale);
+            }
+            (void)SafeArrayUnaccessData(sa);
+        }
+        *ret = sa;
+        return S_OK;
     }
 
     HRESULT STDMETHODCALLTYPE GetEnclosingElement(IRawElementProviderSimple **ret) override;
@@ -679,21 +741,21 @@ public:
         size_t pos = start_;
         if (count > 0) {
             for (int i = 0; i < count; ++i) {
-                size_t next = step_unit_forward(text, len, pos, eff);
+                size_t next = step_unit_forward(ui, id_, text, len, pos, eff);
                 if (next <= pos) break;
                 pos = next;
                 moved++;
             }
         } else {
             for (int i = 0; i > count; --i) { /* not -count: INT_MIN has no negation */
-                size_t prev = step_unit_backward(text, len, pos, eff);
+                size_t prev = step_unit_backward(ui, id_, text, len, pos, eff);
                 if (prev >= pos) break;
                 pos = prev;
                 moved--;
             }
         }
         start_ = pos;
-        end_ = was_degenerate ? pos : step_unit_forward(text, len, pos, eff);
+        end_ = was_degenerate ? pos : step_unit_forward(ui, id_, text, len, pos, eff);
         *ret = moved;
         return S_OK;
     }
@@ -717,14 +779,14 @@ public:
         int moved = 0;
         if (count > 0) {
             for (int i = 0; i < count; ++i) {
-                size_t next = step_unit_forward(text, len, pos, eff);
+                size_t next = step_unit_forward(ui, id_, text, len, pos, eff);
                 if (next <= pos) break;
                 pos = next;
                 moved++;
             }
         } else {
             for (int i = 0; i > count; --i) { /* not -count: INT_MIN has no negation */
-                size_t prev = step_unit_backward(text, len, pos, eff);
+                size_t prev = step_unit_backward(ui, id_, text, len, pos, eff);
                 if (prev >= pos) break;
                 pos = prev;
                 moved--;
@@ -894,14 +956,40 @@ public:
         return get_DocumentRange(ret);
     }
 
-    HRESULT STDMETHODCALLTYPE RangeFromPoint(UiaPoint, ITextRangeProvider **ret) override
+    HRESULT STDMETHODCALLTYPE RangeFromPoint(UiaPoint pt, ITextRangeProvider **ret) override
     {
         if (ret == nullptr) return E_POINTER;
         *ret = nullptr;
         LnvUi *ui = nullptr;
         if (!core_->usable_on_this_thread(&ui)) return UIA_E_ELEMENTNOTAVAILABLE;
-        /* Point-to-character hit-testing is deferred to Phase 5 alongside GetBoundingRectangles (RFC-0017 §4.3). */
-        return E_NOTIMPL;
+        LnvSemanticInfo info;
+        const char *text = nullptr;
+        size_t len = 0u;
+        if (!read_textfield_value(ui, id_, &info, &text, &len)) return UIA_E_ELEMENTNOTAVAILABLE;
+
+        POINT origin = {0, 0};
+        if (core_->hwnd != nullptr) ClientToScreen(core_->hwnd, &origin);
+        float scale = core_->current_scale();
+        if (!(scale > 0.0f)) scale = 1.0f;
+        LnvVec2 pt_dip = lnv_vec2(
+            static_cast<float>((pt.x - static_cast<double>(origin.x)) / static_cast<double>(scale)),
+            static_cast<float>((pt.y - static_cast<double>(origin.y)) / static_cast<double>(scale)));
+
+        uint32_t byte_off = 0u;
+        if ((info.flags & LNV_SEM_FLAG_IS_PASSWORD) != 0u) {
+            byte_off = 0u;
+        } else if (lnv_ui_semantic_text_hit_test(ui, id_, pt_dip, &byte_off) != LNV_OK) {
+            if (pt_dip.y < info.bounds_dip.y ||
+                (pt_dip.y <= info.bounds_dip.y + info.bounds_dip.h && pt_dip.x < info.bounds_dip.x)) {
+                byte_off = 0u;
+            } else {
+                byte_off = (uint32_t)len;
+            }
+        }
+        A11yTextRangeProvider *rng = new (std::nothrow) A11yTextRangeProvider(core_, id_, (size_t)byte_off, (size_t)byte_off);
+        if (rng == nullptr) return E_OUTOFMEMORY;
+        *ret = rng;
+        return S_OK;
     }
 
     HRESULT STDMETHODCALLTYPE get_DocumentRange(ITextRangeProvider **ret) override

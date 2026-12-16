@@ -1019,14 +1019,16 @@ static void test_a11y_text_units_and_password(void)
         }
         VariantClear(&v_unsup);
 
-        /* Unsupported FindAttribute / deferred GetBoundingRectangles / RangeFromPoint return E_NOTIMPL. */
+        /* Unsupported FindAttribute returns E_NOTIMPL; GetBoundingRectangles & RangeFromPoint succeed (RFC-0023 §4). */
         ITextRangeProvider *fa_unsup = nullptr;
         LNV_CHECK(doc_rng->FindAttribute(UIA_FontNameAttributeId, want_false, FALSE, &fa_unsup) == E_NOTIMPL);
         SAFEARRAY *rects = nullptr;
-        LNV_CHECK(doc_rng->GetBoundingRectangles(&rects) == E_NOTIMPL);
+        LNV_CHECK(SUCCEEDED(doc_rng->GetBoundingRectangles(&rects)) && rects != nullptr);
+        if (rects != nullptr) SafeArrayDestroy(rects);
         UiaPoint pt = {10.0, 10.0};
         ITextRangeProvider *rfp = nullptr;
-        LNV_CHECK(tp->RangeFromPoint(pt, &rfp) == E_NOTIMPL);
+        LNV_CHECK(SUCCEEDED(tp->RangeFromPoint(pt, &rfp)) && rfp != nullptr);
+        if (rfp != nullptr) rfp->Release();
     }
 
     /* Built-in Password TextField: IsPassword == TRUE and Value/TextRange/FindText never leak plaintext. */
@@ -1474,7 +1476,33 @@ static DWORD WINAPI gallery_uia_client_thread(LPVOID param)
                     BSTR w0 = nullptr;
                     if (SUCCEEDED(dr->GetText(-1, &w0)) && w0 != nullptr && wcscmp(w0, L"Hello") == 0 &&
                         SUCCEEDED(dr->Move(TextUnit_Character, 1, &moved)) && moved == 1) {
-                        a->ok_textfield_text = true;
+                        (void)dr->ExpandToEnclosingUnit(TextUnit_Document);
+                        SAFEARRAY *tf_rects = nullptr;
+                        if (SUCCEEDED(dr->GetBoundingRectangles(&tf_rects)) && tf_rects != nullptr) {
+                            LONG lbound = 0, ubound = -1;
+                            (void)SafeArrayGetLBound(tf_rects, 1, &lbound);
+                            (void)SafeArrayGetUBound(tf_rects, 1, &ubound);
+                            if (ubound - lbound + 1 >= 4) {
+                                double *rv = nullptr;
+                                if (SUCCEEDED(SafeArrayAccessData(tf_rects, reinterpret_cast<void **>(&rv))) && rv != nullptr) {
+                                    POINT pt = {static_cast<LONG>(rv[0] + rv[2] * 0.25),
+                                                static_cast<LONG>(rv[1] + rv[3] * 0.5)};
+                                    (void)SafeArrayUnaccessData(tf_rects);
+                                    IUIAutomationTextRange *rfp = nullptr;
+                                    if (SUCCEEDED(tp->RangeFromPoint(pt, &rfp)) && rfp != nullptr) {
+                                        if (SUCCEEDED(rfp->ExpandToEnclosingUnit(TextUnit_Word))) {
+                                            BSTR rw = nullptr;
+                                            if (SUCCEEDED(rfp->GetText(-1, &rw)) && rw != nullptr && wcslen(rw) > 0u) {
+                                                a->ok_textfield_text = true;
+                                            }
+                                            if (rw != nullptr) SysFreeString(rw);
+                                        }
+                                        rfp->Release();
+                                    }
+                                }
+                            }
+                            SafeArrayDestroy(tf_rects);
+                        }
                     }
                     if (w0 != nullptr) SysFreeString(w0);
                 }
@@ -1486,10 +1514,11 @@ static DWORD WINAPI gallery_uia_client_thread(LPVOID param)
         el->Release();
     }
 
-    /* 9. Password TextField: IsPassword == TRUE and masked value */
+    /* 9. Password TextField: IsPassword == TRUE and 4 RFC-0023 §4.3 non-disclosure invariants */
     if (IUIAutomationElement *el = find_by_ct_and_name(uia, root, UIA_EditControlTypeId, L"Password Field")) {
         BOOL is_pw = FALSE;
         IUIAutomationValuePattern *vp = nullptr;
+        bool val_ok = false, text_ok = false;
         if (SUCCEEDED(el->get_CurrentIsPassword(&is_pw)) && is_pw == TRUE &&
             SUCCEEDED(el->GetCurrentPatternAs(UIA_ValuePatternId, IID_IUIAutomationValuePattern,
                                               reinterpret_cast<void **>(&vp))) &&
@@ -1497,11 +1526,60 @@ static DWORD WINAPI gallery_uia_client_thread(LPVOID param)
             BSTR got = nullptr;
             if (SUCCEEDED(vp->get_CurrentValue(&got)) && got != nullptr && wcscmp(got, L"") == 0 &&
                 wcsstr(got, L"pass") == nullptr) {
-                a->ok_password = true;
+                val_ok = true;
             }
             if (got != nullptr) SysFreeString(got);
             vp->Release();
         }
+        IUIAutomationTextPattern *pw_tp = nullptr;
+        if (SUCCEEDED(el->GetCurrentPatternAs(UIA_TextPatternId, IID_IUIAutomationTextPattern,
+                                              reinterpret_cast<void **>(&pw_tp))) &&
+            pw_tp != nullptr) {
+            IUIAutomationTextRange *pw_doc = nullptr;
+            if (SUCCEEDED(pw_tp->get_DocumentRange(&pw_doc)) && pw_doc != nullptr) {
+                /* Invariant 1 & 2: Word/Line/Paragraph map to Document, FindText -> NULL. */
+                bool unit_ok = SUCCEEDED(pw_doc->ExpandToEnclosingUnit(TextUnit_Word)) &&
+                               SUCCEEDED(pw_doc->ExpandToEnclosingUnit(TextUnit_Line)) &&
+                               SUCCEEDED(pw_doc->ExpandToEnclosingUnit(TextUnit_Paragraph));
+                BSTR q = SysAllocString(L"pass");
+                IUIAutomationTextRange *found = nullptr;
+                bool find_ok = (q != nullptr && SUCCEEDED(pw_doc->FindText(q, FALSE, TRUE, &found)) && found == nullptr);
+                if (q != nullptr) SysFreeString(q);
+                if (found != nullptr) found->Release();
+
+                /* Invariant 3: GetBoundingRectangles returns at most 1 whole-box rect (<= 4 doubles). */
+                SAFEARRAY *pw_rects = nullptr;
+                bool rect_ok = false;
+                if (SUCCEEDED(pw_doc->GetBoundingRectangles(&pw_rects)) && pw_rects != nullptr) {
+                    LONG lb = 0, ub = -1;
+                    (void)SafeArrayGetLBound(pw_rects, 1, &lb);
+                    (void)SafeArrayGetUBound(pw_rects, 1, &ub);
+                    rect_ok = ((ub - lb + 1) <= 4);
+                    SafeArrayDestroy(pw_rects);
+                }
+
+                /* Invariant 4: RangeFromPoint at center returns offset 0 (same as DocumentRange Start). */
+                RECT br = {};
+                bool rfp_ok = false;
+                if (SUCCEEDED(el->get_CurrentBoundingRectangle(&br))) {
+                    POINT cpt = {(br.left + br.right) / 2, (br.top + br.bottom) / 2};
+                    IUIAutomationTextRange *rfp = nullptr;
+                    if (SUCCEEDED(pw_tp->RangeFromPoint(cpt, &rfp)) && rfp != nullptr) {
+                        int cmp = 1;
+                        if (SUCCEEDED(rfp->CompareEndpoints(TextPatternRangeEndpoint_Start, pw_doc,
+                                                            TextPatternRangeEndpoint_Start, &cmp)) &&
+                            cmp == 0) {
+                            rfp_ok = true;
+                        }
+                        rfp->Release();
+                    }
+                }
+                text_ok = unit_ok && find_ok && rect_ok && rfp_ok;
+                pw_doc->Release();
+            }
+            pw_tp->Release();
+        }
+        a->ok_password = val_ok && text_ok;
         el->Release();
     }
 
@@ -1764,7 +1842,7 @@ static DWORD WINAPI gallery_uia_client_thread(LPVOID param)
         spin->Release();
     }
 
-    /* 18. TextArea -> DocumentControlTypeId + ITextProvider */
+    /* 18. TextArea -> DocumentControlTypeId + ITextProvider (Line, Paragraph, GetBoundingRectangles, RangeFromPoint) */
     if (IUIAutomationElement *ta = find_by_ct_and_name(uia, root, UIA_DocumentControlTypeId, L"Notes Area")) {
         IUIAutomationTextPattern *tp = nullptr;
         if (SUCCEEDED(ta->GetCurrentPatternAs(UIA_TextPatternId, IID_IUIAutomationTextPattern,
@@ -1774,9 +1852,57 @@ static DWORD WINAPI gallery_uia_client_thread(LPVOID param)
             if (SUCCEEDED(tp->get_DocumentRange(&dr)) && dr != nullptr) {
                 BSTR txt = nullptr;
                 if (SUCCEEDED(dr->GetText(-1, &txt)) && txt != nullptr) {
-                    if (wcsstr(txt, L"Line 1") != nullptr && wcsstr(txt, L"Line 2") != nullptr) {
-                        a->ok_textarea = true;
+                    bool full_ok = (wcsstr(txt, L"Line 1") != nullptr && wcsstr(txt, L"Line 2") != nullptr);
+                    bool line_ok = false, para_ok = false, rect_ok = false, rfp_ok = false;
+
+                    (void)dr->MoveEndpointByRange(TextPatternRangeEndpoint_End, dr, TextPatternRangeEndpoint_Start);
+                    if (SUCCEEDED(dr->ExpandToEnclosingUnit(TextUnit_Line))) {
+                        BSTR l1 = nullptr;
+                        if (SUCCEEDED(dr->GetText(-1, &l1)) && l1 != nullptr) {
+                            line_ok = (wcsstr(l1, L"Line 1") != nullptr && wcsstr(l1, L"Line 2") == nullptr);
+                            SysFreeString(l1);
+                        }
                     }
+
+                    int moved = 0;
+                    if (SUCCEEDED(dr->Move(TextUnit_Paragraph, 1, &moved)) && moved == 1 &&
+                        SUCCEEDED(dr->ExpandToEnclosingUnit(TextUnit_Paragraph))) {
+                        BSTR p2 = nullptr;
+                        if (SUCCEEDED(dr->GetText(-1, &p2)) && p2 != nullptr) {
+                            para_ok = (wcsstr(p2, L"Line 2") != nullptr);
+                            SysFreeString(p2);
+                        }
+                    }
+
+                    (void)dr->ExpandToEnclosingUnit(TextUnit_Document);
+                    SAFEARRAY *ta_rects = nullptr;
+                    if (SUCCEEDED(dr->GetBoundingRectangles(&ta_rects)) && ta_rects != nullptr) {
+                        LONG lb = 0, ub = -1;
+                        (void)SafeArrayGetLBound(ta_rects, 1, &lb);
+                        (void)SafeArrayGetUBound(ta_rects, 1, &ub);
+                        if (ub - lb + 1 >= 8) {
+                            rect_ok = true;
+                            double *rv = nullptr;
+                            if (SUCCEEDED(SafeArrayAccessData(ta_rects, reinterpret_cast<void **>(&rv))) && rv != nullptr) {
+                                POINT pt = {static_cast<LONG>(rv[0] + rv[2] * 0.5),
+                                            static_cast<LONG>(rv[1] + rv[3] * 0.5)};
+                                (void)SafeArrayUnaccessData(ta_rects);
+                                IUIAutomationTextRange *rfp = nullptr;
+                                if (SUCCEEDED(tp->RangeFromPoint(pt, &rfp)) && rfp != nullptr) {
+                                    if (SUCCEEDED(rfp->ExpandToEnclosingUnit(TextUnit_Line))) {
+                                        BSTR rl = nullptr;
+                                        if (SUCCEEDED(rfp->GetText(-1, &rl)) && rl != nullptr) {
+                                            rfp_ok = (wcsstr(rl, L"Line 1") != nullptr);
+                                            SysFreeString(rl);
+                                        }
+                                    }
+                                    rfp->Release();
+                                }
+                            }
+                        }
+                        SafeArrayDestroy(ta_rects);
+                    }
+                    a->ok_textarea = full_ok && line_ok && para_ok && rect_ok && rfp_ok;
                     SysFreeString(txt);
                 }
                 dr->Release();
