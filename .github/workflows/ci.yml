@@ -433,16 +433,6 @@ jobs:
           name: golden-macos-clang-debug
           path: build/macos-clang-debug/golden-out/
           if-no-files-found: ignore
-      # TEMP(handoff): capture macOS s3d_hierarchy_blend.png even when Golden passes; remove before merge.
-      - name: Keep Metal s3d_hierarchy_blend output (temporary)
-        run: LNV_GOLDEN_KEEP=1 ctest --test-dir build/macos-clang-debug -R "^golden\.metal$" --output-on-failure
-      - name: Upload Metal s3d_hierarchy_blend.png (temporary)
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
-        with:
-          name: golden-macos-s3d-temp
-          path: build/macos-clang-debug/golden-out/metal/s3d_hierarchy_blend-actual.png
-          if-no-files-found: error
 
   android:
     name: Android arm64 cross-build (NDK r30)
