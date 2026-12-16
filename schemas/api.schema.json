@@ -14445,7 +14445,7 @@
         {
           "name": "lnv_table_sort_index_async",
           "header": "lunivect/ui_pro.h",
-          "signature": "LNV_API LnvResult lnv_table_sort_index_async(const LnvJobExecutor *executor, LnvJobGroup *group, uint32_t *indices, uint32_t *scratch, uint32_t count, LnvTableSortCmpFn cmp, void *cmp_user, const LnvAtomicU64 *cancel_epoch, uint64_t expected_epoch, LnvTableSortDoneFn on_done, void *done_user);",
+          "signature": "LNV_API LnvResult lnv_table_sort_index_async(const LnvJobExecutor *executor, LnvJobGroup *group, const LnvAllocator *allocator, uint32_t *indices, uint32_t *scratch, uint32_t count, LnvTableSortCmpFn cmp, void *cmp_user, const LnvAtomicU64 *cancel_epoch, uint64_t expected_epoch, LnvTableSortDoneFn on_done, void *done_user);",
           "stability": "experimental"
         },
         {
