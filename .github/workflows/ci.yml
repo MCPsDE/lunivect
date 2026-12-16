@@ -435,7 +435,7 @@ jobs:
           if-no-files-found: ignore
       # TEMP(handoff): capture macOS s3d_hierarchy_blend.png even when Golden passes; remove before merge.
       - name: Keep Metal s3d_hierarchy_blend output (temporary)
-        run: LNV_GOLDEN_KEEP=1 ctest --test-dir build/macos-clang-debug -R "^golden\.metal\.s3d_hierarchy_blend$" --output-on-failure
+        run: LNV_GOLDEN_KEEP=1 ctest --test-dir build/macos-clang-debug -R "^golden\.metal$" --output-on-failure
       - name: Upload Metal s3d_hierarchy_blend.png (temporary)
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
