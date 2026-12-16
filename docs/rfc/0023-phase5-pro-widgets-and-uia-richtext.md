@@ -460,6 +460,10 @@
   #define LNV_DOCK_DROP_TOP    3u
   #define LNV_DOCK_DROP_BOTTOM 4u
 
+  typedef struct LnvDockEventArgs {
+      const char *panel_id;   /* 目标/活动面板 ID（仅在事件回调同步返回前有效，不可缓存指针） */
+  } LnvDockEventArgs;
+
   typedef struct LnvDockPanelDesc {
       uint32_t size;
       const char *panel_id;   /* 唯一稳定标识 */
@@ -487,7 +491,12 @@
   ```
 - **元数据属性与事件（`DockSpace.json`，`@stability experimental`）**：
   - 属性：`tabBarHeight`（Float，默认 `28.0`，最小 `18.0`）、`splitterThickness`（Float，默认 `4.0`，最小 `2.0`）、`allowFloating`（Bool，默认 `true`）、`allowClose`（Bool，默认 `true`）。
-  - 事件：`onLayoutChange`（冒泡）、`onPanelClose`（冒泡）、`onActivePanelChange`（冒泡）。
+  - 事件：`onLayoutChange`（`LnvDockEventArgs`，`panel_id` 可为最后操作面板或 `NULL`；冒泡）、`onPanelClose`（`LnvDockEventArgs`，冒泡）、`onActivePanelChange`（`LnvDockEventArgs`，冒泡）。
+- **交互、关闭请求、重入与无障碍语义规则（Revision 4 补充）**：
+  - **关闭请求分离**：点击面板标签关闭按钮或触发关闭命令时，仅派发 `onPanelClose` 请求事件，**不自动移除面板**；应用决定关闭后调用 `lnv_dock_space_remove_panel` 才真正移除（以便编辑器先弹窗提示“未保存”）。当 `allowClose == false` 或 `desc->closable == false` 时不显示关闭按钮。
+  - **参数校验与夹紧**：`split_ratio` 为 `NaN` 或 `Inf` 时返回 `LNV_ERR_INVALID_ARGUMENT`；有限值自动夹紧至 `[0.05, 0.95]`。`zone > LNV_DOCK_DROP_BOTTOM` 或 `anchor_panel_id == panel_id`（自锚定）时返回 `LNV_ERR_INVALID_ARGUMENT`。
+  - **回调重入安全**：在 `onPanelClose` / `onActivePanelChange` / `onLayoutChange` 回调中调用 `lnv_dock_space_remove_panel`、`lnv_dock_space_dock_panel`、`lnv_dock_space_float_panel` 或 `lnv_dock_space_load_layout` 必须安全（遵循 `src/ui/ui_internal.h` 的 `callback_depth` 与延迟销毁规则，回调返回后不得再解引用旧面板/旧布局树指针）。
+  - **非拖拽停靠与键盘/语义映射**：面板标签右键菜单与快捷键提供“浮动 / 停靠到左·右·上·下 / 合并 / 关闭”；`Ctrl+Tab`（`LNV_MOD_PRIMARY` + `Tab` / `Ctrl+Tab`）在当前组或工作区面板间循环切换。无障碍语义树映射复用 `LNV_ROLE_TAB_LIST`（每个 `TABS` 分组标签栏）、`LNV_ROLE_TAB`（单个面板标签，暴露选中/位置与关闭操作）与 `LNV_ROLE_SPLITTER`（每个 `SPLIT` 分隔条，支持方向键微调比例）。
 - **公共控件 API（`include/lunivect/ui_pro.h`，`@stability experimental`）**：
   - `LnvResult lnv_dock_space_add_panel(LnvUi *ui, LnvNode dock, const LnvDockPanelDesc *desc, const char *anchor_panel_id, LnvDockDropZone zone, float split_ratio)`
     - `@thread ui-thread`；`@ownership` 借用 `ui`、`desc`、`anchor_panel_id`，将 `desc->content` 子树挂载归属 `dock`（成功时）；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_INVALID_DATA`、`LNV_ERR_ALREADY_EXISTS`、`LNV_ERR_NOT_FOUND`、`LNV_ERR_LIMIT_EXCEEDED`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_OUT_OF_MEMORY`、`LNV_ERR_WRONG_THREAD`。
