@@ -370,13 +370,15 @@ static LnvNode lnv_wtv_acquire_slot_(LnvUi *ui, LnvUiTreeViewState_ *st, uint32_
         return created;
     }
     if (st->delegate.create_item(ui, view_type, st->delegate.user, &created) != LNV_OK || created.id == 0u) {
+        LnvNode empty = {0u};
         ui->in_layout_depth = saved_lay;
-        return (LnvNode){0u};
+        return empty;
     }
     if (lnv_uitree_attach_internal_(ui, st->self_node, created) != LNV_OK) {
+        LnvNode empty = {0u};
         (void)lnv_node_destroy(ui, created);
         ui->in_layout_depth = saved_lay;
-        return (LnvNode){0u};
+        return empty;
     }
     if (st->pool_count == st->pool_cap) {
         uint32_t ncap = st->pool_cap == 0u ? 32u : st->pool_cap * 2u;
@@ -384,9 +386,10 @@ static LnvNode lnv_wtv_acquire_slot_(LnvUi *ui, LnvUiTreeViewState_ *st, uint32_
             ui->alloc, st->pool, (size_t)st->pool_cap * sizeof(LnvWtvPoolSlot_),
             (size_t)ncap * sizeof(LnvWtvPoolSlot_), LNV_ALIGNOF(LnvWtvPoolSlot_));
         if (np == NULL) {
+            LnvNode empty = {0u};
             (void)lnv_node_destroy(ui, created);
             ui->in_layout_depth = saved_lay;
-            return (LnvNode){0u};
+            return empty;
         }
         st->pool = np;
         st->pool_cap = ncap;

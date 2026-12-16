@@ -223,13 +223,15 @@ static LnvNode lnv_wtb_acquire_cell_(LnvUi *ui, LnvUiTableViewState_ *st, uint32
         return created;
     }
     if (st->delegate.create_cell(ui, col_id, st->delegate.user, &created) != LNV_OK || created.id == 0u) {
+        LnvNode empty = {0u};
         ui->in_layout_depth = saved_lay;
-        return (LnvNode){0u};
+        return empty;
     }
     if (lnv_uitree_attach_internal_(ui, st->self_node, created) != LNV_OK) {
+        LnvNode empty = {0u};
         (void)lnv_node_destroy(ui, created);
         ui->in_layout_depth = saved_lay;
-        return (LnvNode){0u};
+        return empty;
     }
     if (st->pool_count == st->pool_cap) {
         uint32_t ncap = (st->pool_cap == 0u) ? 64u : st->pool_cap * 2u;
@@ -237,9 +239,10 @@ static LnvNode lnv_wtb_acquire_cell_(LnvUi *ui, LnvUiTableViewState_ *st, uint32
             ui->alloc, st->pool, (size_t)st->pool_cap * sizeof(LnvWtbCellSlot_),
             (size_t)ncap * sizeof(LnvWtbCellSlot_), LNV_ALIGNOF(LnvWtbCellSlot_));
         if (np == NULL) {
+            LnvNode empty = {0u};
             (void)lnv_node_destroy(ui, created);
             ui->in_layout_depth = saved_lay;
-            return (LnvNode){0u};
+            return empty;
         }
         st->pool = np;
         st->pool_cap = ncap;

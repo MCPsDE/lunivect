@@ -1264,7 +1264,7 @@ static void test_pro_table_view_1m_rows_and_tsan_async_sort(void)
             idx2[i] = i;
         }
         model_1m.count = N;
-        model_1m.order = idx2;
+        model_1m.order = NULL; /* Keep active model read-only while workers sort idx1/idx2 off-thread. */
         model_1m.values = values;
         LNV_CHECK_OK(lnv_table_view_set_model(f.ui, tv, &model_1m.base));
         LNV_CHECK_OK(pro_set_scroll_(f.ui, tv, 0.0f, 0.0f));
@@ -1309,7 +1309,8 @@ static void test_pro_table_view_1m_rows_and_tsan_async_sort(void)
         LNV_CHECK_OK(lnv_table_view_commit_sort(f.ui, tv, ep1, 3u, LNV_SORT_DESC, &committed));
         LNV_CHECK(!committed);
 
-        /* Latest epoch 2 commits cleanly and preserves selected key (43). */
+        /* Switch model order to completed sort array on UI thread before committing epoch 2. */
+        model_1m.order = idx2;
         LNV_CHECK_OK(lnv_table_view_commit_sort(f.ui, tv, ep2, 3u, LNV_SORT_DESC, &committed));
         LNV_CHECK(committed);
 
