@@ -1576,3 +1576,215 @@ void lnv_uisem_on_prop_changed_(LnvUi *ui, LnvNode node, LnvPropId prop_id, bool
         }
     }
 }
+
+static bool lnv_uisem_is_cp_boundary_(const char *utf8, uint32_t total_len, uint32_t offset)
+{
+    uint8_t b;
+    if (offset > total_len) return false;
+    if (offset == 0u || offset == total_len) return true;
+    b = (uint8_t)utf8[offset];
+    return (b & 0xC0u) != 0x80u;
+}
+
+static const char *lnv_uisem_pick_text_(const LnvSemanticInfo *info, uint32_t *out_len)
+{
+    const char *txt = "";
+    if ((info->flags & LNV_SEM_FLAG_IS_PASSWORD) != 0u) {
+        txt = info->base.value_text != NULL ? info->base.value_text : "";
+    } else if (info->base.value_text != NULL) {
+        txt = info->base.value_text;
+    } else if (info->base.role != LNV_ROLE_TEXT_FIELD && info->base.role != LNV_ROLE_TEXT_AREA &&
+               info->base.name != NULL) {
+        txt = info->base.name;
+    }
+    *out_len = (uint32_t)strlen(txt);
+    return txt;
+}
+
+LnvResult lnv_ui_semantic_text_unit_range(const LnvUi *ui, LnvSemanticId id,
+                                          uint32_t unit, uint32_t byte_offset,
+                                          uint32_t *out_start_byte, uint32_t *out_end_byte)
+{
+    LnvSemanticInfo info;
+    const LnvUiNode_ *n;
+    const LnvUiClassEntry_ *cls;
+    const char *txt;
+    uint32_t total_len = 0u;
+    LnvResult r;
+    if (ui == NULL || out_start_byte == NULL || out_end_byte == NULL || id.reserved != 0u || unit > 1u) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    r = lnv_context_check_thread(ui->ctx);
+    if (r != LNV_OK) return r;
+
+    info = lnv_semantic_info_init();
+    r = lnv_ui_semantic_info(ui, id, &info);
+    if (r != LNV_OK) return r;
+
+    n = lnv_ui_get_node_(ui, id.node);
+    if (n == NULL) return LNV_ERR_STALE_HANDLE;
+    cls = lnv_uireg_class_by_id_(ui, n->widget_id);
+
+    if ((info.flags & LNV_SEM_FLAG_IS_PASSWORD) == 0u &&
+        cls != NULL && cls->resolved_cb.semantic_text_unit_range != NULL) {
+        LnvWidgetSelf self;
+        self.ui = ui->self_mut;
+        self.node = id.node;
+        self.state = n->widget_state;
+        ui->self_mut->callback_depth++;
+        r = cls->resolved_cb.semantic_text_unit_range(&self, id.sub_id, unit, byte_offset,
+                                                     out_start_byte, out_end_byte);
+        ui->self_mut->callback_depth--;
+        lnv_ui_flush_deferred_destroys_(ui->self_mut);
+        return r;
+    }
+
+    txt = lnv_uisem_pick_text_(&info, &total_len);
+    if (!lnv_uisem_is_cp_boundary_(txt, total_len, byte_offset)) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    if (total_len == 0u) {
+        *out_start_byte = 0u;
+        *out_end_byte = 0u;
+        return LNV_OK;
+    }
+    if ((info.flags & LNV_SEM_FLAG_IS_PASSWORD) != 0u) {
+        *out_start_byte = 0u;
+        *out_end_byte = total_len;
+        return LNV_OK;
+    }
+    {
+        uint32_t pos = (byte_offset == total_len && total_len > 0u) ? (total_len - 1u) : byte_offset;
+        uint32_t s = pos;
+        uint32_t e = pos;
+        while (s > 0u && txt[s - 1u] != '\n') --s;
+        while (e < total_len && txt[e] != '\n') ++e;
+        if (e < total_len && txt[e] == '\n') ++e;
+        *out_start_byte = s;
+        *out_end_byte = e;
+    }
+    return LNV_OK;
+}
+
+LnvResult lnv_ui_semantic_text_rects(const LnvUi *ui, LnvSemanticId id,
+                                     uint32_t start_byte, uint32_t end_byte,
+                                     LnvRect *out_rects, uint32_t max_rects,
+                                     uint32_t *out_total)
+{
+    LnvSemanticInfo info;
+    const LnvUiNode_ *n;
+    const LnvUiClassEntry_ *cls;
+    const char *txt;
+    uint32_t total_len = 0u;
+    LnvResult r;
+    if (ui == NULL || out_total == NULL || id.reserved != 0u || start_byte > end_byte ||
+        (max_rects > 0u && out_rects == NULL)) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    *out_total = 0u;
+    r = lnv_context_check_thread(ui->ctx);
+    if (r != LNV_OK) return r;
+
+    info = lnv_semantic_info_init();
+    r = lnv_ui_semantic_info(ui, id, &info);
+    if (r != LNV_OK) return r;
+
+    n = lnv_ui_get_node_(ui, id.node);
+    if (n == NULL) return LNV_ERR_STALE_HANDLE;
+    cls = lnv_uireg_class_by_id_(ui, n->widget_id);
+
+    if ((info.flags & LNV_SEM_FLAG_IS_PASSWORD) == 0u &&
+        cls != NULL && cls->resolved_cb.semantic_text_rects != NULL) {
+        LnvWidgetSelf self;
+        self.ui = ui->self_mut;
+        self.node = id.node;
+        self.state = n->widget_state;
+        ui->self_mut->callback_depth++;
+        r = cls->resolved_cb.semantic_text_rects(&self, id.sub_id, start_byte, end_byte,
+                                               out_rects, max_rects, out_total);
+        ui->self_mut->callback_depth--;
+        lnv_ui_flush_deferred_destroys_(ui->self_mut);
+        return r;
+    }
+
+    txt = lnv_uisem_pick_text_(&info, &total_len);
+    if (!lnv_uisem_is_cp_boundary_(txt, total_len, start_byte) ||
+        !lnv_uisem_is_cp_boundary_(txt, total_len, end_byte)) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    if (start_byte == end_byte || info.bounds_dip.w <= 0.0f || info.bounds_dip.h <= 0.0f) {
+        *out_total = 0u;
+        return LNV_OK;
+    }
+    *out_total = 1u;
+    if (max_rects > 0u) {
+        out_rects[0] = info.bounds_dip;
+    }
+    return LNV_OK;
+}
+
+LnvResult lnv_ui_semantic_text_hit_test(const LnvUi *ui, LnvSemanticId id,
+                                        LnvVec2 point_dip, uint32_t *out_byte_offset)
+{
+    LnvSemanticInfo info;
+    const LnvUiNode_ *n;
+    const LnvUiClassEntry_ *cls;
+    const char *txt;
+    uint32_t total_len = 0u;
+    LnvResult r;
+    if (ui == NULL || out_byte_offset == NULL || id.reserved != 0u) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    *out_byte_offset = 0u;
+    r = lnv_context_check_thread(ui->ctx);
+    if (r != LNV_OK) return r;
+
+    info = lnv_semantic_info_init();
+    r = lnv_ui_semantic_info(ui, id, &info);
+    if (r != LNV_OK) return r;
+
+    if (info.bounds_dip.w <= 0.0f || info.bounds_dip.h <= 0.0f ||
+        point_dip.x < info.bounds_dip.x || point_dip.x >= info.bounds_dip.x + info.bounds_dip.w ||
+        point_dip.y < info.bounds_dip.y || point_dip.y >= info.bounds_dip.y + info.bounds_dip.h) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    if ((info.flags & LNV_SEM_FLAG_IS_PASSWORD) != 0u) {
+        *out_byte_offset = 0u;
+        return LNV_OK;
+    }
+
+    n = lnv_ui_get_node_(ui, id.node);
+    if (n == NULL) return LNV_ERR_STALE_HANDLE;
+    cls = lnv_uireg_class_by_id_(ui, n->widget_id);
+
+    if (cls != NULL && cls->resolved_cb.semantic_text_hit_test != NULL) {
+        LnvWidgetSelf self;
+        self.ui = ui->self_mut;
+        self.node = id.node;
+        self.state = n->widget_state;
+        ui->self_mut->callback_depth++;
+        r = cls->resolved_cb.semantic_text_hit_test(&self, id.sub_id, point_dip, out_byte_offset);
+        ui->self_mut->callback_depth--;
+        lnv_ui_flush_deferred_destroys_(ui->self_mut);
+        return r;
+    }
+
+    txt = lnv_uisem_pick_text_(&info, &total_len);
+    if (total_len == 0u) {
+        *out_byte_offset = 0u;
+        return LNV_OK;
+    }
+    {
+        float t = (point_dip.x - info.bounds_dip.x) / info.bounds_dip.w;
+        uint32_t off;
+        if (t < 0.0f) t = 0.0f;
+        if (t > 1.0f) t = 1.0f;
+        off = (uint32_t)(t * (float)total_len + 0.5f);
+        if (off > total_len) off = total_len;
+        while (off > 0u && off < total_len && ((uint8_t)txt[off] & 0xC0u) == 0x80u) {
+            --off;
+        }
+        *out_byte_offset = off;
+    }
+    return LNV_OK;
+}

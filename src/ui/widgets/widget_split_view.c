@@ -1271,7 +1271,7 @@ static const LnvWidgetCallbacks lnv_cb_split_view_ = {
     lnv_wsv_sem_info_,
     lnv_wsv_sem_action_,
     lnv_wsv_sem_focused_sub_id_,
-    lnv_wsv_sem_hit_test_sub_id_,
+    lnv_wsv_sem_hit_test_sub_id_, NULL, NULL, NULL
 };
 
 LnvResult lnv_ui_register_widget_split_view(LnvUi *ui)

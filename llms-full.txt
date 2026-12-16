@@ -24,7 +24,7 @@
   - [Module render3d](#module-render3d) (30 functions, 39 types)
   - [Module scene3d](#module-scene3d) (32 functions, 13 types)
   - [Module text](#module-text) (30 functions, 35 types)
-  - [Module ui](#module-ui) (165 functions, 87 types)
+  - [Module ui](#module-ui) (178 functions, 88 types)
 
 ## Error Codes
 
@@ -355,6 +355,26 @@ Source: `include/lunivect/core/base.h`
   - `maxLines` (`LNV_PROP_MAX_LINES`): `Int32` default=`0` [min=0; flags=bindable] — Maximum number of lines (0 = unlimited).
   - `lineHeight` (`LNV_PROP_LINE_HEIGHT`): `Float` default=`0.0` [min=0.0; flags=bindable] — Line height multiplier (0 = font metrics default).
   - `selectable` (`LNV_PROP_SELECTABLE`): `Bool` default=`false` [flags=bindable] — Whether the user can select and copy text.
+
+### TextArea (`LNV_WIDGET_TEXT_AREA` = 33)
+- Base: `Control` | Category: `input` | Content: `none` | Focusable: `true` | Abstract: `false`
+- Summary: Multi-line UTF-8 text editor with soft wrap, selection, undo/redo, and IME composition.
+- Own properties:
+  - `text` (`LNV_PROP_TEXT`): `String` default=`""` [flags=bindable] — UTF-8 text content (synced up to 16 MiB; larger documents up to 64 MiB use lnv_text_area_*).
+  - `placeholder` (`LNV_PROP_PLACEHOLDER`): `String` default=`""` [flags=bindable] — Placeholder hint shown when text is empty.
+  - `readOnly` (`LNV_PROP_READ_ONLY`): `Bool` default=`false` [flags=bindable] — Prevent edits while still allowing focus, selection, and scrolling.
+  - `maxLength` (`LNV_PROP_MAX_LENGTH`): `Int32` default=`0` [min=0; flags=bindable] — Maximum code point count (0 = unlimited up to 64 MiB).
+  - `lineHeight` (`LNV_PROP_LINE_HEIGHT`): `Float` default=`0.0` [min=0.0; flags=bindable] — Line height multiplier (0 = font metrics default).
+  - `wordWrap` (`LNV_PROP_WORD_WRAP`): `Bool` default=`true` [flags=bindable] — Soft-wrap lines to the viewport width.
+  - `tabSize` (`LNV_PROP_TAB_SIZE`): `Int32` default=`4` [min=1; max=16; flags=bindable] — Tab stop width in spaces (1..16).
+  - `acceptTab` (`LNV_PROP_ACCEPT_TAB`): `Bool` default=`false` [flags=bindable] — When true, Tab inserts a tab character instead of moving focus.
+  - `minLines` (`LNV_PROP_MIN_LINES`): `Int32` default=`3` [min=1; flags=bindable] — Minimum visible lines for intrinsic height measurement.
+  - `maxVisibleLines` (`LNV_PROP_MAX_VISIBLE_LINES`): `Int32` default=`0` [min=0; flags=bindable] — Maximum visible lines for intrinsic height measurement (0 = unconstrained).
+- Events:
+  - `onChange` (`LNV_UI_EVENT_CHANGE`, routing=`bubble`): Raised when committed text changes.
+  - `onSelectionChange` (`LNV_UI_EVENT_SELECTION_CHANGE`, routing=`bubble`): Raised when caret or selection changes.
+  - `onScroll` (`LNV_UI_EVENT_SCROLL`, routing=`bubble`): Raised when scroll offset changes.
+- States: `hover`, `focused`, `focusVisible`, `disabled`, `invalid`
 
 ### TextField (`LNV_WIDGET_TEXT_FIELD` = 22)
 - Base: `Control` | Category: `input` | Content: `none` | Focusable: `true` | Abstract: `false`
@@ -1457,9 +1477,9 @@ LNV_API size_t lnv_text_prev_word(const char *text, size_t len, size_t offset, c
 
 ### Module ui
 
-Headers: `lunivect/ui.h`, `lunivect/ui_widgets.h`
+Headers: `lunivect/ui.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h`
 
-Types: `LnvUi`, `LnvTheme`, `LnvStore`, `LnvNode`, `LnvCommand`, `LnvSubscription`, `LnvWidgetClassId`, `LnvPropId`, `LnvUiEventType`, `LnvUiHostServices`, `LnvValueType`, `LnvLengthUnit`, `LnvLength`, `LnvThickness`, `LnvGridTrack`, `LnvValue`, `LnvPropFlags`, `LnvPropertyInfo`, `LnvValueSource`, `LnvConstraints`, `LnvMeasureResult`, `LnvUiEvent`, `LnvUiHandlerFn`, `LnvFocusReason`, `LnvFocusMove`, `LnvFocusEventArgs`, `LnvClickEventArgs`, `LnvDragEventArgs`, `LnvScrollEventArgs`, `LnvValueChangedEventArgs`, `LnvShortcut`, `LnvCommandFn`, `LnvCommandDesc`, `LnvStates`, `LnvSemanticRole`, `LnvSemantics`, `LnvSemanticId`, `LnvLiveRegion`, `LnvSemanticFlags`, `LnvSemanticInfo`, `LnvSemanticEventKind`, `LnvSemanticEvent`, `LnvSemanticObserverFn`, `LnvModel`, `LnvModelChangedFn`, `LnvModelVtbl`, `LnvStoreDesc`, `LnvBindingMode`, `LnvBindingConvertFn`, `LnvBindingDesc`, `LnvPopupPlacement`, `LnvPopupCloseReason`, `LnvPopupClosedEventArgs`, `LnvPopupDesc`, `LnvThemeToken`, `LnvStyleSetter`, `LnvStyleRule`, `LnvDensity`, `LnvBuiltinTheme`, `LnvThemeDesc`, `LnvBuiltinThemeOptions`, `LnvWidgetSelf`, `LnvWidgetCallbacks`, `LnvWidgetContent`, `LnvPropertyDesc`, `LnvEventDesc`, `LnvWidgetClassDesc`, `LnvUiDesc`, `LnvUiFrameInfo`, `LnvUiTaskFn`, `LnvUiCanvasDrawFn`, `LnvListModel`, `LnvListChangeKind`, `LnvListChange`, `LnvListModelChangedFn`, `LnvListModelVtbl`, `LnvListSelectionEventArgs`, `LnvListItemEventArgs`, `LnvSplitResizeEventArgs`, `LnvListViewDelegate`, `LnvListScrollAlign`, `LnvDialogCloseEventArgs`, `LnvTabChangeEventArgs`, `LnvTabCloseEventArgs`, `LnvVideoSubtitleSpan`, `LnvVideoSubtitleCue`, `LnvUi`
+Types: `LnvUi`, `LnvTheme`, `LnvStore`, `LnvNode`, `LnvCommand`, `LnvSubscription`, `LnvWidgetClassId`, `LnvPropId`, `LnvUiEventType`, `LnvUiHostServices`, `LnvValueType`, `LnvLengthUnit`, `LnvLength`, `LnvThickness`, `LnvGridTrack`, `LnvValue`, `LnvPropFlags`, `LnvPropertyInfo`, `LnvValueSource`, `LnvConstraints`, `LnvMeasureResult`, `LnvUiEvent`, `LnvUiHandlerFn`, `LnvFocusReason`, `LnvFocusMove`, `LnvFocusEventArgs`, `LnvClickEventArgs`, `LnvDragEventArgs`, `LnvScrollEventArgs`, `LnvValueChangedEventArgs`, `LnvShortcut`, `LnvCommandFn`, `LnvCommandDesc`, `LnvStates`, `LnvSemanticRole`, `LnvSemantics`, `LnvSemanticId`, `LnvLiveRegion`, `LnvSemanticFlags`, `LnvSemanticInfo`, `LnvSemanticEventKind`, `LnvSemanticEvent`, `LnvSemanticObserverFn`, `LnvModel`, `LnvModelChangedFn`, `LnvModelVtbl`, `LnvStoreDesc`, `LnvBindingMode`, `LnvBindingConvertFn`, `LnvBindingDesc`, `LnvPopupPlacement`, `LnvPopupCloseReason`, `LnvPopupClosedEventArgs`, `LnvPopupDesc`, `LnvThemeToken`, `LnvStyleSetter`, `LnvStyleRule`, `LnvDensity`, `LnvBuiltinTheme`, `LnvThemeDesc`, `LnvBuiltinThemeOptions`, `LnvWidgetSelf`, `LnvWidgetCallbacks`, `LnvWidgetContent`, `LnvPropertyDesc`, `LnvEventDesc`, `LnvWidgetClassDesc`, `LnvUiDesc`, `LnvUiFrameInfo`, `LnvUiTaskFn`, `LnvUiCanvasDrawFn`, `LnvListModel`, `LnvListChangeKind`, `LnvListChange`, `LnvListModelChangedFn`, `LnvListModelVtbl`, `LnvListSelectionEventArgs`, `LnvListItemEventArgs`, `LnvSplitResizeEventArgs`, `LnvListViewDelegate`, `LnvListScrollAlign`, `LnvDialogCloseEventArgs`, `LnvTabChangeEventArgs`, `LnvTabCloseEventArgs`, `LnvVideoSubtitleSpan`, `LnvVideoSubtitleCue`, `LnvTextRange`, `LnvUi`
 
 ```c
 LNV_API LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui);;
@@ -1581,6 +1601,9 @@ LNV_API LnvSemanticId lnv_ui_semantic_hit_test(const LnvUi *ui, LnvVec2 point_di
 LNV_API LnvResult lnv_ui_semantic_action_ex(LnvUi *ui, LnvSemanticId id, uint32_t action, const LnvValue *arg);;
 LNV_API LnvResult lnv_ui_set_semantic_observer(LnvUi *ui, LnvSemanticObserverFn fn, void *user);;
 LNV_API LnvResult lnv_ui_semantic_announce(LnvUi *ui, LnvSemanticId source, LnvLiveRegion politeness, const char *utf8_text);;
+LNV_API LnvResult lnv_ui_semantic_text_unit_range(const LnvUi *ui, LnvSemanticId id, uint32_t unit, uint32_t byte_offset, uint32_t *out_start_byte, uint32_t *out_end_byte);;
+LNV_API LnvResult lnv_ui_semantic_text_rects(const LnvUi *ui, LnvSemanticId id, uint32_t start_byte, uint32_t end_byte, LnvRect *out_rects, uint32_t max_rects, uint32_t *out_total);;
+LNV_API LnvResult lnv_ui_semantic_text_hit_test(const LnvUi *ui, LnvSemanticId id, LnvVec2 point_dip, uint32_t *out_byte_offset);;
 LNV_API LnvResult lnv_list_view_set_model(LnvUi *ui, LnvNode list_view, LnvListModel *model);;
 LNV_API LnvResult lnv_list_view_set_delegate(LnvUi *ui, LnvNode list_view, const LnvListViewDelegate *delegate);;
 LNV_API LnvResult lnv_list_view_scroll_to_index(LnvUi *ui, LnvNode list_view, uint32_t index, LnvListScrollAlign align, bool animate);;
@@ -1598,6 +1621,15 @@ LNV_API void lnv_dialog_close(LnvUi *ui, LnvNode dialog, int32_t result);;
 LNV_API bool lnv_dialog_is_open(const LnvUi *ui, LnvNode dialog);;
 LNV_API LnvResult lnv_video_view_set_frame(LnvUi *ui, LnvNode node, const LnvGpuYuvFrame *frame, uint32_t display_width, uint32_t display_height);;
 LNV_API LnvResult lnv_video_view_set_subtitle(LnvUi *ui, LnvNode node, const LnvVideoSubtitleCue *cues, uint32_t cue_count);;
+LNV_API LnvResult lnv_text_area_set_text(LnvUi *ui, LnvNode node, const char *utf8, size_t len);;
+LNV_API LnvResult lnv_text_area_byte_length(const LnvUi *ui, LnvNode node, size_t *out_len);;
+LNV_API LnvResult lnv_text_area_get_text(const LnvUi *ui, LnvNode node, size_t byte_offset, char *out_buf, size_t buf_cap, size_t *out_written);;
+LNV_API LnvResult lnv_text_area_get_selection(const LnvUi *ui, LnvNode node, LnvTextRange *out_range);;
+LNV_API LnvResult lnv_text_area_set_selection(LnvUi *ui, LnvNode node, LnvTextRange range);;
+LNV_API LnvResult lnv_text_area_replace_range(LnvUi *ui, LnvNode node, LnvTextRange range, const char *utf8, size_t len);;
+LNV_API LnvResult lnv_text_area_scroll_to_line(LnvUi *ui, LnvNode node, uint32_t line_index);;
+LNV_API LnvResult lnv_text_area_undo(LnvUi *ui, LnvNode node);;
+LNV_API LnvResult lnv_text_area_redo(LnvUi *ui, LnvNode node);;
 LNV_API LnvResult lnv_ui_register_widget_menu_separator(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_absolute(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_button(LnvUi *ui);;
@@ -1623,6 +1655,7 @@ LNV_API LnvResult lnv_ui_register_widget_stack(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_switch(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_tab_view(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_text(LnvUi *ui);;
+LNV_API LnvResult lnv_ui_register_widget_text_area(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_text_field(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_tooltip(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_video_view(LnvUi *ui);;

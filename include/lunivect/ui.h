@@ -377,6 +377,17 @@ typedef uint32_t LnvSemanticRole;
 #define LNV_ROLE_TAB_LIST 23u
 #define LNV_ROLE_TAB 24u
 #define LNV_ROLE_TAB_PANEL 25u
+#define LNV_ROLE_TEXT_AREA 26u
+#define LNV_ROLE_COMBO_BOX 27u
+#define LNV_ROLE_TOAST 28u
+#define LNV_ROLE_TREE 29u
+#define LNV_ROLE_TREE_ITEM 30u
+#define LNV_ROLE_TABLE 31u
+#define LNV_ROLE_TABLE_ROW 32u
+#define LNV_ROLE_TABLE_CELL 33u
+#define LNV_ROLE_TABLE_HEADER 34u
+#define LNV_ROLE_DOCK_SPACE 35u
+#define LNV_ROLE_GRAPH 36u
 
 #define LNV_SEM_STATE_CHECKED 0x001u
 #define LNV_SEM_STATE_MIXED 0x002u
@@ -483,10 +494,17 @@ typedef struct LnvSemanticInfo {
     float scroll_h_view_percent; /* visible viewport size as percentage [0.0, 100.0] */
     float scroll_v_view_percent;
 
-    /* Text selection / caret state (TextField): UTF-8 byte offsets into `base.value_text` */
+    /* Text selection / caret state (TextField / TextArea): UTF-8 byte offsets into `base.value_text` */
     uint32_t text_sel_start;
     uint32_t text_sel_end;
     bool has_text_selection;
+
+    /* Tree / table hierarchy & grid coordinates (RFC-0023 §1.4; 1-based, 0 = N/A or unknown) */
+    uint32_t level;
+    uint32_t row_index;
+    uint32_t col_index;
+    uint32_t row_count;
+    uint32_t col_count;
 } LnvSemanticInfo;
 
 LNV_INLINE LnvSemanticInfo lnv_semantic_info_init(void)
@@ -702,6 +720,16 @@ typedef struct LnvWidgetCallbacks {
     LnvResult (*semantic_action)(const LnvWidgetSelf *self, uint32_t sub_id, uint32_t action, const LnvValue *arg);
     uint32_t (*semantic_focused_sub_id)(const LnvWidgetSelf *self);
     uint32_t (*semantic_hit_test_sub_id)(const LnvWidgetSelf *self, LnvVec2 local_point);
+    /* Optional rich-text semantic geometry callbacks (RFC-0023 §4.2; checked via LNV_DESC_HAS): */
+    LnvResult (*semantic_text_unit_range)(const LnvWidgetSelf *self, uint32_t sub_id,
+                                          uint32_t unit, uint32_t byte_offset,
+                                          uint32_t *out_start_byte, uint32_t *out_end_byte);
+    LnvResult (*semantic_text_rects)(const LnvWidgetSelf *self, uint32_t sub_id,
+                                     uint32_t start_byte, uint32_t end_byte,
+                                     LnvRect *out_rects, uint32_t max_rects,
+                                     uint32_t *out_total);
+    LnvResult (*semantic_text_hit_test)(const LnvWidgetSelf *self, uint32_t sub_id,
+                                        LnvVec2 point_dip, uint32_t *out_byte_offset);
 } LnvWidgetCallbacks;
 
 typedef uint32_t LnvWidgetContent;
@@ -1068,9 +1096,11 @@ LNV_API LnvResult lnv_ui_register_event(LnvUi *ui, const char *name, uint32_t ro
 #define LNV_WIDGETS_LAYOUT 0x1u       /* Row, Column, Grid, Stack, Absolute, Dock, ScrollView (7) */
 #define LNV_WIDGETS_BASIC 0x2u        /* Panel, Window, Text, Icon, Button, Image, Canvas, CheckBox, RadioButton, Switch, ProgressBar, Slider, ToolTip, TextField (14) */
 #define LNV_WIDGETS_EXTENDED 0x4u     /* ListView, SplitView, Menu, MenuItem, MenuSeparator, Dialog, TabView, VideoView (8) */
+#define LNV_WIDGETS_PRO 0x8u          /* Phase 5 pro widgets (RFC-0023 §1.3) */
 
 /**
- * Register a bitmask of built-in widget groups (LNV_WIDGETS_LAYOUT, LNV_WIDGETS_BASIC, LNV_WIDGETS_EXTENDED) on `ui` (RFC-0011 §6).
+ * Register a bitmask of built-in widget groups (LNV_WIDGETS_LAYOUT, LNV_WIDGETS_BASIC,
+ * LNV_WIDGETS_EXTENDED, LNV_WIDGETS_PRO) on `ui` (RFC-0011 §6, RFC-0023 §1.3).
  * Already-registered classes in the requested group are skipped idempotently.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_IMPLEMENTED, LNV_ERR_WRONG_THREAD, LNV_ERR_OUT_OF_MEMORY.
  * @ownership Registers static built-in metadata into `ui`.
@@ -1852,6 +1882,44 @@ LNV_API LnvResult lnv_ui_set_semantic_observer(LnvUi *ui, LnvSemanticObserverFn 
  */
 LNV_API LnvResult lnv_ui_semantic_announce(LnvUi *ui, LnvSemanticId source,
                                            LnvLiveRegion politeness, const char *utf8_text);
+
+/**
+ * Query the visual line (`unit == 0`) or logical paragraph (`unit == 1`) UTF-8 byte range
+ * `[out_start_byte, out_end_byte)` around `byte_offset` on semantic node `id` (RFC-0023 §4.2).
+ * Password fields (`LNV_SEM_FLAG_IS_PASSWORD`) always return `[0, total_len)`.
+ * @thread ui-thread
+ * @ownership Borrows `ui`; writes `*out_start_byte` and `*out_end_byte`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_semantic_text_unit_range(const LnvUi *ui, LnvSemanticId id,
+                                                  uint32_t unit, uint32_t byte_offset,
+                                                  uint32_t *out_start_byte, uint32_t *out_end_byte);
+
+/**
+ * Query visible line bounding rectangles (window DIP) for UTF-8 byte range `[start_byte, end_byte)`
+ * on semantic node `id` (RFC-0023 §4.2). Writes total count to `*out_total`.
+ * Password fields emit at most 1 whole-control content rect (or 0 if degenerate/invisible).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; writes up to `max_rects` entries to caller-owned `out_rects` and `*out_total`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_semantic_text_rects(const LnvUi *ui, LnvSemanticId id,
+                                             uint32_t start_byte, uint32_t end_byte,
+                                             LnvRect *out_rects, uint32_t max_rects,
+                                             uint32_t *out_total);
+
+/**
+ * Hit-test window DIP point `point_dip` to the nearest UTF-8 code-point boundary byte offset
+ * on semantic node `id` (RFC-0023 §4.2). Password fields always return `0` when inside bounds.
+ * @thread ui-thread
+ * @ownership Borrows `ui`; writes `*out_byte_offset`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_semantic_text_hit_test(const LnvUi *ui, LnvSemanticId id,
+                                                LnvVec2 point_dip, uint32_t *out_byte_offset);
 
 /* ==== Phase 3 Extended Widgets: LnvListModel, ListView & SplitView (RFC-0014) ================ */
 

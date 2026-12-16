@@ -491,6 +491,32 @@
       "events": []
     },
     {
+      "name": "TextArea",
+      "id": 33,
+      "base": "Control",
+      "abstract": false,
+      "category": "input",
+      "content": "none",
+      "summary": "Multi-line UTF-8 text editor with soft wrap, selection, undo/redo, and IME composition.",
+      "properties": [
+        "text",
+        "placeholder",
+        "readOnly",
+        "maxLength",
+        "lineHeight",
+        "wordWrap",
+        "tabSize",
+        "acceptTab",
+        "minLines",
+        "maxVisibleLines"
+      ],
+      "events": [
+        "onChange",
+        "onSelectionChange",
+        "onScroll"
+      ]
+    },
+    {
       "name": "TextField",
       "id": 22,
       "base": "Control",
