@@ -20,6 +20,24 @@
 
 ---
 
+## 2026-12-16 · Neon · 汇总：`T5-UI-05` 收尾与 `T5-UI-06`（TreeView / TableView / PropertyGrid）合入
+
+### 当前 `main` 已合并里程碑（只记录已合并事实）
+
+- **`T5-UI-05` 收尾（`done (CI)`，PR `#298`）**：完成 `TASKS.md`、`HANDOFF.md`、`KNOWN_ISSUES.md` 更新与 `GetBoundingRectangles` >256 堆重分配（附 300 矩形测试）。
+- **`RFC-0023` Revision 3（PR `#301`）**：补齐 §2.4–§2.6 全部新增公共 API、类型、常量与属性/事件，`Rev3-OQ-1` 采用方案 A（`lnv_table_sort_index_async` 接受线程安全 `const LnvAllocator *allocator`）。
+- **`T5-UI-06`（`done (CI)`，PR `#299`、`#300`）**：
+  - `TreeView`（10 万节点增量展开/折叠、迭代式防环/最大深度守卫、池化行回收、键盘与语义支持）；
+  - `TableView`（100 万行虚拟化、吸顶表头、列宽拖拽、非阻塞后台归并排序与 `sort_epoch` 取消、`index_of_key` 选区保留；TSan 并发测试通过）；
+  - `PropertyGrid`（分组折叠、大小写无关 `filterText`、交互编辑与只读守卫、`lnv_property_source_from_ui_node` 反射适配器）；
+  - 四后端离屏 Golden `ui_t5_06_100`（D3D11 / D3D12 / Vulkan / macOS CI Metal 参考图已归档）。
+
+### 接下来工作方向
+1. **`T5-UI-07`（`DockSpace`）**：先核对 RFC-0023 §2.7 公共 API 完整性（必要时先开 RFC 修订 PR），随后实现多面板拆分/合并/浮动窗、JSON 序列化原子回滚、`fuzz_dock_layout` 与三后端 Golden。
+2. **并行 `T7-GPU-01`**：核对 `gpu_gles3.h` 公共 API 是否在已接受 RFC 内，随后按 `ADR-0020` 实现 GLES 3.0 / GL 3.3 后端。
+
+---
+
 ## 2026-12-16 · Neon · 汇总：Phase 6 GPU/D3D12/Render3D/Scene3D/ModelImport 合入、`KNOWN_ISSUES` 逐条化与 `T5-QA-01` 完成
 
 ### 当前 `main` 已合并里程碑（截至 `e46c0993`，只记录已合并事实）
