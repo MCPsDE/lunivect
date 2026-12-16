@@ -51,6 +51,7 @@
 #include <string.h>
 
 #include "a11y_win32_internal.h"
+#include "lunivect/ui_pro.h"
 extern "C" {
 #include "lnv_test.h"
 }
@@ -1285,6 +1286,10 @@ struct GalleryClientArgs {
     bool   ok_live_text;
     bool   ok_image_canvas;
     bool   ok_dpi_hit;
+    bool   ok_spinbox;
+    bool   ok_textarea;
+    bool   ok_combobox;
+    bool   ok_toast;
     char   diag[256];
 };
 
@@ -1639,6 +1644,171 @@ static DWORD WINAPI gallery_uia_client_thread(LPVOID param)
         if (cnv != nullptr) cnv->Release();
     }
 
+    /* 17. SpinBox -> SpinnerControlTypeId + IUIAutomationRangeValuePattern + IUIAutomationValuePattern + Increment/Decrement buttons */
+    if (IUIAutomationElement *spin = find_by_ct_and_name(uia, root, UIA_SpinnerControlTypeId, L"Quantity Spin")) {
+        bool rv_ok = false, vp_ok = false, inc_ok = false, dec_ok = false;
+        IUIAutomationRangeValuePattern *rv = nullptr;
+        IUIAutomationValuePattern *vp = nullptr;
+        if (SUCCEEDED(spin->GetCurrentPatternAs(UIA_RangeValuePatternId, IID_IUIAutomationRangeValuePattern,
+                                                reinterpret_cast<void **>(&rv))) &&
+            rv != nullptr) {
+            double v0 = 0.0, v1 = 0.0;
+            if (SUCCEEDED(rv->get_CurrentValue(&v0)) && fabs(v0 - 10.0) < 0.01 &&
+                SUCCEEDED(rv->SetValue(16.0)) && SUCCEEDED(rv->get_CurrentValue(&v1)) && fabs(v1 - 16.0) < 0.01) {
+                rv_ok = true;
+            }
+            rv->Release();
+        }
+        if (SUCCEEDED(spin->GetCurrentPatternAs(UIA_ValuePatternId, IID_IUIAutomationValuePattern,
+                                                reinterpret_cast<void **>(&vp))) &&
+            vp != nullptr) {
+            BSTR b1 = nullptr, b2 = nullptr;
+            BSTR s24 = SysAllocString(L"24");
+            HRESULT hr_g1 = vp->get_CurrentValue(&b1);
+            HRESULT hr_sv = s24 != nullptr ? vp->SetValue(s24) : E_OUTOFMEMORY;
+            HRESULT hr_g2 = vp->get_CurrentValue(&b2);
+            if (SUCCEEDED(hr_g1) && b1 != nullptr && wcscmp(b1, L"16") == 0 &&
+                SUCCEEDED(hr_sv) && SUCCEEDED(hr_g2) && b2 != nullptr &&
+                wcscmp(b2, L"24") == 0) {
+                vp_ok = true;
+            } else {
+                (void)snprintf(a->diag, sizeof(a->diag), "vp g1=0x%lx(%ls) sv=0x%lx g2=0x%lx(%ls)",
+                               (unsigned long)hr_g1, b1 ? b1 : L"(null)",
+                               (unsigned long)hr_sv, (unsigned long)hr_g2, b2 ? b2 : L"(null)");
+            }
+            if (s24 != nullptr) SysFreeString(s24);
+            if (b1 != nullptr) SysFreeString(b1);
+            if (b2 != nullptr) SysFreeString(b2);
+            vp->Release();
+        }
+        IUIAutomationElement *inc = find_by_ct_and_name(uia, spin, UIA_ButtonControlTypeId, L"Increment");
+        if (inc == nullptr) {
+            IUIAutomationTreeWalker *tw = nullptr;
+            if (SUCCEEDED(uia->get_RawViewWalker(&tw)) && tw != nullptr) {
+                (void)tw->GetFirstChildElement(spin, &inc);
+                tw->Release();
+            }
+        }
+        if (inc != nullptr) {
+            BSTR iname = nullptr;
+            (void)inc->get_CurrentName(&iname);
+            IUIAutomationInvokePattern *inv = nullptr;
+            if (iname != nullptr && wcscmp(iname, L"Increment") == 0 &&
+                SUCCEEDED(inc->GetCurrentPatternAs(UIA_InvokePatternId, IID_IUIAutomationInvokePattern,
+                                                   reinterpret_cast<void **>(&inv))) &&
+                inv != nullptr) {
+                IUIAutomationRangeValuePattern *rv2 = nullptr;
+                double v_after = 0.0;
+                if (SUCCEEDED(inv->Invoke()) &&
+                    SUCCEEDED(spin->GetCurrentPatternAs(UIA_RangeValuePatternId, IID_IUIAutomationRangeValuePattern,
+                                                        reinterpret_cast<void **>(&rv2))) &&
+                    rv2 != nullptr) {
+                    if (SUCCEEDED(rv2->get_CurrentValue(&v_after)) && fabs(v_after - 26.0) < 0.01) inc_ok = true;
+                    rv2->Release();
+                }
+                inv->Release();
+            }
+            if (iname != nullptr) SysFreeString(iname);
+            inc->Release();
+        }
+        IUIAutomationElement *dec = find_by_ct_and_name(uia, spin, UIA_ButtonControlTypeId, L"Decrement");
+        if (dec == nullptr) {
+            IUIAutomationTreeWalker *tw = nullptr;
+            if (SUCCEEDED(uia->get_RawViewWalker(&tw)) && tw != nullptr) {
+                (void)tw->GetLastChildElement(spin, &dec);
+                tw->Release();
+            }
+        }
+        if (dec != nullptr) {
+            BSTR dname = nullptr;
+            (void)dec->get_CurrentName(&dname);
+            IUIAutomationInvokePattern *inv = nullptr;
+            if (dname != nullptr && wcscmp(dname, L"Decrement") == 0 &&
+                SUCCEEDED(dec->GetCurrentPatternAs(UIA_InvokePatternId, IID_IUIAutomationInvokePattern,
+                                                   reinterpret_cast<void **>(&inv))) &&
+                inv != nullptr) {
+                IUIAutomationRangeValuePattern *rv2 = nullptr;
+                double v_after = 0.0;
+                if (SUCCEEDED(inv->Invoke()) &&
+                    SUCCEEDED(spin->GetCurrentPatternAs(UIA_RangeValuePatternId, IID_IUIAutomationRangeValuePattern,
+                                                        reinterpret_cast<void **>(&rv2))) &&
+                    rv2 != nullptr) {
+                    if (SUCCEEDED(rv2->get_CurrentValue(&v_after)) && fabs(v_after - 24.0) < 0.01) dec_ok = true;
+                    rv2->Release();
+                }
+                inv->Release();
+            }
+            if (dname != nullptr) SysFreeString(dname);
+            dec->Release();
+        }
+        a->ok_spinbox = rv_ok && vp_ok && inc_ok && dec_ok;
+        if (!a->ok_spinbox && a->diag[0] == '\0') {
+            IUIAutomationElement *fc = nullptr;
+            BSTR fcn = nullptr;
+            CONTROLTYPEID fcct = 0;
+            IUIAutomationTreeWalker *tw = nullptr;
+            if (SUCCEEDED(uia->get_RawViewWalker(&tw)) && tw != nullptr) {
+                (void)tw->GetFirstChildElement(spin, &fc);
+                if (fc != nullptr) {
+                    (void)fc->get_CurrentName(&fcn);
+                    (void)fc->get_CurrentControlType(&fcct);
+                    fc->Release();
+                }
+                tw->Release();
+            }
+            (void)snprintf(a->diag, sizeof(a->diag), "spin rv=%d vp=%d inc=%d dec=%d fc=%ls ct=%d",
+                           rv_ok ? 1 : 0, vp_ok ? 1 : 0, inc_ok ? 1 : 0, dec_ok ? 1 : 0,
+                           fcn != nullptr ? fcn : L"(null)", (int)fcct);
+            if (fcn != nullptr) SysFreeString(fcn);
+        }
+        spin->Release();
+    }
+
+    /* 18. TextArea -> DocumentControlTypeId + ITextProvider */
+    if (IUIAutomationElement *ta = find_by_ct_and_name(uia, root, UIA_DocumentControlTypeId, L"Notes Area")) {
+        IUIAutomationTextPattern *tp = nullptr;
+        if (SUCCEEDED(ta->GetCurrentPatternAs(UIA_TextPatternId, IID_IUIAutomationTextPattern,
+                                              reinterpret_cast<void **>(&tp))) &&
+            tp != nullptr) {
+            IUIAutomationTextRange *dr = nullptr;
+            if (SUCCEEDED(tp->get_DocumentRange(&dr)) && dr != nullptr) {
+                BSTR txt = nullptr;
+                if (SUCCEEDED(dr->GetText(-1, &txt)) && txt != nullptr) {
+                    if (wcsstr(txt, L"Line 1") != nullptr && wcsstr(txt, L"Line 2") != nullptr) {
+                        a->ok_textarea = true;
+                    }
+                    SysFreeString(txt);
+                }
+                dr->Release();
+            }
+            tp->Release();
+        }
+        ta->Release();
+    }
+
+    /* 19. ComboBox -> ComboBoxControlTypeId + ExpandCollapsePattern */
+    if (IUIAutomationElement *cb = find_by_ct_and_name(uia, root, UIA_ComboBoxControlTypeId, L"Color Combo")) {
+        IUIAutomationExpandCollapsePattern *ec = nullptr;
+        if (SUCCEEDED(cb->GetCurrentPatternAs(UIA_ExpandCollapsePatternId, IID_IUIAutomationExpandCollapsePattern,
+                                              reinterpret_cast<void **>(&ec))) &&
+            ec != nullptr) {
+            ExpandCollapseState st0 = ExpandCollapseState_Collapsed, st1 = ExpandCollapseState_Collapsed;
+            if (SUCCEEDED(ec->Expand()) && SUCCEEDED(ec->get_CurrentExpandCollapseState(&st0)) &&
+                st0 == ExpandCollapseState_Expanded && SUCCEEDED(ec->Collapse()) &&
+                SUCCEEDED(ec->get_CurrentExpandCollapseState(&st1)) && st1 == ExpandCollapseState_Collapsed) {
+                a->ok_combobox = true;
+            }
+            ec->Release();
+        }
+        cb->Release();
+    }
+
+    /* 20. Toast -> StatusBarControlTypeId */
+    if (IUIAutomationElement *ts = find_by_ct_and_name(uia, root, UIA_StatusBarControlTypeId, L"Alert Toast")) {
+        a->ok_toast = true;
+        ts->Release();
+    }
+
 done:
     if (root != nullptr) root->Release();
     if (uia != nullptr) uia->Release();
@@ -1675,7 +1845,7 @@ static void test_a11y_gallery_client_automation(void)
     LnvUi *ui = lnv_window_ui(win);
     LNV_REQUIRE(ui != nullptr);
     LNV_CHECK_OK(lnv_ui_register_builtin_widgets(
-        ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED));
+        ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO));
 
     LnvNode root = lnv_ui_root(ui);
     LnvNode col = {0u};
@@ -1842,6 +2012,47 @@ static void test_a11y_gallery_client_automation(void)
     LNV_CHECK_OK(lnv_node_append(ui, tv, t2));
     LNV_CHECK_OK(lnv_node_append(ui, r3, tv));
 
+    /* Pro widgets (SpinBox, TextArea, ComboBox, Toast) */
+    LnvNode r4 = {0u};
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_ROW, &r4));
+    LNV_CHECK_OK(lnv_node_set_float(ui, r4, LNV_PROP_GAP, 8.0f));
+    LNV_CHECK_OK(lnv_node_append(ui, col, r4));
+
+    LnvNode spin = {0u};
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_SPIN_BOX, &spin));
+    LNV_CHECK_OK(lnv_node_set_string(ui, spin, LNV_PROP_ACCESSIBLE_NAME, "Quantity Spin"));
+    LNV_CHECK_OK(lnv_spin_box_set_range(ui, spin, 0.0, 50.0, 2.0, 0));
+    LNV_CHECK_OK(lnv_spin_box_set_value(ui, spin, 10.0));
+    LNV_CHECK_OK(lnv_node_append(ui, r4, spin));
+
+    LnvNode ta = {0u};
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_TEXT_AREA, &ta));
+    LNV_CHECK_OK(lnv_node_set_string(ui, ta, LNV_PROP_ACCESSIBLE_NAME, "Notes Area"));
+    LNV_CHECK_OK(lnv_node_set_length(ui, ta, LNV_PROP_WIDTH, lnv_length_dp(180.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, ta, LNV_PROP_HEIGHT, lnv_length_dp(60.0f)));
+    LNV_CHECK_OK(lnv_text_area_set_text(ui, ta, "Line 1\nLine 2", 13u));
+    LNV_CHECK_OK(lnv_node_append(ui, r4, ta));
+
+    LnvNode cb_pro = {0u};
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_COMBO_BOX, &cb_pro));
+    LNV_CHECK_OK(lnv_node_set_string(ui, cb_pro, LNV_PROP_ACCESSIBLE_NAME, "Color Combo"));
+    {
+        const char *cb_items[2] = {"Red", "Blue"};
+        LNV_CHECK_OK(lnv_combo_box_set_items(ui, cb_pro, cb_items, 2u));
+    }
+    LNV_CHECK_OK(lnv_node_append(ui, r4, cb_pro));
+
+    LnvNode toast_pro = {0u};
+    LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_TOAST, &toast_pro));
+    LNV_CHECK_OK(lnv_node_set_string(ui, toast_pro, LNV_PROP_ACCESSIBLE_NAME, "Alert Toast"));
+    {
+        LnvToastDesc td = lnv_toast_desc_default();
+        td.title_utf8 = "Saved";
+        td.message_utf8 = "Done";
+        LNV_CHECK_OK(lnv_toast_host_push(ui, toast_pro, &td, nullptr));
+    }
+    LNV_CHECK_OK(lnv_node_append(ui, r4, toast_pro));
+
     /* Modal Dialog opened in popup layer */
     LnvNode dlg = {0u};
     LNV_CHECK_OK(lnv_node_create(ui, LNV_WIDGET_DIALOG, &dlg));
@@ -1882,12 +2093,14 @@ static void test_a11y_gallery_client_automation(void)
     CloseHandle(th);
     CloseHandle(ga.done_event);
 
-    printf("[UIA-GALLERY] btn=%d chk=%d sw=%d radio=%d sld=%d prg=%d tf=%d txt=%d pw=%d scroll=%d list=%d split=%d tab=%d menu=%d dlg=%d live=%d img=%d hit=%d diag='%s'\n",
+    printf("[UIA-GALLERY] btn=%d chk=%d sw=%d radio=%d sld=%d prg=%d tf=%d txt=%d pw=%d scroll=%d list=%d split=%d tab=%d menu=%d dlg=%d live=%d img=%d hit=%d spin=%d ta=%d combo=%d toast=%d diag='%s'\n",
            ga.ok_button ? 1 : 0, ga.ok_checkbox ? 1 : 0, ga.ok_switch ? 1 : 0, ga.ok_radio ? 1 : 0,
            ga.ok_slider ? 1 : 0, ga.ok_progress ? 1 : 0, ga.ok_textfield_val ? 1 : 0, ga.ok_textfield_text ? 1 : 0,
            ga.ok_password ? 1 : 0, ga.ok_scrollview ? 1 : 0, ga.ok_listview ? 1 : 0, ga.ok_splitview ? 1 : 0,
            ga.ok_tabview ? 1 : 0, ga.ok_menuitem ? 1 : 0, ga.ok_dialog ? 1 : 0, ga.ok_live_text ? 1 : 0,
-           ga.ok_image_canvas ? 1 : 0, ga.ok_dpi_hit ? 1 : 0, ga.diag);
+           ga.ok_image_canvas ? 1 : 0, ga.ok_dpi_hit ? 1 : 0,
+           ga.ok_spinbox ? 1 : 0, ga.ok_textarea ? 1 : 0, ga.ok_combobox ? 1 : 0, ga.ok_toast ? 1 : 0,
+           ga.diag);
     fflush(stdout);
 
     LNV_CHECK(ga.ok_dialog);
@@ -1909,6 +2122,10 @@ static void test_a11y_gallery_client_automation(void)
     LNV_CHECK(ga.ok_live_text);
     LNV_CHECK(ga.ok_image_canvas);
     LNV_CHECK(ga.ok_dpi_hit);
+    LNV_CHECK(ga.ok_spinbox);
+    LNV_CHECK(ga.ok_textarea);
+    LNV_CHECK(ga.ok_combobox);
+    LNV_CHECK(ga.ok_toast);
 
     lnv_list_view_set_model(ui, lv, nullptr);
     lnv_node_destroy(ui, sub_menu);

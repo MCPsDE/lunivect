@@ -877,7 +877,18 @@ LnvResult lnv_uireg_register_builtin_class_(LnvUi *ui, const LnvWidgetClassDesc 
     d.callbacks = callbacks;
     d.state_size = state_size;
     d.state_align = state_align;
-    return lnv_uireg_register_internal_(ui, &d, true, false, NULL);
+    r = lnv_uireg_register_internal_(ui, &d, true, false, NULL);
+    if (r == LNV_OK && d.name != NULL) {
+        const LnvUiClassEntry_ *c = lnv_uireg_class_by_name_(ui, d.name);
+        if (c != NULL &&
+            (c->id == LNV_WIDGET_TEXT_FIELD || c->id == LNV_WIDGET_TEXT_AREA ||
+             c->id == LNV_WIDGET_COMBO_BOX || c->id == LNV_WIDGET_TOAST ||
+             c->id == LNV_WIDGET_SPIN_BOX)) {
+            LnvUiClassEntry_ *entry = &((LnvUiClassEntry_ *)ui->classes.data)[c->slot];
+            entry->uses_builtin_strs = true;
+        }
+    }
+    return r;
 }
 
 /* ==== Public Registry APIs =================================================================== */

@@ -167,6 +167,10 @@ static long role_to_uia_control_type(LnvSemanticRole role)
     case LNV_ROLE_SLIDER:      return UIA_SliderControlTypeId;
     case LNV_ROLE_PROGRESS:    return UIA_ProgressBarControlTypeId;
     case LNV_ROLE_TEXT_FIELD:  return UIA_EditControlTypeId;
+    case LNV_ROLE_TEXT_AREA:   return UIA_DocumentControlTypeId;
+    case LNV_ROLE_COMBO_BOX:   return UIA_ComboBoxControlTypeId;
+    case LNV_ROLE_TOAST:       return UIA_StatusBarControlTypeId;
+    case LNV_ROLE_SPIN_BUTTON: return UIA_SpinnerControlTypeId;
     case LNV_ROLE_SCROLL_VIEW: return UIA_PaneControlTypeId;
     case LNV_ROLE_LIST:        return UIA_ListControlTypeId;
     case LNV_ROLE_LIST_ITEM:   return UIA_ListItemControlTypeId;
@@ -1079,19 +1083,22 @@ public:
             }
             break;
         case UIA_ValuePatternId:
-            if (role == LNV_ROLE_TEXT_FIELD || role == LNV_ROLE_SLIDER) {
+            if (role == LNV_ROLE_TEXT_FIELD || role == LNV_ROLE_TEXT_AREA ||
+                role == LNV_ROLE_COMBO_BOX || role == LNV_ROLE_SLIDER ||
+                role == LNV_ROLE_SPIN_BUTTON) {
                 *ret = static_cast<IValueProvider *>(this);
                 AddRef();
             }
             break;
         case UIA_RangeValuePatternId:
-            if (role == LNV_ROLE_SLIDER || role == LNV_ROLE_PROGRESS || role == LNV_ROLE_SPLITTER) {
+            if (role == LNV_ROLE_SLIDER || role == LNV_ROLE_PROGRESS ||
+                role == LNV_ROLE_SPLITTER || role == LNV_ROLE_SPIN_BUTTON) {
                 *ret = static_cast<IRangeValueProvider *>(this);
                 AddRef();
             }
             break;
         case UIA_SelectionPatternId:
-            if (role == LNV_ROLE_TAB_LIST || role == LNV_ROLE_LIST) {
+            if (role == LNV_ROLE_TAB_LIST || role == LNV_ROLE_LIST || role == LNV_ROLE_COMBO_BOX) {
                 *ret = static_cast<ISelectionProvider *>(this);
                 AddRef();
             }
@@ -1103,7 +1110,7 @@ public:
             }
             break;
         case UIA_ScrollPatternId:
-            if (role == LNV_ROLE_SCROLL_VIEW || role == LNV_ROLE_LIST) {
+            if (role == LNV_ROLE_SCROLL_VIEW || role == LNV_ROLE_LIST || role == LNV_ROLE_TEXT_AREA) {
                 *ret = static_cast<IScrollProvider *>(this);
                 AddRef();
             }
@@ -1127,7 +1134,7 @@ public:
             }
             break;
         case UIA_TextPatternId:
-            if (role == LNV_ROLE_TEXT_FIELD) {
+            if (role == LNV_ROLE_TEXT_FIELD || role == LNV_ROLE_TEXT_AREA) {
                 A11yTextProvider *tp = new (std::nothrow) A11yTextProvider(core_, target);
                 if (tp == nullptr) return E_OUTOFMEMORY;
                 *ret = static_cast<ITextProvider *>(tp);
@@ -2179,7 +2186,7 @@ static void a11y_semantic_observer_cb(LnvUi *ui, const LnvSemanticEvent *events,
                     VariantInit(&v_old);
                     VariantInit(&v_new);
                     if (info.base.role == LNV_ROLE_SLIDER || info.base.role == LNV_ROLE_PROGRESS ||
-                        info.base.role == LNV_ROLE_SPLITTER) {
+                        info.base.role == LNV_ROLE_SPLITTER || info.base.role == LNV_ROLE_SPIN_BUTTON) {
                         v_new.vt = VT_R8;
                         v_new.dblVal = isnan(info.base.value) ? 0.0 : static_cast<double>(info.base.value);
                         (void)g_uia.RaiseAutomationPropertyChangedEvent(simple, UIA_RangeValueValuePropertyId, v_old,
