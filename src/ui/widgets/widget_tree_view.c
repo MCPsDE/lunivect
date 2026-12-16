@@ -76,8 +76,9 @@ static float lnv_wtv_float_prop_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId
 {
     const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, prop_id);
     LnvValue v;
-    if (pe != NULL && lnv_uiprop_eval_(ui, n, pe, &v) == LNV_OK && v.type == LNV_VALUE_FLOAT && isfinite(v.u.f)) {
-        return v.u.f;
+    if (pe != NULL) {
+        (void)lnv_uiprop_eval_(ui, n, pe, &v);
+        if (v.type == LNV_VALUE_FLOAT && isfinite(v.u.f)) return v.u.f;
     }
     return fallback;
 }
@@ -135,7 +136,10 @@ static void lnv_wtv_destroy_pool_(LnvUi *ui, LnvUiTreeViewState_ *st)
     uint32_t i;
     lnv_wtv_unbind_all_pool_(ui, st);
     for (i = 0u; i < st->pool_count; ++i) {
-        if (st->pool[i].node.id != 0u) (void)lnv_node_destroy(ui, st->pool[i].node);
+        if (st->pool[i].node.id != 0u) {
+            lnv_uitree_detach_internal_(ui, st->pool[i].node);
+            (void)lnv_node_destroy(ui, st->pool[i].node);
+        }
     }
     if (st->pool != NULL) {
         lnv_free(ui->alloc, st->pool, (size_t)st->pool_cap * sizeof(LnvWtvPoolSlot_), LNV_ALIGNOF(LnvWtvPoolSlot_));
@@ -366,13 +370,15 @@ static LnvNode lnv_wtv_acquire_slot_(LnvUi *ui, LnvUiTreeViewState_ *st, uint32_
         return created;
     }
     if (st->delegate.create_item(ui, view_type, st->delegate.user, &created) != LNV_OK || created.id == 0u) {
+        LnvNode empty = {0u};
         ui->in_layout_depth = saved_lay;
-        return (LnvNode){0u};
+        return empty;
     }
-    if (lnv_node_append(ui, st->self_node, created) != LNV_OK) {
+    if (lnv_uitree_attach_internal_(ui, st->self_node, created) != LNV_OK) {
+        LnvNode empty = {0u};
         (void)lnv_node_destroy(ui, created);
         ui->in_layout_depth = saved_lay;
-        return (LnvNode){0u};
+        return empty;
     }
     if (st->pool_count == st->pool_cap) {
         uint32_t ncap = st->pool_cap == 0u ? 32u : st->pool_cap * 2u;
@@ -380,9 +386,10 @@ static LnvNode lnv_wtv_acquire_slot_(LnvUi *ui, LnvUiTreeViewState_ *st, uint32_
             ui->alloc, st->pool, (size_t)st->pool_cap * sizeof(LnvWtvPoolSlot_),
             (size_t)ncap * sizeof(LnvWtvPoolSlot_), LNV_ALIGNOF(LnvWtvPoolSlot_));
         if (np == NULL) {
+            LnvNode empty = {0u};
             (void)lnv_node_destroy(ui, created);
             ui->in_layout_depth = saved_lay;
-            return (LnvNode){0u};
+            return empty;
         }
         st->pool = np;
         st->pool_cap = ncap;
@@ -392,6 +399,7 @@ static LnvNode lnv_wtv_acquire_slot_(LnvUi *ui, LnvUiTreeViewState_ *st, uint32_
     st->pool[st->pool_count].in_use = true;
     st->pool[st->pool_count].bound_id = node_id;
     st->pool_count++;
+    (void)lnv_node_set_enum(ui, created, LNV_PROP_VISIBILITY, 0u);
     ui->in_layout_depth = saved_lay;
     return created;
 }
@@ -414,8 +422,9 @@ static void lnv_wtv_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
     {
         const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(self->ui, LNV_PROP_SCROLL_OFFSET);
         LnvValue sv;
-        if (pe != NULL && lnv_uiprop_eval_(self->ui, n, pe, &sv) == LNV_OK && sv.type == LNV_VALUE_POINT) {
-            scroll_y = sv.u.vec2.y;
+        if (pe != NULL) {
+            (void)lnv_uiprop_eval_(self->ui, n, pe, &sv);
+            if (sv.type == LNV_VALUE_POINT) scroll_y = sv.u.vec2.y;
         }
     }
     if (scroll_y < 0.0f) scroll_y = 0.0f;
@@ -445,8 +454,10 @@ static void lnv_wtv_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
                 self->ui->in_layout_depth = saved_lay;
             }
             if (in != NULL) {
-                in->layout.bounds = lnv_rect(x_off, y_off, w, item_ext);
-                in->layout.has_arranged = true;
+                LnvConstraints ic = {0.0f, 0.0f, w, item_ext};
+                (void)lnv_uilay_measure_node_ext_(self->ui, in, ic);
+                lnv_uilay_arrange_node_ext_(self->ui, in, lnv_rect(x_off, y_off, w, item_ext),
+                                            lnv_vec2(0.0f, 0.0f));
             }
         }
     }
@@ -471,8 +482,9 @@ static void lnv_wtv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     {
         const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(self->ui, LNV_PROP_SCROLL_OFFSET);
         LnvValue sv;
-        if (pe != NULL && lnv_uiprop_eval_(self->ui, n, pe, &sv) == LNV_OK && sv.type == LNV_VALUE_POINT) {
-            scroll_y = sv.u.vec2.y;
+        if (pe != NULL) {
+            (void)lnv_uiprop_eval_(self->ui, n, pe, &sv);
+            if (sv.type == LNV_VALUE_POINT) scroll_y = sv.u.vec2.y;
         }
     }
     if (scroll_y < 0.0f) scroll_y = 0.0f;
