@@ -608,13 +608,16 @@ LNV_API LnvResult lnv_table_view_get_selected_rows(const LnvUi *ui, LnvNode tabl
  * Sort `indices[0..count-1]` off the UI thread via `executor` using stable merge sort with
  * cooperative cancellation (`*cancel_epoch != expected_epoch`).
  * Calls `on_done` on the worker when finished or cancelled (`LNV_ERR_PRECONDITION`).
+ * Passing `NULL` for `allocator` falls back to `lnv_default_allocator()`.
  * @thread any
- * @ownership Borrows `executor`, `indices`, `scratch` (must have `count` elements), `cancel_epoch`, and `user`
- *            until `on_done` returns or `lnv_job_group_wait` completes.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or submission error from `executor`.
+ * @ownership Borrows `executor`, `allocator` (must be thread-safe and outlive the job), `indices`,
+ *            `scratch` (must have `count` elements), `cancel_epoch`, and `user` until `on_done`
+ *            returns or `lnv_job_group_wait` completes.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, or submission error from `executor`.
  * @stability experimental
  */
 LNV_API LnvResult lnv_table_sort_index_async(const LnvJobExecutor *executor, LnvJobGroup *group,
+                                             const LnvAllocator *allocator,
                                              uint32_t *indices, uint32_t *scratch, uint32_t count,
                                              LnvTableSortCmpFn cmp, void *cmp_user,
                                              const LnvAtomicU64 *cancel_epoch, uint64_t expected_epoch,

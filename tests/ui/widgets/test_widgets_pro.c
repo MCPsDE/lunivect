@@ -1151,6 +1151,39 @@ static void t1m_bind_cell_(LnvUi *ui, LnvNode cell_node, const LnvListModel *mod
     LNV_UNUSED(user);
 }
 
+typedef struct TestSortAllocStats_ {
+    LnvAtomicU64 live_allocs;
+    LnvAtomicU64 total_allocs;
+} TestSortAllocStats_;
+
+static void *t1m_sort_alloc_(void *user, size_t size, size_t align)
+{
+    TestSortAllocStats_ *s = (TestSortAllocStats_ *)user;
+    LNV_UNUSED(align);
+    lnv_atomic_fetch_add_u64(&s->live_allocs, 1ull, LNV_ORDER_RELAXED);
+    lnv_atomic_fetch_add_u64(&s->total_allocs, 1ull, LNV_ORDER_RELAXED);
+    return malloc(size == 0u ? 1u : size);
+}
+
+static void *t1m_sort_realloc_(void *user, void *ptr, size_t old_size, size_t new_size, size_t align)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(old_size);
+    LNV_UNUSED(align);
+    return realloc(ptr, new_size == 0u ? 1u : new_size);
+}
+
+static void t1m_sort_free_(void *user, void *ptr, size_t size, size_t align)
+{
+    TestSortAllocStats_ *s = (TestSortAllocStats_ *)user;
+    LNV_UNUSED(size);
+    LNV_UNUSED(align);
+    if (ptr != NULL) {
+        lnv_atomic_fetch_sub_u64(&s->live_allocs, 1ull, LNV_ORDER_RELEASE);
+        free(ptr);
+    }
+}
+
 typedef struct TestSortShared_ {
     const uint32_t *values;
     LnvAtomicU64 active_epoch;
@@ -1251,6 +1284,8 @@ static void test_pro_table_view_1m_rows_and_tsan_async_sort(void)
         const LnvJobExecutor *ex = NULL;
         LnvJobGroup grp;
         TestSortShared_ shared;
+        TestSortAllocStats_ sort_alloc_stats;
+        LnvAllocator sort_alloc;
         uint64_t ep1 = 0ull, ep2 = 0ull;
         uint32_t i;
         bool committed = false;
@@ -1274,6 +1309,12 @@ static void test_pro_table_view_1m_rows_and_tsan_async_sort(void)
         memset(&shared, 0, sizeof(shared));
         shared.values = values;
         lnv_atomic_store_u64(&shared.active_epoch, 1ull, LNV_ORDER_RELEASE);
+        memset(&sort_alloc_stats, 0, sizeof(sort_alloc_stats));
+        sort_alloc = lnv_allocator_init();
+        sort_alloc.user = &sort_alloc_stats;
+        sort_alloc.alloc = t1m_sort_alloc_;
+        sort_alloc.realloc = t1m_sort_realloc_;
+        sort_alloc.free = t1m_sort_free_;
 
         pdesc.thread_count = 2u;
         LNV_REQUIRE(lnv_job_pool_create(&pdesc, &pool) == LNV_OK);
@@ -1282,14 +1323,14 @@ static void test_pro_table_view_1m_rows_and_tsan_async_sort(void)
 
         LNV_CHECK_OK(lnv_table_view_request_sort(f.ui, tv, 3u, LNV_SORT_DESC, &ep1));
         LNV_CHECK(ep1 == 1ull);
-        LNV_CHECK_OK(lnv_table_sort_index_async(ex, &grp, idx1, scr1, N, t1m_cmp_desc_, &shared,
+        LNV_CHECK_OK(lnv_table_sort_index_async(ex, &grp, &sort_alloc, idx1, scr1, N, t1m_cmp_desc_, &shared,
                                                 &shared.active_epoch, ep1, t1m_sort_done_, &shared));
 
         /* Supersede epoch 1 with epoch 2 before/during execution. */
         LNV_CHECK_OK(lnv_table_view_request_sort(f.ui, tv, 3u, LNV_SORT_DESC, &ep2));
         LNV_CHECK(ep2 == 2ull);
         lnv_atomic_store_u64(&shared.active_epoch, ep2, LNV_ORDER_RELEASE);
-        LNV_CHECK_OK(lnv_table_sort_index_async(ex, &grp, idx2, scr2, N, t1m_cmp_desc_, &shared,
+        LNV_CHECK_OK(lnv_table_sort_index_async(ex, &grp, &sort_alloc, idx2, scr2, N, t1m_cmp_desc_, &shared,
                                                 &shared.active_epoch, ep2, t1m_sort_done_, &shared));
 
         /* Main thread drives UI frames concurrently while worker threads sort. */
@@ -1300,6 +1341,9 @@ static void test_pro_table_view_1m_rows_and_tsan_async_sort(void)
         lnv_job_group_wait(&grp, ex);
         lnv_job_group_destroy(&grp);
         lnv_job_pool_destroy(pool);
+
+        LNV_CHECK(lnv_atomic_load_u64(&sort_alloc_stats.total_allocs, LNV_ORDER_ACQUIRE) == 2ull);
+        LNV_CHECK(lnv_atomic_load_u64(&sort_alloc_stats.live_allocs, LNV_ORDER_ACQUIRE) == 0ull);
 
         LNV_CHECK(lnv_atomic_load_u32(&shared.done_epoch1, LNV_ORDER_ACQUIRE) == 1u);
         LNV_CHECK(lnv_atomic_load_u32(&shared.done_epoch2, LNV_ORDER_ACQUIRE) == 1u);

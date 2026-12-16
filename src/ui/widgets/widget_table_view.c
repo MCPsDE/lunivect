@@ -877,6 +877,7 @@ LnvResult lnv_table_view_get_selected_rows(const LnvUi *ui, LnvNode table_view,
 
 typedef struct LnvTableSortJobCtx_ {
     LnvJob job;
+    const LnvAllocator *alloc;
     uint32_t *indices;
     uint32_t *scratch;
     uint32_t count;
@@ -906,7 +907,7 @@ static void lnv_wtb_sort_worker_(void *user)
     uint64_t expected_epoch = ctx->expected_epoch;
     LnvTableSortDoneFn on_done = ctx->on_done;
     void *done_user = ctx->done_user;
-    const LnvAllocator *alloc = lnv_default_allocator();
+    const LnvAllocator *alloc = ctx->alloc;
     LnvResult status = LNV_OK;
     uint32_t width, i;
 
@@ -953,12 +954,13 @@ static void lnv_wtb_sort_worker_(void *user)
 }
 
 LnvResult lnv_table_sort_index_async(const LnvJobExecutor *executor, LnvJobGroup *group,
+                                     const LnvAllocator *allocator,
                                      uint32_t *indices, uint32_t *scratch, uint32_t count,
                                      LnvTableSortCmpFn cmp, void *cmp_user,
                                      const LnvAtomicU64 *cancel_epoch, uint64_t expected_epoch,
                                      LnvTableSortDoneFn on_done, void *done_user)
 {
-    const LnvAllocator *alloc = lnv_default_allocator();
+    const LnvAllocator *alloc = (allocator != NULL) ? allocator : lnv_default_allocator();
     LnvTableSortJobCtx_ *ctx;
     LnvResult r;
 
@@ -968,6 +970,7 @@ LnvResult lnv_table_sort_index_async(const LnvJobExecutor *executor, LnvJobGroup
     ctx = (LnvTableSortJobCtx_ *)lnv_alloc(alloc, sizeof(LnvTableSortJobCtx_), LNV_ALIGNOF(LnvTableSortJobCtx_));
     if (ctx == NULL) return LNV_ERR_OUT_OF_MEMORY;
     ctx->job = lnv_job_make(lnv_wtb_sort_worker_, ctx, LNV_JOB_PRIORITY_NORMAL);
+    ctx->alloc = alloc;
     ctx->indices = indices;
     ctx->scratch = scratch;
     ctx->count = count;
