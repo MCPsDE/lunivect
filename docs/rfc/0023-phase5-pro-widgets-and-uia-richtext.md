@@ -905,10 +905,10 @@ LNV_API LnvResult lnv_ui_semantic_text_hit_test(const LnvUi *ui, LnvSemanticId i
   /**
    * Copy concatenated plain UTF-8 text into caller buffer (NUL-terminated when buf_cap > 0).
    * When out_buf is NULL or buf_cap < required + 1, writes required byte count (excluding NUL)
-   * into *out_len and returns LNV_ERR_BUFFER_TOO_SMALL.
+   * into *out_len and returns LNV_ERR_LIMIT_EXCEEDED.
    * @thread ui-thread
    * @ownership borrows ui; writes into caller-owned out_buf and *out_len
-   * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_BUFFER_TOO_SMALL
+   * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_LIMIT_EXCEEDED
    */
   LNV_API LnvResult lnv_rich_text_get_plain_text(const LnvUi *ui, LnvNode node,
                                                  char *out_buf, size_t buf_cap, size_t *out_len);

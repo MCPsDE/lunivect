@@ -1570,14 +1570,15 @@
     },
     "selectable": {
       "id": 66,
-      "owner": "RichText",
+      "owner": "Text",
       "type": "Bool",
-      "default": true,
+      "default": false,
       "attached": false,
       "inherits": false,
       "bindable": true,
       "animatable": false,
       "affects": [
+        "render",
         "semantics"
       ]
     },

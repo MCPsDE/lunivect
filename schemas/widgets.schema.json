@@ -25,7 +25,6 @@
     "Panel",
     "ProgressBar",
     "RadioButton",
-    "RichText",
     "Root",
     "Row",
     "ScrollView",
@@ -472,27 +471,6 @@
         "checked"
       ]
     },
-    "RichText": {
-      "id": 36,
-      "base": "Control",
-      "abstract": false,
-      "category": "display",
-      "content": "none",
-      "focusable": false,
-      "summary": "Read-only structured rich-text span viewer with styled runs, selection, and focusable link spans.",
-      "properties": [
-        "selectable"
-      ],
-      "events": [
-        "onSelectionChange"
-      ],
-      "states": [
-        "hover",
-        "focused",
-        "focusVisible",
-        "disabled"
-      ]
-    },
     "Root": {
       "id": 15,
       "base": "Control",
@@ -568,7 +546,7 @@
       ]
     },
     "SpinBox": {
-      "id": 37,
+      "id": 36,
       "base": "Control",
       "abstract": false,
       "category": "input",

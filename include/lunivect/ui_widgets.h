@@ -51,8 +51,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_TEXT_AREA 33u
 #define LNV_WIDGET_COMBO_BOX 34u
 #define LNV_WIDGET_TOAST 35u
-#define LNV_WIDGET_RICH_TEXT 36u
-#define LNV_WIDGET_SPIN_BOX 37u
+#define LNV_WIDGET_SPIN_BOX 36u
 
 /* ==== Built-in property IDs ================================================================ */
 
@@ -351,14 +350,6 @@ LNV_API LnvResult lnv_ui_register_widget_progress_bar(LnvUi *ui);
  * @stability stable
  */
 LNV_API LnvResult lnv_ui_register_widget_radio_button(LnvUi *ui);
-/**
- * Register the built-in `RichText` widget class on `ui` (RFC-0011 §6).
- * @thread ui-thread
- * @ownership Borrows `ui`; static class metadata is owned by the library.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
- * @stability experimental
- */
-LNV_API LnvResult lnv_ui_register_widget_rich_text(LnvUi *ui);
 /**
  * Register the built-in `Row` widget class on `ui` (RFC-0011 §6).
  * @thread ui-thread

@@ -557,70 +557,6 @@ static void test_pro_spin_box_double_precision_and_validation(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
-typedef struct RtReentryCtx_ {
-    uint64_t last_link_id;
-    bool destroy_on_click;
-} RtReentryCtx_;
-
-static void rt_link_cb_(void *user, LnvUi *ui, LnvNode node, uint64_t link_id)
-{
-    RtReentryCtx_ *c = (RtReentryCtx_ *)user;
-    c->last_link_id = link_id;
-    if (c->destroy_on_click) {
-        (void)lnv_node_destroy(ui, node);
-    }
-}
-
-static void test_pro_rich_text_spans_links_and_reentry(void)
-{
-    ProFx_ f;
-    LnvNode rt = {0};
-    LnvRichTextSpan spans[3];
-    char buf[64];
-    size_t out_len = 0u;
-    RtReentryCtx_ rctx = {0u, false};
-    LnvEvent kev;
-
-    LNV_REQUIRE(pro_fx_init_(&f));
-    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_RICH_TEXT, &rt) == LNV_OK);
-    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, rt));
-
-    /* Without links, RichText is not a Tab stop (focus returns error or is skipped). */
-    memset(spans, 0, sizeof(spans));
-    spans[0].text_utf8 = "Hello ";
-    spans[0].text_len = 6u;
-    spans[0].font_scale = NAN; /* normalized to 1.0f */
-    LNV_CHECK_OK(lnv_rich_text_set_spans(f.ui, rt, spans, 1u));
-    LNV_CHECK(lnv_node_focus(f.ui, rt, LNV_FOCUS_TAB) != LNV_OK);
-
-    /* With links, get_plain_text small buffer writes required length and returns LIMIT_EXCEEDED. */
-    spans[1].text_utf8 = "Link1";
-    spans[1].text_len = 5u;
-    spans[1].link_id = 42u;
-    spans[2].text_utf8 = "!";
-    spans[2].text_len = 1u;
-    LNV_CHECK_OK(lnv_rich_text_set_spans(f.ui, rt, spans, 3u));
-    LNV_CHECK(lnv_rich_text_get_plain_text(f.ui, rt, buf, 4u, &out_len) == LNV_ERR_LIMIT_EXCEEDED);
-    LNV_CHECK(out_len == 12u);
-    LNV_CHECK_OK(lnv_rich_text_get_plain_text(f.ui, rt, buf, sizeof(buf), &out_len));
-    LNV_CHECK(out_len == 12u && strcmp(buf, "Hello Link1!") == 0);
-
-    /* Activate link via Enter with self-destroying callback (reentry safety). */
-    LNV_CHECK_OK(lnv_rich_text_set_link_callback(f.ui, rt, rt_link_cb_, &rctx));
-    rctx.destroy_on_click = true;
-    pro_step_frame_(f.ui, 800.0f, 600.0f, 1000000LL);
-    LNV_CHECK_OK(lnv_node_focus(f.ui, rt, LNV_FOCUS_TAB));
-    memset(&kev, 0, sizeof(kev));
-    kev.type = LNV_EVENT_KEY_DOWN;
-    kev.u.key.key = LNV_KEY_RETURN;
-    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &kev));
-    pro_step_frame_(f.ui, 800.0f, 600.0f, 2000000LL);
-    LNV_CHECK(rctx.last_link_id == 42u);
-
-    pro_fx_destroy_(&f);
-    LNV_CHECK(f.stats.live_allocs == 0);
-}
-
 static void test_pro_string_overrides_validation_and_lookup(void)
 {
     ProFx_ f;
@@ -667,7 +603,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.combo_box_items_model_popup", test_pro_combo_box_items_model_popup},
     {"ui.pro.toast_queue_eviction_and_live", test_pro_toast_queue_eviction_and_live},
     {"ui.pro.spin_box_double_precision_and_validation", test_pro_spin_box_double_precision_and_validation},
-    {"ui.pro.rich_text_spans_links_and_reentry", test_pro_rich_text_spans_links_and_reentry},
     {"ui.pro.string_overrides_validation_and_lookup", test_pro_string_overrides_validation_and_lookup},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

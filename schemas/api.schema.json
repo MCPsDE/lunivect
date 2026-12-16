@@ -14323,24 +14323,6 @@
           "stability": "experimental"
         },
         {
-          "name": "lnv_rich_text_set_spans",
-          "header": "lunivect/ui_pro.h",
-          "signature": "LNV_API LnvResult lnv_rich_text_set_spans(LnvUi *ui, LnvNode node, const LnvRichTextSpan *spans, uint32_t count);",
-          "stability": "experimental"
-        },
-        {
-          "name": "lnv_rich_text_set_link_callback",
-          "header": "lunivect/ui_pro.h",
-          "signature": "LNV_API LnvResult lnv_rich_text_set_link_callback(LnvUi *ui, LnvNode node, LnvRichTextLinkFn fn, void *user);",
-          "stability": "experimental"
-        },
-        {
-          "name": "lnv_rich_text_get_plain_text",
-          "header": "lunivect/ui_pro.h",
-          "signature": "LNV_API LnvResult lnv_rich_text_get_plain_text(const LnvUi *ui, LnvNode node, char *out_buf, size_t buf_cap, size_t *out_len);",
-          "stability": "experimental"
-        },
-        {
           "name": "lnv_ui_register_widget_menu_separator",
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_menu_separator(LnvUi *ui);",
@@ -14447,12 +14429,6 @@
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_radio_button(LnvUi *ui);",
           "stability": "stable"
-        },
-        {
-          "name": "lnv_ui_register_widget_rich_text",
-          "header": "lunivect/ui_widgets.h",
-          "signature": "LNV_API LnvResult lnv_ui_register_widget_rich_text(LnvUi *ui);",
-          "stability": "experimental"
         },
         {
           "name": "lnv_ui_register_widget_row",
@@ -14998,21 +14974,6 @@
         },
         {
           "name": "LnvToastDesc",
-          "header": "lunivect/ui_pro.h",
-          "stability": "experimental"
-        },
-        {
-          "name": "LnvRichTextStyleFlags",
-          "header": "lunivect/ui_pro.h",
-          "stability": "experimental"
-        },
-        {
-          "name": "LnvRichTextSpan",
-          "header": "lunivect/ui_pro.h",
-          "stability": "experimental"
-        },
-        {
-          "name": "LnvRichTextLinkFn",
           "header": "lunivect/ui_pro.h",
           "stability": "experimental"
         },
@@ -16560,48 +16521,6 @@
           "stability": "experimental"
         },
         {
-          "name": "LNV_RICH_TEXT_MAX_SPANS",
-          "header": "lunivect/ui_pro.h",
-          "value": "65536u",
-          "stability": "experimental"
-        },
-        {
-          "name": "LNV_RICH_TEXT_MAX_BYTES",
-          "header": "lunivect/ui_pro.h",
-          "value": "LNV_UI_MAX_STRING_BYTES",
-          "stability": "experimental"
-        },
-        {
-          "name": "LNV_RICH_TEXT_BOLD",
-          "header": "lunivect/ui_pro.h",
-          "value": "0x1u",
-          "stability": "experimental"
-        },
-        {
-          "name": "LNV_RICH_TEXT_ITALIC",
-          "header": "lunivect/ui_pro.h",
-          "value": "0x2u",
-          "stability": "experimental"
-        },
-        {
-          "name": "LNV_RICH_TEXT_UNDERLINE",
-          "header": "lunivect/ui_pro.h",
-          "value": "0x4u",
-          "stability": "experimental"
-        },
-        {
-          "name": "LNV_RICH_TEXT_STRIKETHROUGH",
-          "header": "lunivect/ui_pro.h",
-          "value": "0x8u",
-          "stability": "experimental"
-        },
-        {
-          "name": "LNV_RICH_TEXT_CUSTOM_COLOR",
-          "header": "lunivect/ui_pro.h",
-          "value": "0x10u",
-          "stability": "experimental"
-        },
-        {
           "name": "LNV_WIDGET_NODE",
           "header": "lunivect/ui_widgets.h",
           "value": "1u",
@@ -16812,15 +16731,9 @@
           "stability": "stable"
         },
         {
-          "name": "LNV_WIDGET_RICH_TEXT",
-          "header": "lunivect/ui_widgets.h",
-          "value": "36u",
-          "stability": "stable"
-        },
-        {
           "name": "LNV_WIDGET_SPIN_BOX",
           "header": "lunivect/ui_widgets.h",
-          "value": "37u",
+          "value": "36u",
           "stability": "stable"
         },
         {

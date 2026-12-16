@@ -35,8 +35,7 @@
     "TextArea": 33,
     "ComboBox": 34,
     "Toast": 35,
-    "RichText": 36,
-    "SpinBox": 37
+    "SpinBox": 36
   },
   "properties": {
     "Absolute.bottom": 1,
