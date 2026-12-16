@@ -886,6 +886,28 @@ static void test_pro_rich_text_spans_links_selection_and_a11y(void)
     LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, kids[0], LNV_SEM_ACTION_CLICK, NULL));
     LNV_CHECK(lnv_rich_text_get_plain_text(f.ui, rt, buf, sizeof(buf), &out_len) == LNV_ERR_STALE_HANDLE);
 
+    /* 65536 distinct styled spans must deduplicate in O(n) and lay out without timeout/OOM. */
+    {
+        LnvNode rt_many = {0};
+        LnvRichTextSpan *many = (LnvRichTextSpan *)calloc(LNV_RICH_TEXT_MAX_SPANS, sizeof(LnvRichTextSpan));
+        uint32_t k;
+        LNV_REQUIRE(many != NULL);
+        for (k = 0u; k < LNV_RICH_TEXT_MAX_SPANS; ++k) {
+            many[k].text_utf8 = "x";
+            many[k].text_len = 1u;
+            many[k].style = LNV_RICH_TEXT_CUSTOM_COLOR;
+            many[k].color = lnv_color8((uint8_t)(k & 0xFFu), (uint8_t)((k >> 8) & 0xFFu), 200u, 255u);
+            many[k].font_scale = 1.0f;
+        }
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_RICH_TEXT, &rt_many) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(f.ui, f.root, rt_many) == LNV_OK);
+        LNV_CHECK_OK(lnv_rich_text_set_spans(f.ui, rt_many, many, LNV_RICH_TEXT_MAX_SPANS));
+        rt_step_(f.ui, ts + 16 * LNV_NS_PER_MS);
+        LNV_CHECK(lnv_rich_text_get_plain_text(f.ui, rt_many, NULL, 0u, &out_len) == LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK(out_len == LNV_RICH_TEXT_MAX_SPANS);
+        free(many);
+    }
+
     pro_fx_destroy_(&f);
     LNV_CHECK(f.stats.live_allocs == 0);
 }
