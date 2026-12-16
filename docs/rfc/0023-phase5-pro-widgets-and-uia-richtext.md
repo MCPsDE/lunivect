@@ -1,6 +1,6 @@
 # RFC-0023：Phase 5 专业控件公共 API、元数据与 Windows UIA 富文本补齐
 
-> 状态：**Accepted（2026-12-15，Claude 审定；PR #221、#255：首版 OQ-1–OQ-4 与 Revision 2 14 项修订及 `Rev-OQ-1` 方案 A 均已定案）** · 起草：Neon · 审查：Claude（首席架构师）
+> 状态：**Accepted（2026-12-15，Claude 审定；PR #221、#255、#289；2026-12-16 Revision 3 由 Claude 审定 `Rev3-OQ-1` 方案 A）** · 起草：Neon · 审查：Claude（首席架构师）
 > 关联任务：`T5-RFC-01`、`T5-RFC-01b`（`docs/tasks/phase5-7-taskbook.md` §2 第 4 项、§4.1）
 > 上游规范：`RFC-0011`（UI 核心与控件模型）、`RFC-0014`（Phase 3 控件与 `LnvListModel`）、`RFC-0016`（Animation 时间线）、`RFC-0017`（无障碍与语义树）、`RFC-0021`（C ABI 与结构体演进）、`docs/ui/01-ui-object-model.md`、`docs/validation/01-reference-apps.md` §4（`Binary Viewer`）、`docs/architecture/04-modules.md`
 
@@ -185,9 +185,14 @@
   #define LNV_TREE_MAX_DEPTH 256u
   #define LNV_TREE_MAX_VISIBLE_ROWS 10000000u
 
+  #define LNV_TREE_CHANGE_RESET           0u
+  #define LNV_TREE_CHANGE_CHILDREN_INSERT 1u
+  #define LNV_TREE_CHANGE_CHILDREN_REMOVE 2u
+  #define LNV_TREE_CHANGE_NODE_UPDATE     3u
+
   typedef struct LnvTreeModel LnvTreeModel;
   typedef struct LnvTreeChange {
-      uint32_t kind;            /* RESET / CHILDREN_INSERT / CHILDREN_REMOVE / NODE_UPDATE */
+      uint32_t kind;            /* LNV_TREE_CHANGE_* */
       uint64_t parent_id;       /* LNV_TREE_ROOT_ID 表示根级 */
       uint32_t index;
       uint32_t count;
@@ -208,7 +213,49 @@
   struct LnvTreeModel {
       const LnvTreeModelVtbl *vtbl;
   };
+
+  typedef struct LnvTreeViewDelegate {
+      uint32_t size;
+      LnvResult (*create_item)(LnvUi *ui, uint32_t view_type, void *user, LnvNode *out_node);
+      void (*bind_item)(LnvUi *ui, LnvNode item_node, const LnvTreeModel *model,
+                        uint64_t node_id, uint32_t depth, bool expanded, bool has_children, void *user);
+      void (*unbind_item)(LnvUi *ui, LnvNode item_node, uint64_t node_id, void *user); /* 可选 */
+      void *user;
+  } LnvTreeViewDelegate;
+
+  LNV_INLINE LnvTreeViewDelegate lnv_tree_view_delegate_default(void)
+  {
+      LnvTreeViewDelegate d;
+      d.size = (uint32_t)sizeof(LnvTreeViewDelegate);
+      d.create_item = NULL;
+      d.bind_item = NULL;
+      d.unbind_item = NULL;
+      d.user = NULL;
+      return d;
+  }
   ```
+- **元数据属性与事件（`TreeView.json`，`@stability experimental`）**：
+  - 属性：`itemExtent`（Float，默认 `28.0`，最小 `8.0`）、`indent`（Float，默认 `18.0`，最小 `0.0`）、`selectionMode`（Enum：`none|single|multiple`，默认 `single`）、`scrollOffset`（Point，默认 `[0.0, 0.0]`）、`scrollBarVisibility`（Enum：`auto|always|never`，默认 `auto`）。
+  - 事件：`onSelectionChange`、`onItemActivate`、`onScroll`。
+- **公共控件 API（`include/lunivect/ui_pro.h`，`@stability experimental`）**：
+  - `LnvResult lnv_tree_view_set_model(LnvUi *ui, LnvNode tree_view, LnvTreeModel *model)`
+    - `@thread ui-thread`；`@ownership` 借用 `ui` 与 `model`（`model` 须长于绑定期或销毁前置 `NULL`）；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_OUT_OF_MEMORY`、`LNV_ERR_WRONG_THREAD`。
+  - `LnvResult lnv_tree_view_set_delegate(LnvUi *ui, LnvNode tree_view, const LnvTreeViewDelegate *delegate)`
+    - `@thread ui-thread`；`@ownership` 借用 `ui` 并拷贝 `delegate` 结构体，调用方保留 `delegate->user` 所有权；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_WRONG_THREAD`。
+  - `LnvResult lnv_tree_view_expand(LnvUi *ui, LnvNode tree_view, uint64_t node_id)`
+    - `@thread ui-thread`；`@ownership` 借用 `ui`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_INVALID_DATA`（发现环或超深）、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_OUT_OF_MEMORY`、`LNV_ERR_WRONG_THREAD`。
+  - `LnvResult lnv_tree_view_collapse(LnvUi *ui, LnvNode tree_view, uint64_t node_id)`
+    - `@thread ui-thread`；`@ownership` 借用 `ui`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_WRONG_THREAD`。
+  - `LnvResult lnv_tree_view_is_expanded(const LnvUi *ui, LnvNode tree_view, uint64_t node_id, bool *out_expanded)`
+    - `@thread ui-thread`；`@ownership` 借用 `ui`，写入 `*out_expanded`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_WRONG_THREAD`。
+  - `LnvResult lnv_tree_view_visible_count(const LnvUi *ui, LnvNode tree_view, uint32_t *out_count)`
+    - `@thread ui-thread`；`@ownership` 借用 `ui`，写入 `*out_count`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_WRONG_THREAD`。
+  - `LnvResult lnv_tree_view_get_visible_node(const LnvUi *ui, LnvNode tree_view, uint32_t visible_index, uint64_t *out_node_id, uint32_t *out_depth)`
+    - `@thread ui-thread`；`@ownership` 借用 `ui`，写入 `*out_node_id` 与可选 `*out_depth`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_NOT_FOUND`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_WRONG_THREAD`。
+  - `LnvResult lnv_tree_view_select_node(LnvUi *ui, LnvNode tree_view, uint64_t node_id, bool clear_others)`
+    - `@thread ui-thread`；`@ownership` 借用 `ui`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_OUT_OF_MEMORY`、`LNV_ERR_WRONG_THREAD`。
+  - `LnvResult lnv_tree_view_get_selected(const LnvUi *ui, LnvNode tree_view, uint64_t *out_ids, uint32_t max_ids, uint32_t *out_total)`
+    - `@thread ui-thread`；`@ownership` 借用 `ui`，写入调用方缓冲 `out_ids` 与 `*out_total`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_WRONG_THREAD`。
 - **防环与深度上限**：扁平化遍历时用显式迭代栈（禁止递归栈溢出），深度超过 `LNV_TREE_MAX_DEPTH`（256）或同一祖先路径中 `node_id` 重复时立即截断该分支并报告 `LNV_ERR_INVALID_DATA`（记日志，不崩溃）。
 - **展开状态与性能**：展开集合由 `TreeView` 内部以开放寻址哈希表保存 `expanded_set`；单节点展开/折叠只增量拼接或删减扁平化可见数组区间，不重扫整棵树（10 万节点展开单子树目标 O(展开可见子树大小)）。
 - **键盘与语义**：左箭头（已展开→折叠；已折叠→跳父节点）、右箭头（已折叠→展开；已展开→跳首子节点）、上下/Home/End/Shift/Ctrl 多选；每个可见节点上报 `LNV_ROLE_TREE_ITEM` 与 1-based `level`、`set_size`/`pos_in_set` 与 `LNV_SEM_STATE_EXPANDED`。
@@ -218,10 +265,23 @@
 - **定位**：支持 **100 万行** 虚拟化滚动、固定表头、拖拽调整列宽、列重排/显隐、单/多行选择、键盘导航与 **非阻塞后台列排序** 的高性能数据表。
 - **列描述与数据源**：复用 `LnvListModel` 作为行源（每行由行索引 + 稳定 `uint64_t key` 标识），行委托与既有 `LnvListViewDelegate`（`include/lunivect/ui.h:1920`）完全保持一致的回调签名约定（`LnvUi *ui` 居首、`void *user` 居尾、`void (*bind_cell)`、可选 `unbind_cell` 与默认初始化辅助 `lnv_table_cell_delegate_default()`）：
   ```c
+  #define LNV_TABLE_MAX_COLUMNS 256u
+  #define LNV_TABLE_MAX_TITLE_BYTES 1024u
+
   typedef uint32_t LnvSortDirection;
   #define LNV_SORT_NONE 0u
   #define LNV_SORT_ASC  1u
   #define LNV_SORT_DESC 2u
+
+  typedef struct LnvTableSortRequestArgs {
+      uint32_t column_id;
+      LnvSortDirection direction;
+      uint64_t sort_epoch;
+  } LnvTableSortRequestArgs;
+
+  typedef int (*LnvTableSortCmpFn)(uint32_t a_row, uint32_t b_row, void *user);
+  typedef void (*LnvTableSortDoneFn)(void *user, LnvResult status, uint64_t expected_epoch);
+  ```
 
   typedef struct LnvTableColumnDesc {
       uint32_t size;
@@ -282,6 +342,29 @@
   5. `TableView` 收到 `RESET` 后通过 `LnvListModelVtbl::index_of_key` 保持选中项与锚点行稳定。
   6. **内置通用排序辅助（可选工具函数）**：另提供 `lnv_table_sort_index_async(...)` 纯 C 归并/基数索引排序辅助（在调用方提供的 `LnvJobExecutor` 上执行，支持取消标志 `const LnvAtomicU64 *cancel_epoch`，对齐 `core/atomic.h` C17/C++17 约定并与 64 位 `sort_epoch` 位宽一致），方便 `Binary Viewer` 与测试复用。
 
+- **元数据属性与事件（`TableView.json`，`@stability experimental`）**：
+  - 属性：`rowHeight`（Float，默认 `28.0`，最小 `8.0`）、`headerHeight`（Float，默认 `30.0`，最小 `12.0`）、`showHeader`（Bool，默认 `true`）、`selectionMode`（Enum：`none|single|multiple`，默认 `single`）、`scrollOffset`（Point，默认 `[0.0, 0.0]`）、`scrollBarVisibility`（Enum：`auto|always|never`，默认 `auto`）。
+  - 事件：`onSelectionChange`、`onItemActivate`、`onScroll`、`onSortRequest`（参数 `LnvTableSortRequestArgs`）。
+- **公共控件 API（`include/lunivect/ui_pro.h`，`@stability experimental`）**：
+  - `LnvResult lnv_table_view_set_columns(LnvUi *ui, LnvNode table_view, const LnvTableColumnDesc *columns, uint32_t count)`（上限 `LNV_TABLE_MAX_COLUMNS = 256u`，单列标题上限 `LNV_TABLE_MAX_TITLE_BYTES = 1024u`）
+    - `@thread ui-thread`；`@ownership` 借用 `ui` 并深拷贝 `columns[0..count-1]` 与标题字符串；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_LIMIT_EXCEEDED`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_OUT_OF_MEMORY`、`LNV_ERR_OVERFLOW`、`LNV_ERR_WRONG_THREAD`。
+  - `LnvResult lnv_table_view_set_model(LnvUi *ui, LnvNode table_view, LnvListModel *model)`
+    - `@thread ui-thread`；`@ownership` 借用 `ui` 与 `model`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_WRONG_THREAD`。
+  - `LnvResult lnv_table_view_set_delegate(LnvUi *ui, LnvNode table_view, const LnvTableCellDelegate *delegate)`
+    - `@thread ui-thread`；`@ownership` 借用 `ui` 并拷贝 `delegate`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_WRONG_THREAD`。
+  - `LnvResult lnv_table_view_request_sort(LnvUi *ui, LnvNode table_view, uint32_t column_id, LnvSortDirection dir, uint64_t *out_sort_epoch)`
+    - `@thread ui-thread`；`@ownership` 借用 `ui`，写入可选 `*out_sort_epoch`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_NOT_FOUND`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_WRONG_THREAD`。
+  - `LnvResult lnv_table_view_commit_sort(LnvUi *ui, LnvNode table_view, uint64_t sort_epoch, uint32_t column_id, LnvSortDirection dir, bool *out_committed)`
+    - `@thread ui-thread`；`@ownership` 借用 `ui`，过期 epoch 静默丢弃并置 `*out_committed = false`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_WRONG_THREAD`。
+  - `LnvResult lnv_table_view_get_sort_state(const LnvUi *ui, LnvNode table_view, uint32_t *out_column_id, LnvSortDirection *out_dir, uint64_t *out_epoch, bool *out_pending)`
+    - `@thread ui-thread`；`@ownership` 借用 `ui`，写入可选输出；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_WRONG_THREAD`。
+  - `LnvResult lnv_table_view_set_selected_row(LnvUi *ui, LnvNode table_view, uint32_t row_index, bool clear_others)`
+    - `@thread ui-thread`；`@ownership` 借用 `ui`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_OUT_OF_MEMORY`、`LNV_ERR_WRONG_THREAD`。
+  - `LnvResult lnv_table_view_get_selected_rows(const LnvUi *ui, LnvNode table_view, uint32_t *out_rows, uint32_t max_rows, uint32_t *out_total)`
+    - `@thread ui-thread`；`@ownership` 借用 `ui`，写入调用方缓冲 `out_rows` 与 `*out_total`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_WRONG_THREAD`。
+  - `LnvResult lnv_table_sort_index_async(const LnvJobExecutor *executor, LnvJobGroup *group, const LnvAllocator *allocator, uint32_t *indices, uint32_t *scratch, uint32_t count, LnvTableSortCmpFn cmp, void *cmp_user, const LnvAtomicU64 *cancel_epoch, uint64_t expected_epoch, LnvTableSortDoneFn on_done, void *done_user)`（`Rev3-OQ-1` 方案 A：`allocator` 为 `NULL` 时回退 `lnv_default_allocator()`；任务上下文在工作线程上释放，调用方传入的 `allocator` 必须可跨线程安全使用）：
+    - `@thread any`；`@ownership` 借用 `executor`、`allocator`（须持续有效且线程安全，直到 `on_done` 返回或 `lnv_job_group_wait` 结束）、`indices`、`scratch`（长度至少 `count`）、`cancel_epoch` 与回调用户指针；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_OUT_OF_MEMORY` 或 `executor` 提交错误；任务被取消时 `on_done` 收到 `LNV_ERR_PRECONDITION`。
+
 ### 2.6 `PropertyGrid`（`T5-UI-06`）
 
 - **定位**：面向工具/检查器场景的分分组、可搜索过滤、自动生成编辑器行（布尔开关、整数/浮点滑块或数字框、枚举下拉、颜色拾取触发、字符串输入、只读只显）的属性检视器。
@@ -296,12 +379,31 @@
       const char *name_utf8;
       const char *display_name_utf8;/* 可选，NULL 则用 name_utf8 */
       const char *description_utf8; /* 可选，悬停提示与无障碍描述 */
-      LnvValueType type;            /* 复用 ui.h LNV_VALUE_* */
+      LnvValueType type;            /* 复用 ui.h LNV_VALUE_*（无类型占位用 LNV_VALUE_NONE） */
       bool read_only;
       float min_value, max_value, step;
       const char *const *enum_names;
       uint32_t enum_count;
   } LnvPropertyEntry;
+
+  LNV_INLINE LnvPropertyEntry lnv_property_entry_default(void)
+  {
+      LnvPropertyEntry e;
+      e.size = (uint32_t)sizeof(LnvPropertyEntry);
+      e.id = 0u;
+      e.group_utf8 = NULL;
+      e.name_utf8 = NULL;
+      e.display_name_utf8 = NULL;
+      e.description_utf8 = NULL;
+      e.type = LNV_VALUE_NONE;
+      e.read_only = false;
+      e.min_value = 0.0f;
+      e.max_value = 0.0f;
+      e.step = 0.0f;
+      e.enum_names = NULL;
+      e.enum_count = 0u;
+      return e;
+  }
 
   typedef struct LnvPropertySourceVtbl {
       uint32_t size;
@@ -315,7 +417,26 @@
       const LnvPropertySourceVtbl *vtbl;
   };
   ```
-- **内置适配器**：提供 `lnv_property_source_from_ui_node(LnvUi *ui, LnvNode target, ...)`，可直接反射任意 `Lunivect::UI` 节点在 `metagen` 中登记的属性表，供 Gallery 与调试器使用。
+- **内置适配器与公共控件 API（`include/lunivect/ui_pro.h`，`@stability experimental`）**：
+  - 硬上限：`LNV_PROPERTY_GRID_MAX_ENTRIES = 4096u`。
+  - 元数据属性（`PropertyGrid.json`）：`filterText`（String，默认 `""`）、`showDescriptions`（Bool，默认 `true`）、`nameColumnRatio`（Float，默认 `0.42`，范围 `[0.15, 0.85]`）、`rowHeight`（Float，默认 `28.0`，最小 `16.0`）、`scrollOffset`（Point，默认 `[0.0, 0.0]`）。
+  - 事件：`onPropertyChange`（`LNV_UI_EVENT_PROPERTY_CHANGE`，冒泡路由）。
+  - `LnvResult lnv_property_grid_set_source(LnvUi *ui, LnvNode property_grid, LnvPropertySource *source)`
+    - `@thread ui-thread`；`@ownership` 借用 `ui` 与 `source`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_OUT_OF_MEMORY`、`LNV_ERR_WRONG_THREAD`。
+  - `LnvResult lnv_property_grid_refresh(LnvUi *ui, LnvNode property_grid)`
+    - `@thread ui-thread`；`@ownership` 借用 `ui`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_OUT_OF_MEMORY`、`LNV_ERR_WRONG_THREAD`。
+  - `LnvResult lnv_property_grid_visible_count(const LnvUi *ui, LnvNode property_grid, uint32_t *out_count)`
+    - `@thread ui-thread`；`@ownership` 借用 `ui`，写入 `*out_count`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_WRONG_THREAD`。
+  - `LnvResult lnv_property_grid_get_visible_entry(const LnvUi *ui, LnvNode property_grid, uint32_t visible_index, LnvPropertyEntry *out_entry, bool *out_is_group_header)`
+    - `@thread ui-thread`；`@ownership` 借用 `ui`，写入 `*out_entry` 与可选 `*out_is_group_header`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_NOT_FOUND`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_WRONG_THREAD`。
+  - `LnvResult lnv_property_grid_toggle_group(LnvUi *ui, LnvNode property_grid, const char *group_utf8)`
+    - `@thread ui-thread`；`@ownership` 借用 `ui` 与 `group_utf8`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_NOT_FOUND`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_OUT_OF_MEMORY`、`LNV_ERR_WRONG_THREAD`。
+  - `LnvResult lnv_property_grid_set_value(LnvUi *ui, LnvNode property_grid, uint32_t prop_id, const LnvValue *val)`
+    - `@thread ui-thread`；`@ownership` 借用 `ui` 与 `val`，只读属性返回 `LNV_ERR_UNSUPPORTED`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_NOT_FOUND`、`LNV_ERR_UNSUPPORTED`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_WRONG_THREAD`。
+  - `LnvResult lnv_property_source_from_ui_node(LnvUi *ui, LnvNode target, LnvPropertySource **out_source)`
+    - `@thread ui-thread`；`@ownership` 借用 `ui`，调用方拥有 `*out_source` 并须通过 `lnv_property_source_destroy` 释放；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_NOT_FOUND`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_OUT_OF_MEMORY`、`LNV_ERR_WRONG_THREAD`。
+  - `void lnv_property_source_destroy(LnvPropertySource *source)`
+    - `@thread ui-thread`；`@ownership` 交还 `source` 所有权并释放（允许 `NULL`）。
 
 ### 2.7 `DockSpace` 与布局序列化（`T5-UI-07`）
 
@@ -961,3 +1082,11 @@ LNV_API LnvResult lnv_ui_semantic_text_hit_test(const LnvUi *ui, LnvSemanticId i
 - **`Rev2-OQ-1`（已定案，Claude，2026-12-16：采用方案 A）**：新增 `LNV_ROLE_SPIN_BUTTON = 37u`，Windows UIA 映射至 `UIA_SpinnerControlTypeId` + `IRangeValueProvider` + `IValueProvider`。
 - **`Rev2-OQ-2`（已定案，Claude，2026-12-16：采用方案 A）**：提供专用 `lnv_rich_text_set_link_callback` 直接把 `uint64_t link_id` 传给应用回调。
 - **`Rev2-OQ-3`（已定案，Claude，2026-12-16：采用方案 A）**：忽略未知的高版本 `id`（仅校验 `utf8` 合法性与长度上限），其余合法条目正常生效，保证较新应用向旧版库传表时的向前兼容。
+
+---
+
+## 9. Revision 3 修订与开放问题（2026-12-16，`Rev3-OQ-1`）
+
+本修订（Revision 3）将 `T5-UI-06`（`TreeView`、`TableView`、`PropertyGrid`）实现所需但原 §2.4–§2.6 尚未逐一列出的控件函数、类型、常量与元数据属性全部补入规范，确保公共头文件严格对应已接受 RFC。
+
+- **`Rev3-OQ-1`（已定案，Claude，2026-12-16：采用方案 A）**：`lnv_table_sort_index_async` 增加 `const LnvAllocator *allocator` 参数（传 `NULL` 时回退 `lnv_default_allocator()`）。任务上下文在工作线程上释放，调用方传入的 `allocator` 必须能跨线程安全使用（`@thread any-thread`）。
