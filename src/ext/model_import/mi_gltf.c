@@ -75,7 +75,8 @@ static cgltf_result mi_cgltf_file_read_(const struct cgltf_memory_options *memor
     if (fc == NULL || !fc->allow_external || fc->fs == NULL || path == NULL || size == NULL || data == NULL) {
         return cgltf_result_file_not_found;
     }
-    if (lnv_mi_sanitize_uri_path_(fc->base_dir, path, norm, sizeof(norm)) != LNV_OK) {
+    /* cgltf already percent-decoded buffer.uri before calling file_options->read. */
+    if (lnv_mi_sanitize_rel_path_(fc->base_dir, path, norm, sizeof(norm)) != LNV_OK) {
         return cgltf_result_file_not_found;
     }
     if (fc->ext_read_bytes >= fc->ext_budget_bytes) return cgltf_result_out_of_memory;
@@ -841,6 +842,23 @@ static LnvResult mi_gltf_decode_cpu_(const void *data, size_t byte_len,
                     cgltf_accessor_read_float(cs->inverse_bind_matrices, ji, ds->ibms[ji].m, 16u);
                 } else {
                     ds->ibms[ji] = lnv_mat4_identity();
+                }
+            }
+        }
+        for (i = 0u; i < out_dec->node_count; ++i) {
+            int32_t mi = out_dec->nodes[i].mesh_idx;
+            int32_t si = out_dec->nodes[i].skin_idx;
+            if (mi >= 0 && si >= 0 && (uint32_t)mi < out_dec->mesh_count && (uint32_t)si < out_dec->skin_count) {
+                const MiGltfDecMesh_ *dm = &out_dec->meshes[mi];
+                uint32_t jcnt = out_dec->skins[si].joint_count;
+                if (dm->joints != NULL) {
+                    uint32_t jv;
+                    for (jv = 0u; jv < dm->total_v * 4u; ++jv) {
+                        if ((uint32_t)dm->joints[jv] >= jcnt) {
+                            r = LNV_ERR_INVALID_DATA;
+                            goto fail;
+                        }
+                    }
                 }
             }
         }

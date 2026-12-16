@@ -237,14 +237,14 @@
 |---|---|---|---|
 | T6-RFC-01 | `RFC-0022`：GPU 扩展（深度/模板、MSAA、Cube、计算、间接绘制、`2D_ARRAY` RT）与 `T4S-GPU-01` B-01–B-10 适配修订 | T4S-GPU-01 | done (CI)（PR #218、#226、#244，Accepted；状态行与 `DECISIONS.md` 已随 #226 同步，`T6-RFC-01b` 跨规范复核 10 项修订与 `Rev-OQ-1`–`3` 定案随 #244 合入） |
 | T6-ADR-01 | `ADR-0019`：D3D12 后端选型、D3D11/D3D12 选择规则与嵌入契约（R-13） | T4S-GPU-01, T6-RFC-01 | done (CI)（PR #219、#254、#255，Accepted；`T6-ADR-01b` 14 项官方规范复核修订与 `05-context` §4.1 同步随 #254 合入，`Rev-OQ-1/2` 定案措辞随 #255 合入） |
-| T6-ADR-02 | `ADR-0022`：3D 模型导入依赖选型（`cgltf` 与 OBJ） | — | not started |
-| T6-RFC-02 | `RFC-0024`：Render3D、Scene3D 与 Viewport3D 公共 API | T6-RFC-01, T6-ADR-02 | not started |
-| T6-DEP-01 | 3D 第三方依赖入库（`cgltf` 及可选 `D3D12MA`） | T6-ADR-01, T6-ADR-02 | in progress (Neon, 2026-12-15；`cgltf` v1.15 与 `D3D12MA` v3.3.1 已按官方标签入库，`MANIFEST.json`/`THIRD_PARTY_NOTICES.txt`/`deps.3d`/`shared.exports` 本地通过，待全平台 CI) |
-| T6-GPU-01 | RHI 公共层与既有三后端落地 `RFC-0022`（含 `specs/abi-1.0.json` 刷新与 `KI-073` 修复） | T6-RFC-01 | in progress (Neon, 2026-12-14；第 1 部分已合并 PR #226：`RFC-0022` B-01–B-09 落地、`KI-073` 修复、原子能力快照与 ABI 基线同步；第 2 部分 PR #268：深度/模板、MSAA、Cube/CubeArray、`cmd_copy_texture`；第 3 部分：计算管线、存储缓冲/只写存储纹理、计算通道与间接绘制/派发) |
-| T6-GPU-02 | D3D12 后端实现、DXIL 工具链、嵌入契约 `gpu_d3d12.h` 与 Golden | T6-ADR-01, T6-DEP-01, T6-GPU-01 | in progress (Neon, 2026-12-15；第 1 部分 PR #274 已合并：`tools/shaderc` SM 6.0 DXIL 与 PSO 门禁；第 2 部分 PR #275：设备/适配器 SM 6.0、队列、帧同步、D3D12MA + `LnvAllocator`、缓冲/纹理上传回读与拷贝、3D Subresource 屏障与 Placed RT/DS 初始化、交换链、GPU 计时；第 3 部分 PR #276：描述符堆与 2048 槽去重采样器堆、根签名派生与规范缓存、图形管线与绘制、`golden.d3d12` 30 场景金图；第 4 部分：深度/模板/MSAA/Cube/计算/间接绘制、设备丢失恢复、`gpu_d3d12.h` 宿主嵌入与 NV12/P010 平面导入、`examples/embed-d3d12`、`amalgamate.py`、`LNV_GPU_D3D12=OFF` 零链接守卫与 `specs/abi-1.0.json` 同步；已达 `implemented (untested on CI / Windows ARM64)`，待 4 部分全部合入 CI 后转 `done (CI)`) |
-| T6-R3D-01 | Render3D 核心（6a–6c：网格、相机、反向 Z、MSAA、PBR、光照、IBL、CSM 阴影、四后端 Golden） | T6-RFC-02, T6-GPU-01, T6-GPU-02 | implemented (untested on macOS Metal CI / GLES 3.0)（Neon, 2026-12-15；第 1 部分 PR #278 已合并；第 2 部分 PR #279 已合并；第 3 部分：2×2 2D 图集 CSM 回退、6 场景 3D 离屏 Golden 与三桌面 `LNV_ENABLE_RENDER3D=OFF` 正反证零链接守卫；待第 3 部分 CI 与 macOS Metal Golden 通过后转 `done (CI)`） |
+| T6-ADR-02 | `ADR-0022`：3D 模型导入依赖选型（`cgltf` 与 OBJ） | — | done (CI)（PR #263，Accepted） |
+| T6-RFC-02 | `RFC-0024`：Render3D、Scene3D 与 Viewport3D 公共 API | T6-RFC-01, T6-ADR-02 | done (CI)（PR #265，Accepted） |
+| T6-DEP-01 | 3D 第三方依赖入库（`cgltf` 及可选 `D3D12MA`） | T6-ADR-01, T6-ADR-02 | done (CI)（PR #267：`cgltf` v1.15 与 `D3D12MA` v3.3.1） |
+| T6-GPU-01 | RHI 公共层与既有三后端落地 `RFC-0022`（含 `specs/abi-1.0.json` 刷新与 `KI-073` 修复） | T6-RFC-01 | done (CI)（PR #226、#268、#269、#270） |
+| T6-GPU-02 | D3D12 后端实现、DXIL 工具链、嵌入契约 `gpu_d3d12.h` 与 Golden | T6-ADR-01, T6-DEP-01, T6-GPU-01 | done (CI)（PR #274、#275、#276、#277；未在 Windows ARM64 上测试） |
+| T6-R3D-01 | Render3D 核心（6a–6c：网格、相机、反向 Z、MSAA、PBR、光照、IBL、CSM 阴影、四后端 Golden） | T6-RFC-02, T6-GPU-01, T6-GPU-02 | done (CI)（PR #278、#279、#280、#283；GLES 3.0 待 `T7-GPU-01`） |
 | T6-R3D-02 | Render3D 进阶（6d–6f：骨骼蒙皮、变形目标、后处理、3D 粒子、自定义着色器） | T6-R3D-01 | done (CI)（Neon, 2026-12-16；PR #281、#282、#284：Phase 6d–6f 全部通过，GLES 3.0 实测待 `T7-GPU-01`） |
-| T6-S3D-01 | Scene3D 与 `Lunivect::Ext::ModelImport`（`cgltf`/OBJ + `fuzz_gltf`/`fuzz_obj`） | T6-DEP-01, T6-R3D-02 | implemented (untested on CI / macOS Metal / GLES 3.0)（Neon, 2026-12-16；第 1 部分 PR #285；第 2 部分 PR #286：补测、4 后端 Golden 与零链接守卫；第 3 部分：`Lunivect::Ext::ModelImport`（`cgltf` v1.15 + OBJ/MTL、沙盒 FS、原子回滚、`LnvS3dAsset` 逆序释放实测、`fuzz_gltf`/`fuzz_obj` 与 `LNV_ENABLE_MODEL_IMPORT=OFF` 零链接守卫），待全平台 CI 通过后转 `done (CI)`） |
+| T6-S3D-01 | Scene3D 与 `Lunivect::Ext::ModelImport`（`cgltf`/OBJ + `fuzz_gltf`/`fuzz_obj`） | T6-DEP-01, T6-R3D-02 | done (CI)（PR #285、#286、#287；`s3d_hierarchy_blend.png` Metal 参考图待 macOS CI 真实输出替换，GLES 3.0 待 `T7-GPU-01`） |
 | T6-VAL-01 | `Viewport3D`、`apps/model-viewer` 与 3D 性能基准（`B-R3D-MODEL`、`B-R3D-VOXEL`） | T6-S3D-01, T5-UI-07 | not started |
 
 ## Phase 7（OpenGL ES 3.0 / GL 3.3 后端、手势与移动端适配、非 Windows 无障碍、Windows ARM64 与低端兼容，目标版本 `0.7`）

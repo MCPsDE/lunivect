@@ -29,6 +29,7 @@ typedef struct LnvS3dNode_ {
     bool local_dirty;
     bool world_dirty;
     bool visible;
+    bool effective_visible;
 
     /* Components */
     LnvR3dMesh mesh;

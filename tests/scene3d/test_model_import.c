@@ -424,10 +424,106 @@ static void test_mi_security_and_rollback(void)
     mi_fx_destroy_(&f);
 }
 
+static void test_mi_gltf_joints_bounds_and_percent_uri(void)
+{
+    static const char k_pct_gltf[] =
+        "{\"asset\":{\"version\":\"2.0\"},"
+        "\"buffers\":[{\"uri\":\"my%25buf.bin\",\"byteLength\":44}],"
+        "\"bufferViews\":["
+        "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},"
+        "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":6}"
+        "],"
+        "\"accessors\":["
+        "{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,1,0]},"
+        "{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}"
+        "],"
+        "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}],"
+        "\"nodes\":[{\"mesh\":0}],"
+        "\"scenes\":[{\"nodes\":[0]}],\"scene\":0}";
+
+    static const char k_oob_joints_gltf[] =
+        "{\"asset\":{\"version\":\"2.0\"},"
+        "\"buffers\":[{\"uri\":\"skin.bin\",\"byteLength\":104}],"
+        "\"bufferViews\":["
+        "{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},"
+        "{\"buffer\":0,\"byteOffset\":36,\"byteLength\":12},"
+        "{\"buffer\":0,\"byteOffset\":48,\"byteLength\":48},"
+        "{\"buffer\":0,\"byteOffset\":96,\"byteLength\":6}"
+        "],"
+        "\"accessors\":["
+        "{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\",\"min\":[0,0,0],\"max\":[1,1,0]},"
+        "{\"bufferView\":1,\"componentType\":5121,\"count\":3,\"type\":\"VEC4\"},"
+        "{\"bufferView\":2,\"componentType\":5126,\"count\":3,\"type\":\"VEC4\"},"
+        "{\"bufferView\":3,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}"
+        "],"
+        "\"skins\":[{\"joints\":[0]}],"
+        "\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0,\"JOINTS_0\":1,\"WEIGHTS_0\":2},\"indices\":3}]}],"
+        "\"nodes\":[{\"mesh\":0,\"skin\":0}],"
+        "\"scenes\":[{\"nodes\":[0]}],\"scene\":0}";
+
+    uint8_t pct_bin[44];
+    uint8_t skin_bin[104];
+    const float pos[9] = {0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f};
+    const uint16_t idx[3] = {0u, 1u, 2u};
+    const uint8_t joints[12] = {1u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u};
+    const float weights[12] = {1.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f, 1.f, 0.f, 0.f, 0.f};
+    MiMemEntry_ pct_entries[1];
+    MiMemEntry_ skin_entries[1];
+    MiMemFs_ pct_mfs;
+    MiMemFs_ skin_mfs;
+    LnvFileSystem pct_fs;
+    LnvFileSystem skin_fs;
+    MiFx_ f;
+    LnvModelImportOptions opts = lnv_model_import_options_init();
+    LnvS3dAsset asset = {0};
+    uint64_t base_live;
+
+    memset(pct_bin, 0, sizeof(pct_bin));
+    memcpy(pct_bin, pos, sizeof(pos));
+    memcpy(pct_bin + 36, idx, sizeof(idx));
+    pct_entries[0].name = "my%buf.bin";
+    pct_entries[0].data = pct_bin;
+    pct_entries[0].size = sizeof(pct_bin);
+    pct_mfs.entries = pct_entries;
+    pct_mfs.count = 1u;
+    pct_fs = mi_make_mem_fs_(&pct_mfs);
+
+    memset(skin_bin, 0, sizeof(skin_bin));
+    memcpy(skin_bin, pos, sizeof(pos));
+    memcpy(skin_bin + 36, joints, sizeof(joints));
+    memcpy(skin_bin + 48, weights, sizeof(weights));
+    memcpy(skin_bin + 96, idx, sizeof(idx));
+    skin_entries[0].name = "skin.bin";
+    skin_entries[0].data = skin_bin;
+    skin_entries[0].size = sizeof(skin_bin);
+    skin_mfs.entries = skin_entries;
+    skin_mfs.count = 1u;
+    skin_fs = mi_make_mem_fs_(&skin_mfs);
+
+    LNV_REQUIRE(mi_fx_init_(&f));
+    base_live = f.alloc.live_bytes;
+    opts.allow_external_files = true;
+
+    LNV_CHECK(lnv_model_import_gltf_memory(
+        f.scene, k_oob_joints_gltf, sizeof(k_oob_joints_gltf) - 1u, &skin_fs, NULL, &opts, &asset, NULL) == LNV_ERR_INVALID_DATA);
+    LNV_CHECK(asset.id == 0u);
+    LNV_CHECK(f.alloc.live_bytes == base_live);
+
+    LNV_CHECK(lnv_model_import_gltf_memory(
+        f.scene, k_pct_gltf, sizeof(k_pct_gltf) - 1u, &pct_fs, NULL, &opts, &asset, NULL) == LNV_OK);
+    LNV_CHECK(asset.id != 0u);
+    lnv_s3d_asset_destroy(f.scene, asset);
+    asset.id = 0u;
+
+    mi_fx_destroy_(&f);
+    LNV_CHECK(f.alloc.live_bytes == 0u);
+}
+
 LNV_TEST_SUITE(model_import) = {
     {"ext.model_import.gltf_asset_lifecycle", test_mi_gltf_asset_lifecycle},
     {"ext.model_import.gltf_padded_data_uri_images", test_mi_gltf_padded_data_uri_images},
     {"ext.model_import.obj_mtl_and_locale", test_mi_obj_mtl_and_locale},
     {"ext.model_import.security_and_rollback", test_mi_security_and_rollback},
+    {"ext.model_import.gltf_joints_bounds_and_percent_uri", test_mi_gltf_joints_bounds_and_percent_uri},
 };
 LNV_TEST_SUITE_COUNT(model_import);

@@ -5,6 +5,30 @@
 
 ---
 
+## 2026-12-16 · Neon · 汇总：Phase 6 GPU/D3D12/Render3D/Scene3D/ModelImport 合入、`KNOWN_ISSUES` 逐条化与 `T5-QA-01` 完成
+
+### 当前 `main` 已合并里程碑（截至 `e46c0993`，只记录已合并事实）
+
+- **`T5-QA-01` 与 `KNOWN_ISSUES` 逐条文件化迁移（`done (CI)`）**：
+  - `#248` 完成 `docs/known-issues/KI-<NNN>.md` 逐条迁移与 `tools/known_issues.py` 快照生成；
+  - 完成剩余 UI、Media、GPU 等全部审查缺陷修复与复核（含 `#249`、`#253`、`#259`–`#262`、`#271` 等）。
+- **Phase 6 3D 与 D3D12 主线合入（`done (CI)`，GLES 3.0 实测待 `T7-GPU-01`）**：
+  - **先行规范与依赖**：`T6-ADR-02`（`ADR-0022` `#263`）、`T6-RFC-02`（`RFC-0024` `#265`）、`T7-ADR-01`（`ADR-0020` `#264`）、`T5-ADR-01`（`ADR-0021` `#266`）、`T6-DEP-01`（`cgltf` v1.15 + `D3D12MA` v3.3.1 `#267`）；
+  - **RHI 扩展与 D3D12 后端**：`T6-GPU-01`（`#226`、`#268`–`#270`）与 `T6-GPU-02`（`#274`–`#277`；D3D12 未在 Windows ARM64 上测试）；
+  - **Render3D（Phase 6a–6f）**：`T6-R3D-01`（`#278`–`#280`、`#283` macOS Metal 参考图更新）与 `T6-R3D-02`（`#281`、`#282`、`#284`）；
+  - **Scene3D 与 ModelImport**：`T6-S3D-01` 第 1–3 部分（`#285`–`#287`；`KI-171` 于 #287 CI run `49644438605` 验证通过；`s3d_hierarchy_blend.png` Metal 参考图待 macOS CI 真实输出替换）。
+- **本汇总 PR 跟进项**：
+  - `s3d_node_effective_visible_` 合并进 `lnv_s3d_flush_transforms_` 拓扑遍历（O(节点数)）；
+  - `ModelImport`：`JOINTS_0` 对照 `skin->joints_count` 越界校验（`LNV_ERR_INVALID_DATA`）与 `mi_cgltf_file_read_` 去除重复 URI 解码（允许合法 `%25` 文件名）；
+  - `KI-171` 标注验证 run ID，刷新 `TASKS.md` Phase 6 状态行与 `KNOWN_ISSUES.md` 快照。
+
+### 接下来工作方向
+1. 获取 macOS CI 产出的真实 `s3d_hierarchy_blend.png` 并替换 `tests/golden/ref/metal/s3d_hierarchy_blend.png`（同时移除 `ci.yml` 临时上传步骤）。
+2. 主线推进 `T5-UI-05` → `T5-UI-06` → `T5-UI-07`（专业控件与多视口，`RFC-0023`），随后衔接 `T6-VAL-01`。
+3. 并行推进 `T7-GPU-01`（OpenGL ES 3.0 / 桌面 OpenGL 3.3 后端，`ADR-0020`），解锁 Render3D/Scene3D 的 GLES 实测。
+
+---
+
 ## 2026-12-15 · Neon · 汇总：G-07 27/27 PASS、Phase 5–7 先行规范复核与 `T5-QA-01` 审计修复进展
 
 ### 当前 `main` 已合并里程碑（截至 `91e0b543`，只记录已合并事实）

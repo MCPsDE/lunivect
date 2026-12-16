@@ -124,6 +124,7 @@ LnvResult lnv_mi_push_mesh_(LnvMiTracker_ *tr, LnvR3dMesh h);
 LnvResult lnv_mi_push_texture_(LnvMiTracker_ *tr, LnvGpuTexture h);
 LnvResult lnv_mi_push_sampler_(LnvMiTracker_ *tr, LnvGpuSampler h);
 
+LnvResult lnv_mi_sanitize_rel_path_(const char *base_dir, const char *rel_path, char *out_buf, size_t out_cap);
 LnvResult lnv_mi_sanitize_uri_path_(const char *base_dir, const char *uri, char *out_buf, size_t out_cap);
 LnvResult lnv_mi_read_sandbox_file_(const LnvFileSystem *fs, const char *path, uint64_t max_bytes,
                                     const LnvAllocator *alloc, void **out_data, size_t *out_size);
