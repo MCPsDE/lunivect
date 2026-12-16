@@ -14107,6 +14107,12 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_ui_set_string_overrides",
+          "header": "lunivect/ui.h",
+          "signature": "LNV_API LnvResult lnv_ui_set_string_overrides(LnvUi *ui, const LnvUiStringEntry *entries, uint32_t count);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_list_view_set_model",
           "header": "lunivect/ui.h",
           "signature": "LNV_API LnvResult lnv_list_view_set_model(LnvUi *ui, LnvNode list_view, LnvListModel *model);",
@@ -14299,6 +14305,24 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_spin_box_set_value",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_spin_box_set_value(LnvUi *ui, LnvNode node, double value);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_spin_box_get_value",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_spin_box_get_value(const LnvUi *ui, LnvNode node, double *out_value);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_spin_box_set_range",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_spin_box_set_range(LnvUi *ui, LnvNode node, double min_val, double max_val, double step, int32_t decimals);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_ui_register_widget_menu_separator",
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_menu_separator(LnvUi *ui);",
@@ -14423,6 +14447,12 @@
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_slider(LnvUi *ui);",
           "stability": "stable"
+        },
+        {
+          "name": "lnv_ui_register_widget_spin_box",
+          "header": "lunivect/ui_widgets.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_widget_spin_box(LnvUi *ui);",
+          "stability": "experimental"
         },
         {
           "name": "lnv_ui_register_widget_split_view",
@@ -14844,6 +14874,16 @@
         },
         {
           "name": "LnvUiCanvasDrawFn",
+          "header": "lunivect/ui.h",
+          "stability": "stable"
+        },
+        {
+          "name": "LnvUiStringId",
+          "header": "lunivect/ui.h",
+          "stability": "stable"
+        },
+        {
+          "name": "LnvUiStringEntry",
           "header": "lunivect/ui.h",
           "stability": "stable"
         },
@@ -15827,6 +15867,12 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_ROLE_SPIN_BUTTON",
+          "header": "lunivect/ui.h",
+          "value": "37u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_SEM_STATE_CHECKED",
           "header": "lunivect/ui.h",
           "value": "0x001u",
@@ -16241,6 +16287,72 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_UI_STR_CUT",
+          "header": "lunivect/ui.h",
+          "value": "0u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_COPY",
+          "header": "lunivect/ui.h",
+          "value": "1u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_PASTE",
+          "header": "lunivect/ui.h",
+          "value": "2u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_SELECT_ALL",
+          "header": "lunivect/ui.h",
+          "value": "3u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_COMBO_EMPTY",
+          "header": "lunivect/ui.h",
+          "value": "4u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_TOAST_DISMISS",
+          "header": "lunivect/ui.h",
+          "value": "5u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_SPIN_INCREMENT",
+          "header": "lunivect/ui.h",
+          "value": "6u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_SPIN_DECREMENT",
+          "header": "lunivect/ui.h",
+          "value": "7u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_MAX_ENTRY_BYTES",
+          "header": "lunivect/ui.h",
+          "value": "1024u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_MAX_ENTRIES",
+          "header": "lunivect/ui.h",
+          "value": "256u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_STR_MAX_TOTAL_BYTES",
+          "header": "lunivect/ui.h",
+          "value": "65536u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_LIST_NO_INDEX",
           "header": "lunivect/ui.h",
           "value": "UINT32_MAX",
@@ -16616,6 +16728,12 @@
           "name": "LNV_WIDGET_TOAST",
           "header": "lunivect/ui_widgets.h",
           "value": "35u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_WIDGET_SPIN_BOX",
+          "header": "lunivect/ui_widgets.h",
+          "value": "36u",
           "stability": "stable"
         },
         {
@@ -17414,6 +17532,12 @@
           "name": "LNV_PROP_SEVERITY",
           "header": "lunivect/ui_widgets.h",
           "value": "133u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_DECIMALS",
+          "header": "lunivect/ui_widgets.h",
+          "value": "134u",
           "stability": "stable"
         },
         {

@@ -388,6 +388,7 @@ typedef uint32_t LnvSemanticRole;
 #define LNV_ROLE_TABLE_HEADER 34u
 #define LNV_ROLE_DOCK_SPACE 35u
 #define LNV_ROLE_GRAPH 36u
+#define LNV_ROLE_SPIN_BUTTON 37u
 
 #define LNV_SEM_STATE_CHECKED 0x001u
 #define LNV_SEM_STATE_MIXED 0x002u
@@ -1920,6 +1921,42 @@ LNV_API LnvResult lnv_ui_semantic_text_rects(const LnvUi *ui, LnvSemanticId id,
  */
 LNV_API LnvResult lnv_ui_semantic_text_hit_test(const LnvUi *ui, LnvSemanticId id,
                                                 LnvVec2 point_dip, uint32_t *out_byte_offset);
+
+/* ==== Built-in UI String Override Table (RFC-0023 §8.3) ====================================== */
+
+typedef uint32_t LnvUiStringId;
+#define LNV_UI_STR_CUT            0u /* "Cut"        — TextField / TextArea context menu & command */
+#define LNV_UI_STR_COPY           1u /* "Copy"       — TextField / TextArea / RichText context menu & command */
+#define LNV_UI_STR_PASTE          2u /* "Paste"      — TextField / TextArea context menu & command */
+#define LNV_UI_STR_SELECT_ALL     3u /* "Select All" — TextField / TextArea context menu & command */
+#define LNV_UI_STR_COMBO_EMPTY    4u /* "No items"   — ComboBox empty dropdown placeholder */
+#define LNV_UI_STR_TOAST_DISMISS  5u /* "Dismiss"    — Toast dismiss button label & accessible name */
+#define LNV_UI_STR_SPIN_INCREMENT 6u /* "Increment"  — SpinBox increment button accessible name */
+#define LNV_UI_STR_SPIN_DECREMENT 7u /* "Decrement"  — SpinBox decrement button accessible name */
+
+#define LNV_UI_STR_MAX_ENTRY_BYTES 1024u
+#define LNV_UI_STR_MAX_ENTRIES     256u
+#define LNV_UI_STR_MAX_TOTAL_BYTES 65536u
+
+typedef struct LnvUiStringEntry {
+    LnvUiStringId id;
+    const char *utf8;   /* valid NUL-terminated UTF-8 string */
+} LnvUiStringEntry;
+
+/**
+ * Replace the UI's built-in string override table with a validated deep copy of `entries[0..count-1]`.
+ * Unspecified IDs fall back to built-in English; unknown future IDs are ignored.
+ * Duplicate known IDs in the same call return LNV_ERR_INVALID_ARGUMENT.
+ * Passing `(ui, NULL, 0)` clears all overrides. Marks affected widgets dirty for layout and semantics.
+ * On validation or allocation failure, the previous override table remains intact.
+ * @thread ui-thread
+ * @ownership Copies all UTF-8 strings into ui-owned storage; caller may free entries immediately.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_LIMIT_EXCEEDED,
+ *         LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_set_string_overrides(LnvUi *ui,
+                                              const LnvUiStringEntry *entries, uint32_t count);
 
 /* ==== Phase 3 Extended Widgets: LnvListModel, ListView & SplitView (RFC-0014) ================ */
 

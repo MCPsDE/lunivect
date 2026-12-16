@@ -572,6 +572,13 @@ void lnv_ui_destroy(LnvUi *ui)
         ui->fonts = NULL;
     }
     lnv_uireg_destroy_(ui);
+    for (cursor = 0u; cursor < 8u; ++cursor) {
+        if (ui->string_overrides[cursor] != NULL) {
+            lnv_free(alloc, ui->string_overrides[cursor], ui->string_override_caps[cursor], 1u);
+            ui->string_overrides[cursor] = NULL;
+            ui->string_override_caps[cursor] = 0u;
+        }
+    }
     lnv_handle_table_destroy(&ui->nodes);
     lnv_uival_pool_destroy_(&ui->strings);
     lnv_vec_destroy(&ui->split_scratch);
@@ -1293,4 +1300,106 @@ void *lnv_node_user(const LnvUi *ui, LnvNode node)
 {
     const LnvUiNode_ *n = (ui != NULL && lnv_context_check_thread(ui->ctx) == LNV_OK) ? lnv_ui_get_node_(ui, node) : NULL;
     return n != NULL ? n->user : NULL;
+}
+
+/* ==== Built-in UI String Override Table (RFC-0023 §8.3) ====================================== */
+
+static const char *const k_lnv_builtin_strs_[8] = {
+    "Cut",        /* LNV_UI_STR_CUT */
+    "Copy",       /* LNV_UI_STR_COPY */
+    "Paste",      /* LNV_UI_STR_PASTE */
+    "Select All", /* LNV_UI_STR_SELECT_ALL */
+    "No items",   /* LNV_UI_STR_COMBO_EMPTY */
+    "Dismiss",    /* LNV_UI_STR_TOAST_DISMISS */
+    "Increment",  /* LNV_UI_STR_SPIN_INCREMENT */
+    "Decrement",  /* LNV_UI_STR_SPIN_DECREMENT */
+};
+
+const char *lnv_ui_get_builtin_str_(const LnvUi *ui, LnvUiStringId id)
+{
+    if (id < 8u) {
+        if (ui != NULL && ui->string_overrides[id] != NULL) return ui->string_overrides[id];
+        return k_lnv_builtin_strs_[id];
+    }
+    return "";
+}
+
+LnvResult lnv_ui_set_string_overrides(LnvUi *ui, const LnvUiStringEntry *entries, uint32_t count)
+{
+    char *next_strs[8];
+    size_t next_caps[8];
+    bool seen[8];
+    size_t total_bytes = 0u;
+    uint32_t i, cursor = 0u;
+    uint64_t raw = 0u;
+    void *payload = NULL;
+    LnvResult r;
+
+    if (ui == NULL || (entries == NULL && count > 0u)) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_ui_enter_(ui, "lnv_ui_set_string_overrides");
+    if (r != LNV_OK) return r;
+    if (count > LNV_UI_STR_MAX_ENTRIES) return LNV_ERR_LIMIT_EXCEEDED;
+
+    memset(next_strs, 0, sizeof(next_strs));
+    memset(next_caps, 0, sizeof(next_caps));
+    memset(seen, 0, sizeof(seen));
+
+    for (i = 0u; i < count; ++i) {
+        LnvUiStringId id = entries[i].id;
+        const char *s = entries[i].utf8;
+        size_t len;
+        if (s == NULL) {
+            r = LNV_ERR_INVALID_ARGUMENT;
+            goto fail;
+        }
+        len = strlen(s);
+        if (len > LNV_UI_STR_MAX_ENTRY_BYTES || total_bytes > LNV_UI_STR_MAX_TOTAL_BYTES - len) {
+            r = LNV_ERR_LIMIT_EXCEEDED;
+            goto fail;
+        }
+        total_bytes += len;
+        if (!lnv_utf8_validate(s, len, NULL)) {
+            r = LNV_ERR_INVALID_DATA;
+            goto fail;
+        }
+        if (id < 8u) {
+            if (seen[id]) {
+                r = LNV_ERR_INVALID_ARGUMENT;
+                goto fail;
+            }
+            seen[id] = true;
+            next_caps[id] = len + 1u;
+            next_strs[id] = (char *)lnv_alloc(ui->alloc, next_caps[id], 1u);
+            if (next_strs[id] == NULL) {
+                r = LNV_ERR_OUT_OF_MEMORY;
+                goto fail;
+            }
+            memcpy(next_strs[id], s, len + 1u);
+        }
+        /* Unknown future IDs (>= 8u) are validated above and ignored per RFC-0023 §8.4 Rev2-OQ-3. */
+    }
+
+    for (i = 0u; i < 8u; ++i) {
+        if (ui->string_overrides[i] != NULL) {
+            lnv_free(ui->alloc, ui->string_overrides[i], ui->string_override_caps[i], 1u);
+        }
+        ui->string_overrides[i] = next_strs[i];
+        ui->string_override_caps[i] = next_caps[i];
+    }
+
+    while (lnv_handle_table_next(&ui->nodes, &cursor, &raw, &payload)) {
+        LnvUiNode_ *n = (LnvUiNode_ *)payload;
+        if (n != NULL && n->widget_id >= LNV_WIDGET_TEXT_FIELD) {
+            LnvNode node_h = {raw};
+            lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
+            lnv_uisem_notify_name_(ui, lnv_semantic_id_node(node_h));
+        }
+    }
+    return LNV_OK;
+
+fail:
+    for (i = 0u; i < 8u; ++i) {
+        if (next_strs[i] != NULL) lnv_free(ui->alloc, next_strs[i], next_caps[i], 1u);
+    }
+    return r;
 }

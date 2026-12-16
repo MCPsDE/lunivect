@@ -34,7 +34,8 @@
     "VideoView": 32,
     "TextArea": 33,
     "ComboBox": 34,
-    "Toast": 35
+    "Toast": 35,
+    "SpinBox": 36
   },
   "properties": {
     "Absolute.bottom": 1,
@@ -169,7 +170,8 @@
     "maxVisible": 130,
     "open": 131,
     "placement": 132,
-    "severity": 133
+    "severity": 133,
+    "decimals": 134
   },
   "events": {
     "onChange": 256,

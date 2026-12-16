@@ -29,6 +29,7 @@
     "Row",
     "ScrollView",
     "Slider",
+    "SpinBox",
     "SplitView",
     "Stack",
     "Switch",
@@ -531,6 +532,33 @@
         "max",
         "step",
         "orientation"
+      ],
+      "events": [
+        "onChange",
+        "onValueCommitted"
+      ],
+      "states": [
+        "hover",
+        "pressed",
+        "focused",
+        "focusVisible",
+        "disabled"
+      ]
+    },
+    "SpinBox": {
+      "id": 36,
+      "base": "Control",
+      "abstract": false,
+      "category": "input",
+      "content": "none",
+      "focusable": true,
+      "summary": "Numeric spin box with double-precision internal state, locale-independent parsing, and step rounding.",
+      "properties": [
+        "value",
+        "min",
+        "max",
+        "step",
+        "decimals"
       ],
       "events": [
         "onChange",

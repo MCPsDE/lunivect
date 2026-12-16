@@ -420,6 +420,26 @@
       ]
     },
     {
+      "name": "SpinBox",
+      "id": 36,
+      "base": "Control",
+      "abstract": false,
+      "category": "input",
+      "content": "none",
+      "summary": "Numeric spin box with double-precision internal state, locale-independent parsing, and step rounding.",
+      "properties": [
+        "value",
+        "min",
+        "max",
+        "step",
+        "decimals"
+      ],
+      "events": [
+        "onChange",
+        "onValueCommitted"
+      ]
+    },
+    {
       "name": "SplitView",
       "id": 26,
       "base": "Control",

@@ -11,6 +11,7 @@
 
 #define LNV_WCB_MAX_ITEMS 65536u
 #define LNV_WCB_MAX_ITEM_BYTES (1u << 20)
+#define LNV_WCB_MAX_FILTER_BYTES 1024u
 #define LNV_WCB_ROW_HEIGHT 32.0f
 
 typedef struct LnvWcbPopupCtx_ {
@@ -448,6 +449,12 @@ static bool lnv_wcb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         (lnv_wcb_bool_(self->ui, n, LNV_PROP_EDITABLE) || lnv_wcb_bool_(self->ui, n, LNV_PROP_FILTERABLE))) {
         const char *ins = event->input->u.text.text;
         size_t ins_len = strlen(ins);
+        size_t room = (st->filter_len < LNV_WCB_MAX_FILTER_BYTES) ? (LNV_WCB_MAX_FILTER_BYTES - st->filter_len) : 0u;
+        if (ins_len > room) {
+            ins_len = room;
+            while (ins_len > 0u && (((uint8_t)ins[ins_len]) & 0xC0u) == 0x80u) --ins_len;
+        }
+        if (ins_len == 0u) return true;
         if (st->filter_len + ins_len + 1u > st->filter_cap) {
             size_t nc = st->filter_cap > 0u ? st->filter_cap * 2u : 64u;
             char *nb;

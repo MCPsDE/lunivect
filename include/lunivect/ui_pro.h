@@ -214,6 +214,41 @@ LNV_API LnvResult lnv_toast_host_dismiss(LnvUi *ui, LnvNode host, uint64_t toast
  */
 LNV_API LnvResult lnv_toast_host_clear(LnvUi *ui, LnvNode host);
 
+/* ==== SpinBox (RFC-0023 §8.1) ================================================================ */
+
+/**
+ * Set the SpinBox numeric value (clamped to `[min, max]`; NaN falls back to `min`).
+ * Updates state and synced Float property without dispatching `onChange` (matches Slider).
+ * @thread ui-thread
+ * @ownership Borrows `ui`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_spin_box_set_value(LnvUi *ui, LnvNode node, double value);
+
+/**
+ * Read the current SpinBox double-precision value.
+ * @thread ui-thread
+ * @ownership Borrows `ui`; writes `*out_value`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_spin_box_get_value(const LnvUi *ui, LnvNode node, double *out_value);
+
+/**
+ * Configure SpinBox range, step, and display decimal places (`0..15`).
+ * Requires `isfinite(min_val)`, `isfinite(max_val)`, `min_val <= max_val`, `isfinite(step)`,
+ * `step > 0.0`, and `0 <= decimals <= 15`; otherwise returns `LNV_ERR_INVALID_ARGUMENT` without
+ * mutating state. Re-clamps current value to `[min_val, max_val]` without dispatching `onChange`.
+ * @thread ui-thread
+ * @ownership Borrows `ui`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_spin_box_set_range(LnvUi *ui, LnvNode node,
+                                         double min_val, double max_val,
+                                         double step, int32_t decimals);
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_UI_PRO_H */

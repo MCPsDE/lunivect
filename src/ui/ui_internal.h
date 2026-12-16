@@ -536,6 +536,10 @@ struct LnvUi {
     bool sem_overflowed;         /* collapsed to root STRUCTURE_CHANGED when hitting 4096 */
     bool sem_focus_pending;      /* explicit focus event recorded this frame */
     LnvSemanticId sem_last_focus;/* last observed semantic focus */
+
+    /* Built-in UI string override table (RFC-0023 §8.3) */
+    char *string_overrides[8];
+    size_t string_override_caps[8];
 };
 
 /* ==== Generated Built-in Widget & Theme Tables =============================================== */
@@ -567,6 +571,7 @@ extern const LnvWidgetClassDesc lnv_meta_widget_text_field_;
 extern const LnvWidgetClassDesc lnv_meta_widget_text_area_;
 extern const LnvWidgetClassDesc lnv_meta_widget_combo_box_;
 extern const LnvWidgetClassDesc lnv_meta_widget_toast_;
+extern const LnvWidgetClassDesc lnv_meta_widget_spin_box_;
 extern const LnvWidgetClassDesc lnv_meta_widget_list_view_;
 extern const LnvWidgetClassDesc lnv_meta_widget_split_view_;
 extern const LnvWidgetClassDesc lnv_meta_widget_menu_;
@@ -792,6 +797,9 @@ LnvRect lnv_wvv_compute_fit_rect_(LnvRect cr, float nat_w, float nat_h, uint32_t
 /* widgets/widget_text_area.c (internal test/fuzz hooks, T5-UI-05) */
 LnvResult lnv_text_area_set_undo_budget_for_test_(LnvUi *ui, LnvNode node, size_t max_bytes);
 LnvResult lnv_text_area_verify_for_test_(const LnvUi *ui, LnvNode node);
+
+/* ui_tree.c: built-in string override lookup (RFC-0023 §8.3) */
+const char *lnv_ui_get_builtin_str_(const LnvUi *ui, LnvUiStringId id);
 
 /* Saturating signed int64 addition for nanosecond deadlines (prevents UB/negative wrap near INT64_MAX). */
 static inline int64_t lnv_ui_deadline_add_(int64_t base, int64_t delta)

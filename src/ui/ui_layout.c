@@ -1729,13 +1729,14 @@ LnvResult lnv_ui_register_builtin_widgets(LnvUi *ui, uint32_t groups)
         }
     }
     if ((groups & LNV_WIDGETS_PRO) != 0u) {
-        static LnvResult (*const fns[3])(LnvUi *) = {
+        static LnvResult (*const fns[4])(LnvUi *) = {
             lnv_ui_register_widget_text_area,
             lnv_ui_register_widget_combo_box,
             lnv_ui_register_widget_toast,
+            lnv_ui_register_widget_spin_box,
         };
         uint32_t i;
-        for (i = 0u; i < 3u; ++i) {
+        for (i = 0u; i < 4u; ++i) {
             r = fns[i](ui);
             if (r != LNV_OK && r != LNV_ERR_ALREADY_EXISTS) return r;
         }

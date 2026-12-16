@@ -583,6 +583,7 @@ typedef uint32_t LnvSemanticRole;
 #define LNV_ROLE_TABLE_HEADER 34u
 #define LNV_ROLE_DOCK_SPACE 35u
 #define LNV_ROLE_GRAPH 36u
+#define LNV_ROLE_SPIN_BUTTON 37u
 ```
 
 ```c
@@ -2695,6 +2696,58 @@ on semantic node `id` (RFC-0023 §4.2). Password fields always return `0` when i
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
+### Built-in UI String Override Table (RFC-0023 §8.3)
+
+#### `LnvUiStringId`
+
+```c
+typedef uint32_t LnvUiStringId;
+```
+
+```c
+#define LNV_UI_STR_CUT            0u /* "Cut"        — TextField / TextArea context menu & command */
+#define LNV_UI_STR_COPY           1u /* "Copy"       — TextField / TextArea / RichText context menu & command */
+#define LNV_UI_STR_PASTE          2u /* "Paste"      — TextField / TextArea context menu & command */
+#define LNV_UI_STR_SELECT_ALL     3u /* "Select All" — TextField / TextArea context menu & command */
+#define LNV_UI_STR_COMBO_EMPTY    4u /* "No items"   — ComboBox empty dropdown placeholder */
+#define LNV_UI_STR_TOAST_DISMISS  5u /* "Dismiss"    — Toast dismiss button label & accessible name */
+#define LNV_UI_STR_SPIN_INCREMENT 6u /* "Increment"  — SpinBox increment button accessible name */
+#define LNV_UI_STR_SPIN_DECREMENT 7u /* "Decrement"  — SpinBox decrement button accessible name */
+```
+
+```c
+#define LNV_UI_STR_MAX_ENTRY_BYTES 1024u
+#define LNV_UI_STR_MAX_ENTRIES     256u
+#define LNV_UI_STR_MAX_TOTAL_BYTES 65536u
+```
+
+#### `LnvUiStringEntry`
+
+```c
+typedef struct LnvUiStringEntry {
+    LnvUiStringId id;
+    const char *utf8;   /* valid NUL-terminated UTF-8 string */
+} LnvUiStringEntry;
+```
+
+#### `lnv_ui_set_string_overrides`
+
+```c
+LNV_API LnvResult lnv_ui_set_string_overrides(LnvUi *ui,
+                                              const LnvUiStringEntry *entries, uint32_t count);
+```
+
+Replace the UI's built-in string override table with a validated deep copy of `entries[0..count-1]`.
+Unspecified IDs fall back to built-in English; unknown future IDs are ignored.
+Duplicate known IDs in the same call return LNV_ERR_INVALID_ARGUMENT.
+Passing `(ui, NULL, 0)` clears all overrides. Marks affected widgets dirty for layout and semantics.
+On validation or allocation failure, the previous override table remains intact.
+@thread ui-thread
+@ownership Copies all UTF-8 strings into ui-owned storage; caller may free entries immediately.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_LIMIT_EXCEEDED,
+        LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
 ### Phase 3 Extended Widgets: LnvListModel, ListView & SplitView (RFC-0014)
 
 ```c
@@ -3397,6 +3450,50 @@ Dismiss and clear all active and queued toast notifications in `host`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
+### SpinBox (RFC-0023 §8.1)
+
+#### `lnv_spin_box_set_value`
+
+```c
+LNV_API LnvResult lnv_spin_box_set_value(LnvUi *ui, LnvNode node, double value);
+```
+
+Set the SpinBox numeric value (clamped to `[min, max]`; NaN falls back to `min`).
+Updates state and synced Float property without dispatching `onChange` (matches Slider).
+@thread ui-thread
+@ownership Borrows `ui`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_spin_box_get_value`
+
+```c
+LNV_API LnvResult lnv_spin_box_get_value(const LnvUi *ui, LnvNode node, double *out_value);
+```
+
+Read the current SpinBox double-precision value.
+@thread ui-thread
+@ownership Borrows `ui`; writes `*out_value`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_spin_box_set_range`
+
+```c
+LNV_API LnvResult lnv_spin_box_set_range(LnvUi *ui, LnvNode node,
+                                         double min_val, double max_val,
+                                         double step, int32_t decimals);
+```
+
+Configure SpinBox range, step, and display decimal places (`0..15`).
+Requires `isfinite(min_val)`, `isfinite(max_val)`, `min_val <= max_val`, `isfinite(step)`,
+`step > 0.0`, and `0 <= decimals <= 15`; otherwise returns `LNV_ERR_INVALID_ARGUMENT` without
+mutating state. Re-clamps current value to `[min_val, max_val]` without dispatching `onChange`.
+@thread ui-thread
+@ownership Borrows `ui`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
 ## `lunivect/ui_widgets.h`
 
 Lunivect UI - generated built-in widget, property, and event IDs (RFC-0011 §13.3).
@@ -3449,6 +3546,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_TEXT_AREA 33u
 #define LNV_WIDGET_COMBO_BOX 34u
 #define LNV_WIDGET_TOAST 35u
+#define LNV_WIDGET_SPIN_BOX 36u
 ```
 
 ### Built-in property IDs
@@ -3587,6 +3685,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_OPEN 131u
 #define LNV_PROP_PLACEMENT 132u
 #define LNV_PROP_SEVERITY 133u
+#define LNV_PROP_DECIMALS 134u
 ```
 
 ### Built-in widget event IDs
@@ -3858,6 +3957,18 @@ Register the built-in `Slider` widget class on `ui` (RFC-0011 §6).
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
 @stability stable
+
+#### `lnv_ui_register_widget_spin_box`
+
+```c
+LNV_API LnvResult lnv_ui_register_widget_spin_box(LnvUi *ui);
+```
+
+Register the built-in `SpinBox` widget class on `ui` (RFC-0011 §6).
+@thread ui-thread
+@ownership Borrows `ui`; static class metadata is owned by the library.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
 
 #### `lnv_ui_register_widget_split_view`
 

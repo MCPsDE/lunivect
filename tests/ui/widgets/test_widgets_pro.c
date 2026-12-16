@@ -501,6 +501,99 @@ static void test_pro_toast_queue_eviction_and_live(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+static void spin_on_change_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    uint32_t *cnt = (uint32_t *)user;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    (*cnt)++;
+}
+
+static void test_pro_spin_box_double_precision_and_validation(void)
+{
+    ProFx_ f;
+    LnvNode sb = {0};
+    double val = 0.0;
+    uint32_t changes = 0u;
+    LnvEvent kev;
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_SPIN_BOX, &sb) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, sb));
+    LNV_CHECK_OK(lnv_node_on(f.ui, sb, LNV_UI_EVENT_CHANGE, 0u, spin_on_change_, &changes, NULL));
+
+    /* Invalid range parameters must fail without mutating state. */
+    LNV_CHECK_OK(lnv_spin_box_set_range(f.ui, sb, 0.0, 10.0, 0.1, 1));
+    LNV_CHECK(lnv_spin_box_set_range(f.ui, sb, 10.0, 5.0, 0.1, 1) == LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(lnv_spin_box_set_range(f.ui, sb, 0.0, 10.0, 0.0, 1) == LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(lnv_spin_box_set_range(f.ui, sb, 0.0, 10.0, 0.1, 16) == LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(lnv_spin_box_set_range(f.ui, sb, NAN, 10.0, 0.1, 1) == LNV_ERR_INVALID_ARGUMENT);
+
+    /* Programmatic set_value / set_range must NOT dispatch onChange (matches Slider). */
+    LNV_CHECK_OK(lnv_spin_box_set_value(f.ui, sb, 5.0));
+    LNV_CHECK_OK(lnv_spin_box_get_value(f.ui, sb, &val));
+    LNV_CHECK(val == 5.0);
+    LNV_CHECK_OK(lnv_spin_box_set_range(f.ui, sb, 0.0, 3.0, 0.1, 1));
+    LNV_CHECK_OK(lnv_spin_box_get_value(f.ui, sb, &val));
+    LNV_CHECK(val == 3.0);
+    LNV_CHECK(changes == 0u);
+
+    /* User Up x3 from 0.0 with step=0.1, decimals=1 must yield exact 0.3 and fire onChange. */
+    LNV_CHECK_OK(lnv_spin_box_set_value(f.ui, sb, 0.0));
+    pro_step_frame_(f.ui, 800.0f, 600.0f, 1000000LL);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, sb, LNV_FOCUS_TAB));
+    memset(&kev, 0, sizeof(kev));
+    kev.type = LNV_EVENT_KEY_DOWN;
+    kev.u.key.key = LNV_KEY_UP;
+    for (int i = 0; i < 3; ++i) {
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &kev));
+        pro_step_frame_(f.ui, 800.0f, 600.0f, 2000000LL + (int64_t)i * 1000000LL);
+    }
+    LNV_CHECK_OK(lnv_spin_box_get_value(f.ui, sb, &val));
+    LNV_CHECK(fabs(val - 0.3) < 1e-12);
+    LNV_CHECK(changes == 3u);
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
+static void test_pro_string_overrides_validation_and_lookup(void)
+{
+    ProFx_ f;
+    LnvUiStringEntry entries[3];
+    LnvUiStringEntry dup[2];
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+    LNV_CHECK(strcmp(lnv_ui_get_builtin_str_(f.ui, LNV_UI_STR_CUT), "Cut") == 0);
+
+    /* Valid overrides + unknown future ID (ignored). */
+    entries[0].id = LNV_UI_STR_CUT;
+    entries[0].utf8 = "Ausschneiden";
+    entries[1].id = LNV_UI_STR_SPIN_INCREMENT;
+    entries[1].utf8 = "Erhoehen";
+    entries[2].id = 999u;
+    entries[2].utf8 = "Future";
+    LNV_CHECK_OK(lnv_ui_set_string_overrides(f.ui, entries, 3u));
+    LNV_CHECK(strcmp(lnv_ui_get_builtin_str_(f.ui, LNV_UI_STR_CUT), "Ausschneiden") == 0);
+    LNV_CHECK(strcmp(lnv_ui_get_builtin_str_(f.ui, LNV_UI_STR_SPIN_INCREMENT), "Erhoehen") == 0);
+    LNV_CHECK(strcmp(lnv_ui_get_builtin_str_(f.ui, LNV_UI_STR_COPY), "Copy") == 0);
+
+    /* Duplicate known ID must fail and preserve previous table. */
+    dup[0].id = LNV_UI_STR_CUT;
+    dup[0].utf8 = "X";
+    dup[1].id = LNV_UI_STR_CUT;
+    dup[1].utf8 = "Y";
+    LNV_CHECK(lnv_ui_set_string_overrides(f.ui, dup, 2u) == LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(strcmp(lnv_ui_get_builtin_str_(f.ui, LNV_UI_STR_CUT), "Ausschneiden") == 0);
+
+    /* Clear overrides restores English defaults. */
+    LNV_CHECK_OK(lnv_ui_set_string_overrides(f.ui, NULL, 0u));
+    LNV_CHECK(strcmp(lnv_ui_get_builtin_str_(f.ui, LNV_UI_STR_CUT), "Cut") == 0);
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -509,5 +602,7 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_gap_buffer_16mib", test_pro_text_area_gap_buffer_16mib},
     {"ui.pro.combo_box_items_model_popup", test_pro_combo_box_items_model_popup},
     {"ui.pro.toast_queue_eviction_and_live", test_pro_toast_queue_eviction_and_live},
+    {"ui.pro.spin_box_double_precision_and_validation", test_pro_spin_box_double_precision_and_validation},
+    {"ui.pro.string_overrides_validation_and_lookup", test_pro_string_overrides_validation_and_lookup},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

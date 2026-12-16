@@ -971,6 +971,7 @@ Key verification targets shipped in Phase 3:
 | `Row` | `LNV_WIDGET_ROW` | `Control` | `layout` | `multiple` | no | Horizontal flex-like linear layout container with optional wrapping and baseline alignment. |
 | `ScrollView` | `LNV_WIDGET_SCROLL_VIEW` | `Control` | `layout` | `single` | no | Scrollable viewport container clipping a single content child with configurable horizontal and vertical scrollbars. |
 | `Slider` | `LNV_WIDGET_SLIDER` | `Control` | `input` | `none` | yes | Continuous or stepped range input control supporting pointer drag and keyboard stepping. |
+| `SpinBox` | `LNV_WIDGET_SPIN_BOX` | `Control` | `input` | `none` | yes | Numeric spin box with double-precision internal state, locale-independent parsing, and step rounding. |
 | `SplitView` | `LNV_WIDGET_SPLIT_VIEW` | `Control` | `layout` | `multiple` | yes | Multi-pane split container with draggable splitters, Length min/max bounds, collapse, and RTL support. |
 | `Stack` | `LNV_WIDGET_STACK` | `Control` | `layout` | `multiple` | no | Overlay layout container that stacks children on top of each other using their hAlign and vAlign. |
 | `Switch` | `LNV_WIDGET_SWITCH` | `Control` | `input` | `none` | yes | Immediate-effect on/off toggle switch with animated thumb transition. |
@@ -1012,4 +1013,4 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | `render3d` | `lunivect/render3d.h` | 30 | 39 |
 | `scene3d` | `lunivect/scene3d.h` | 32 | 13 |
 | `text` | `lunivect/text.h` | 30 | 35 |
-| `ui` | `lunivect/ui.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h` | 186 | 90 |
+| `ui` | `lunivect/ui.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h` | 191 | 92 |
