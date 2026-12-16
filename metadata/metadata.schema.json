@@ -81,7 +81,8 @@
             "list_item", "splitter", "menu", "menu_item", "separator", "dialog",
             "tab_list", "tab", "tab_panel",
             "text_area", "combo_box", "toast", "tree", "tree_item",
-            "table", "table_row", "table_cell", "table_header", "dock_space", "graph"
+            "table", "table_row", "table_cell", "table_header", "dock_space", "graph",
+            "spin_button"
           ]
         },
         "nameFrom": {

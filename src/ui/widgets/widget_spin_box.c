@@ -1,0 +1,387 @@
+/*
+ * Lunivect UI Pro - SpinBox widget (double-precision numeric input, locale-independent
+ * lnv_parse_f64/lnv_format_f64, decimal step rounding, Slider-aligned events; T5-UI-05, RFC-0023 §8.1).
+ * SPDX-License-Identifier: MIT
+ */
+#include "widget_common.h"
+#include "lunivect/ui_pro.h"
+
+#include <math.h>
+#include <string.h>
+
+#define LNV_WSB_EDIT_BUF_CAP 64u
+
+typedef struct LnvUiSpinBoxState_ {
+    double value;
+    double min_val;
+    double max_val;
+    double step;
+    int32_t decimals;
+
+    char display_buf[LNV_WSB_EDIT_BUF_CAP];
+    char edit_buf[LNV_WSB_EDIT_BUF_CAP];
+    size_t edit_len;
+    bool editing;
+    bool internal_prop_write;
+    LnvUiTextCache_ tc;
+} LnvUiSpinBoxState_;
+
+static double lnv_wsb_clamp_(double v, double lo, double hi)
+{
+    if (isnan(v)) return lo;
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+static double lnv_wsb_round_decimals_(double v, int32_t decimals)
+{
+    double scale;
+    if (decimals <= 0) return round(v);
+    if (decimals > 15) decimals = 15;
+    scale = pow(10.0, (double)decimals);
+    return round(v * scale) / scale;
+}
+
+static void lnv_wsb_format_display_(LnvUiSpinBoxState_ *st)
+{
+    size_t out_len = 0u;
+    if (lnv_format_f64(st->value, st->decimals, st->display_buf, sizeof(st->display_buf), &out_len) != LNV_OK) {
+        st->display_buf[0] = '0';
+        st->display_buf[1] = '\0';
+    }
+}
+
+static LnvResult lnv_wsb_resolve_(const LnvUi *ui, LnvNode node, LnvUiSpinBoxState_ **out_st,
+                                  const LnvUiNode_ **out_n)
+{
+    const LnvUiNode_ *n;
+    LnvUiSpinBoxState_ *st;
+    LnvResult r;
+    if (ui == NULL || node.id == 0u) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_context_check_thread(ui->ctx);
+    if (r != LNV_OK) return r;
+    n = lnv_ui_get_node_(ui, node);
+    if (n == NULL) return LNV_ERR_STALE_HANDLE;
+    if (n->widget_id != LNV_WIDGET_SPIN_BOX) return LNV_ERR_INVALID_ARGUMENT;
+    st = (LnvUiSpinBoxState_ *)n->widget_state;
+    if (st == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (out_st != NULL) *out_st = st;
+    if (out_n != NULL) *out_n = n;
+    return LNV_OK;
+}
+
+static void lnv_wsb_sync_props_(LnvUi *ui, LnvNode node, LnvUiSpinBoxState_ *st)
+{
+    LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    st->internal_prop_write = true;
+    (void)lnv_node_set_float(ui, node, LNV_PROP_MIN, (float)st->min_val);
+    (void)lnv_node_set_float(ui, node, LNV_PROP_MAX, (float)st->max_val);
+    (void)lnv_node_set_float(ui, node, LNV_PROP_STEP, (float)st->step);
+    (void)lnv_node_set_int(ui, node, LNV_PROP_DECIMALS, st->decimals);
+    (void)lnv_node_set_float(ui, node, LNV_PROP_VALUE, (float)st->value);
+    st->internal_prop_write = false;
+    lnv_wsb_format_display_(st);
+    if (n != NULL) lnv_ui_mark_node_dirty_(ui, n, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);
+}
+
+static void lnv_wsb_user_apply_(LnvUi *ui, LnvNode node, LnvUiSpinBoxState_ *st, double target)
+{
+    double next = lnv_wsb_clamp_(target, st->min_val, st->max_val);
+    bool changed = (fabs(next - st->value) > 1e-12);
+    st->value = next;
+    lnv_wsb_sync_props_(ui, node, st);
+    if (changed) {
+        (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_CHANGE, LNV_ROUTING_BUBBLE, NULL);
+        (void)lnv_uiev_dispatch_ext_(ui, node, LNV_UI_EVENT_VALUE_COMMITTED, LNV_ROUTING_BUBBLE, NULL);
+        lnv_uisem_notify_value_(ui, lnv_semantic_id_node(node));
+    }
+}
+
+static void lnv_wsb_commit_edit_buf_(LnvUi *ui, LnvNode node, LnvUiSpinBoxState_ *st)
+{
+    double parsed = 0.0;
+    size_t consumed = 0u;
+    if (!st->editing) return;
+    st->editing = false;
+    if (st->edit_len > 0u &&
+        lnv_parse_f64(st->edit_buf, st->edit_len, &parsed, &consumed) == LNV_OK &&
+        consumed == st->edit_len && isfinite(parsed)) {
+        lnv_wsb_user_apply_(ui, node, st, parsed);
+    } else {
+        lnv_wsb_format_display_(st);
+        lnv_ui_mark_node_dirty_(ui, (LnvUiNode_ *)(uintptr_t)lnv_ui_get_node_(ui, node), LNV_UI_DIRTY_RENDER);
+    }
+}
+
+/* ==== Widget Callbacks ======================================================================= */
+
+static LnvResult lnv_wsb_init_(const LnvWidgetSelf *self)
+{
+    LnvUiSpinBoxState_ *st = (LnvUiSpinBoxState_ *)self->state;
+    if (st == NULL) return LNV_ERR_STALE_HANDLE;
+    memset(st, 0, sizeof(*st));
+    st->min_val = 0.0;
+    st->max_val = 100.0;
+    st->step = 1.0;
+    st->decimals = 0;
+    st->value = 0.0;
+    lnv_wsb_format_display_(st);
+    return LNV_OK;
+}
+
+static void lnv_wsb_fini_(const LnvWidgetSelf *self)
+{
+    LnvUiSpinBoxState_ *st = (LnvUiSpinBoxState_ *)self->state;
+    if (st == NULL) return;
+    lnv_w_text_cache_fini_(self->ui, &st->tc);
+}
+
+static LnvMeasureResult lnv_wsb_measure_(const LnvWidgetSelf *self, LnvConstraints c)
+{
+    LnvMeasureResult m;
+    LNV_UNUSED(self);
+    m.size.x = fmaxf(c.min_width, fminf(140.0f, c.max_width));
+    m.size.y = fmaxf(c.min_height, fminf(34.0f, c.max_height));
+    m.baseline = NAN;
+    return m;
+}
+
+static void lnv_wsb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
+{
+    LnvUiSpinBoxState_ *st = (LnvUiSpinBoxState_ *)self->state;
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    LnvRect cr;
+    bool focused, disabled;
+    LnvColor8 bg, border, fg;
+    LnvPaint bp, fp;
+    LnvStroke bs;
+    const char *txt;
+    size_t tlen;
+    if (st == NULL || n == NULL) return;
+
+    focused = (n->states & (LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE)) != 0u;
+    disabled = (n->states & LNV_STATE_DISABLED) != 0u;
+    bg = lnv_w_theme_color_(self->ui, n, "color.surface", lnv_color8(0xFFu, 0xFFu, 0xFFu, 0xFFu));
+    border = lnv_w_theme_color_(self->ui, n, focused ? "color.accent" : "color.border",
+                                focused ? lnv_color8(0x25u, 0x63u, 0xEBu, 0xFFu) : lnv_color8(0xCBu, 0xD2u, 0xDCu, 0xFFu));
+    fg = lnv_w_effective_fg_(self->ui, n);
+    if (disabled) fg = lnv_w_color_with_alpha_(fg, 0.45f);
+
+    bp = lnv_paint_solid(bg);
+    fp = lnv_paint_solid(border);
+    lnv_canvas_fill_rounded_rect(canvas, bounds, lnv_corner_radii(4.0f), &bp);
+    memset(&bs, 0, sizeof(bs));
+    bs.width = focused ? 2.0f : 1.0f;
+    bs.align = LNV_STROKE_INSIDE;
+    lnv_canvas_stroke_rounded_rect(canvas, bounds, lnv_corner_radii(4.0f), &bs, &fp);
+
+    cr = lnv_w_content_rect_(n, bounds);
+    txt = st->editing ? st->edit_buf : st->display_buf;
+    tlen = st->editing ? st->edit_len : strlen(st->display_buf);
+    if (tlen > 0u && cr.w > 24.0f) {
+        LnvUiTextParams_ tp;
+        LnvRect tr = lnv_rect(cr.x + 6.0f, cr.y + 4.0f, cr.w - 28.0f, cr.h - 8.0f);
+        memset(&tp, 0, sizeof(tp));
+        tp.text = txt;
+        tp.text_len = tlen;
+        tp.max_width = tr.w;
+        tp.wrap = 0u;
+        (void)lnv_w_text_cache_measure_(self->ui, n, &st->tc, &tp);
+        lnv_w_text_cache_draw_(self->ui, canvas, &st->tc, lnv_vec2(tr.x, tr.y), tr, true, fg);
+    }
+    lnv_w_draw_focus_ring_(self->ui, n, canvas, bounds, lnv_corner_radii(4.0f));
+}
+
+static bool lnv_wsb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
+{
+    LnvUiSpinBoxState_ *st = (LnvUiSpinBoxState_ *)self->state;
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    if (st == NULL || n == NULL || (n->states & LNV_STATE_DISABLED) != 0u || event == NULL) return false;
+
+    if (event->type == LNV_UI_EVENT_POINTER_DOWN && event->input != NULL &&
+        event->input->u.pointer.button == LNV_BUTTON_LEFT) {
+        float btn_x = n->layout.bounds.x + n->layout.bounds.w - 22.0f;
+        (void)lnv_node_focus(self->ui, self->node, LNV_FOCUS_POINTER);
+        if (event->position.x >= btn_x) {
+            float mid_y = n->layout.bounds.y + n->layout.bounds.h * 0.5f;
+            double delta = (event->position.y < mid_y) ? st->step : -st->step;
+            st->editing = false;
+            lnv_wsb_user_apply_(self->ui, self->node, st,
+                                lnv_wsb_round_decimals_(st->value + delta, st->decimals));
+        }
+        return true;
+    }
+
+    if (event->type == LNV_UI_EVENT_FOCUS_LOST) {
+        lnv_wsb_commit_edit_buf_(self->ui, self->node, st);
+        return false;
+    }
+
+    if (event->type == LNV_UI_EVENT_TEXT_INPUT && event->input != NULL && event->input->u.text.text != NULL) {
+        const char *ins = event->input->u.text.text;
+        size_t ins_len = strlen(ins);
+        if (!st->editing) {
+            st->editing = true;
+            st->edit_len = 0u;
+            st->edit_buf[0] = '\0';
+        }
+        if (st->edit_len + ins_len < sizeof(st->edit_buf)) {
+            memcpy(st->edit_buf + st->edit_len, ins, ins_len);
+            st->edit_len += ins_len;
+            st->edit_buf[st->edit_len] = '\0';
+            lnv_ui_mark_node_dirty_(self->ui, (LnvUiNode_ *)(uintptr_t)n, LNV_UI_DIRTY_RENDER);
+        }
+        return true;
+    }
+
+    if (event->type == LNV_UI_EVENT_KEY_DOWN && event->input != NULL) {
+        LnvKey k = event->input->u.key.key;
+        if (k == LNV_KEY_RETURN) {
+            lnv_wsb_commit_edit_buf_(self->ui, self->node, st);
+            return true;
+        }
+        if (k == LNV_KEY_BACKSPACE && st->editing && st->edit_len > 0u) {
+            --st->edit_len;
+            st->edit_buf[st->edit_len] = '\0';
+            lnv_ui_mark_node_dirty_(self->ui, (LnvUiNode_ *)(uintptr_t)n, LNV_UI_DIRTY_RENDER);
+            return true;
+        }
+        if (k == LNV_KEY_UP) {
+            st->editing = false;
+            lnv_wsb_user_apply_(self->ui, self->node, st,
+                                lnv_wsb_round_decimals_(st->value + st->step, st->decimals));
+            return true;
+        }
+        if (k == LNV_KEY_DOWN) {
+            st->editing = false;
+            lnv_wsb_user_apply_(self->ui, self->node, st,
+                                lnv_wsb_round_decimals_(st->value - st->step, st->decimals));
+            return true;
+        }
+        if (k == LNV_KEY_PAGEUP) {
+            st->editing = false;
+            lnv_wsb_user_apply_(self->ui, self->node, st,
+                                lnv_wsb_round_decimals_(st->value + 10.0 * st->step, st->decimals));
+            return true;
+        }
+        if (k == LNV_KEY_PAGEDOWN) {
+            st->editing = false;
+            lnv_wsb_user_apply_(self->ui, self->node, st,
+                                lnv_wsb_round_decimals_(st->value - 10.0 * st->step, st->decimals));
+            return true;
+        }
+        if (k == LNV_KEY_HOME) {
+            st->editing = false;
+            lnv_wsb_user_apply_(self->ui, self->node, st, st->min_val);
+            return true;
+        }
+        if (k == LNV_KEY_END) {
+            st->editing = false;
+            lnv_wsb_user_apply_(self->ui, self->node, st, st->max_val);
+            return true;
+        }
+    }
+
+    if (event->type == LNV_UI_EVENT_POINTER_WHEEL && event->input != NULL &&
+        (n->states & LNV_STATE_FOCUSED) != 0u) {
+        double delta = (event->input->u.pointer.wheel_y >= 0.0f) ? st->step : -st->step;
+        st->editing = false;
+        lnv_wsb_user_apply_(self->ui, self->node, st,
+                            lnv_wsb_round_decimals_(st->value + delta, st->decimals));
+        return true;
+    }
+    return false;
+}
+
+static void lnv_wsb_semantics_(const LnvWidgetSelf *self, LnvSemantics *out)
+{
+    const LnvUiSpinBoxState_ *st = (const LnvUiSpinBoxState_ *)self->state;
+    out->role = LNV_ROLE_SPIN_BUTTON;
+    if (st != NULL) {
+        out->value = (float)st->value;
+        out->min_value = (float)st->min_val;
+        out->max_value = (float)st->max_val;
+        out->value_text = st->display_buf;
+    }
+}
+
+static void lnv_wsb_prop_changed_(const LnvWidgetSelf *self, LnvPropId prop)
+{
+    LnvUiSpinBoxState_ *st = (LnvUiSpinBoxState_ *)self->state;
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    if (st == NULL || n == NULL || st->internal_prop_write) return;
+    if (prop == LNV_PROP_VALUE) {
+        const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(self->ui, LNV_PROP_VALUE);
+        if (pe != NULL && lnv_uiprop_is_applicable_(self->ui, n, pe)) {
+            LnvValue v;
+            (void)lnv_uiprop_eval_(self->ui, n, pe, &v);
+            if (v.type == LNV_VALUE_FLOAT) {
+                st->value = lnv_wsb_clamp_((double)v.u.f, st->min_val, st->max_val);
+                lnv_wsb_sync_props_(self->ui, self->node, st);
+            }
+        }
+    }
+}
+
+/* ==== Public C API (ui_pro.h) ================================================================ */
+
+LnvResult lnv_spin_box_set_value(LnvUi *ui, LnvNode node, double value)
+{
+    LnvUiSpinBoxState_ *st = NULL;
+    LnvResult r = lnv_wsb_resolve_(ui, node, &st, NULL);
+    if (r != LNV_OK) return r;
+    st->editing = false;
+    st->value = lnv_wsb_clamp_(value, st->min_val, st->max_val);
+    lnv_wsb_sync_props_(ui, node, st);
+    return LNV_OK;
+}
+
+LnvResult lnv_spin_box_get_value(const LnvUi *ui, LnvNode node, double *out_value)
+{
+    LnvUiSpinBoxState_ *st = NULL;
+    LnvResult r;
+    if (out_value == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_wsb_resolve_(ui, node, &st, NULL);
+    if (r != LNV_OK) return r;
+    *out_value = st->value;
+    return LNV_OK;
+}
+
+LnvResult lnv_spin_box_set_range(LnvUi *ui, LnvNode node,
+                                 double min_val, double max_val,
+                                 double step, int32_t decimals)
+{
+    LnvUiSpinBoxState_ *st = NULL;
+    LnvResult r;
+    if (!isfinite(min_val) || !isfinite(max_val) || min_val > max_val ||
+        !isfinite(step) || step <= 0.0 || decimals < 0 || decimals > 15) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    r = lnv_wsb_resolve_(ui, node, &st, NULL);
+    if (r != LNV_OK) return r;
+    st->min_val = min_val;
+    st->max_val = max_val;
+    st->step = step;
+    st->decimals = decimals;
+    st->value = lnv_wsb_clamp_(st->value, min_val, max_val);
+    lnv_wsb_sync_props_(ui, node, st);
+    return LNV_OK;
+}
+
+/* ==== Registration =========================================================================== */
+
+static const LnvWidgetCallbacks lnv_cb_spin_box_ = {
+    (uint32_t)sizeof(LnvWidgetCallbacks),
+    lnv_wsb_init_, lnv_wsb_fini_, lnv_wsb_measure_, NULL, lnv_wsb_draw_,
+    lnv_wsb_event_, lnv_wsb_semantics_, lnv_wsb_prop_changed_, NULL,
+    NULL, NULL, NULL, NULL, NULL,
+    NULL, NULL, NULL,
+};
+
+LnvResult lnv_ui_register_widget_spin_box(LnvUi *ui)
+{
+    return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_spin_box_, &lnv_cb_spin_box_,
+                                             sizeof(LnvUiSpinBoxState_),
+                                             LNV_ALIGNOF(LnvUiSpinBoxState_));
+}

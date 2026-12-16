@@ -48,6 +48,8 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_widgets_[] = {
     {"TextArea", LNV_WIDGET_TEXT_AREA},
     {"ComboBox", LNV_WIDGET_COMBO_BOX},
     {"Toast", LNV_WIDGET_TOAST},
+    {"SpinBox", LNV_WIDGET_SPIN_BOX},
+    {"RichText", LNV_WIDGET_RICH_TEXT},
 };
 
 static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
@@ -184,6 +186,7 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
     {"open", LNV_PROP_OPEN},
     {"placement", LNV_PROP_PLACEMENT},
     {"severity", LNV_PROP_SEVERITY},
+    {"decimals", LNV_PROP_DECIMALS},
 };
 
 typedef struct LnvUiCoreEventSeed_ {

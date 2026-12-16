@@ -39,6 +39,7 @@
     "cornerRadius",
     "crossAlign",
     "cursor",
+    "decimals",
     "direction",
     "dismissible",
     "durationMs",
@@ -643,6 +644,23 @@
         "pointer",
         "hidden"
       ]
+    },
+    "decimals": {
+      "id": 134,
+      "owner": "SpinBox",
+      "type": "Int32",
+      "default": 0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "render",
+        "semantics"
+      ],
+      "min": 0,
+      "max": 15
     },
     "direction": {
       "id": 23,
@@ -1552,15 +1570,14 @@
     },
     "selectable": {
       "id": 66,
-      "owner": "Text",
+      "owner": "RichText",
       "type": "Bool",
-      "default": false,
+      "default": true,
       "attached": false,
       "inherits": false,
       "bindable": true,
       "animatable": false,
       "affects": [
-        "render",
         "semantics"
       ]
     },

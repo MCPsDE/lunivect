@@ -1,0 +1,23 @@
+{
+  "name": "SpinBox",
+  "since": "0.5",
+  "stability": "experimental",
+  "category": "input",
+  "summary": "Numeric spin box with double-precision internal state, locale-independent parsing, and step rounding.",
+  "base": "Control",
+  "content": "none",
+  "focusable": true,
+  "semantics": { "role": "spin_button" },
+  "properties": [
+    { "name": "value", "type": "Float", "default": 0.0, "affects": ["render", "semantics"], "bindable": true, "doc": "Current numeric value (synced from double-precision internal value)." },
+    { "name": "min", "type": "Float", "default": 0.0, "affects": ["render", "semantics"], "bindable": true, "doc": "Minimum allowed value." },
+    { "name": "max", "type": "Float", "default": 100.0, "affects": ["render", "semantics"], "bindable": true, "doc": "Maximum allowed value." },
+    { "name": "step", "type": "Float", "default": 1.0, "affects": ["semantics"], "bindable": true, "doc": "Increment/decrement step size (> 0)." },
+    { "name": "decimals", "type": "Int32", "default": 0, "min": 0, "max": 15, "affects": ["measure", "render", "semantics"], "bindable": true, "doc": "Number of decimal places displayed (0..15)." }
+  ],
+  "events": [
+    { "name": "onChange", "args": null, "routing": "bubble", "doc": "Raised on user interaction when value changes." },
+    { "name": "onValueCommitted", "args": null, "routing": "bubble", "doc": "Raised when a user edit or step commits." }
+  ],
+  "states": ["hover", "pressed", "focused", "focusVisible", "disabled"]
+}

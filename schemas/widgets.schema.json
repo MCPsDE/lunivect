@@ -25,10 +25,12 @@
     "Panel",
     "ProgressBar",
     "RadioButton",
+    "RichText",
     "Root",
     "Row",
     "ScrollView",
     "Slider",
+    "SpinBox",
     "SplitView",
     "Stack",
     "Switch",
@@ -470,6 +472,27 @@
         "checked"
       ]
     },
+    "RichText": {
+      "id": 36,
+      "base": "Control",
+      "abstract": false,
+      "category": "display",
+      "content": "none",
+      "focusable": false,
+      "summary": "Read-only structured rich-text span viewer with styled runs, selection, and focusable link spans.",
+      "properties": [
+        "selectable"
+      ],
+      "events": [
+        "onSelectionChange"
+      ],
+      "states": [
+        "hover",
+        "focused",
+        "focusVisible",
+        "disabled"
+      ]
+    },
     "Root": {
       "id": 15,
       "base": "Control",
@@ -531,6 +554,33 @@
         "max",
         "step",
         "orientation"
+      ],
+      "events": [
+        "onChange",
+        "onValueCommitted"
+      ],
+      "states": [
+        "hover",
+        "pressed",
+        "focused",
+        "focusVisible",
+        "disabled"
+      ]
+    },
+    "SpinBox": {
+      "id": 37,
+      "base": "Control",
+      "abstract": false,
+      "category": "input",
+      "content": "none",
+      "focusable": true,
+      "summary": "Numeric spin box with double-precision internal state, locale-independent parsing, and step rounding.",
+      "properties": [
+        "value",
+        "min",
+        "max",
+        "step",
+        "decimals"
       ],
       "events": [
         "onChange",

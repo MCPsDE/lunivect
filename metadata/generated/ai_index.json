@@ -356,6 +356,21 @@
       ]
     },
     {
+      "name": "RichText",
+      "id": 36,
+      "base": "Control",
+      "abstract": false,
+      "category": "display",
+      "content": "none",
+      "summary": "Read-only structured rich-text span viewer with styled runs, selection, and focusable link spans.",
+      "properties": [
+        "selectable"
+      ],
+      "events": [
+        "onSelectionChange"
+      ]
+    },
+    {
       "name": "Root",
       "id": 15,
       "base": "Control",
@@ -413,6 +428,26 @@
         "max",
         "step",
         "orientation"
+      ],
+      "events": [
+        "onChange",
+        "onValueCommitted"
+      ]
+    },
+    {
+      "name": "SpinBox",
+      "id": 37,
+      "base": "Control",
+      "abstract": false,
+      "category": "input",
+      "content": "none",
+      "summary": "Numeric spin box with double-precision internal state, locale-independent parsing, and step rounding.",
+      "properties": [
+        "value",
+        "min",
+        "max",
+        "step",
+        "decimals"
       ],
       "events": [
         "onChange",

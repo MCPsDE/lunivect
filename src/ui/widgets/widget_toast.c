@@ -10,6 +10,9 @@
 #include <string.h>
 
 #define LNV_WTO_MAX_VISIBLE_CAP 32u
+#define LNV_WTO_MAX_TITLE_BYTES 4096u
+#define LNV_WTO_MAX_MSG_BYTES 16384u
+#define LNV_WTO_MAX_ACTION_BYTES 1024u
 #define LNV_WTO_CARD_W 320.0f
 #define LNV_WTO_CARD_H 56.0f
 #define LNV_WTO_CARD_GAP 8.0f
@@ -312,10 +315,18 @@ LnvResult lnv_toast_host_push(LnvUi *ui, LnvNode host, const LnvToastDesc *desc,
     if (d.message_utf8 == NULL) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
-    if (!lnv_utf8_validate(d.message_utf8, strlen(d.message_utf8), NULL) ||
-        (d.title_utf8 != NULL && !lnv_utf8_validate(d.title_utf8, strlen(d.title_utf8), NULL)) ||
-        (d.action_label != NULL && !lnv_utf8_validate(d.action_label, strlen(d.action_label), NULL))) {
-        return LNV_ERR_INVALID_DATA;
+    {
+        size_t mlen = strlen(d.message_utf8);
+        size_t tlen = d.title_utf8 != NULL ? strlen(d.title_utf8) : 0u;
+        size_t alen = d.action_label != NULL ? strlen(d.action_label) : 0u;
+        if (mlen > LNV_WTO_MAX_MSG_BYTES || tlen > LNV_WTO_MAX_TITLE_BYTES || alen > LNV_WTO_MAX_ACTION_BYTES) {
+            return LNV_ERR_LIMIT_EXCEEDED;
+        }
+        if (!lnv_utf8_validate(d.message_utf8, mlen, NULL) ||
+            (d.title_utf8 != NULL && !lnv_utf8_validate(d.title_utf8, tlen, NULL)) ||
+            (d.action_label != NULL && !lnv_utf8_validate(d.action_label, alen, NULL))) {
+            return LNV_ERR_INVALID_DATA;
+        }
     }
     r = lnv_wto_resolve_(ui, host, &st, &n);
     if (r != LNV_OK) return r;

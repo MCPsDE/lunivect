@@ -539,6 +539,25 @@ const LnvWidgetClassDesc lnv_meta_widget_radio_button_ = {
     NULL, 0u, 0u
 };
 
+static const LnvPropertyDesc lnv_meta_rich_text_props_[] = {
+    { "selectable", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
+};
+static const LnvEventDesc lnv_meta_rich_text_events_[] = {
+    { "onSelectionChange", LNV_ROUTING_BUBBLE },
+};
+const LnvWidgetClassDesc lnv_meta_widget_rich_text_ = {
+    (uint32_t)sizeof(LnvWidgetClassDesc),
+    "RichText",
+    "Control",
+    LNV_CONTENT_NONE,
+    lnv_meta_rich_text_props_, 1u,
+    lnv_meta_rich_text_events_, 1u,
+    LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
+    LNV_ROLE_TEXT,
+    false,
+    NULL, 0u, 0u
+};
+
 const LnvWidgetClassDesc lnv_meta_widget_root_ = {
     (uint32_t)sizeof(LnvWidgetClassDesc),
     "Root",
@@ -617,6 +636,30 @@ const LnvWidgetClassDesc lnv_meta_widget_slider_ = {
     lnv_meta_slider_events_, 2u,
     LNV_STATE_HOVER | LNV_STATE_PRESSED | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
     LNV_ROLE_SLIDER,
+    true,
+    NULL, 0u, 0u
+};
+
+static const LnvPropertyDesc lnv_meta_spin_box_props_[] = {
+    { "value", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(0.0f), NULL, 0u, -INFINITY, INFINITY },
+    { "min", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(0.0f), NULL, 0u, -INFINITY, INFINITY },
+    { "max", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(100.0f), NULL, 0u, -INFINITY, INFINITY },
+    { "step", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(1.0f), NULL, 0u, -INFINITY, INFINITY },
+    { "decimals", LNV_VALUE_INT32, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_INT32_(0), NULL, 0u, 0.0f, 15.0f },
+};
+static const LnvEventDesc lnv_meta_spin_box_events_[] = {
+    { "onChange", LNV_ROUTING_BUBBLE },
+    { "onValueCommitted", LNV_ROUTING_BUBBLE },
+};
+const LnvWidgetClassDesc lnv_meta_widget_spin_box_ = {
+    (uint32_t)sizeof(LnvWidgetClassDesc),
+    "SpinBox",
+    "Control",
+    LNV_CONTENT_NONE,
+    lnv_meta_spin_box_props_, 5u,
+    lnv_meta_spin_box_events_, 2u,
+    LNV_STATE_HOVER | LNV_STATE_PRESSED | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
+    LNV_ROLE_SPIN_BUTTON,
     true,
     NULL, 0u, 0u
 };
@@ -900,10 +943,12 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_PANEL, &lnv_meta_widget_panel_ },
     { LNV_WIDGET_PROGRESS_BAR, &lnv_meta_widget_progress_bar_ },
     { LNV_WIDGET_RADIO_BUTTON, &lnv_meta_widget_radio_button_ },
+    { LNV_WIDGET_RICH_TEXT, &lnv_meta_widget_rich_text_ },
     { LNV_WIDGET_ROOT, &lnv_meta_widget_root_ },
     { LNV_WIDGET_ROW, &lnv_meta_widget_row_ },
     { LNV_WIDGET_SCROLL_VIEW, &lnv_meta_widget_scroll_view_ },
     { LNV_WIDGET_SLIDER, &lnv_meta_widget_slider_ },
+    { LNV_WIDGET_SPIN_BOX, &lnv_meta_widget_spin_box_ },
     { LNV_WIDGET_SPLIT_VIEW, &lnv_meta_widget_split_view_ },
     { LNV_WIDGET_STACK, &lnv_meta_widget_stack_ },
     { LNV_WIDGET_SWITCH, &lnv_meta_widget_switch_ },
@@ -916,4 +961,4 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_VIDEO_VIEW, &lnv_meta_widget_video_view_ },
     { LNV_WIDGET_WINDOW, &lnv_meta_widget_window_ },
 };
-const uint32_t lnv_meta_builtin_widget_count_ = 35u;
+const uint32_t lnv_meta_builtin_widget_count_ = 37u;

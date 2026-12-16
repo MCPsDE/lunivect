@@ -143,6 +143,7 @@ ROLE_C = {
     "table_header": "LNV_ROLE_TABLE_HEADER",
     "dock_space": "LNV_ROLE_DOCK_SPACE",
     "graph": "LNV_ROLE_GRAPH",
+    "spin_button": "LNV_ROLE_SPIN_BUTTON",
 }
 
 LENGTH_RE = re.compile(r"^([+-]?(?:\d+(?:\.\d+)?|\.\d+))(dp|px|%|em|\*)$")
