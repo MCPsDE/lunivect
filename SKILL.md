@@ -977,11 +977,13 @@ Key verification targets shipped in Phase 3:
 | `Stack` | `LNV_WIDGET_STACK` | `Control` | `layout` | `multiple` | no | Overlay layout container that stacks children on top of each other using their hAlign and vAlign. |
 | `Switch` | `LNV_WIDGET_SWITCH` | `Control` | `input` | `none` | yes | Immediate-effect on/off toggle switch with animated thumb transition. |
 | `TabView` | `LNV_WIDGET_TAB_VIEW` | `Control` | `container` | `multiple` | yes | Multi-page tabbed container preserving inactive page state with attached tab metadata and keyboard switching. |
+| `TableView` | `LNV_WIDGET_TABLE_VIEW` | `Control` | `advanced` | `none` | yes | Virtualized multi-column data table supporting 1M+ rows, sticky headers, and non-blocking background column sorting. |
 | `Text` | `LNV_WIDGET_TEXT` | `Control` | `display` | `none` | no | Multi-script Unicode text display widget backed by Lunivect Text layout and Render2D glyph rendering. |
 | `TextArea` | `LNV_WIDGET_TEXT_AREA` | `Control` | `input` | `none` | yes | Multi-line UTF-8 text editor with soft wrap, selection, undo/redo, and IME composition. |
 | `TextField` | `LNV_WIDGET_TEXT_FIELD` | `Control` | `input` | `none` | yes | Single-line text input widget with Unicode grapheme editing, selection, clipboard, and inline IME composition. |
 | `Toast` | `LNV_WIDGET_TOAST` | `Control` | `display` | `none` | no | Non-intrusive timed notification host and toast stack with severity styling and screen-reader live announcements. |
 | `Tooltip` | `LNV_WIDGET_TOOLTIP` | `Control` | `display` | `single` | no | Transient non-focusable overlay label displaying explanatory text near a hovered target. |
+| `TreeView` | `LNV_WIDGET_TREE_VIEW` | `Control` | `advanced` | `none` | yes | Virtualized hierarchical tree view supporting 100k+ nodes, incremental expand/collapse, and cycle protection. |
 | `VideoView` | `LNV_WIDGET_VIDEO_VIEW` | `Control` | `display` | `none` | no | Displays a Render2D YUV video frame with configurable fit mode, rounded-rect clipping, and optional subtitle overlay. |
 | `Window` | `LNV_WIDGET_WINDOW` | `Control` | `container` | `single` | no | Top-level window content host supporting title metadata and custom chrome framing. |
 
@@ -1014,4 +1016,4 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | `render3d` | `lunivect/render3d.h` | 30 | 39 |
 | `scene3d` | `lunivect/scene3d.h` | 32 | 13 |
 | `text` | `lunivect/text.h` | 30 | 35 |
-| `ui` | `lunivect/ui.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h` | 195 | 95 |
+| `ui` | `lunivect/ui.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h` | 215 | 106 |

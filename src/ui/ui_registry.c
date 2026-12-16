@@ -50,6 +50,8 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_widgets_[] = {
     {"Toast", LNV_WIDGET_TOAST},
     {"SpinBox", LNV_WIDGET_SPIN_BOX},
     {"RichText", LNV_WIDGET_RICH_TEXT},
+    {"TreeView", LNV_WIDGET_TREE_VIEW},
+    {"TableView", LNV_WIDGET_TABLE_VIEW},
 };
 
 static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {

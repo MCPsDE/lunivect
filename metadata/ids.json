@@ -36,7 +36,9 @@
     "ComboBox": 34,
     "Toast": 35,
     "SpinBox": 36,
-    "RichText": 37
+    "RichText": 37,
+    "TableView": 38,
+    "TreeView": 39
   },
   "properties": {
     "Absolute.bottom": 1,
@@ -172,7 +174,11 @@
     "open": 131,
     "placement": 132,
     "severity": 133,
-    "decimals": 134
+    "decimals": 134,
+    "headerHeight": 135,
+    "indent": 136,
+    "rowHeight": 137,
+    "showHeader": 138
   },
   "events": {
     "onChange": 256,
@@ -185,7 +191,8 @@
     "onSelectionChange": 261,
     "onClose": 262,
     "onTabChange": 263,
-    "onTabCloseRequested": 264
+    "onTabCloseRequested": 264,
+    "onSortRequest": 265
   },
   "custom_states": {}
 }

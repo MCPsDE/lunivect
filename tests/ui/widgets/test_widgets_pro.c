@@ -5,6 +5,7 @@
 #include "lnv_test.h"
 #include "test_synth_font.h"
 #include "lunivect/ui_pro.h"
+#include "lunivect/core/job.h"
 #include "ui_internal.h"
 
 #include <math.h>
@@ -912,6 +913,423 @@ static void test_pro_rich_text_spans_links_selection_and_a11y(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+/* ==== T5-UI-06 Part 1: TreeView 100k + Cycle Guard & TableView 1M + TSan Async Sort ========= */
+
+typedef struct TestTree100k_ {
+    LnvTreeModel base;
+    uint32_t top_count;
+    uint32_t children_per_top;
+    bool inject_cycle;
+    bool inject_deep_chain;
+} TestTree100k_;
+
+static uint32_t tt100k_child_count_(const LnvTreeModel *m, uint64_t parent_id)
+{
+    const TestTree100k_ *t = (const TestTree100k_ *)m;
+    if (t->inject_deep_chain) {
+        if (parent_id < (uint64_t)(LNV_TREE_MAX_DEPTH + 16u)) return 1u;
+        return 0u;
+    }
+    if (parent_id == LNV_TREE_ROOT_ID) return t->top_count;
+    if (parent_id >= 1ull && parent_id <= (uint64_t)t->top_count) {
+        return t->inject_cycle ? 1u : t->children_per_top;
+    }
+    return 0u;
+}
+
+static uint64_t tt100k_child_id_(const LnvTreeModel *m, uint64_t parent_id, uint32_t idx)
+{
+    const TestTree100k_ *t = (const TestTree100k_ *)m;
+    if (t->inject_deep_chain) return parent_id + 1ull;
+    if (parent_id == LNV_TREE_ROOT_ID) return (uint64_t)idx + 1ull;
+    if (t->inject_cycle && parent_id == 1ull) return 1ull; /* self-cycle */
+    return parent_id * 10000ull + (uint64_t)idx + 1ull;
+}
+
+static bool tt100k_has_children_(const LnvTreeModel *m, uint64_t node_id)
+{
+    return tt100k_child_count_(m, node_id) > 0u;
+}
+
+static LnvResult tt100k_create_item_(LnvUi *ui, uint32_t view_type, void *user, LnvNode *out_node)
+{
+    LNV_UNUSED(view_type);
+    LNV_UNUSED(user);
+    return lnv_node_create(ui, LNV_WIDGET_TEXT, out_node);
+}
+
+static void tt100k_bind_item_(LnvUi *ui, LnvNode item_node, const LnvTreeModel *model,
+                              uint64_t node_id, uint32_t depth, bool expanded, bool has_children,
+                              void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(item_node);
+    LNV_UNUSED(model);
+    LNV_UNUSED(node_id);
+    LNV_UNUSED(depth);
+    LNV_UNUSED(expanded);
+    LNV_UNUSED(has_children);
+    LNV_UNUSED(user);
+}
+
+static const LnvTreeModelVtbl tt100k_vtbl_ = {
+    (uint32_t)sizeof(LnvTreeModelVtbl),
+    tt100k_child_count_,
+    tt100k_child_id_,
+    tt100k_has_children_,
+    NULL,
+    NULL,
+    NULL,
+};
+
+static LnvResult pro_set_scroll_(LnvUi *ui, LnvNode node, float x, float y)
+{
+    LnvValue v;
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_POINT;
+    v.u.vec2 = lnv_vec2(x, y);
+    return lnv_node_set(ui, node, LNV_PROP_SCROLL_OFFSET, &v);
+}
+
+static void test_pro_tree_view_100k_expand_collapse_and_cycle_guard(void)
+{
+    ProFx_ f;
+    LnvNode tv;
+    TestTree100k_ model;
+    LnvTreeViewDelegate del;
+    uint32_t vis_count = 0u;
+    uint64_t nid = 0ull;
+    uint32_t depth = 99u;
+    int64_t allocs_after_warmup = 0;
+
+    LNV_REQUIRE(pro_fx_init_host_text_(&f, NULL, false));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TREE_VIEW, &tv) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(f.ui, f.root, tv) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tv, LNV_PROP_WIDTH, lnv_length_dp(320.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tv, LNV_PROP_HEIGHT, lnv_length_dp(280.0f)));
+    LNV_CHECK_OK(pro_set_scroll_(f.ui, tv, 0.0f, 0.0f));
+
+    memset(&model, 0, sizeof(model));
+    model.base.vtbl = &tt100k_vtbl_;
+    model.top_count = 100u;
+    model.children_per_top = 999u; /* 100 + 100*999 = 100,000 nodes */
+
+    del = lnv_tree_view_delegate_default();
+    del.create_item = tt100k_create_item_;
+    del.bind_item = tt100k_bind_item_;
+    LNV_CHECK_OK(lnv_tree_view_set_delegate(f.ui, tv, &del));
+    LNV_CHECK_OK(lnv_tree_view_set_model(f.ui, tv, &model.base));
+
+    LNV_CHECK_OK(lnv_tree_view_visible_count(f.ui, tv, &vis_count));
+    LNV_CHECK(vis_count == 100u);
+
+    /* Incremental expand & collapse. */
+    LNV_CHECK_OK(lnv_tree_view_expand(f.ui, tv, 1ull));
+    LNV_CHECK_OK(lnv_tree_view_visible_count(f.ui, tv, &vis_count));
+    LNV_CHECK(vis_count == 1099u);
+    LNV_CHECK_OK(lnv_tree_view_get_visible_node(f.ui, tv, 1u, &nid, &depth));
+    LNV_CHECK(nid == 10001ull && depth == 1u);
+
+    LNV_CHECK_OK(lnv_tree_view_expand(f.ui, tv, 2ull));
+    LNV_CHECK_OK(lnv_tree_view_visible_count(f.ui, tv, &vis_count));
+    LNV_CHECK(vis_count == 2098u);
+
+    /* Warmup layout frame & check steady-state scroll allocations stay 0. */
+    rt_step_(f.ui, 16 * LNV_NS_PER_MS);
+    allocs_after_warmup = f.stats.live_allocs;
+
+    LNV_CHECK_OK(pro_set_scroll_(f.ui, tv, 0.0f, 14000.0f));
+    rt_step_(f.ui, 32 * LNV_NS_PER_MS);
+    LNV_CHECK(f.stats.live_allocs == allocs_after_warmup);
+
+    LNV_CHECK_OK(lnv_tree_view_collapse(f.ui, tv, 1ull));
+    LNV_CHECK_OK(lnv_tree_view_visible_count(f.ui, tv, &vis_count));
+    LNV_CHECK(vis_count == 1099u);
+    LNV_CHECK_OK(lnv_tree_view_collapse(f.ui, tv, 2ull));
+    LNV_CHECK_OK(lnv_tree_view_visible_count(f.ui, tv, &vis_count));
+    LNV_CHECK(vis_count == 100u);
+
+    /* Cycle guard. */
+    model.inject_cycle = true;
+    LNV_CHECK(lnv_tree_view_expand(f.ui, tv, 1ull) == LNV_ERR_INVALID_DATA);
+    model.inject_cycle = false;
+
+    /* Depth > LNV_TREE_MAX_DEPTH guard. */
+    model.inject_deep_chain = true;
+    LNV_CHECK(lnv_tree_view_set_model(f.ui, tv, &model.base) == LNV_OK);
+    {
+        uint64_t d;
+        for (d = 1ull; d <= (uint64_t)(LNV_TREE_MAX_DEPTH + 4u); ++d) {
+            LnvResult er = lnv_tree_view_expand(f.ui, tv, d);
+            if (er == LNV_ERR_INVALID_DATA) break;
+            LNV_CHECK_OK(er);
+        }
+        LNV_CHECK(d <= (uint64_t)(LNV_TREE_MAX_DEPTH + 4u));
+    }
+
+    LNV_CHECK_OK(lnv_tree_view_set_model(f.ui, tv, NULL));
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
+typedef struct TestTable1MModel_ {
+    LnvListModel base;
+    uint32_t count;
+    uint32_t *order;
+    uint32_t *values;
+    LnvListModelChangedFn sub_fn;
+    void *sub_user;
+} TestTable1MModel_;
+
+static uint32_t t1m_count_(const LnvListModel *m)
+{
+    return ((const TestTable1MModel_ *)m)->count;
+}
+
+static uint64_t t1m_item_key_(const LnvListModel *m, uint32_t idx)
+{
+    const TestTable1MModel_ *tm = (const TestTable1MModel_ *)m;
+    if (tm->order != NULL && idx < tm->count) return (uint64_t)tm->order[idx] + 1ull;
+    return (uint64_t)idx + 1ull;
+}
+
+static uint32_t t1m_index_of_key_(const LnvListModel *m, uint64_t key)
+{
+    const TestTable1MModel_ *tm = (const TestTable1MModel_ *)m;
+    uint32_t i;
+    if (key == 0ull || key > (uint64_t)tm->count) return LNV_LIST_NO_INDEX;
+    if (tm->order == NULL) return (uint32_t)(key - 1ull);
+    for (i = 0u; i < tm->count; ++i) {
+        if ((uint64_t)tm->order[i] + 1ull == key) return i;
+    }
+    return LNV_LIST_NO_INDEX;
+}
+
+static LnvResult t1m_subscribe_(LnvListModel *m, LnvListModelChangedFn fn, void *user, uint64_t *out_token)
+{
+    TestTable1MModel_ *tm = (TestTable1MModel_ *)m;
+    tm->sub_fn = fn;
+    tm->sub_user = user;
+    if (out_token != NULL) *out_token = 1ull;
+    return LNV_OK;
+}
+
+static void t1m_unsubscribe_(LnvListModel *m, uint64_t token)
+{
+    TestTable1MModel_ *tm = (TestTable1MModel_ *)m;
+    LNV_UNUSED(token);
+    tm->sub_fn = NULL;
+    tm->sub_user = NULL;
+}
+
+static const LnvListModelVtbl t1m_vtbl_ = {
+    (uint32_t)sizeof(LnvListModelVtbl),
+    t1m_count_,
+    t1m_item_key_,
+    NULL,
+    t1m_index_of_key_,
+    t1m_subscribe_,
+    t1m_unsubscribe_,
+};
+
+static LnvResult t1m_create_cell_(LnvUi *ui, uint32_t col_id, void *user, LnvNode *out_node)
+{
+    LNV_UNUSED(col_id);
+    LNV_UNUSED(user);
+    return lnv_node_create(ui, LNV_WIDGET_TEXT, out_node);
+}
+
+static void t1m_bind_cell_(LnvUi *ui, LnvNode cell_node, const LnvListModel *model,
+                           uint32_t row_index, uint32_t col_id, void *user)
+{
+    LNV_UNUSED(ui);
+    LNV_UNUSED(cell_node);
+    LNV_UNUSED(model);
+    LNV_UNUSED(row_index);
+    LNV_UNUSED(col_id);
+    LNV_UNUSED(user);
+}
+
+typedef struct TestSortShared_ {
+    const uint32_t *values;
+    LnvAtomicU64 active_epoch;
+    LnvAtomicU32 done_epoch1;
+    LnvAtomicU32 status_epoch1;
+    LnvAtomicU32 done_epoch2;
+    LnvAtomicU32 status_epoch2;
+} TestSortShared_;
+
+static int t1m_cmp_desc_(uint32_t a, uint32_t b, void *user)
+{
+    const TestSortShared_ *s = (const TestSortShared_ *)user;
+    uint32_t va = s->values[a];
+    uint32_t vb = s->values[b];
+    if (va > vb) return -1;
+    if (va < vb) return 1;
+    return 0;
+}
+
+static void t1m_sort_done_(void *user, LnvResult status, uint64_t expected_epoch)
+{
+    TestSortShared_ *s = (TestSortShared_ *)user;
+    if (expected_epoch == 1ull) {
+        lnv_atomic_store_u32(&s->status_epoch1, (uint32_t)status, LNV_ORDER_RELEASE);
+        lnv_atomic_store_u32(&s->done_epoch1, 1u, LNV_ORDER_RELEASE);
+    } else if (expected_epoch == 2ull) {
+        lnv_atomic_store_u32(&s->status_epoch2, (uint32_t)status, LNV_ORDER_RELEASE);
+        lnv_atomic_store_u32(&s->done_epoch2, 1u, LNV_ORDER_RELEASE);
+    }
+}
+
+static void test_pro_table_view_1m_rows_and_tsan_async_sort(void)
+{
+    ProFx_ f;
+    LnvNode tv;
+    LnvTableColumnDesc cols[3];
+    LnvTableCellDelegate del;
+    TestTable1MModel_ model_1m;
+    int64_t allocs_after_warmup = 0;
+
+    LNV_REQUIRE(pro_fx_init_host_text_(&f, NULL, false));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TABLE_VIEW, &tv) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(f.ui, f.root, tv) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tv, LNV_PROP_WIDTH, lnv_length_dp(480.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tv, LNV_PROP_HEIGHT, lnv_length_dp(320.0f)));
+    LNV_CHECK_OK(pro_set_scroll_(f.ui, tv, 0.0f, 0.0f));
+
+    cols[0] = lnv_table_column_desc_default();
+    cols[0].column_id = 1u;
+    cols[0].title_utf8 = "ID";
+    cols[0].width_dip = 120.0f;
+    cols[0].sortable = true;
+    cols[1] = lnv_table_column_desc_default();
+    cols[1].column_id = 2u;
+    cols[1].title_utf8 = "Name";
+    cols[1].width_dip = 200.0f;
+    cols[1].sortable = true;
+    cols[2] = lnv_table_column_desc_default();
+    cols[2].column_id = 3u;
+    cols[2].title_utf8 = "Score";
+    cols[2].width_dip = 140.0f;
+    cols[2].sortable = true;
+    LNV_CHECK_OK(lnv_table_view_set_columns(f.ui, tv, cols, 3u));
+
+    del = lnv_table_cell_delegate_default();
+    del.create_cell = t1m_create_cell_;
+    del.bind_cell = t1m_bind_cell_;
+    LNV_CHECK_OK(lnv_table_view_set_delegate(f.ui, tv, &del));
+
+    /* Part A: 1,000,000 rows virtualization zero-growth check. */
+    memset(&model_1m, 0, sizeof(model_1m));
+    model_1m.base.vtbl = &t1m_vtbl_;
+    model_1m.count = 1000000u;
+    LNV_CHECK_OK(lnv_table_view_set_model(f.ui, tv, &model_1m.base));
+
+    rt_step_(f.ui, 16 * LNV_NS_PER_MS);
+    allocs_after_warmup = f.stats.live_allocs;
+
+    LNV_CHECK_OK(pro_set_scroll_(f.ui, tv, 0.0f, 14000000.0f));
+    rt_step_(f.ui, 32 * LNV_NS_PER_MS);
+    LNV_CHECK(f.stats.live_allocs == allocs_after_warmup);
+
+    LNV_CHECK_OK(pro_set_scroll_(f.ui, tv, 0.0f, 27999000.0f));
+    rt_step_(f.ui, 48 * LNV_NS_PER_MS);
+    LNV_CHECK(f.stats.live_allocs == allocs_after_warmup);
+
+    /* Part B: TSan concurrent background sort while main thread continuously drives UI frames. */
+    {
+        enum { N = 16384u };
+        uint32_t *values = (uint32_t *)malloc(N * sizeof(uint32_t));
+        uint32_t *idx1 = (uint32_t *)malloc(N * sizeof(uint32_t));
+        uint32_t *scr1 = (uint32_t *)malloc(N * sizeof(uint32_t));
+        uint32_t *idx2 = (uint32_t *)malloc(N * sizeof(uint32_t));
+        uint32_t *scr2 = (uint32_t *)malloc(N * sizeof(uint32_t));
+        LnvJobPool *pool = NULL;
+        LnvJobPoolDesc pdesc = lnv_job_pool_desc_default();
+        const LnvJobExecutor *ex = NULL;
+        LnvJobGroup grp;
+        TestSortShared_ shared;
+        uint64_t ep1 = 0ull, ep2 = 0ull;
+        uint32_t i;
+        bool committed = false;
+        uint32_t sel_rows[4];
+        uint32_t sel_total = 0u;
+
+        LNV_REQUIRE(values != NULL && idx1 != NULL && scr1 != NULL && idx2 != NULL && scr2 != NULL);
+        for (i = 0u; i < N; ++i) {
+            values[i] = (i * 2654435761u) ^ 0xA5A5A5A5u;
+            idx1[i] = i;
+            idx2[i] = i;
+        }
+        model_1m.count = N;
+        model_1m.order = idx2;
+        model_1m.values = values;
+        LNV_CHECK_OK(lnv_table_view_set_model(f.ui, tv, &model_1m.base));
+        LNV_CHECK_OK(pro_set_scroll_(f.ui, tv, 0.0f, 0.0f));
+        /* Select row 42 (key = 43). */
+        LNV_CHECK_OK(lnv_table_view_set_selected_row(f.ui, tv, 42u, true));
+
+        memset(&shared, 0, sizeof(shared));
+        shared.values = values;
+        lnv_atomic_store_u64(&shared.active_epoch, 1ull, LNV_ORDER_RELEASE);
+
+        pdesc.thread_count = 2u;
+        LNV_REQUIRE(lnv_job_pool_create(&pdesc, &pool) == LNV_OK);
+        ex = lnv_job_pool_executor(pool);
+        LNV_CHECK_OK(lnv_job_group_init(&grp));
+
+        LNV_CHECK_OK(lnv_table_view_request_sort(f.ui, tv, 3u, LNV_SORT_DESC, &ep1));
+        LNV_CHECK(ep1 == 1ull);
+        LNV_CHECK_OK(lnv_table_sort_index_async(ex, &grp, idx1, scr1, N, t1m_cmp_desc_, &shared,
+                                                &shared.active_epoch, ep1, t1m_sort_done_, &shared));
+
+        /* Supersede epoch 1 with epoch 2 before/during execution. */
+        LNV_CHECK_OK(lnv_table_view_request_sort(f.ui, tv, 3u, LNV_SORT_DESC, &ep2));
+        LNV_CHECK(ep2 == 2ull);
+        lnv_atomic_store_u64(&shared.active_epoch, ep2, LNV_ORDER_RELEASE);
+        LNV_CHECK_OK(lnv_table_sort_index_async(ex, &grp, idx2, scr2, N, t1m_cmp_desc_, &shared,
+                                                &shared.active_epoch, ep2, t1m_sort_done_, &shared));
+
+        /* Main thread drives UI frames concurrently while worker threads sort. */
+        for (i = 0u; i < 12u; ++i) {
+            rt_step_(f.ui, (int64_t)(64u + i * 16u) * LNV_NS_PER_MS);
+        }
+
+        lnv_job_group_wait(&grp, ex);
+        lnv_job_group_destroy(&grp);
+        lnv_job_pool_destroy(pool);
+
+        LNV_CHECK(lnv_atomic_load_u32(&shared.done_epoch1, LNV_ORDER_ACQUIRE) == 1u);
+        LNV_CHECK(lnv_atomic_load_u32(&shared.done_epoch2, LNV_ORDER_ACQUIRE) == 1u);
+        LNV_CHECK(lnv_atomic_load_u32(&shared.status_epoch2, LNV_ORDER_ACQUIRE) == (uint32_t)LNV_OK);
+
+        /* Stale epoch 1 must NOT commit. */
+        LNV_CHECK_OK(lnv_table_view_commit_sort(f.ui, tv, ep1, 3u, LNV_SORT_DESC, &committed));
+        LNV_CHECK(!committed);
+
+        /* Latest epoch 2 commits cleanly and preserves selected key (43). */
+        LNV_CHECK_OK(lnv_table_view_commit_sort(f.ui, tv, ep2, 3u, LNV_SORT_DESC, &committed));
+        LNV_CHECK(committed);
+
+        for (i = 1u; i < N; ++i) {
+            LNV_CHECK(values[idx2[i - 1u]] >= values[idx2[i]]);
+        }
+        LNV_CHECK_OK(lnv_table_view_get_selected_rows(f.ui, tv, sel_rows, 4u, &sel_total));
+        LNV_CHECK(sel_total == 1u);
+        LNV_CHECK(idx2[sel_rows[0]] == 42u);
+
+        free(values);
+        free(idx1);
+        free(scr1);
+        free(idx2);
+        free(scr2);
+    }
+
+    LNV_CHECK_OK(lnv_table_view_set_model(f.ui, tv, NULL));
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -923,5 +1341,7 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.spin_box_double_precision_and_validation", test_pro_spin_box_double_precision_and_validation},
     {"ui.pro.string_overrides_validation_and_lookup", test_pro_string_overrides_validation_and_lookup},
     {"ui.pro.rich_text_spans_links_selection_and_a11y", test_pro_rich_text_spans_links_selection_and_a11y},
+    {"ui.pro.tree_view_100k_expand_collapse_and_cycle_guard", test_pro_tree_view_100k_expand_collapse_and_cycle_guard},
+    {"ui.pro.table_view_1m_rows_and_tsan_async_sort", test_pro_table_view_1m_rows_and_tsan_async_sort},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

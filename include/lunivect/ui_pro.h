@@ -309,6 +309,317 @@ LNV_API LnvResult lnv_rich_text_set_link_callback(LnvUi *ui, LnvNode node,
 LNV_API LnvResult lnv_rich_text_get_plain_text(const LnvUi *ui, LnvNode node,
                                                char *out_buf, size_t buf_cap, size_t *out_len);
 
+/* ==== TreeView & LnvTreeModel (RFC-0023 §2.4) ================================================ */
+
+#define LNV_TREE_ROOT_ID          0ull
+#define LNV_TREE_MAX_DEPTH        256u
+#define LNV_TREE_MAX_VISIBLE_ROWS 10000000u
+
+#define LNV_TREE_CHANGE_RESET           0u
+#define LNV_TREE_CHANGE_CHILDREN_INSERT 1u
+#define LNV_TREE_CHANGE_CHILDREN_REMOVE 2u
+#define LNV_TREE_CHANGE_NODE_UPDATE     3u
+
+typedef struct LnvTreeModel LnvTreeModel;
+
+typedef struct LnvTreeChange {
+    uint32_t kind;
+    uint64_t parent_id;
+    uint32_t index;
+    uint32_t count;
+} LnvTreeChange;
+
+typedef void (*LnvTreeModelChangedFn)(void *user, const LnvTreeChange *change);
+
+typedef struct LnvTreeModelVtbl {
+    uint32_t size;
+    uint32_t (*child_count)(const LnvTreeModel *model, uint64_t parent_id);
+    uint64_t (*child_id)(const LnvTreeModel *model, uint64_t parent_id, uint32_t child_index);
+    bool (*has_children)(const LnvTreeModel *model, uint64_t node_id);
+    uint32_t (*item_view_type)(const LnvTreeModel *model, uint64_t node_id);
+    LnvResult (*subscribe)(LnvTreeModel *model, LnvTreeModelChangedFn fn, void *user, uint64_t *out_token);
+    void (*unsubscribe)(LnvTreeModel *model, uint64_t token);
+} LnvTreeModelVtbl;
+
+struct LnvTreeModel {
+    const LnvTreeModelVtbl *vtbl;
+};
+
+typedef struct LnvTreeViewDelegate {
+    uint32_t size;
+    LnvResult (*create_item)(LnvUi *ui, uint32_t view_type, void *user, LnvNode *out_node);
+    void (*bind_item)(LnvUi *ui, LnvNode item_node, const LnvTreeModel *model,
+                      uint64_t node_id, uint32_t depth, bool expanded, bool has_children, void *user);
+    void (*unbind_item)(LnvUi *ui, LnvNode item_node, uint64_t node_id, void *user);
+    void *user;
+} LnvTreeViewDelegate;
+
+LNV_INLINE LnvTreeViewDelegate lnv_tree_view_delegate_default(void)
+{
+    LnvTreeViewDelegate d;
+    d.size = (uint32_t)sizeof(LnvTreeViewDelegate);
+    d.create_item = NULL;
+    d.bind_item = NULL;
+    d.unbind_item = NULL;
+    d.user = NULL;
+    return d;
+}
+
+/**
+ * Attach or detach a hierarchical tree model (`NULL` clears).
+ * @thread ui-thread
+ * @ownership Borrows `ui` and `model` (`model` must outlive attachment or be cleared before destroy).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_tree_view_set_model(LnvUi *ui, LnvNode tree_view, LnvTreeModel *model);
+
+/**
+ * Set or clear the item recycling delegate (`NULL` clears).
+ * @thread ui-thread
+ * @ownership Borrows `ui` and copies `delegate` struct; caller retains ownership of `delegate->user`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_tree_view_set_delegate(LnvUi *ui, LnvNode tree_view, const LnvTreeViewDelegate *delegate);
+
+/**
+ * Expand `node_id` in `tree_view`, incrementally splicing its visible descendants (cycle-safe).
+ * @thread ui-thread
+ * @ownership Borrows `ui`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_tree_view_expand(LnvUi *ui, LnvNode tree_view, uint64_t node_id);
+
+/**
+ * Collapse `node_id` in `tree_view`, incrementally removing its visible descendants.
+ * @thread ui-thread
+ * @ownership Borrows `ui`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_tree_view_collapse(LnvUi *ui, LnvNode tree_view, uint64_t node_id);
+
+/**
+ * Query whether `node_id` is currently expanded in `tree_view`.
+ * @thread ui-thread
+ * @ownership Borrows `ui`; writes `*out_expanded`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_tree_view_is_expanded(const LnvUi *ui, LnvNode tree_view, uint64_t node_id,
+                                            bool *out_expanded);
+
+/**
+ * Query the current flattened visible row count in `tree_view`.
+ * @thread ui-thread
+ * @ownership Borrows `ui`; writes `*out_count`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_tree_view_visible_count(const LnvUi *ui, LnvNode tree_view, uint32_t *out_count);
+
+/**
+ * Read visible row `visible_index` node ID and depth.
+ * @thread ui-thread
+ * @ownership Borrows `ui`; writes `*out_node_id` and optional `*out_depth`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_tree_view_get_visible_node(const LnvUi *ui, LnvNode tree_view,
+                                                 uint32_t visible_index, uint64_t *out_node_id,
+                                                 uint32_t *out_depth);
+
+/**
+ * Select `node_id` in `tree_view` (0 clears selection when `clear_others` is true).
+ * @thread ui-thread
+ * @ownership Borrows `ui`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_tree_view_select_node(LnvUi *ui, LnvNode tree_view, uint64_t node_id, bool clear_others);
+
+/**
+ * Copy selected `node_id`s into caller buffer; `*out_total` receives total selected count.
+ * @thread ui-thread
+ * @ownership Borrows `ui`; writes into caller-owned `out_ids` and `*out_total`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_tree_view_get_selected(const LnvUi *ui, LnvNode tree_view,
+                                             uint64_t *out_ids, uint32_t max_ids, uint32_t *out_total);
+
+/* ==== TableView & Background Sort Contract (RFC-0023 §2.5) =================================== */
+
+#define LNV_TABLE_MAX_COLUMNS 256u
+
+typedef uint32_t LnvSortDirection;
+#define LNV_SORT_NONE 0u
+#define LNV_SORT_ASC  1u
+#define LNV_SORT_DESC 2u
+
+typedef struct LnvTableColumnDesc {
+    uint32_t size;
+    uint32_t column_id;
+    const char *title_utf8;
+    float width_dip;
+    float min_width_dip;
+    float max_width_dip; /* 0 = unlimited */
+    bool resizable;
+    bool sortable;
+    bool hidden;
+    LnvTextAlign align;
+} LnvTableColumnDesc;
+
+LNV_INLINE LnvTableColumnDesc lnv_table_column_desc_default(void)
+{
+    LnvTableColumnDesc d;
+    d.size = (uint32_t)sizeof(LnvTableColumnDesc);
+    d.column_id = 0u;
+    d.title_utf8 = NULL;
+    d.width_dip = 120.0f;
+    d.min_width_dip = 32.0f;
+    d.max_width_dip = 0.0f;
+    d.resizable = true;
+    d.sortable = false;
+    d.hidden = false;
+    d.align = LNV_TEXT_ALIGN_START;
+    return d;
+}
+
+typedef struct LnvTableCellDelegate {
+    uint32_t size;
+    LnvResult (*create_cell)(LnvUi *ui, uint32_t column_id, void *user, LnvNode *out_node);
+    void (*bind_cell)(LnvUi *ui, LnvNode cell_node, const LnvListModel *model,
+                      uint32_t row_index, uint32_t column_id, void *user);
+    void (*unbind_cell)(LnvUi *ui, LnvNode cell_node, uint32_t column_id, void *user);
+    void *user;
+} LnvTableCellDelegate;
+
+LNV_INLINE LnvTableCellDelegate lnv_table_cell_delegate_default(void)
+{
+    LnvTableCellDelegate d;
+    d.size = (uint32_t)sizeof(LnvTableCellDelegate);
+    d.create_cell = NULL;
+    d.bind_cell = NULL;
+    d.unbind_cell = NULL;
+    d.user = NULL;
+    return d;
+}
+
+typedef struct LnvTableSortRequestArgs {
+    uint32_t column_id;
+    LnvSortDirection direction;
+    uint64_t sort_epoch;
+} LnvTableSortRequestArgs;
+
+typedef int (*LnvTableSortCmpFn)(uint32_t a_row, uint32_t b_row, void *user);
+typedef void (*LnvTableSortDoneFn)(void *user, LnvResult status, uint64_t expected_epoch);
+
+/**
+ * Replace column definitions on `table_view` (validates unique `column_id` and width bounds atomically).
+ * @thread ui-thread
+ * @ownership Borrows `ui` and copies `columns[0..count-1]`; caller retains ownership.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_table_view_set_columns(LnvUi *ui, LnvNode table_view,
+                                             const LnvTableColumnDesc *columns, uint32_t count);
+
+/**
+ * Attach or detach the underlying `LnvListModel` row source (`NULL` clears).
+ * @thread ui-thread
+ * @ownership Borrows `ui` and `model`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_table_view_set_model(LnvUi *ui, LnvNode table_view, LnvListModel *model);
+
+/**
+ * Set or clear the cell recycling delegate (`NULL` clears).
+ * @thread ui-thread
+ * @ownership Borrows `ui` and copies `delegate`; caller retains `delegate->user`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_table_view_set_delegate(LnvUi *ui, LnvNode table_view,
+                                              const LnvTableCellDelegate *delegate);
+
+/**
+ * Request an asynchronous sort for `column_id` in `dir`, incrementing `sort_epoch` and raising
+ * `LNV_UI_EVENT_SORT_REQUEST` without blocking the UI thread.
+ * @thread ui-thread
+ * @ownership Borrows `ui`; writes optional `*out_sort_epoch`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_table_view_request_sort(LnvUi *ui, LnvNode table_view,
+                                              uint32_t column_id, LnvSortDirection dir,
+                                              uint64_t *out_sort_epoch);
+
+/**
+ * Commit a completed background sort result if `sort_epoch` matches the latest requested epoch.
+ * Stale epochs are ignored cleanly (`LNV_OK` returned, `*out_committed = false`).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; writes optional `*out_committed`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_table_view_commit_sort(LnvUi *ui, LnvNode table_view,
+                                             uint64_t sort_epoch, uint32_t column_id,
+                                             LnvSortDirection dir, bool *out_committed);
+
+/**
+ * Query active/pending sort state on `table_view`.
+ * @thread ui-thread
+ * @ownership Borrows `ui`; writes optional outputs.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_table_view_get_sort_state(const LnvUi *ui, LnvNode table_view,
+                                                uint32_t *out_column_id, LnvSortDirection *out_dir,
+                                                uint64_t *out_epoch, bool *out_pending);
+
+/**
+ * Select or clear rows on `table_view`.
+ * @thread ui-thread
+ * @ownership Borrows `ui`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_table_view_set_selected_row(LnvUi *ui, LnvNode table_view,
+                                                  uint32_t row_index, bool clear_others);
+
+/**
+ * Copy selected row indices into caller buffer; `*out_total` receives total selected count.
+ * @thread ui-thread
+ * @ownership Borrows `ui`; writes into caller-owned `out_rows` and `*out_total`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_table_view_get_selected_rows(const LnvUi *ui, LnvNode table_view,
+                                                   uint32_t *out_rows, uint32_t max_rows,
+                                                   uint32_t *out_total);
+
+/**
+ * Sort `indices[0..count-1]` off the UI thread via `executor` using stable merge sort with
+ * cooperative cancellation (`*cancel_epoch != expected_epoch`).
+ * Calls `on_done` on the worker when finished or cancelled (`LNV_ERR_PRECONDITION`).
+ * @thread any
+ * @ownership Borrows `executor`, `indices`, `scratch` (must have `count` elements), `cancel_epoch`, and `user`
+ *            until `on_done` returns or `lnv_job_group_wait` completes.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or submission error from `executor`.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_table_sort_index_async(const LnvJobExecutor *executor, LnvJobGroup *group,
+                                             uint32_t *indices, uint32_t *scratch, uint32_t count,
+                                             LnvTableSortCmpFn cmp, void *cmp_user,
+                                             const LnvAtomicU64 *cancel_epoch, uint64_t expected_epoch,
+                                             LnvTableSortDoneFn on_done, void *done_user);
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_UI_PRO_H */

@@ -58,10 +58,12 @@
     "gap",
     "groupName",
     "hAlign",
+    "headerHeight",
     "height",
     "hitTestVisible",
     "iconName",
     "iconSize",
+    "indent",
     "indeterminate",
     "itemExtent",
     "lang",
@@ -94,6 +96,7 @@
     "placement",
     "readOnly",
     "rowGap",
+    "rowHeight",
     "rows",
     "sampling",
     "scrollBarVisibility",
@@ -106,6 +109,7 @@
     "severity",
     "shortcutText",
     "showCloseButton",
+    "showHeader",
     "showSubtitles",
     "source",
     "splitterHitThickness",
@@ -936,6 +940,22 @@
         "end"
       ]
     },
+    "headerHeight": {
+      "id": 135,
+      "owner": "TableView",
+      "type": "Float",
+      "default": 30.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "arrange",
+        "render"
+      ],
+      "min": 12.0
+    },
     "height": {
       "id": 36,
       "owner": "Node",
@@ -992,6 +1012,21 @@
       ],
       "min": 1.0,
       "max": 512.0
+    },
+    "indent": {
+      "id": 136,
+      "owner": "TreeView",
+      "type": "Float",
+      "default": 18.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "arrange",
+        "render"
+      ],
+      "min": 4.0
     },
     "indeterminate": {
       "id": 40,
@@ -1462,6 +1497,22 @@
       ],
       "min": 0.0
     },
+    "rowHeight": {
+      "id": 137,
+      "owner": "TableView",
+      "type": "Float",
+      "default": 28.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "arrange",
+        "render"
+      ],
+      "min": 8.0
+    },
     "rows": {
       "id": 62,
       "owner": "Grid",
@@ -1652,6 +1703,21 @@
     "showCloseButton": {
       "id": 109,
       "owner": "Dialog",
+      "type": "Bool",
+      "default": true,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "arrange",
+        "render"
+      ]
+    },
+    "showHeader": {
+      "id": 138,
+      "owner": "TableView",
       "type": "Bool",
       "default": true,
       "attached": false,

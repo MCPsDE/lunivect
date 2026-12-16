@@ -12,6 +12,7 @@
     "onResize",
     "onScroll",
     "onSelectionChange",
+    "onSortRequest",
     "onSubmit",
     "onTabChange",
     "onTabCloseRequested",
@@ -66,6 +67,13 @@
       "routing": "bubble",
       "args": null,
       "doc": "Raised when the selected item index changes."
+    },
+    "onSortRequest": {
+      "id": 265,
+      "macro": "LNV_UI_EVENT_SORT_REQUEST",
+      "routing": "bubble",
+      "args": "LnvTableSortRequestArgs",
+      "doc": "Raised when a sortable column header is clicked or sort is requested; sorting runs off the UI thread."
     },
     "onSubmit": {
       "id": 257,
