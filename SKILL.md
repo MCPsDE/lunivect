@@ -955,6 +955,7 @@ Key verification targets shipped in Phase 3:
 | `Canvas` | `LNV_WIDGET_CANVAS` | `Control` | `display` | `none` | no | Custom Render2D drawing surface participating in UI layout and clipping. |
 | `CheckBox` | `LNV_WIDGET_CHECK_BOX` | `Control` | `input` | `none` | yes | Boolean or tri-state toggle control with an optional text label. |
 | `Column` | `LNV_WIDGET_COLUMN` | `Control` | `layout` | `multiple` | no | Vertical flex-like linear layout container with optional wrapping. |
+| `ComboBox` | `LNV_WIDGET_COMBO_BOX` | `Control` | `input` | `none` | yes | Single-selection dropdown combo box with optional editable/filterable input and virtualized popup list. |
 | `Dialog` | `LNV_WIDGET_DIALOG` | `Control` | `container` | `single` | yes | Modal or modeless overlay dialog with themed backdrop scrim, title bar, close button, and focus trap. |
 | `Dock` | `LNV_WIDGET_DOCK` | `Control` | `layout` | `multiple` | no | Edge-docking layout container arranging children against left, top, right, bottom, or remaining fill area. |
 | `Grid` | `LNV_WIDGET_GRID` | `Control` | `layout` | `multiple` | no | Two-dimensional track-based layout container supporting auto, star weights, spans, and shared track groups. |
@@ -977,6 +978,7 @@ Key verification targets shipped in Phase 3:
 | `Text` | `LNV_WIDGET_TEXT` | `Control` | `display` | `none` | no | Multi-script Unicode text display widget backed by Lunivect Text layout and Render2D glyph rendering. |
 | `TextArea` | `LNV_WIDGET_TEXT_AREA` | `Control` | `input` | `none` | yes | Multi-line UTF-8 text editor with soft wrap, selection, undo/redo, and IME composition. |
 | `TextField` | `LNV_WIDGET_TEXT_FIELD` | `Control` | `input` | `none` | yes | Single-line text input widget with Unicode grapheme editing, selection, clipboard, and inline IME composition. |
+| `Toast` | `LNV_WIDGET_TOAST` | `Control` | `display` | `none` | no | Non-intrusive timed notification host and toast stack with severity styling and screen-reader live announcements. |
 | `Tooltip` | `LNV_WIDGET_TOOLTIP` | `Control` | `display` | `single` | no | Transient non-focusable overlay label displaying explanatory text near a hovered target. |
 | `VideoView` | `LNV_WIDGET_VIDEO_VIEW` | `Control` | `display` | `none` | no | Displays a Render2D YUV video frame with configurable fit mode, rounded-rect clipping, and optional subtitle overlay. |
 | `Window` | `LNV_WIDGET_WINDOW` | `Control` | `container` | `single` | no | Top-level window content host supporting title metadata and custom chrome framing. |
@@ -1010,4 +1012,4 @@ Full signatures live in `llms-full.txt`, `schemas/api.schema.json`, and `docs/ap
 | `render3d` | `lunivect/render3d.h` | 30 | 39 |
 | `scene3d` | `lunivect/scene3d.h` | 32 | 13 |
 | `text` | `lunivect/text.h` | 30 | 35 |
-| `ui` | `lunivect/ui.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h` | 178 | 88 |
+| `ui` | `lunivect/ui.h`, `lunivect/ui_pro.h`, `lunivect/ui_widgets.h` | 180 | 88 |

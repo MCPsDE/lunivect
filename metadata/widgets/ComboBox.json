@@ -1,0 +1,24 @@
+{
+  "name": "ComboBox",
+  "since": "0.5",
+  "stability": "experimental",
+  "category": "input",
+  "summary": "Single-selection dropdown combo box with optional editable/filterable input and virtualized popup list.",
+  "base": "Control",
+  "content": "none",
+  "focusable": true,
+  "semantics": { "role": "combo_box" },
+  "properties": [
+    { "name": "selectedIndex", "type": "Int32", "default": -1, "min": -1, "affects": ["measure", "render", "semantics"], "bindable": true, "doc": "Selected item index (-1 = none)." },
+    { "name": "placeholder", "type": "String", "default": "", "affects": ["measure", "render", "semantics"], "bindable": true, "doc": "Placeholder text shown when no item is selected." },
+    { "name": "editable", "type": "Bool", "default": false, "affects": ["render", "semantics"], "bindable": true, "doc": "Allow typing directly in the combo box field." },
+    { "name": "filterable", "type": "Bool", "default": false, "affects": ["render", "semantics"], "bindable": true, "doc": "Filter dropdown items by typed prefix." },
+    { "name": "maxDropdownHeight", "type": "Length", "default": "280dp", "affects": ["measure"], "bindable": true, "doc": "Maximum dropdown popup height in DIP." },
+    { "name": "open", "type": "Bool", "default": false, "affects": ["render", "semantics"], "bindable": true, "doc": "Whether the dropdown popup list is currently open." }
+  ],
+  "events": [
+    { "name": "onChange", "args": null, "routing": "bubble", "doc": "Raised when selected index or editable text changes." },
+    { "name": "onSelectionChange", "args": null, "routing": "bubble", "doc": "Raised when the selected item index changes." }
+  ],
+  "states": ["hover", "pressed", "focused", "focusVisible", "disabled"]
+}

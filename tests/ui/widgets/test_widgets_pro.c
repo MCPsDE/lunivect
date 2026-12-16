@@ -376,11 +376,138 @@ static void test_pro_text_area_gap_buffer_16mib(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+typedef struct CbTestModel_ {
+    LnvListModel base;
+    uint32_t count;
+} CbTestModel_;
+
+static uint32_t cb_model_count_(const LnvListModel *m)
+{
+    return ((const CbTestModel_ *)m)->count;
+}
+
+static const LnvListModelVtbl k_cb_model_vtbl_ = {
+    (uint32_t)sizeof(LnvListModelVtbl),
+    cb_model_count_,
+    NULL, NULL, NULL, NULL, NULL
+};
+
+static LnvResult cb_format_item_(void *user, const LnvListModel *m, uint32_t index, LnvStrBuf *out)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(m);
+    if (index == 0u) return lnv_strbuf_append_cstr(out, "ModelZero");
+    return lnv_strbuf_append_cstr(out, "ModelOther");
+}
+
+static void pro_step_frame_(LnvUi *ui, float w, float h, int64_t time_ns)
+{
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    fi.width = w;
+    fi.height = h;
+    fi.content_scale = 1.0f;
+    fi.time_ns = time_ns;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+}
+
+static void test_pro_combo_box_items_model_popup(void)
+{
+    ProFx_ f;
+    LnvNode cb = {0};
+    const char *items[3] = {"Apple", "Banana", "Cherry"};
+    const char *bad_items[1] = {"\xFF"};
+    LnvSemanticInfo info = lnv_semantic_info_init();
+    bool is_open = false;
+    int32_t sel = -1;
+    LnvEvent kev;
+    CbTestModel_ model;
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_COMBO_BOX, &cb) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, cb));
+
+    LNV_CHECK(lnv_combo_box_set_items(f.ui, cb, bad_items, 1u) == LNV_ERR_INVALID_DATA);
+    LNV_CHECK_OK(lnv_combo_box_set_items(f.ui, cb, items, 3u));
+
+    LNV_CHECK_OK(lnv_combo_box_set_open(f.ui, cb, true));
+    is_open = lnv_node_get_bool(f.ui, cb, LNV_PROP_OPEN);
+    LNV_CHECK(is_open);
+    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, lnv_semantic_id_node(cb), &info));
+    LNV_CHECK((info.base.states & LNV_SEM_STATE_EXPANDED) != 0u);
+
+    /* Focus ComboBox and navigate with Down + Esc (restores pre-open -1). */
+    pro_step_frame_(f.ui, 800.0f, 600.0f, 1000000LL);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, cb, LNV_FOCUS_TAB));
+    memset(&kev, 0, sizeof(kev));
+    kev.type = LNV_EVENT_KEY_DOWN;
+    kev.u.key.key = LNV_KEY_DOWN;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &kev));
+    pro_step_frame_(f.ui, 800.0f, 600.0f, 2000000LL);
+    sel = lnv_node_get_int(f.ui, cb, LNV_PROP_SELECTED_INDEX);
+    LNV_CHECK(sel == 0);
+
+    kev.u.key.key = LNV_KEY_ESCAPE;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &kev));
+    pro_step_frame_(f.ui, 800.0f, 600.0f, 3000000LL);
+    is_open = lnv_node_get_bool(f.ui, cb, LNV_PROP_OPEN);
+    LNV_CHECK(!is_open);
+    sel = lnv_node_get_int(f.ui, cb, LNV_PROP_SELECTED_INDEX);
+    LNV_CHECK(sel == -1);
+
+    /* Model binding replaces items cleanly. */
+    model.base.vtbl = &k_cb_model_vtbl_;
+    model.count = 2u;
+    LNV_CHECK_OK(lnv_combo_box_set_model(f.ui, cb, &model.base, cb_format_item_, NULL));
+    LNV_CHECK_OK(lnv_combo_box_set_items(f.ui, cb, NULL, 0u));
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
+static void test_pro_toast_queue_eviction_and_live(void)
+{
+    ProFx_ f;
+    LnvNode toast = {0};
+    LnvToastDesc d;
+    uint64_t id1 = 0u, id2 = 0u, id3 = 0u;
+
+    LNV_REQUIRE(pro_fx_init_(&f));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TOAST, &toast) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_append(f.ui, f.root, toast));
+    LNV_CHECK_OK(lnv_node_set_int(f.ui, toast, LNV_PROP_MAX_VISIBLE, 2));
+
+    d = lnv_toast_desc_default();
+    d.severity = LNV_TOAST_INFO;
+    d.message_utf8 = "Info 1";
+    LNV_CHECK_OK(lnv_toast_host_push(f.ui, toast, &d, &id1));
+
+    d.severity = LNV_TOAST_ERROR;
+    d.message_utf8 = "Error 2";
+    LNV_CHECK_OK(lnv_toast_host_push(f.ui, toast, &d, &id2));
+
+    /* Pushing 3rd toast with maxVisible=2 must evict non-error id1, keeping error id2. */
+    d.severity = LNV_TOAST_SUCCESS;
+    d.message_utf8 = "Success 3";
+    d.live_region = LNV_LIVE_OFF;
+    LNV_CHECK_OK(lnv_toast_host_push(f.ui, toast, &d, &id3));
+
+    LNV_CHECK(lnv_toast_host_dismiss(f.ui, toast, id1) == LNV_ERR_NOT_FOUND);
+    LNV_CHECK_OK(lnv_toast_host_dismiss(f.ui, toast, id2));
+    LNV_CHECK(lnv_toast_host_dismiss(f.ui, toast, id2) == LNV_ERR_NOT_FOUND);
+    LNV_CHECK_OK(lnv_toast_host_clear(f.ui, toast));
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
     {"ui.pro.text_area_undo_over_budget_clears_history", test_pro_text_area_undo_over_budget_clears_history},
     {"ui.pro.text_area_oom_atomic_rollback", test_pro_text_area_oom_atomic_rollback},
     {"ui.pro.text_area_gap_buffer_16mib", test_pro_text_area_gap_buffer_16mib},
+    {"ui.pro.combo_box_items_model_popup", test_pro_combo_box_items_model_popup},
+    {"ui.pro.toast_queue_eviction_and_live", test_pro_toast_queue_eviction_and_live},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

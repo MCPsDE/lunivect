@@ -111,6 +111,109 @@ LNV_API LnvResult lnv_text_area_undo(LnvUi *ui, LnvNode node);
  */
 LNV_API LnvResult lnv_text_area_redo(LnvUi *ui, LnvNode node);
 
+/* ==== ComboBox (RFC-0023 §2.2) =============================================================== */
+
+/**
+ * Bind a `LnvListModel` data source to a ComboBox (replaces any previous model or item array).
+ * @thread ui-thread
+ * @ownership Borrows `ui`, `model`, and `user` (`model` and `user` must outlive binding).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY,
+ *         or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_combo_box_set_model(LnvUi *ui, LnvNode node, LnvListModel *model,
+                                          LnvResult (*format_item)(void *user, const LnvListModel *model,
+                                                                   uint32_t index, LnvStrBuf *out),
+                                          void *user);
+
+/**
+ * Replace ComboBox items with a deep copy of `utf8_items[0..count-1]` (replaces any bound model).
+ * Passing `(ui, node, NULL, 0)` clears all items.
+ * @thread ui-thread
+ * @ownership Borrows `ui` and `utf8_items` (copied into ui-owned storage).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_combo_box_set_items(LnvUi *ui, LnvNode node,
+                                          const char *const *utf8_items, uint32_t count);
+
+/**
+ * Open or close the ComboBox dropdown popup list.
+ * @thread ui-thread
+ * @ownership Borrows `ui`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY,
+ *         or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_combo_box_set_open(LnvUi *ui, LnvNode node, bool open);
+
+/* ==== Toast (RFC-0023 §2.3) ================================================================== */
+
+typedef uint32_t LnvToastSeverity;
+#define LNV_TOAST_INFO    0u
+#define LNV_TOAST_SUCCESS 1u
+#define LNV_TOAST_WARNING 2u
+#define LNV_TOAST_ERROR   3u
+
+/* Sentinel: choose LNV_LIVE_ASSERTIVE for error severity, LNV_LIVE_POLITE otherwise. */
+#define LNV_TOAST_LIVE_AUTO UINT32_MAX
+
+typedef struct LnvToastDesc {
+    uint32_t size;
+    LnvToastSeverity severity;
+    const char *title_utf8;    /* optional */
+    const char *message_utf8;  /* required */
+    const char *action_label;  /* optional action button label */
+    uint32_t duration_ms;      /* 0 = persistent until dismissed */
+    bool dismissible;
+    LnvLiveRegion live_region; /* default LNV_TOAST_LIVE_AUTO; LNV_LIVE_OFF (0u) = silent */
+} LnvToastDesc;
+
+LNV_INLINE LnvToastDesc lnv_toast_desc_default(void)
+{
+    LnvToastDesc d;
+    d.size = (uint32_t)sizeof(LnvToastDesc);
+    d.severity = LNV_TOAST_INFO;
+    d.title_utf8 = NULL;
+    d.message_utf8 = NULL;
+    d.action_label = NULL;
+    d.duration_ms = 4000u;
+    d.dismissible = true;
+    d.live_region = LNV_TOAST_LIVE_AUTO;
+    return d;
+}
+
+/**
+ * Push a toast notification into a Toast host node and optionally return its unique ID.
+ * @thread ui-thread
+ * @ownership Borrows `ui` and `desc` strings (copied into ui-owned storage); writes `*out_toast_id` if non-NULL.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_toast_host_push(LnvUi *ui, LnvNode host, const LnvToastDesc *desc,
+                                      uint64_t *out_toast_id);
+
+/**
+ * Dismiss a specific active or queued toast notification by ID.
+ * @thread ui-thread
+ * @ownership Borrows `ui`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_NOT_FOUND,
+ *         or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_toast_host_dismiss(LnvUi *ui, LnvNode host, uint64_t toast_id);
+
+/**
+ * Dismiss and clear all active and queued toast notifications in `host`.
+ * @thread ui-thread
+ * @ownership Borrows `ui`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_toast_host_clear(LnvUi *ui, LnvNode host);
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_UI_PRO_H */

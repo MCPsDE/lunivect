@@ -49,6 +49,8 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_TAB_VIEW 31u
 #define LNV_WIDGET_VIDEO_VIEW 32u
 #define LNV_WIDGET_TEXT_AREA 33u
+#define LNV_WIDGET_COMBO_BOX 34u
+#define LNV_WIDGET_TOAST 35u
 
 /* ==== Built-in property IDs ================================================================ */
 
@@ -177,6 +179,14 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_MIN_LINES 123u
 #define LNV_PROP_TAB_SIZE 124u
 #define LNV_PROP_WORD_WRAP 125u
+#define LNV_PROP_DURATION_MS 126u
+#define LNV_PROP_EDITABLE 127u
+#define LNV_PROP_FILTERABLE 128u
+#define LNV_PROP_MAX_DROPDOWN_HEIGHT 129u
+#define LNV_PROP_MAX_VISIBLE 130u
+#define LNV_PROP_OPEN 131u
+#define LNV_PROP_PLACEMENT 132u
+#define LNV_PROP_SEVERITY 133u
 
 /* ==== Built-in widget event IDs ============================================================ */
 
@@ -242,6 +252,14 @@ LNV_API LnvResult lnv_ui_register_widget_check_box(LnvUi *ui);
  * @stability stable
  */
 LNV_API LnvResult lnv_ui_register_widget_column(LnvUi *ui);
+/**
+ * Register the built-in `ComboBox` widget class on `ui` (RFC-0011 §6).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; static class metadata is owned by the library.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_register_widget_combo_box(LnvUi *ui);
 /**
  * Register the built-in `Dialog` widget class on `ui` (RFC-0011 §6).
  * @thread ui-thread
@@ -410,6 +428,14 @@ LNV_API LnvResult lnv_ui_register_widget_text_area(LnvUi *ui);
  * @stability stable
  */
 LNV_API LnvResult lnv_ui_register_widget_text_field(LnvUi *ui);
+/**
+ * Register the built-in `Toast` widget class on `ui` (RFC-0011 §6).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; static class metadata is owned by the library.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_register_widget_toast(LnvUi *ui);
 /**
  * Register the built-in `Tooltip` widget class on `ui` (RFC-0011 §6).
  * @thread ui-thread

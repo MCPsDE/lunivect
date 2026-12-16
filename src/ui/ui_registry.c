@@ -46,6 +46,8 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_widgets_[] = {
     {"TabView", LNV_WIDGET_TAB_VIEW},
     {"VideoView", LNV_WIDGET_VIDEO_VIEW},
     {"TextArea", LNV_WIDGET_TEXT_AREA},
+    {"ComboBox", LNV_WIDGET_COMBO_BOX},
+    {"Toast", LNV_WIDGET_TOAST},
 };
 
 static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
@@ -174,6 +176,14 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
     {"subtitleColor", LNV_PROP_SUBTITLE_COLOR},
     {"subtitleBackground", LNV_PROP_SUBTITLE_BACKGROUND},
     {"subtitleMarginBottom", LNV_PROP_SUBTITLE_MARGIN_BOTTOM},
+    {"durationMs", LNV_PROP_DURATION_MS},
+    {"editable", LNV_PROP_EDITABLE},
+    {"filterable", LNV_PROP_FILTERABLE},
+    {"maxDropdownHeight", LNV_PROP_MAX_DROPDOWN_HEIGHT},
+    {"maxVisible", LNV_PROP_MAX_VISIBLE},
+    {"open", LNV_PROP_OPEN},
+    {"placement", LNV_PROP_PLACEMENT},
+    {"severity", LNV_PROP_SEVERITY},
 };
 
 typedef struct LnvUiCoreEventSeed_ {

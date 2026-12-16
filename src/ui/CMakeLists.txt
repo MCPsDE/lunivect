@@ -27,7 +27,9 @@ set(LNV_UI_SOURCES
     widgets/widget_dialog.c
     widgets/widget_tab_view.c
     widgets/widget_video_view.c
-    widgets/widget_text_area.c)
+    widgets/widget_text_area.c
+    widgets/widget_combo_box.c
+    widgets/widget_toast.c)
 list(TRANSFORM LNV_UI_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 set(LNV_UI_SOURCES ${LNV_UI_SOURCES} PARENT_SCOPE)   # also compiled into liblunivect (LNV_BUILD_SHARED)
 

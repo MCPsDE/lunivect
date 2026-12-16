@@ -64,8 +64,8 @@
       "id": 261,
       "macro": "LNV_UI_EVENT_SELECTION_CHANGE",
       "routing": "bubble",
-      "args": "LnvListSelectionEventArgs",
-      "doc": "Raised when the selected index set changes."
+      "args": null,
+      "doc": "Raised when the selected item index changes."
     },
     "onSubmit": {
       "id": 257,

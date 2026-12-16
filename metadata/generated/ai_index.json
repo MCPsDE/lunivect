@@ -154,6 +154,27 @@
       "events": []
     },
     {
+      "name": "ComboBox",
+      "id": 34,
+      "base": "Control",
+      "abstract": false,
+      "category": "input",
+      "content": "none",
+      "summary": "Single-selection dropdown combo box with optional editable/filterable input and virtualized popup list.",
+      "properties": [
+        "selectedIndex",
+        "placeholder",
+        "editable",
+        "filterable",
+        "maxDropdownHeight",
+        "open"
+      ],
+      "events": [
+        "onChange",
+        "onSelectionChange"
+      ]
+    },
+    {
       "name": "Dialog",
       "id": 27,
       "base": "Control",
@@ -534,6 +555,26 @@
       "events": [
         "onChange",
         "onSubmit"
+      ]
+    },
+    {
+      "name": "Toast",
+      "id": 35,
+      "base": "Control",
+      "abstract": false,
+      "category": "display",
+      "content": "none",
+      "summary": "Non-intrusive timed notification host and toast stack with severity styling and screen-reader live announcements.",
+      "properties": [
+        "severity",
+        "durationMs",
+        "dismissible",
+        "placement",
+        "maxVisible"
+      ],
+      "events": [
+        "onClick",
+        "onClose"
       ]
     },
     {

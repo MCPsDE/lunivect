@@ -24,7 +24,7 @@
   - [Module render3d](#module-render3d) (30 functions, 39 types)
   - [Module scene3d](#module-scene3d) (32 functions, 13 types)
   - [Module text](#module-text) (30 functions, 35 types)
-  - [Module ui](#module-ui) (178 functions, 88 types)
+  - [Module ui](#module-ui) (180 functions, 88 types)
 
 ## Error Codes
 
@@ -149,6 +149,21 @@ Source: `include/lunivect/core/base.h`
   - `mainAlign` (`LNV_PROP_MAIN_ALIGN`): `Enum` default=`"start"` [values=start/center/end/spaceBetween/spaceAround/spaceEvenly; flags=bindable] — Child distribution along the vertical main axis.
   - `crossAlign` (`LNV_PROP_CROSS_ALIGN`): `Enum` default=`"stretch"` [values=stretch/start/center/end/baseline; flags=bindable] — Child alignment along the horizontal cross axis (baseline behaves as start).
   - `wrap` (`LNV_PROP_WRAP`): `Bool` default=`false` [flags=bindable] — Wrap overflowing children onto additional columns.
+
+### ComboBox (`LNV_WIDGET_COMBO_BOX` = 34)
+- Base: `Control` | Category: `input` | Content: `none` | Focusable: `true` | Abstract: `false`
+- Summary: Single-selection dropdown combo box with optional editable/filterable input and virtualized popup list.
+- Own properties:
+  - `selectedIndex` (`LNV_PROP_SELECTED_INDEX`): `Int32` default=`-1` [min=-1; flags=bindable] — Selected item index (-1 = none).
+  - `placeholder` (`LNV_PROP_PLACEHOLDER`): `String` default=`""` [flags=bindable] — Placeholder text shown when no item is selected.
+  - `editable` (`LNV_PROP_EDITABLE`): `Bool` default=`false` [flags=bindable] — Allow typing directly in the combo box field.
+  - `filterable` (`LNV_PROP_FILTERABLE`): `Bool` default=`false` [flags=bindable] — Filter dropdown items by typed prefix.
+  - `maxDropdownHeight` (`LNV_PROP_MAX_DROPDOWN_HEIGHT`): `Length` default=`"280dp"` [flags=bindable] — Maximum dropdown popup height in DIP.
+  - `open` (`LNV_PROP_OPEN`): `Bool` default=`false` [flags=bindable] — Whether the dropdown popup list is currently open.
+- Events:
+  - `onChange` (`LNV_UI_EVENT_CHANGE`, routing=`bubble`): Raised when selected index or editable text changes.
+  - `onSelectionChange` (`LNV_UI_EVENT_SELECTION_CHANGE`, routing=`bubble`): Raised when the selected item index changes.
+- States: `hover`, `pressed`, `focused`, `focusVisible`, `disabled`
 
 ### Dialog (`LNV_WIDGET_DIALOG` = 27)
 - Base: `Control` | Category: `container` | Content: `single` | Focusable: `true` | Abstract: `false`
@@ -389,6 +404,20 @@ Source: `include/lunivect/core/base.h`
   - `onChange` (`LNV_UI_EVENT_CHANGE`, routing=`bubble`): Raised when committed text changes.
   - `onSubmit` (`LNV_UI_EVENT_SUBMIT`, routing=`bubble`): Raised when the user presses Enter.
 - States: `hover`, `focused`, `focusVisible`, `disabled`, `invalid`
+
+### Toast (`LNV_WIDGET_TOAST` = 35)
+- Base: `Control` | Category: `display` | Content: `none` | Focusable: `false` | Abstract: `false`
+- Summary: Non-intrusive timed notification host and toast stack with severity styling and screen-reader live announcements.
+- Own properties:
+  - `severity` (`LNV_PROP_SEVERITY`): `Enum` default=`"info"` [values=info/success/warning/error; flags=bindable] — Default severity for pushed toast notifications.
+  - `durationMs` (`LNV_PROP_DURATION_MS`): `Int32` default=`4000` [min=0; flags=bindable] — Default auto-dismiss duration in milliseconds (0 = persistent).
+  - `dismissible` (`LNV_PROP_DISMISSIBLE`): `Bool` default=`true` [flags=bindable] — Whether toasts show a dismiss button by default.
+  - `placement` (`LNV_PROP_PLACEMENT`): `Enum` default=`"topRight"` [values=topRight/topCenter/bottomRight/bottomCenter; flags=bindable] — Anchor corner/edge for toast stack layout.
+  - `maxVisible` (`LNV_PROP_MAX_VISIBLE`): `Int32` default=`5` [min=1; max=32; flags=bindable] — Maximum number of simultaneously visible toast items (1..32).
+- Events:
+  - `onClick` (`LNV_UI_EVENT_CLICK`, routing=`bubble`): Raised when a toast action or dismiss control is activated.
+  - `onClose` (`LNV_UI_EVENT_CLOSE`, routing=`direct`): Raised when a toast item is dismissed or expires.
+- States: `hover`, `disabled`
 
 ### Tooltip (`LNV_WIDGET_TOOLTIP` = 23)
 - Base: `Control` | Category: `display` | Content: `single` | Focusable: `false` | Abstract: `false`
@@ -1636,6 +1665,7 @@ LNV_API LnvResult lnv_ui_register_widget_button(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_canvas(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_check_box(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_column(LnvUi *ui);;
+LNV_API LnvResult lnv_ui_register_widget_combo_box(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_dialog(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_dock(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_grid(LnvUi *ui);;
@@ -1657,6 +1687,7 @@ LNV_API LnvResult lnv_ui_register_widget_tab_view(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_text(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_text_area(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_text_field(LnvUi *ui);;
+LNV_API LnvResult lnv_ui_register_widget_toast(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_tooltip(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_video_view(LnvUi *ui);;
 LNV_API LnvResult lnv_ui_register_widget_window(LnvUi *ui);;
