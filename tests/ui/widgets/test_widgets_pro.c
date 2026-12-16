@@ -3,9 +3,11 @@
  * SPDX-License-Identifier: MIT
  */
 #include "lnv_test.h"
+#include "test_synth_font.h"
 #include "lunivect/ui_pro.h"
 #include "ui_internal.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -52,11 +54,14 @@ typedef struct ProFx_ {
     ProAllocStats_ stats;
     LnvAllocator alloc;
     LnvContext *ctx;
+    LnvTextEngine *te;
+    LnvFontCollection *fc;
+    uint8_t *ttf;
     LnvUi *ui;
     LnvNode root;
 } ProFx_;
 
-static bool pro_fx_init_(ProFx_ *f)
+static bool pro_fx_init_host_text_(ProFx_ *f, const LnvUiHostServices *host, bool with_text)
 {
     LnvUiDesc udesc = lnv_ui_desc_default();
     LnvContextDesc cdesc = lnv_context_desc_default();
@@ -69,13 +74,51 @@ static bool pro_fx_init_(ProFx_ *f)
     f->alloc.free = pro_free_;
     cdesc.allocator = &f->alloc;
     if (lnv_context_create(&cdesc, &f->ctx) != LNV_OK) return false;
+    if (with_text) {
+        size_t ttf_size = 0u;
+        LnvFontSource src;
+        LnvFontCollectionDesc fcd;
+        if (lnv_text_engine_create(f->ctx, NULL, &f->te) != LNV_OK) {
+            lnv_context_destroy(f->ctx);
+            return false;
+        }
+        f->ttf = lnv_build_synth_multiscript_ttf("LnvTestSans", &ttf_size);
+        if (f->ttf == NULL || ttf_size == 0u) {
+            lnv_text_engine_destroy(f->te);
+            lnv_context_destroy(f->ctx);
+            return false;
+        }
+        memset(&src, 0, sizeof(src));
+        memset(&fcd, 0, sizeof(fcd));
+        src.data = f->ttf;
+        src.data_size = ttf_size;
+        fcd.size = (uint32_t)sizeof(fcd);
+        fcd.sources = &src;
+        fcd.source_count = 1u;
+        fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+        if (lnv_font_collection_create(f->te, &fcd, &f->fc) != LNV_OK) {
+            free(f->ttf);
+            lnv_text_engine_destroy(f->te);
+            lnv_context_destroy(f->ctx);
+            return false;
+        }
+        udesc.text = f->te;
+        udesc.fonts = f->fc;
+    }
+    udesc.host = host;
     if (lnv_ui_create(f->ctx, &udesc, &f->ui) != LNV_OK) {
+        if (f->fc != NULL) lnv_font_collection_release(f->fc);
+        if (f->ttf != NULL) free(f->ttf);
+        if (f->te != NULL) lnv_text_engine_destroy(f->te);
         lnv_context_destroy(f->ctx);
         return false;
     }
     if (lnv_ui_register_builtin_widgets(
             f->ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_PRO) != LNV_OK) {
         lnv_ui_destroy(f->ui);
+        if (f->fc != NULL) lnv_font_collection_release(f->fc);
+        if (f->ttf != NULL) free(f->ttf);
+        if (f->te != NULL) lnv_text_engine_destroy(f->te);
         lnv_context_destroy(f->ctx);
         return false;
     }
@@ -83,11 +126,22 @@ static bool pro_fx_init_(ProFx_ *f)
     return f->root.id != 0u;
 }
 
+static bool pro_fx_init_(ProFx_ *f)
+{
+    return pro_fx_init_host_text_(f, NULL, false);
+}
+
 static void pro_fx_destroy_(ProFx_ *f)
 {
     if (f->ui != NULL) lnv_ui_destroy(f->ui);
+    if (f->fc != NULL) lnv_font_collection_release(f->fc);
+    if (f->ttf != NULL) free(f->ttf);
+    if (f->te != NULL) lnv_text_engine_destroy(f->te);
     if (f->ctx != NULL) lnv_context_destroy(f->ctx);
     f->ui = NULL;
+    f->fc = NULL;
+    f->ttf = NULL;
+    f->te = NULL;
     f->ctx = NULL;
 }
 
@@ -594,6 +648,248 @@ static void test_pro_string_overrides_validation_and_lookup(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+typedef struct RtTestHost_ {
+    char clipboard[256];
+    size_t clipboard_len;
+    uint32_t clipboard_calls;
+} RtTestHost_;
+
+static LnvResult rt_test_set_clipboard_(void *user, const char *utf8)
+{
+    RtTestHost_ *h = (RtTestHost_ *)user;
+    size_t n = utf8 != NULL ? strlen(utf8) : 0u;
+    if (n >= sizeof(h->clipboard)) n = sizeof(h->clipboard) - 1u;
+    if (n > 0u) memcpy(h->clipboard, utf8, n);
+    h->clipboard[n] = '\0';
+    h->clipboard_len = n;
+    h->clipboard_calls++;
+    return LNV_OK;
+}
+
+typedef struct RtLinkSpy_ {
+    uint32_t calls;
+    uint64_t last_link_id;
+    bool destroy_node_on_call;
+} RtLinkSpy_;
+
+static void rt_test_on_link_(void *user, LnvUi *ui, LnvNode node, uint64_t link_id)
+{
+    RtLinkSpy_ *spy = (RtLinkSpy_ *)user;
+    spy->calls++;
+    spy->last_link_id = link_id;
+    if (spy->destroy_node_on_call) {
+        (void)lnv_node_destroy(ui, node);
+    }
+}
+
+static LnvEvent rt_ptr_ev_(LnvEventType type, uint64_t pid, float x, float y, int64_t ts)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = type;
+    ev.timestamp_ns = ts;
+    ev.u.pointer.pointer_id = pid;
+    ev.u.pointer.pointer_type = LNV_POINTER_MOUSE;
+    ev.u.pointer.button = (type == LNV_EVENT_POINTER_DOWN || type == LNV_EVENT_POINTER_UP) ? LNV_BUTTON_LEFT : LNV_BUTTON_NONE;
+    ev.u.pointer.clicks = (type == LNV_EVENT_POINTER_DOWN || type == LNV_EVENT_POINTER_UP) ? 1u : 0u;
+    ev.u.pointer.x = x;
+    ev.u.pointer.y = y;
+    return ev;
+}
+
+static void rt_step_(LnvUi *ui, int64_t ts)
+{
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    fi.width = 640.0f;
+    fi.height = 320.0f;
+    fi.content_scale = 1.0f;
+    fi.time_ns = ts;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+}
+
+static void test_pro_rich_text_spans_links_selection_and_a11y(void)
+{
+    ProFx_ f;
+    RtTestHost_ host_data;
+    LnvUiHostServices host;
+    RtLinkSpy_ spy;
+    LnvNode rt = {0};
+    LnvRichTextSpan spans[5];
+    LnvRichTextSpan bad_span;
+    char buf[128];
+    size_t out_len = 0u;
+    LnvSemanticId rt_sid;
+    LnvSemanticId kids[4];
+    uint32_t n_kids = 0u;
+    LnvSemanticInfo rt_info = lnv_semantic_info_init();
+    LnvSemanticInfo link1_info = lnv_semantic_info_init();
+    LnvSemanticInfo link2_info = lnv_semantic_info_init();
+    LnvEvent ev;
+    int64_t ts = 16 * LNV_NS_PER_MS;
+    const char bad_utf8[2] = {(char)0xFFu, 'a'};
+    const char *expected_plain = "Hello WorldDocs | API";
+    size_t expected_len = strlen(expected_plain);
+
+    memset(&host_data, 0, sizeof(host_data));
+    memset(&host, 0, sizeof(host));
+    memset(&spy, 0, sizeof(spy));
+    host.size = (uint32_t)sizeof(host);
+    host.user = &host_data;
+    host.set_clipboard_text = rt_test_set_clipboard_;
+
+    LNV_REQUIRE(pro_fx_init_host_text_(&f, &host, true));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_RICH_TEXT, &rt) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(f.ui, f.root, rt) == LNV_OK);
+    LNV_CHECK_OK(lnv_rich_text_set_link_callback(f.ui, rt, rt_test_on_link_, &spy));
+
+    /* Invalid UTF-8 span must fail atomically. */
+    memset(&bad_span, 0, sizeof(bad_span));
+    bad_span.text_utf8 = bad_utf8;
+    bad_span.text_len = 2u;
+    LNV_CHECK(lnv_rich_text_set_spans(f.ui, rt, &bad_span, 1u) == LNV_ERR_INVALID_DATA);
+
+    /* Multi-style spans + NaN font_scale + 2 links. */
+    memset(spans, 0, sizeof(spans));
+    spans[0].text_utf8 = "Hello ";
+    spans[0].text_len = 6u;
+    spans[0].font_scale = (float)NAN;
+
+    spans[1].text_utf8 = "World";
+    spans[1].text_len = 5u;
+    spans[1].style = LNV_RICH_TEXT_BOLD | LNV_RICH_TEXT_ITALIC | LNV_RICH_TEXT_STRIKETHROUGH | LNV_RICH_TEXT_CUSTOM_COLOR;
+    spans[1].color = lnv_color8(220u, 80u, 40u, 255u);
+    spans[1].font_scale = 1.25f;
+
+    spans[2].text_utf8 = "Docs";
+    spans[2].text_len = 4u;
+    spans[2].style = LNV_RICH_TEXT_UNDERLINE;
+    spans[2].link_id = 101u;
+
+    spans[3].text_utf8 = " | ";
+    spans[3].text_len = 3u;
+
+    spans[4].text_utf8 = "API";
+    spans[4].text_len = 3u;
+    spans[4].style = LNV_RICH_TEXT_UNDERLINE | LNV_RICH_TEXT_CUSTOM_COLOR;
+    spans[4].color = lnv_color8(30u, 140u, 240u, 255u);
+    spans[4].link_id = 202u;
+
+    LNV_CHECK_OK(lnv_rich_text_set_spans(f.ui, rt, spans, 5u));
+
+    /* get_plain_text buffer sizing & copy. */
+    LNV_CHECK(lnv_rich_text_get_plain_text(f.ui, rt, NULL, 0u, &out_len) == LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK(out_len == expected_len);
+    LNV_CHECK(lnv_rich_text_get_plain_text(f.ui, rt, buf, 4u, &out_len) == LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK(out_len == expected_len);
+    LNV_CHECK_OK(lnv_rich_text_get_plain_text(f.ui, rt, buf, sizeof(buf), &out_len));
+    LNV_CHECK(out_len == expected_len);
+    LNV_CHECK(strcmp(buf, expected_plain) == 0);
+
+    rt_step_(f.ui, ts);
+    ts += 16 * LNV_NS_PER_MS;
+
+    /* Virtual children (LNV_ROLE_LINK, 1-based). */
+    rt_sid = lnv_semantic_id_node(rt);
+    n_kids = lnv_ui_semantic_children_ex(f.ui, rt_sid, kids, 4u);
+    LNV_CHECK(n_kids == 2u);
+    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, rt_sid, &rt_info));
+    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, kids[0], &link1_info));
+    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, kids[1], &link2_info));
+    LNV_CHECK(link1_info.base.role == LNV_ROLE_LINK);
+    LNV_CHECK(link1_info.set_size == 2u && link1_info.pos_in_set == 1u);
+    LNV_CHECK(link1_info.base.name != NULL && strcmp(link1_info.base.name, "Docs") == 0);
+    LNV_CHECK(link2_info.base.role == LNV_ROLE_LINK);
+    LNV_CHECK(link2_info.set_size == 2u && link2_info.pos_in_set == 2u);
+    LNV_CHECK(link2_info.base.name != NULL && strcmp(link2_info.base.name, "API") == 0);
+
+    /* Exact link hit-testing: clicking plain text must NOT trigger link_fn; clicking link 1 MUST trigger 101. */
+    LNV_REQUIRE(link1_info.bounds_dip.w > 1.0f && link1_info.bounds_dip.h > 1.0f);
+    {
+        LnvVec2 l1_mid = lnv_vec2(link1_info.bounds_dip.x + link1_info.bounds_dip.w * 0.5f,
+                                  link1_info.bounds_dip.y + link1_info.bounds_dip.h * 0.5f);
+        LnvSemanticId hit = lnv_ui_semantic_hit_test(f.ui, l1_mid);
+        LNV_CHECK(hit.node.id == kids[0].node.id && hit.sub_id == kids[0].sub_id);
+
+        /* Plain text click near left edge of RichText. */
+        ev = rt_ptr_ev_(LNV_EVENT_POINTER_DOWN, 1u, rt_info.bounds_dip.x + 2.0f,
+                        rt_info.bounds_dip.y + rt_info.bounds_dip.h * 0.5f, ts);
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+        ts += 16 * LNV_NS_PER_MS;
+        rt_step_(f.ui, ts);
+        ev = rt_ptr_ev_(LNV_EVENT_POINTER_UP, 1u, rt_info.bounds_dip.x + 2.0f,
+                        rt_info.bounds_dip.y + rt_info.bounds_dip.h * 0.5f, ts + LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+        ts += 16 * LNV_NS_PER_MS;
+        rt_step_(f.ui, ts);
+        LNV_CHECK(spy.calls == 0u);
+
+        /* Click inside link 1. */
+        ev = rt_ptr_ev_(LNV_EVENT_POINTER_DOWN, 1u, l1_mid.x, l1_mid.y, ts);
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+        ts += 16 * LNV_NS_PER_MS;
+        rt_step_(f.ui, ts);
+        ev = rt_ptr_ev_(LNV_EVENT_POINTER_UP, 1u, l1_mid.x, l1_mid.y, ts + LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+        ts += 16 * LNV_NS_PER_MS;
+        rt_step_(f.ui, ts);
+        LNV_CHECK(spy.calls == 1u && spy.last_link_id == 101u);
+    }
+
+    /* Semantic press on link 2 triggers 202. */
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, kids[1], LNV_SEM_ACTION_CLICK, NULL));
+    LNV_CHECK(spy.last_link_id == 202u);
+
+    /* Selection + Ctrl+C copies plain text. */
+    LNV_CHECK_OK(lnv_node_focus(f.ui, rt, LNV_FOCUS_PROGRAM));
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.timestamp_ns = ts;
+    ev.u.key.key = (LnvKey)'a';
+    ev.u.key.mods = LNV_MOD_CTRL;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    ts += 16 * LNV_NS_PER_MS;
+    rt_step_(f.ui, ts);
+
+    ev.timestamp_ns = ts;
+    ev.u.key.key = (LnvKey)'c';
+    ev.u.key.mods = LNV_MOD_CTRL;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    ts += 16 * LNV_NS_PER_MS;
+    rt_step_(f.ui, ts);
+    LNV_CHECK(host_data.clipboard_calls == 1u);
+    LNV_CHECK(strcmp(host_data.clipboard, expected_plain) == 0);
+
+    /* selectable=false disables Ctrl+A/Ctrl+C. */
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, rt, LNV_PROP_SELECTABLE, false));
+    host_data.clipboard[0] = '\0';
+    ev.timestamp_ns = ts;
+    ev.u.key.key = (LnvKey)'c';
+    ev.u.key.mods = LNV_MOD_CTRL;
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    ts += 16 * LNV_NS_PER_MS;
+    rt_step_(f.ui, ts);
+    LNV_CHECK(host_data.clipboard_calls == 1u);
+
+    /* Clear spans resets plain text and virtual children. */
+    LNV_CHECK_OK(lnv_rich_text_set_spans(f.ui, rt, NULL, 0u));
+    LNV_CHECK_OK(lnv_rich_text_get_plain_text(f.ui, rt, buf, sizeof(buf), &out_len));
+    LNV_CHECK(out_len == 0u && buf[0] == '\0');
+    LNV_CHECK(lnv_ui_semantic_children_ex(f.ui, rt_sid, kids, 4u) == 0u);
+
+    /* Reentry safety: destroying node inside link_fn must not crash. */
+    LNV_CHECK_OK(lnv_rich_text_set_spans(f.ui, rt, spans, 5u));
+    rt_step_(f.ui, ts);
+    n_kids = lnv_ui_semantic_children_ex(f.ui, rt_sid, kids, 4u);
+    LNV_REQUIRE(n_kids == 2u);
+    spy.destroy_node_on_call = true;
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, kids[0], LNV_SEM_ACTION_CLICK, NULL));
+    LNV_CHECK(lnv_rich_text_get_plain_text(f.ui, rt, buf, sizeof(buf), &out_len) == LNV_ERR_STALE_HANDLE);
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -604,5 +900,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.toast_queue_eviction_and_live", test_pro_toast_queue_eviction_and_live},
     {"ui.pro.spin_box_double_precision_and_validation", test_pro_spin_box_double_precision_and_validation},
     {"ui.pro.string_overrides_validation_and_lookup", test_pro_string_overrides_validation_and_lookup},
+    {"ui.pro.rich_text_spans_links_selection_and_a11y", test_pro_rich_text_spans_links_selection_and_a11y},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

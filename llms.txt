@@ -56,6 +56,7 @@
 - [Panel](docs/api/widgets/Panel.md): Styled single-child surface container with background, border, corner radius, and padding.
 - [ProgressBar](docs/api/widgets/ProgressBar.md): Determinate or indeterminate linear progress indicator.
 - [RadioButton](docs/api/widgets/RadioButton.md): Mutually exclusive option control grouped by groupName within an enclosing container.
+- [RichText](docs/api/widgets/RichText.md): Read-only structured rich-text span viewer with styled runs, selection, plain-text copy, and focusable link spans.
 - [Root](docs/api/widgets/Root.md): Built-in root container node created automatically with every LnvUi instance.
 - [Row](docs/api/widgets/Row.md): Horizontal flex-like linear layout container with optional wrapping and baseline alignment.
 - [ScrollView](docs/api/widgets/ScrollView.md): Scrollable viewport container clipping a single content child with configurable horizontal and vertical scrollbars.

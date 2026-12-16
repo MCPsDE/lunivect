@@ -25,6 +25,7 @@
     "Panel",
     "ProgressBar",
     "RadioButton",
+    "RichText",
     "Root",
     "Row",
     "ScrollView",
@@ -469,6 +470,27 @@
         "focusVisible",
         "disabled",
         "checked"
+      ]
+    },
+    "RichText": {
+      "id": 37,
+      "base": "Control",
+      "abstract": false,
+      "category": "display",
+      "content": "none",
+      "focusable": false,
+      "summary": "Read-only structured rich-text span viewer with styled runs, selection, plain-text copy, and focusable link spans.",
+      "properties": [
+        "selectable"
+      ],
+      "events": [
+        "onSelectionChange"
+      ],
+      "states": [
+        "hover",
+        "focused",
+        "focusVisible",
+        "disabled"
       ]
     },
     "Root": {

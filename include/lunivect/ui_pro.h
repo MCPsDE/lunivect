@@ -249,6 +249,66 @@ LNV_API LnvResult lnv_spin_box_set_range(LnvUi *ui, LnvNode node,
                                          double min_val, double max_val,
                                          double step, int32_t decimals);
 
+/* ==== Read-Only RichText (RFC-0023 §8.2) ===================================================== */
+
+#define LNV_RICH_TEXT_MAX_SPANS 65536u
+#define LNV_RICH_TEXT_MAX_BYTES LNV_UI_MAX_STRING_BYTES
+
+typedef uint32_t LnvRichTextStyleFlags;
+#define LNV_RICH_TEXT_BOLD          0x1u
+#define LNV_RICH_TEXT_ITALIC        0x2u
+#define LNV_RICH_TEXT_UNDERLINE     0x4u
+#define LNV_RICH_TEXT_STRIKETHROUGH 0x8u
+#define LNV_RICH_TEXT_CUSTOM_COLOR  0x10u
+
+typedef struct LnvRichTextSpan {
+    const char *text_utf8;          /* valid UTF-8; NULL allowed only when text_len == 0 */
+    uint32_t text_len;              /* byte length (0 -> empty span) */
+    LnvRichTextStyleFlags style;
+    LnvColor8 color;                /* used when LNV_RICH_TEXT_CUSTOM_COLOR is set */
+    float font_scale;               /* NaN or <= 0.0f -> 1.0f; clamped to [0.1f, 16.0f] */
+    uint64_t link_id;               /* 0 = plain text; non-zero = focusable/clickable link */
+} LnvRichTextSpan;
+
+typedef void (*LnvRichTextLinkFn)(void *user, LnvUi *ui, LnvNode node, uint64_t link_id);
+
+/**
+ * Replace the RichText node's content with a deep copy of `spans[0..count-1]`.
+ * Validates UTF-8 and enforces span/byte limits atomically before mutating state.
+ * Passing `(ui, node, NULL, 0)` clears the content.
+ * @thread ui-thread
+ * @ownership Copies all span text and metadata into ui-owned storage; caller retains ownership of `spans`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_rich_text_set_spans(LnvUi *ui, LnvNode node,
+                                          const LnvRichTextSpan *spans, uint32_t count);
+
+/**
+ * Set or clear the callback invoked when a link span (`link_id != 0`) is clicked or activated via Enter.
+ * Callback obeys UI reentry rules (may destroy node or mutate spans).
+ * @thread ui-thread
+ * @ownership Borrows `ui` and `user` (`user` must outlive callback registration or be cleared with `fn=NULL`).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_rich_text_set_link_callback(LnvUi *ui, LnvNode node,
+                                                  LnvRichTextLinkFn fn, void *user);
+
+/**
+ * Copy concatenated plain UTF-8 text into caller buffer (NUL-terminated when `buf_cap > 0`).
+ * When `out_buf` is NULL or `buf_cap < required + 1`, writes required byte count (excluding NUL)
+ * into `*out_len` and returns `LNV_ERR_LIMIT_EXCEEDED`.
+ * @thread ui-thread
+ * @ownership Borrows `ui`; writes into caller-owned `out_buf` and `*out_len`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_LIMIT_EXCEEDED,
+ *         or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_rich_text_get_plain_text(const LnvUi *ui, LnvNode node,
+                                               char *out_buf, size_t buf_cap, size_t *out_len);
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_UI_PRO_H */
