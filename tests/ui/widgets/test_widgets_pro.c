@@ -840,32 +840,32 @@ static void test_pro_rich_text_spans_links_selection_and_a11y(void)
     LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, kids[1], LNV_SEM_ACTION_CLICK, NULL));
     LNV_CHECK(spy.last_link_id == 202u);
 
-    /* Selection + Ctrl+C copies plain text. */
+    /* Selection + Primary+C copies plain text. */
     LNV_CHECK_OK(lnv_node_focus(f.ui, rt, LNV_FOCUS_PROGRAM));
     memset(&ev, 0, sizeof(ev));
     ev.type = LNV_EVENT_KEY_DOWN;
     ev.timestamp_ns = ts;
     ev.u.key.key = (LnvKey)'a';
-    ev.u.key.mods = LNV_MOD_CTRL;
+    ev.u.key.mods = LNV_MOD_PRIMARY;
     LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
     ts += 16 * LNV_NS_PER_MS;
     rt_step_(f.ui, ts);
 
     ev.timestamp_ns = ts;
     ev.u.key.key = (LnvKey)'c';
-    ev.u.key.mods = LNV_MOD_CTRL;
+    ev.u.key.mods = LNV_MOD_PRIMARY;
     LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
     ts += 16 * LNV_NS_PER_MS;
     rt_step_(f.ui, ts);
     LNV_CHECK(host_data.clipboard_calls == 1u);
     LNV_CHECK(strcmp(host_data.clipboard, expected_plain) == 0);
 
-    /* selectable=false disables Ctrl+A/Ctrl+C. */
+    /* selectable=false disables Primary+A/Primary+C. */
     LNV_CHECK_OK(lnv_node_set_bool(f.ui, rt, LNV_PROP_SELECTABLE, false));
     host_data.clipboard[0] = '\0';
     ev.timestamp_ns = ts;
     ev.u.key.key = (LnvKey)'c';
-    ev.u.key.mods = LNV_MOD_CTRL;
+    ev.u.key.mods = LNV_MOD_PRIMARY;
     LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
     ts += 16 * LNV_NS_PER_MS;
     rt_step_(f.ui, ts);
