@@ -297,27 +297,35 @@ LnvResult lnv_toast_host_push(LnvUi *ui, LnvNode host, const LnvToastDesc *desc,
 {
     LnvUiToastState_ *st = NULL;
     const LnvUiNode_ *n = NULL;
+    LnvToastDesc d = lnv_toast_desc_default();
+    size_t copy_sz;
     LnvWtoItem_ item;
     int32_t max_vis;
     LnvLiveRegion live;
     LnvResult r;
-    if (desc == NULL || desc->size < sizeof(LnvToastDesc) || desc->message_utf8 == NULL) {
+    if (desc == NULL || desc->size < sizeof(LnvToastDesc)) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
-    if (!lnv_utf8_validate(desc->message_utf8, strlen(desc->message_utf8), NULL) ||
-        (desc->title_utf8 != NULL && !lnv_utf8_validate(desc->title_utf8, strlen(desc->title_utf8), NULL)) ||
-        (desc->action_label != NULL && !lnv_utf8_validate(desc->action_label, strlen(desc->action_label), NULL))) {
+    copy_sz = desc->size < sizeof(d) ? (size_t)desc->size : sizeof(d);
+    memcpy(&d, desc, copy_sz);
+    d.size = (uint32_t)sizeof(d);
+    if (d.message_utf8 == NULL) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    if (!lnv_utf8_validate(d.message_utf8, strlen(d.message_utf8), NULL) ||
+        (d.title_utf8 != NULL && !lnv_utf8_validate(d.title_utf8, strlen(d.title_utf8), NULL)) ||
+        (d.action_label != NULL && !lnv_utf8_validate(d.action_label, strlen(d.action_label), NULL))) {
         return LNV_ERR_INVALID_DATA;
     }
     r = lnv_wto_resolve_(ui, host, &st, &n);
     if (r != LNV_OK) return r;
 
     memset(&item, 0, sizeof(item));
-    item.title = lnv_wto_dup_str_(ui->alloc, desc->title_utf8, &item.title_cap);
-    item.message = lnv_wto_dup_str_(ui->alloc, desc->message_utf8, &item.message_cap);
-    item.action_label = lnv_wto_dup_str_(ui->alloc, desc->action_label, &item.action_cap);
-    if (item.message == NULL || (desc->title_utf8 != NULL && item.title == NULL) ||
-        (desc->action_label != NULL && item.action_label == NULL)) {
+    item.title = lnv_wto_dup_str_(ui->alloc, d.title_utf8, &item.title_cap);
+    item.message = lnv_wto_dup_str_(ui->alloc, d.message_utf8, &item.message_cap);
+    item.action_label = lnv_wto_dup_str_(ui->alloc, d.action_label, &item.action_cap);
+    if (item.message == NULL || (d.title_utf8 != NULL && item.title == NULL) ||
+        (d.action_label != NULL && item.action_label == NULL)) {
         lnv_wto_free_item_(ui->alloc, &item);
         return LNV_ERR_OUT_OF_MEMORY;
     }
@@ -348,20 +356,20 @@ LnvResult lnv_toast_host_push(LnvUi *ui, LnvNode host, const LnvToastDesc *desc,
     }
 
     item.id = st->next_id++;
-    item.severity = desc->severity;
-    item.duration_ms = desc->duration_ms;
-    item.remaining_ns = (int64_t)desc->duration_ms * 1000000LL;
+    item.severity = d.severity;
+    item.duration_ms = d.duration_ms;
+    item.remaining_ns = (int64_t)d.duration_ms * 1000000LL;
     item.last_tick_ns = lnv_time_now_ns();
-    item.dismissible = desc->dismissible;
+    item.dismissible = d.dismissible;
     st->items[st->count++] = item;
 
     if (out_toast_id != NULL) *out_toast_id = item.id;
-    live = desc->live_region;
+    live = d.live_region;
     if (live == LNV_TOAST_LIVE_AUTO) {
-        live = (desc->severity == LNV_TOAST_ERROR) ? LNV_LIVE_ASSERTIVE : LNV_LIVE_POLITE;
+        live = (d.severity == LNV_TOAST_ERROR) ? LNV_LIVE_ASSERTIVE : LNV_LIVE_POLITE;
     }
     if (live != LNV_LIVE_OFF) {
-        (void)lnv_ui_semantic_announce(ui, lnv_semantic_id_node(host), live, desc->message_utf8);
+        (void)lnv_ui_semantic_announce(ui, lnv_semantic_id_node(host), live, d.message_utf8);
     }
     lnv_wto_schedule_next_(ui, host, st);
     lnv_ui_mark_node_dirty_(ui, (LnvUiNode_ *)(uintptr_t)n, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_RENDER);

@@ -3269,6 +3269,134 @@ Redo the most recently undone edit in the TextArea undo stack.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
+### ComboBox (RFC-0023 §2.2)
+
+#### `lnv_combo_box_set_model`
+
+```c
+LNV_API LnvResult lnv_combo_box_set_model(LnvUi *ui, LnvNode node, LnvListModel *model,
+                                          LnvResult (*format_item)(void *user, const LnvListModel *model,
+                                                                   uint32_t index, LnvStrBuf *out),
+                                          void *user);
+```
+
+Bind a `LnvListModel` data source to a ComboBox (replaces any previous model or item array).
+@thread ui-thread
+@ownership Borrows `ui`, `model`, and `user` (`model` and `user` must outlive binding).
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY,
+        or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_combo_box_set_items`
+
+```c
+LNV_API LnvResult lnv_combo_box_set_items(LnvUi *ui, LnvNode node,
+                                          const char *const *utf8_items, uint32_t count);
+```
+
+Replace ComboBox items with a deep copy of `utf8_items[0..count-1]` (replaces any bound model).
+Passing `(ui, node, NULL, 0)` clears all items.
+@thread ui-thread
+@ownership Borrows `ui` and `utf8_items` (copied into ui-owned storage).
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_STALE_HANDLE,
+        LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_combo_box_set_open`
+
+```c
+LNV_API LnvResult lnv_combo_box_set_open(LnvUi *ui, LnvNode node, bool open);
+```
+
+Open or close the ComboBox dropdown popup list.
+@thread ui-thread
+@ownership Borrows `ui`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY,
+        or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+### Toast (RFC-0023 §2.3)
+
+#### `LnvToastSeverity`
+
+```c
+typedef uint32_t LnvToastSeverity;
+```
+
+```c
+#define LNV_TOAST_INFO    0u
+#define LNV_TOAST_SUCCESS 1u
+#define LNV_TOAST_WARNING 2u
+#define LNV_TOAST_ERROR   3u
+```
+
+```c
+#define LNV_TOAST_LIVE_AUTO UINT32_MAX
+```
+
+Sentinel: choose LNV_LIVE_ASSERTIVE for error severity, LNV_LIVE_POLITE otherwise.
+
+#### `LnvToastDesc`
+
+```c
+typedef struct LnvToastDesc {
+    uint32_t size;
+    LnvToastSeverity severity;
+    const char *title_utf8;    /* optional */
+    const char *message_utf8;  /* required */
+    const char *action_label;  /* optional action button label */
+    uint32_t duration_ms;      /* 0 = persistent until dismissed */
+    bool dismissible;
+    LnvLiveRegion live_region; /* default LNV_TOAST_LIVE_AUTO; LNV_LIVE_OFF (0u) = silent */
+} LnvToastDesc;
+```
+
+#### `lnv_toast_desc_default`
+
+```c
+LNV_INLINE LnvToastDesc lnv_toast_desc_default(void)
+;
+```
+
+#### `lnv_toast_host_push`
+
+```c
+LNV_API LnvResult lnv_toast_host_push(LnvUi *ui, LnvNode host, const LnvToastDesc *desc,
+                                      uint64_t *out_toast_id);
+```
+
+Push a toast notification into a Toast host node and optionally return its unique ID.
+@thread ui-thread
+@ownership Borrows `ui` and `desc` strings (copied into ui-owned storage); writes `*out_toast_id` if non-NULL.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_STALE_HANDLE,
+        LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_toast_host_dismiss`
+
+```c
+LNV_API LnvResult lnv_toast_host_dismiss(LnvUi *ui, LnvNode host, uint64_t toast_id);
+```
+
+Dismiss a specific active or queued toast notification by ID.
+@thread ui-thread
+@ownership Borrows `ui`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_NOT_FOUND,
+        or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_toast_host_clear`
+
+```c
+LNV_API LnvResult lnv_toast_host_clear(LnvUi *ui, LnvNode host);
+```
+
+Dismiss and clear all active and queued toast notifications in `host`.
+@thread ui-thread
+@ownership Borrows `ui`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
 ## `lunivect/ui_widgets.h`
 
 Lunivect UI - generated built-in widget, property, and event IDs (RFC-0011 §13.3).
@@ -3319,6 +3447,8 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_TAB_VIEW 31u
 #define LNV_WIDGET_VIDEO_VIEW 32u
 #define LNV_WIDGET_TEXT_AREA 33u
+#define LNV_WIDGET_COMBO_BOX 34u
+#define LNV_WIDGET_TOAST 35u
 ```
 
 ### Built-in property IDs
@@ -3449,6 +3579,14 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_MIN_LINES 123u
 #define LNV_PROP_TAB_SIZE 124u
 #define LNV_PROP_WORD_WRAP 125u
+#define LNV_PROP_DURATION_MS 126u
+#define LNV_PROP_EDITABLE 127u
+#define LNV_PROP_FILTERABLE 128u
+#define LNV_PROP_MAX_DROPDOWN_HEIGHT 129u
+#define LNV_PROP_MAX_VISIBLE 130u
+#define LNV_PROP_OPEN 131u
+#define LNV_PROP_PLACEMENT 132u
+#define LNV_PROP_SEVERITY 133u
 ```
 
 ### Built-in widget event IDs
@@ -3540,6 +3678,18 @@ Register the built-in `Column` widget class on `ui` (RFC-0011 §6).
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
 @stability stable
+
+#### `lnv_ui_register_widget_combo_box`
+
+```c
+LNV_API LnvResult lnv_ui_register_widget_combo_box(LnvUi *ui);
+```
+
+Register the built-in `ComboBox` widget class on `ui` (RFC-0011 §6).
+@thread ui-thread
+@ownership Borrows `ui`; static class metadata is owned by the library.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
 
 #### `lnv_ui_register_widget_dialog`
 
@@ -3792,6 +3942,18 @@ Register the built-in `TextField` widget class on `ui` (RFC-0011 §6).
 @ownership Borrows `ui`; static class metadata is owned by the library.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
 @stability stable
+
+#### `lnv_ui_register_widget_toast`
+
+```c
+LNV_API LnvResult lnv_ui_register_widget_toast(LnvUi *ui);
+```
+
+Register the built-in `Toast` widget class on `ui` (RFC-0011 §6).
+@thread ui-thread
+@ownership Borrows `ui`; static class metadata is owned by the library.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+@stability experimental
 
 #### `lnv_ui_register_widget_tooltip`
 
