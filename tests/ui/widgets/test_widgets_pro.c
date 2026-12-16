@@ -1034,7 +1034,8 @@ static void test_pro_tree_view_100k_expand_collapse_and_cycle_guard(void)
     LNV_CHECK_OK(lnv_tree_view_visible_count(f.ui, tv, &vis_count));
     LNV_CHECK(vis_count == 2098u);
 
-    /* Warmup layout frame & check steady-state scroll allocations stay 0. */
+    /* Warmup layout frame (at fractional scroll so max visible row count is pooled) & check zero-growth. */
+    LNV_CHECK_OK(pro_set_scroll_(f.ui, tv, 0.0f, 14.0f));
     rt_step_(f.ui, 16 * LNV_NS_PER_MS);
     allocs_after_warmup = f.stats.live_allocs;
 
@@ -1225,6 +1226,7 @@ static void test_pro_table_view_1m_rows_and_tsan_async_sort(void)
     model_1m.count = 1000000u;
     LNV_CHECK_OK(lnv_table_view_set_model(f.ui, tv, &model_1m.base));
 
+    LNV_CHECK_OK(pro_set_scroll_(f.ui, tv, 0.0f, 14.0f));
     rt_step_(f.ui, 16 * LNV_NS_PER_MS);
     allocs_after_warmup = f.stats.live_allocs;
 
@@ -1330,6 +1332,198 @@ static void test_pro_table_view_1m_rows_and_tsan_async_sort(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+typedef struct TestPropSource_ {
+    LnvPropertySource base;
+    bool flag;
+    float gain;
+    uint32_t mode;
+    uint32_t set_calls;
+} TestPropSource_;
+
+static uint32_t tps_count_(const LnvPropertySource *s)
+{
+    LNV_UNUSED(s);
+    return 4u;
+}
+
+static LnvResult tps_describe_(const LnvPropertySource *s, uint32_t idx, LnvPropertyEntry *out_e)
+{
+    static const char *const k_modes[3] = {"Low", "Medium", "High"};
+    LNV_UNUSED(s);
+    *out_e = lnv_property_entry_default();
+    switch (idx) {
+    case 0u:
+        out_e->id = 10u;
+        out_e->group_utf8 = "Audio";
+        out_e->name_utf8 = "mute";
+        out_e->display_name_utf8 = "Mute Audio";
+        out_e->description_utf8 = "Mute output bus.";
+        out_e->type = LNV_VALUE_BOOL;
+        return LNV_OK;
+    case 1u:
+        out_e->id = 11u;
+        out_e->group_utf8 = "Audio";
+        out_e->name_utf8 = "gain";
+        out_e->type = LNV_VALUE_FLOAT;
+        out_e->min_value = 0.0f;
+        out_e->max_value = 2.0f;
+        out_e->step = 0.1f;
+        return LNV_OK;
+    case 2u:
+        out_e->id = 12u;
+        out_e->group_utf8 = "Quality";
+        out_e->name_utf8 = "mode";
+        out_e->type = LNV_VALUE_ENUM;
+        out_e->enum_names = k_modes;
+        out_e->enum_count = 3u;
+        return LNV_OK;
+    case 3u:
+        out_e->id = 13u;
+        out_e->group_utf8 = "Quality";
+        out_e->name_utf8 = "version";
+        out_e->type = LNV_VALUE_STRING;
+        out_e->read_only = true;
+        return LNV_OK;
+    default:
+        return LNV_ERR_NOT_FOUND;
+    }
+}
+
+static LnvResult tps_get_(const LnvPropertySource *s, uint32_t prop_id, LnvValue *out_v)
+{
+    const TestPropSource_ *t = (const TestPropSource_ *)s;
+    memset(out_v, 0, sizeof(*out_v));
+    switch (prop_id) {
+    case 10u:
+        out_v->type = LNV_VALUE_BOOL;
+        out_v->u.b = t->flag;
+        return LNV_OK;
+    case 11u:
+        out_v->type = LNV_VALUE_FLOAT;
+        out_v->u.f = t->gain;
+        return LNV_OK;
+    case 12u:
+        out_v->type = LNV_VALUE_ENUM;
+        out_v->u.bits = t->mode;
+        return LNV_OK;
+    case 13u:
+        out_v->type = LNV_VALUE_STRING;
+        out_v->u.str.ptr = "1.0";
+        out_v->u.str.len = 3u;
+        return LNV_OK;
+    default:
+        return LNV_ERR_NOT_FOUND;
+    }
+}
+
+static LnvResult tps_set_(LnvPropertySource *s, uint32_t prop_id, const LnvValue *val)
+{
+    TestPropSource_ *t = (TestPropSource_ *)s;
+    switch (prop_id) {
+    case 10u:
+        if (val->type != LNV_VALUE_BOOL) return LNV_ERR_INVALID_ARGUMENT;
+        t->flag = val->u.b;
+        t->set_calls++;
+        return LNV_OK;
+    case 11u:
+        if (val->type != LNV_VALUE_FLOAT) return LNV_ERR_INVALID_ARGUMENT;
+        t->gain = val->u.f;
+        t->set_calls++;
+        return LNV_OK;
+    case 12u:
+        if (val->type != LNV_VALUE_ENUM || val->u.bits >= 3u) return LNV_ERR_INVALID_ARGUMENT;
+        t->mode = val->u.bits;
+        t->set_calls++;
+        return LNV_OK;
+    case 13u:
+        return LNV_ERR_UNSUPPORTED;
+    default:
+        return LNV_ERR_NOT_FOUND;
+    }
+}
+
+static const LnvPropertySourceVtbl tps_vtbl_ = {
+    (uint32_t)sizeof(LnvPropertySourceVtbl),
+    tps_count_,
+    tps_describe_,
+    tps_get_,
+    tps_set_,
+};
+
+static void test_pro_property_grid_reflection_filter_and_edit(void)
+{
+    ProFx_ f;
+    LnvNode pg, btn;
+    TestPropSource_ src;
+    LnvPropertySource *node_src = NULL;
+    uint32_t vis = 0u;
+    LnvPropertyEntry ent;
+    bool is_grp = false;
+    LnvValue v;
+
+    LNV_REQUIRE(pro_fx_init_host_text_(&f, NULL, false));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PROPERTY_GRID, &pg) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(f.ui, f.root, pg) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, pg, LNV_PROP_WIDTH, lnv_length_dp(380.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, pg, LNV_PROP_HEIGHT, lnv_length_dp(300.0f)));
+
+    memset(&src, 0, sizeof(src));
+    src.base.vtbl = &tps_vtbl_;
+    src.gain = 0.75f;
+    LNV_CHECK_OK(lnv_property_grid_set_source(f.ui, pg, &src.base));
+
+    /* 2 group headers ("Audio", "Quality") + 4 properties = 6 visible rows. */
+    LNV_CHECK_OK(lnv_property_grid_visible_count(f.ui, pg, &vis));
+    LNV_CHECK(vis == 6u);
+    LNV_CHECK_OK(lnv_property_grid_get_visible_entry(f.ui, pg, 0u, &ent, &is_grp));
+    LNV_CHECK(is_grp);
+    LNV_CHECK_OK(lnv_property_grid_get_visible_entry(f.ui, pg, 1u, &ent, &is_grp));
+    LNV_CHECK(!is_grp && ent.id == 10u);
+
+    /* Collapse "Audio" group -> 1 header + 1 header + 2 Quality properties = 4 rows. */
+    LNV_CHECK_OK(lnv_property_grid_toggle_group(f.ui, pg, "Audio"));
+    LNV_CHECK_OK(lnv_property_grid_visible_count(f.ui, pg, &vis));
+    LNV_CHECK(vis == 4u);
+    LNV_CHECK_OK(lnv_property_grid_toggle_group(f.ui, pg, "Audio"));
+    LNV_CHECK_OK(lnv_property_grid_visible_count(f.ui, pg, &vis));
+    LNV_CHECK(vis == 6u);
+
+    /* Case-insensitive filterText ("mute" -> "Audio" header + "Mute Audio" = 2 rows). */
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, pg, LNV_PROP_FILTER_TEXT, "MUTE"));
+    LNV_CHECK_OK(lnv_property_grid_visible_count(f.ui, pg, &vis));
+    LNV_CHECK_EQ_U64(vis, 2u);
+    LNV_CHECK_OK(lnv_node_set_string(f.ui, pg, LNV_PROP_FILTER_TEXT, ""));
+    LNV_CHECK_OK(lnv_property_grid_visible_count(f.ui, pg, &vis));
+    LNV_CHECK(vis == 6u);
+
+    /* Edit & read-only guard. */
+    memset(&v, 0, sizeof(v));
+    v.type = LNV_VALUE_BOOL;
+    v.u.b = true;
+    LNV_CHECK_OK(lnv_property_grid_set_value(f.ui, pg, 10u, &v));
+    LNV_CHECK(src.flag && src.set_calls == 1u);
+    v.type = LNV_VALUE_STRING;
+    v.u.str.ptr = "2.0";
+    v.u.str.len = 3u;
+    LNV_CHECK(lnv_property_grid_set_value(f.ui, pg, 13u, &v) == LNV_ERR_UNSUPPORTED);
+
+    /* Built-in UI node reflection adapter. */
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_BUTTON, &btn) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(f.ui, f.root, btn) == LNV_OK);
+    LNV_CHECK_OK(lnv_property_source_from_ui_node(f.ui, btn, &node_src));
+    LNV_REQUIRE(node_src != NULL);
+    LNV_CHECK(node_src->vtbl->count(node_src) > 0u);
+    LNV_CHECK_OK(lnv_property_grid_set_source(f.ui, pg, node_src));
+    LNV_CHECK_OK(lnv_property_grid_visible_count(f.ui, pg, &vis));
+    LNV_CHECK(vis > 2u);
+    rt_step_(f.ui, 16 * LNV_NS_PER_MS);
+
+    LNV_CHECK_OK(lnv_property_grid_set_source(f.ui, pg, NULL));
+    lnv_property_source_destroy(node_src);
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -1343,5 +1537,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.rich_text_spans_links_selection_and_a11y", test_pro_rich_text_spans_links_selection_and_a11y},
     {"ui.pro.tree_view_100k_expand_collapse_and_cycle_guard", test_pro_tree_view_100k_expand_collapse_and_cycle_guard},
     {"ui.pro.table_view_1m_rows_and_tsan_async_sort", test_pro_table_view_1m_rows_and_tsan_async_sort},
+    {"ui.pro.property_grid_reflection_filter_and_edit", test_pro_property_grid_reflection_filter_and_edit},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

@@ -620,6 +620,133 @@ LNV_API LnvResult lnv_table_sort_index_async(const LnvJobExecutor *executor, Lnv
                                              const LnvAtomicU64 *cancel_epoch, uint64_t expected_epoch,
                                              LnvTableSortDoneFn on_done, void *done_user);
 
+/* ==== PropertyGrid & LnvPropertySource (RFC-0023 §2.6) ======================================= */
+
+typedef struct LnvPropertySource LnvPropertySource;
+
+typedef struct LnvPropertyEntry {
+    uint32_t size;                 /* = sizeof(LnvPropertyEntry) */
+    uint32_t id;
+    const char *group_utf8;        /* NULL = default group */
+    const char *name_utf8;
+    const char *display_name_utf8; /* optional; NULL uses name_utf8 */
+    const char *description_utf8;  /* optional tooltip / accessible description */
+    LnvValueType type;
+    bool read_only;
+    float min_value;
+    float max_value;
+    float step;
+    const char *const *enum_names;
+    uint32_t enum_count;
+} LnvPropertyEntry;
+
+LNV_INLINE LnvPropertyEntry lnv_property_entry_default(void)
+{
+    LnvPropertyEntry e;
+    e.size = (uint32_t)sizeof(LnvPropertyEntry);
+    e.id = 0u;
+    e.group_utf8 = NULL;
+    e.name_utf8 = NULL;
+    e.display_name_utf8 = NULL;
+    e.description_utf8 = NULL;
+    e.type = LNV_VALUE_NONE;
+    e.read_only = false;
+    e.min_value = 0.0f;
+    e.max_value = 0.0f;
+    e.step = 0.0f;
+    e.enum_names = NULL;
+    e.enum_count = 0u;
+    return e;
+}
+
+typedef struct LnvPropertySourceVtbl {
+    uint32_t size;
+    uint32_t (*count)(const LnvPropertySource *src);
+    LnvResult (*describe)(const LnvPropertySource *src, uint32_t index, LnvPropertyEntry *out_entry);
+    LnvResult (*get_value)(const LnvPropertySource *src, uint32_t prop_id, LnvValue *out_val);
+    LnvResult (*set_value)(LnvPropertySource *src, uint32_t prop_id, const LnvValue *val);
+} LnvPropertySourceVtbl;
+
+struct LnvPropertySource {
+    const LnvPropertySourceVtbl *vtbl;
+};
+
+/**
+ * Attach or detach a metadata-driven property source (`NULL` clears).
+ * @thread ui-thread
+ * @ownership Borrows `ui` and `source` (`source` must outlive attachment or be cleared before destroy).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_property_grid_set_source(LnvUi *ui, LnvNode property_grid, LnvPropertySource *source);
+
+/**
+ * Rebuild visible rows from the attached property source and active filter.
+ * @thread ui-thread
+ * @ownership Borrows `ui`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_property_grid_refresh(LnvUi *ui, LnvNode property_grid);
+
+/**
+ * Query the number of visible rows (group headers + filtered property rows).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; writes `*out_count`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_property_grid_visible_count(const LnvUi *ui, LnvNode property_grid, uint32_t *out_count);
+
+/**
+ * Inspect a visible row in `property_grid` (group header or property entry).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; writes `*out_entry` and optional `*out_is_group_header`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_property_grid_get_visible_entry(const LnvUi *ui, LnvNode property_grid,
+                                                      uint32_t visible_index,
+                                                      LnvPropertyEntry *out_entry,
+                                                      bool *out_is_group_header);
+
+/**
+ * Toggle collapsed/expanded state of `group_utf8` in `property_grid`.
+ * @thread ui-thread
+ * @ownership Borrows `ui` and `group_utf8`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_property_grid_toggle_group(LnvUi *ui, LnvNode property_grid, const char *group_utf8);
+
+/**
+ * Edit property `prop_id` through `property_grid`, validating read-only/range and raising `onPropertyChange`.
+ * @thread ui-thread
+ * @ownership Borrows `ui` and `val`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_UNSUPPORTED, LNV_ERR_STALE_HANDLE,
+ *         or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_property_grid_set_value(LnvUi *ui, LnvNode property_grid,
+                                              uint32_t prop_id, const LnvValue *val);
+
+/**
+ * Create a built-in `LnvPropertySource` reflecting `target`'s `metagen`-registered UI properties.
+ * @thread ui-thread
+ * @ownership Borrows `ui`; caller owns `*out_source` and must free it via `lnv_property_source_destroy`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_property_source_from_ui_node(LnvUi *ui, LnvNode target, LnvPropertySource **out_source);
+
+/**
+ * Destroy a property source created by `lnv_property_source_from_ui_node` (NULL-safe).
+ * @thread ui-thread
+ * @ownership Transfers ownership of `source` back to Lunivect for destruction.
+ * @stability experimental
+ */
+LNV_API void lnv_property_source_destroy(LnvPropertySource *source);
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_UI_PRO_H */

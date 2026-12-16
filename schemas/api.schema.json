@@ -14449,6 +14449,54 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_property_grid_set_source",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_property_grid_set_source(LnvUi *ui, LnvNode property_grid, LnvPropertySource *source);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_property_grid_refresh",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_property_grid_refresh(LnvUi *ui, LnvNode property_grid);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_property_grid_visible_count",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_property_grid_visible_count(const LnvUi *ui, LnvNode property_grid, uint32_t *out_count);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_property_grid_get_visible_entry",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_property_grid_get_visible_entry(const LnvUi *ui, LnvNode property_grid, uint32_t visible_index, LnvPropertyEntry *out_entry, bool *out_is_group_header);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_property_grid_toggle_group",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_property_grid_toggle_group(LnvUi *ui, LnvNode property_grid, const char *group_utf8);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_property_grid_set_value",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_property_grid_set_value(LnvUi *ui, LnvNode property_grid, uint32_t prop_id, const LnvValue *val);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_property_source_from_ui_node",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_property_source_from_ui_node(LnvUi *ui, LnvNode target, LnvPropertySource **out_source);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_property_source_destroy",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API void lnv_property_source_destroy(LnvPropertySource *source);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_ui_register_widget_menu_separator",
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_menu_separator(LnvUi *ui);",
@@ -14549,6 +14597,12 @@
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_progress_bar(LnvUi *ui);",
           "stability": "stable"
+        },
+        {
+          "name": "lnv_ui_register_widget_property_grid",
+          "header": "lunivect/ui_widgets.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_widget_property_grid(LnvUi *ui);",
+          "stability": "experimental"
         },
         {
           "name": "lnv_ui_register_widget_radio_button",
@@ -15188,6 +15242,21 @@
         },
         {
           "name": "LnvTableSortDoneFn",
+          "header": "lunivect/ui_pro.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvPropertySource",
+          "header": "lunivect/ui_pro.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvPropertyEntry",
+          "header": "lunivect/ui_pro.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvPropertySourceVtbl",
           "header": "lunivect/ui_pro.h",
           "stability": "experimental"
         },
@@ -17077,6 +17146,12 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_WIDGET_PROPERTY_GRID",
+          "header": "lunivect/ui_widgets.h",
+          "value": "40u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_PROP_ABSOLUTE_BOTTOM",
           "header": "lunivect/ui_widgets.h",
           "value": "1u",
@@ -17905,6 +17980,24 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_PROP_FILTER_TEXT",
+          "header": "lunivect/ui_widgets.h",
+          "value": "139u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_NAME_COLUMN_RATIO",
+          "header": "lunivect/ui_widgets.h",
+          "value": "140u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_SHOW_DESCRIPTIONS",
+          "header": "lunivect/ui_widgets.h",
+          "value": "141u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_UI_EVENT_CLICK",
           "header": "lunivect/ui_widgets.h",
           "value": "14u",
@@ -17974,6 +18067,12 @@
           "name": "LNV_UI_EVENT_SORT_REQUEST",
           "header": "lunivect/ui_widgets.h",
           "value": "265u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_EVENT_PROPERTY_CHANGE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "266u",
           "stability": "stable"
         }
       ]

@@ -518,6 +518,29 @@ const LnvWidgetClassDesc lnv_meta_widget_progress_bar_ = {
     NULL, 0u, 0u
 };
 
+static const LnvPropertyDesc lnv_meta_property_grid_props_[] = {
+    { "filterText", LNV_VALUE_STRING, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
+    { "showDescriptions", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
+    { "nameColumnRatio", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(0.42f), NULL, 0u, 0.15f, 0.85f },
+    { "rowHeight", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(28.0f), NULL, 0u, 16.0f, INFINITY },
+    { "scrollOffset", LNV_VALUE_POINT, LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE | LNV_PROP_ANIMATABLE, LNV_VAL_POINT_(0.0f, 0.0f), NULL, 0u, -INFINITY, INFINITY },
+};
+static const LnvEventDesc lnv_meta_property_grid_events_[] = {
+    { "onPropertyChange", LNV_ROUTING_BUBBLE },
+};
+const LnvWidgetClassDesc lnv_meta_widget_property_grid_ = {
+    (uint32_t)sizeof(LnvWidgetClassDesc),
+    "PropertyGrid",
+    "Control",
+    LNV_CONTENT_NONE,
+    lnv_meta_property_grid_props_, 5u,
+    lnv_meta_property_grid_events_, 1u,
+    LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
+    LNV_ROLE_TABLE,
+    true,
+    NULL, 0u, 0u
+};
+
 static const LnvPropertyDesc lnv_meta_radio_button_props_[] = {
     { "text", LNV_VALUE_STRING, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_STR_("", 0u), NULL, 0u, -INFINITY, INFINITY },
     { "checked", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(false), NULL, 0u, -INFINITY, INFINITY },
@@ -998,6 +1021,7 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_MENU_ITEM, &lnv_meta_widget_menu_item_ },
     { LNV_WIDGET_PANEL, &lnv_meta_widget_panel_ },
     { LNV_WIDGET_PROGRESS_BAR, &lnv_meta_widget_progress_bar_ },
+    { LNV_WIDGET_PROPERTY_GRID, &lnv_meta_widget_property_grid_ },
     { LNV_WIDGET_RADIO_BUTTON, &lnv_meta_widget_radio_button_ },
     { LNV_WIDGET_RICH_TEXT, &lnv_meta_widget_rich_text_ },
     { LNV_WIDGET_ROOT, &lnv_meta_widget_root_ },
@@ -1019,4 +1043,4 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_VIDEO_VIEW, &lnv_meta_widget_video_view_ },
     { LNV_WIDGET_WINDOW, &lnv_meta_widget_window_ },
 };
-const uint32_t lnv_meta_builtin_widget_count_ = 39u;
+const uint32_t lnv_meta_builtin_widget_count_ = 40u;

@@ -105,8 +105,9 @@ static float lnv_wtb_float_prop_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId
 {
     const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, prop_id);
     LnvValue v;
-    if (pe != NULL && lnv_uiprop_eval_(ui, n, pe, &v) == LNV_OK && v.type == LNV_VALUE_FLOAT && isfinite(v.u.f)) {
-        return v.u.f;
+    if (pe != NULL) {
+        (void)lnv_uiprop_eval_(ui, n, pe, &v);
+        if (v.type == LNV_VALUE_FLOAT && isfinite(v.u.f)) return v.u.f;
     }
     return fallback;
 }
@@ -115,8 +116,9 @@ static uint32_t lnv_wtb_selection_mode_(const LnvUi *ui, const LnvUiNode_ *n)
 {
     const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, LNV_PROP_SELECTION_MODE);
     LnvValue v;
-    if (pe != NULL && lnv_uiprop_eval_(ui, n, pe, &v) == LNV_OK && v.type == LNV_VALUE_ENUM) {
-        return v.u.bits;
+    if (pe != NULL) {
+        (void)lnv_uiprop_eval_(ui, n, pe, &v);
+        if (v.type == LNV_VALUE_ENUM) return v.u.bits;
     }
     return 1u; /* single */
 }
@@ -125,8 +127,9 @@ static bool lnv_wtb_show_header_(const LnvUi *ui, const LnvUiNode_ *n)
 {
     const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, LNV_PROP_SHOW_HEADER);
     LnvValue v;
-    if (pe != NULL && lnv_uiprop_eval_(ui, n, pe, &v) == LNV_OK && v.type == LNV_VALUE_BOOL) {
-        return v.u.b;
+    if (pe != NULL) {
+        (void)lnv_uiprop_eval_(ui, n, pe, &v);
+        if (v.type == LNV_VALUE_BOOL) return v.u.b;
     }
     return true;
 }
@@ -135,11 +138,14 @@ static LnvVec2 lnv_wtb_scroll_offset_(const LnvUi *ui, const LnvUiNode_ *n)
 {
     const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, LNV_PROP_SCROLL_OFFSET);
     LnvValue v;
-    if (pe != NULL && lnv_uiprop_eval_(ui, n, pe, &v) == LNV_OK && v.type == LNV_VALUE_POINT) {
-        LnvVec2 p = v.u.vec2;
-        if (!isfinite(p.x) || p.x < 0.0f) p.x = 0.0f;
-        if (!isfinite(p.y) || p.y < 0.0f) p.y = 0.0f;
-        return p;
+    if (pe != NULL) {
+        (void)lnv_uiprop_eval_(ui, n, pe, &v);
+        if (v.type == LNV_VALUE_POINT) {
+            LnvVec2 p = v.u.vec2;
+            if (!isfinite(p.x) || p.x < 0.0f) p.x = 0.0f;
+            if (!isfinite(p.y) || p.y < 0.0f) p.y = 0.0f;
+            return p;
+        }
     }
     return lnv_vec2(0.0f, 0.0f);
 }
@@ -185,6 +191,7 @@ static void lnv_wtb_clear_pool_(LnvUi *ui, LnvUiTableViewState_ *st)
     lnv_wtb_unbind_all_pool_(ui, st);
     for (i = 0u; i < st->pool_count; ++i) {
         if (st->pool[i].node.id != 0u) {
+            lnv_uitree_detach_internal_(ui, st->pool[i].node);
             (void)lnv_node_destroy(ui, st->pool[i].node);
         }
     }
@@ -219,7 +226,7 @@ static LnvNode lnv_wtb_acquire_cell_(LnvUi *ui, LnvUiTableViewState_ *st, uint32
         ui->in_layout_depth = saved_lay;
         return (LnvNode){0u};
     }
-    if (lnv_node_append(ui, st->self_node, created) != LNV_OK) {
+    if (lnv_uitree_attach_internal_(ui, st->self_node, created) != LNV_OK) {
         (void)lnv_node_destroy(ui, created);
         ui->in_layout_depth = saved_lay;
         return (LnvNode){0u};
@@ -242,6 +249,7 @@ static LnvNode lnv_wtb_acquire_cell_(LnvUi *ui, LnvUiTableViewState_ *st, uint32
     st->pool[st->pool_count].in_use = true;
     st->pool[st->pool_count].bound_row = row_index;
     st->pool_count++;
+    (void)lnv_node_set_enum(ui, created, LNV_PROP_VISIBILITY, 0u);
     ui->in_layout_depth = saved_lay;
     return created;
 }
@@ -395,8 +403,10 @@ static void lnv_wtb_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
                         self->ui->in_layout_depth = saved_lay;
                     }
                     if (cn != NULL) {
-                        cn->layout.bounds = lnv_rect(col_x, row_y, cw, row_h);
-                        cn->layout.has_arranged = true;
+                        LnvConstraints ic = {0.0f, 0.0f, cw, row_h};
+                        (void)lnv_uilay_measure_node_ext_(self->ui, cn, ic);
+                        lnv_uilay_arrange_node_ext_(self->ui, cn, lnv_rect(col_x, row_y, cw, row_h),
+                                                    lnv_vec2(0.0f, 0.0f));
                     }
                 }
             }

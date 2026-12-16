@@ -46,6 +46,7 @@
     "editable",
     "enabled",
     "estimatedItemExtent",
+    "filterText",
     "filterable",
     "fit",
     "focusScope",
@@ -86,6 +87,7 @@
     "minWidth",
     "mirror",
     "modal",
+    "nameColumnRatio",
     "opacity",
     "open",
     "orientation",
@@ -109,6 +111,7 @@
     "severity",
     "shortcutText",
     "showCloseButton",
+    "showDescriptions",
     "showHeader",
     "showSubtitles",
     "source",
@@ -754,6 +757,21 @@
       ],
       "min": 1.0
     },
+    "filterText": {
+      "id": 139,
+      "owner": "PropertyGrid",
+      "type": "String",
+      "default": "",
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "arrange",
+        "render"
+      ]
+    },
     "filterable": {
       "id": 128,
       "owner": "ComboBox",
@@ -1343,6 +1361,22 @@
         "semantics"
       ]
     },
+    "nameColumnRatio": {
+      "id": 140,
+      "owner": "PropertyGrid",
+      "type": "Float",
+      "default": 0.42,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "arrange",
+        "render"
+      ],
+      "min": 0.15,
+      "max": 0.85
+    },
     "opacity": {
       "id": 55,
       "owner": "Node",
@@ -1499,7 +1533,7 @@
     },
     "rowHeight": {
       "id": 137,
-      "owner": "TableView",
+      "owner": "PropertyGrid",
       "type": "Float",
       "default": 28.0,
       "attached": false,
@@ -1511,7 +1545,7 @@
         "arrange",
         "render"
       ],
-      "min": 8.0
+      "min": 16.0
     },
     "rows": {
       "id": 62,
@@ -1703,6 +1737,21 @@
     "showCloseButton": {
       "id": 109,
       "owner": "Dialog",
+      "type": "Bool",
+      "default": true,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "arrange",
+        "render"
+      ]
+    },
+    "showDescriptions": {
+      "id": 141,
+      "owner": "PropertyGrid",
       "type": "Bool",
       "default": true,
       "attached": false,

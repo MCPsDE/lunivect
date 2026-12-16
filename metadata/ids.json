@@ -38,7 +38,8 @@
     "SpinBox": 36,
     "RichText": 37,
     "TableView": 38,
-    "TreeView": 39
+    "TreeView": 39,
+    "PropertyGrid": 40
   },
   "properties": {
     "Absolute.bottom": 1,
@@ -178,7 +179,10 @@
     "headerHeight": 135,
     "indent": 136,
     "rowHeight": 137,
-    "showHeader": 138
+    "showHeader": 138,
+    "filterText": 139,
+    "nameColumnRatio": 140,
+    "showDescriptions": 141
   },
   "events": {
     "onChange": 256,
@@ -192,7 +196,8 @@
     "onClose": 262,
     "onTabChange": 263,
     "onTabCloseRequested": 264,
-    "onSortRequest": 265
+    "onSortRequest": 265,
+    "onPropertyChange": 266
   },
   "custom_states": {}
 }
