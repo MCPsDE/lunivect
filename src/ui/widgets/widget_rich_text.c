@@ -132,13 +132,54 @@ static size_t lnv_wrt_next_cp_(const char *buf, size_t len, size_t off)
     return off;
 }
 
+static uint64_t lnv_wrt_style_hash_(const LnvTextStyle *s)
+{
+    uint32_t fbits = 0u;
+    uint64_t h = 14695981039346656037ULL;
+    float sz = (s->size == 0.0f) ? 0.0f : s->size;
+    memcpy(&fbits, &sz, sizeof(fbits));
+    h ^= (uint64_t)s->font.weight;       h *= 1099511628211ULL;
+    h ^= (uint64_t)s->font.style;        h *= 1099511628211ULL;
+    h ^= (uint64_t)fbits;                h *= 1099511628211ULL;
+    h ^= (uint64_t)s->color.r | ((uint64_t)s->color.g << 8) |
+         ((uint64_t)s->color.b << 16) | ((uint64_t)s->color.a << 24);
+    h *= 1099511628211ULL;
+    h ^= (uint64_t)s->decoration | ((uint64_t)s->decoration_style << 8);
+    h *= 1099511628211ULL;
+    h ^= (uint64_t)s->decoration_color.r | ((uint64_t)s->decoration_color.g << 8) |
+         ((uint64_t)s->decoration_color.b << 16) | ((uint64_t)s->decoration_color.a << 24);
+    h *= 1099511628211ULL;
+    h ^= h >> 30;
+    h *= 0xbf58476d1ce4e5b9ULL;
+    h ^= h >> 27;
+    h *= 0x94d049bb133111ebULL;
+    h ^= h >> 31;
+    return h;
+}
+
+static bool lnv_wrt_style_eq_(const LnvTextStyle *a, const LnvTextStyle *b)
+{
+    return a->font.weight == b->font.weight &&
+           a->font.style == b->font.style &&
+           a->size == b->size &&
+           a->color.r == b->color.r && a->color.g == b->color.g &&
+           a->color.b == b->color.b && a->color.a == b->color.a &&
+           a->decoration == b->decoration &&
+           a->decoration_style == b->decoration_style &&
+           a->decoration_color.r == b->decoration_color.r &&
+           a->decoration_color.g == b->decoration_color.g &&
+           a->decoration_color.b == b->decoration_color.b &&
+           a->decoration_color.a == b->decoration_color.a;
+}
+
 static LnvTextLayout *lnv_wrt_ensure_layout_(const LnvUi *ui, const LnvUiNode_ *n, LnvUiRichTextState_ *st,
                                              float max_width)
 {
     LnvColor8 fg, link_col;
     LnvTextStyle *styles = NULL;
     LnvTextStyleRun *runs = NULL;
-    uint32_t style_count = 0u, run_count = 0u, i;
+    LnvHashMapU64 style_map;
+    uint32_t style_cap = 0u, unique_styles = 0u, run_count = 0u, i;
     float base_fs;
     LnvTextLayoutDesc ld;
 
@@ -162,46 +203,68 @@ static LnvTextLayout *lnv_wrt_ensure_layout_(const LnvUi *ui, const LnvUiNode_ *
         if (st->spans[i].text_len > 0u) ++run_count;
     }
     if (run_count == 0u) return NULL;
-    style_count = (run_count <= LNV_TEXT_MAX_STYLES) ? run_count : LNV_TEXT_MAX_STYLES;
+    style_cap = (run_count <= LNV_TEXT_MAX_STYLES) ? run_count : LNV_TEXT_MAX_STYLES;
 
-    styles = (LnvTextStyle *)lnv_alloc(ui->alloc, (size_t)style_count * sizeof(LnvTextStyle),
+    styles = (LnvTextStyle *)lnv_alloc(ui->alloc, (size_t)style_cap * sizeof(LnvTextStyle),
                                        LNV_ALIGNOF(LnvTextStyle));
     runs = (LnvTextStyleRun *)lnv_alloc(ui->alloc, (size_t)run_count * sizeof(LnvTextStyleRun),
                                         LNV_ALIGNOF(LnvTextStyleRun));
     if (styles == NULL || runs == NULL) {
-        if (styles != NULL) lnv_free(ui->alloc, styles, (size_t)style_count * sizeof(LnvTextStyle), LNV_ALIGNOF(LnvTextStyle));
+        if (styles != NULL) lnv_free(ui->alloc, styles, (size_t)style_cap * sizeof(LnvTextStyle), LNV_ALIGNOF(LnvTextStyle));
         if (runs != NULL) lnv_free(ui->alloc, runs, (size_t)run_count * sizeof(LnvTextStyleRun), LNV_ALIGNOF(LnvTextStyleRun));
         return NULL;
     }
-    memset(styles, 0, (size_t)style_count * sizeof(LnvTextStyle));
+    memset(styles, 0, (size_t)style_cap * sizeof(LnvTextStyle));
     memset(runs, 0, (size_t)run_count * sizeof(LnvTextStyleRun));
+    lnv_hashmap_u64_init(&style_map, ui->alloc);
+    (void)lnv_hashmap_u64_reserve(&style_map, (size_t)style_cap);
 
     {
         uint32_t ri = 0u;
         for (i = 0u; i < st->span_count; ++i) {
             const LnvWrtSpan_ *sp = &st->spans[i];
-            uint32_t si;
+            LnvTextStyle cand;
+            uint32_t si = 0u;
+            uint64_t h, existing_idx = 0u;
+            bool bucket_hit = false;
+            bool found = false;
             if (sp->text_len == 0u) continue;
-            si = (ri < style_count) ? ri : (style_count - 1u);
-            if (ri < style_count) {
-                LnvTextStyle *ts = &styles[si];
-                ts->font.weight = (sp->style & LNV_RICH_TEXT_BOLD) != 0u ? 700u : 400u;
-                ts->font.style = (sp->style & LNV_RICH_TEXT_ITALIC) != 0u
-                                     ? LNV_FONT_STYLE_ITALIC
-                                     : LNV_FONT_STYLE_NORMAL;
-                ts->size = base_fs * sp->font_scale;
-                ts->color = (sp->style & LNV_RICH_TEXT_CUSTOM_COLOR) != 0u
-                                ? sp->color
-                                : (sp->link_id != 0u ? link_col : fg);
-                ts->decoration = 0u;
-                if ((sp->style & LNV_RICH_TEXT_UNDERLINE) != 0u || sp->link_id != 0u) {
-                    ts->decoration |= LNV_TEXT_UNDERLINE;
+            memset(&cand, 0, sizeof(cand));
+            cand.font.weight = (sp->style & LNV_RICH_TEXT_BOLD) != 0u ? 700u : 400u;
+            cand.font.style = (sp->style & LNV_RICH_TEXT_ITALIC) != 0u
+                                  ? LNV_FONT_STYLE_ITALIC
+                                  : LNV_FONT_STYLE_NORMAL;
+            cand.size = base_fs * sp->font_scale;
+            cand.color = (sp->style & LNV_RICH_TEXT_CUSTOM_COLOR) != 0u
+                             ? sp->color
+                             : (sp->link_id != 0u ? link_col : fg);
+            cand.decoration = 0u;
+            if ((sp->style & LNV_RICH_TEXT_UNDERLINE) != 0u || sp->link_id != 0u) {
+                cand.decoration |= LNV_TEXT_UNDERLINE;
+            }
+            if ((sp->style & LNV_RICH_TEXT_STRIKETHROUGH) != 0u) {
+                cand.decoration |= LNV_TEXT_STRIKETHROUGH;
+            }
+            cand.decoration_style = LNV_TEXT_DECORATION_SOLID;
+            cand.decoration_color = cand.color;
+
+            h = lnv_wrt_style_hash_(&cand);
+            bucket_hit = lnv_hashmap_u64_get(&style_map, h, &existing_idx);
+            if (bucket_hit && existing_idx < (uint64_t)unique_styles &&
+                lnv_wrt_style_eq_(&styles[existing_idx], &cand)) {
+                si = (uint32_t)existing_idx;
+                found = true;
+            }
+            if (!found) {
+                if (unique_styles < style_cap) {
+                    si = unique_styles++;
+                    styles[si] = cand;
+                    if (!bucket_hit) {
+                        (void)lnv_hashmap_u64_set(&style_map, h, (uint64_t)si);
+                    }
+                } else {
+                    si = style_cap - 1u;
                 }
-                if ((sp->style & LNV_RICH_TEXT_STRIKETHROUGH) != 0u) {
-                    ts->decoration |= LNV_TEXT_STRIKETHROUGH;
-                }
-                ts->decoration_style = LNV_TEXT_DECORATION_SOLID;
-                ts->decoration_color = ts->color;
             }
             runs[ri].start = sp->byte_start;
             runs[ri].end = sp->byte_end;
@@ -209,6 +272,7 @@ static LnvTextLayout *lnv_wrt_ensure_layout_(const LnvUi *ui, const LnvUiNode_ *
             ++ri;
         }
     }
+    lnv_hashmap_u64_destroy(&style_map);
 
     memset(&ld, 0, sizeof(ld));
     ld.size = (uint32_t)sizeof(ld);
@@ -216,7 +280,7 @@ static LnvTextLayout *lnv_wrt_ensure_layout_(const LnvUi *ui, const LnvUiNode_ *
     ld.text = st->plain_text;
     ld.text_len = st->plain_len;
     ld.styles = styles;
-    ld.style_count = style_count;
+    ld.style_count = unique_styles;
     ld.runs = runs;
     ld.run_count = run_count;
     ld.max_width = max_width;
@@ -224,7 +288,7 @@ static LnvTextLayout *lnv_wrt_ensure_layout_(const LnvUi *ui, const LnvUiNode_ *
     ld.direction = (n->layout_cache.direction == 2u) ? LNV_TEXT_DIRECTION_RTL : LNV_TEXT_DIRECTION_AUTO;
 
     (void)lnv_text_layout_create(ui->text, &ld, &st->layout);
-    lnv_free(ui->alloc, styles, (size_t)style_count * sizeof(LnvTextStyle), LNV_ALIGNOF(LnvTextStyle));
+    lnv_free(ui->alloc, styles, (size_t)style_cap * sizeof(LnvTextStyle), LNV_ALIGNOF(LnvTextStyle));
     lnv_free(ui->alloc, runs, (size_t)run_count * sizeof(LnvTextStyleRun), LNV_ALIGNOF(LnvTextStyleRun));
 
     if (st->layout != NULL) {
