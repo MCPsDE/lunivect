@@ -106,6 +106,7 @@ static void test_pro_text_area_edit_undo_utf8(void)
 
     /* Set text + invalid UTF-8 sanitization (0xFF -> U+FFFD = EF BF BD). */
     LNV_CHECK_OK(lnv_text_area_set_text(f.ui, ta, invalid_utf8, sizeof(invalid_utf8)));
+    LNV_CHECK_OK(lnv_text_area_verify_for_test_(f.ui, ta));
     LNV_CHECK_OK(lnv_text_area_byte_length(f.ui, ta, &len));
     LNV_CHECK(len == 7u);
     LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, 0u, buf, sizeof(buf), &written));
@@ -121,6 +122,7 @@ static void test_pro_text_area_edit_undo_utf8(void)
     rng.start_byte = 1u;
     rng.end_byte = 4u; /* replaces U+FFFD with "XYZ" */
     LNV_CHECK_OK(lnv_text_area_replace_range(f.ui, ta, rng, "XYZ", 3u));
+    LNV_CHECK_OK(lnv_text_area_verify_for_test_(f.ui, ta));
     LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, 0u, buf, sizeof(buf), &written));
     LNV_CHECK(strcmp(buf, "aXYZb\nc") == 0);
 
@@ -128,10 +130,12 @@ static void test_pro_text_area_edit_undo_utf8(void)
     LNV_CHECK(rng.start_byte == 4u && rng.end_byte == 4u);
 
     LNV_CHECK_OK(lnv_text_area_undo(f.ui, ta));
+    LNV_CHECK_OK(lnv_text_area_verify_for_test_(f.ui, ta));
     LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, 0u, buf, sizeof(buf), &written));
     LNV_CHECK(memcmp(buf, "a\xEF\xBF\xBD" "b\nc", 7u) == 0);
 
     LNV_CHECK_OK(lnv_text_area_redo(f.ui, ta));
+    LNV_CHECK_OK(lnv_text_area_verify_for_test_(f.ui, ta));
     LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, 0u, buf, sizeof(buf), &written));
     LNV_CHECK(strcmp(buf, "aXYZb\nc") == 0);
 
@@ -251,6 +255,7 @@ static void test_pro_text_area_undo_over_budget_clears_history(void)
 
     /* Undo must be a clean no-op leaving document unchanged (no OOB / crash under ASan). */
     LNV_CHECK_OK(lnv_text_area_undo(f.ui, ta));
+    LNV_CHECK_OK(lnv_text_area_verify_for_test_(f.ui, ta));
     LNV_CHECK_OK(lnv_text_area_byte_length(f.ui, ta, &len));
     LNV_CHECK(len == 56u);
     LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, 0u, buf, sizeof(buf), &written));
@@ -313,6 +318,7 @@ static void test_pro_text_area_oom_atomic_rollback(void)
             saw_oom = true;
             /* Document, selection, and undo stack must be completely untouched, with zero events. */
             LNV_CHECK(evc.change_count == 0u && evc.sel_count == 0u);
+            LNV_CHECK_OK(lnv_text_area_verify_for_test_(f.ui, ta));
             LNV_CHECK_OK(lnv_text_area_byte_length(f.ui, ta, &len));
             LNV_CHECK(len == 6u);
             LNV_CHECK_OK(lnv_text_area_get_text(f.ui, ta, 0u, buf, sizeof(buf), &written));
@@ -364,6 +370,7 @@ static void test_pro_text_area_gap_buffer_16mib(void)
 
     LNV_CHECK_OK(lnv_text_area_byte_length(f.ui, ta, &len));
     LNV_CHECK(len == doc_size + 100u);
+    LNV_CHECK_OK(lnv_text_area_verify_for_test_(f.ui, ta));
 
     pro_fx_destroy_(&f);
     LNV_CHECK(f.stats.live_allocs == 0);

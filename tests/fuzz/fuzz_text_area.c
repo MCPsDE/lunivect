@@ -9,6 +9,7 @@
 #include <stdlib.h>
 
 extern LnvResult lnv_text_area_set_undo_budget_for_test_(LnvUi *ui, LnvNode node, size_t max_bytes);
+extern LnvResult lnv_text_area_verify_for_test_(const LnvUi *ui, LnvNode node);
 
 static LnvContext *g_fuzz_ta_ctx = NULL;
 static LnvUi *g_fuzz_ta_ui = NULL;
@@ -136,6 +137,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
             break;
         }
         }
+        if (lnv_text_area_verify_for_test_(g_fuzz_ta_ui, g_fuzz_ta_node) != LNV_OK) abort();
     }
     return 0;
 }

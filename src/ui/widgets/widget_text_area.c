@@ -1363,6 +1363,44 @@ LnvResult lnv_text_area_set_undo_budget_for_test_(LnvUi *ui, LnvNode node, size_
     return LNV_OK;
 }
 
+LnvResult lnv_text_area_verify_for_test_(const LnvUi *ui, LnvNode node)
+{
+    LnvUiTextAreaState_ *st = NULL;
+    LnvResult r = lnv_wta_resolve_(ui, node, &st, NULL);
+    uint32_t expected_lines = 1u;
+    size_t i;
+    if (r != LNV_OK) return r;
+
+    if (st->buf == NULL || st->cap == 0u) return LNV_ERR_INVALID_DATA;
+    if (st->gap_start > st->gap_end || st->gap_end > st->cap) return LNV_ERR_INVALID_DATA;
+    if (st->len != st->gap_start + (st->cap - st->gap_end)) return LNV_ERR_INVALID_DATA;
+
+    if (st->line_starts == NULL || st->line_cap == 0u) return LNV_ERR_INVALID_DATA;
+    if (st->line_gap_start < 1u || st->line_gap_start > st->line_gap_end || st->line_gap_end > st->line_cap) {
+        return LNV_ERR_INVALID_DATA;
+    }
+    if (st->line_count != st->line_gap_start + (st->line_cap - st->line_gap_end)) return LNV_ERR_INVALID_DATA;
+    if (st->line_count < 1u || st->line_count > LNV_TEXT_AREA_MAX_LINES) return LNV_ERR_INVALID_DATA;
+
+    if (st->caret > st->len || st->anchor > st->len) return LNV_ERR_INVALID_DATA;
+    if (!lnv_wta_is_cp_boundary_(st, st->caret) || !lnv_wta_is_cp_boundary_(st, st->anchor)) {
+        return LNV_ERR_INVALID_DATA;
+    }
+
+    if (lnv_wta_line_start_at_(st, 0u) != 0u) return LNV_ERR_INVALID_DATA;
+    for (i = 0u; i < st->len; ++i) {
+        if (lnv_wta_byte_at_(st, i) == '\n') {
+            if (expected_lines >= st->line_count) return LNV_ERR_INVALID_DATA;
+            if (lnv_wta_line_start_at_(st, expected_lines) != (uint32_t)(i + 1u)) {
+                return LNV_ERR_INVALID_DATA;
+            }
+            ++expected_lines;
+        }
+    }
+    if (expected_lines != st->line_count) return LNV_ERR_INVALID_DATA;
+    return LNV_OK;
+}
+
 /* ==== Registration =========================================================================== */
 
 static const LnvWidgetCallbacks lnv_cb_text_area_ = {
