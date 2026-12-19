@@ -255,6 +255,19 @@ Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/�
 - **需负责人亲自做的部分**：跨显示器拖拽浮动窗口真机交互体验（并入 `TR-VAL-01`）。
 - **尺寸**：L · **状态**：`not started`
 
+#### T5-UI-08 默认主题与专业控件视觉升级
+- **范围**：`metadata/themes/`、`src/ui/generated/builtin_themes.c`、`src/ui/widgets/`、`tests/golden/`、`tests/ui/`、`apps/gallery/`、`docs/known-issues/KI-400.md`
+- **依赖**：`T5-UI-06`（可在等待 `RFC-0023 Rev4` 审定期间启动）
+- **动工前必须通过的 RFC/ADR**：无（严格限定为内部主题、布局细节与矢量绘制升级，不新增/破坏任何公共 API 或 ABI，不引入 Web 技术）
+- **交付**（分三批 PR 推进）：
+  - **Part 1（矢量图标统一与 `KI-400`）**：修复 `TableView`、`PropertyGrid` 的 chevron 名称不匹配（`KI-400`）与 `color.surfaceAlt` 令牌误查；为 `TreeView` 补内置矢量展开/折叠箭头与点击热区、`SpinBox` 补内置上下步进矢量箭头，将 `ComboBox` / `Menu` 手画折线统一至 `lnv_w_draw_icon_`，并清理 `tests/golden/golden_ui.c` 中 `TreeView` 示例的 ASCII 文本占位；先补 Light/Dark × LTR/RTL 像素方向回归。
+  - **Part 2（Dark/Light 现代桌面 IDE 主题体系）**：重新打磨默认 Dark/Light 主题的表面层级阶梯、强调色、边框与高光描边、圆角、字体层级、留白间距、选中/悬停/禁用态与键盘焦点环，兼顾高对比度与 WCAG 对比度。
+  - **Part 3（专业控件细节打磨与 Gallery 展示）**：逐个打磨 `TreeView`、`TableView`、`PropertyGrid`、`SpinBox`、`TextArea`、`ComboBox`、`Toast`、`TabView`、`SplitView` 与 `Menu`，兼顾高信息密度、RTL、高对比度与无障碍，并在 `apps/gallery/` 提供实际展示页与修改前后对照图。
+- **DoD**：Part 1–3 全部合并，Gallery 实际展示页齐备，覆盖 100% / 125% / 150% / 200% DPI、Dark/Light 与 D3D11 / D3D12 / Vulkan / Metal 四后端 Golden，每张 Golden 差异逐张人工复核，禁止批量盲目接受基线，ABI 门禁零变更通过。
+- **测试要求**：像素方向回归（Light/Dark × LTR/RTL）、`lnv_ui_tests`、四后端多 DPI + Dark/Light Golden（Metal 基线取自 macOS CI 制品）、ASan/UBSan 全绿。
+- **需负责人亲自做的部分**：Gallery 视觉与审美体验最终确认（并入 `TR-VAL-01`）。
+- **尺寸**：M · **状态**：`in progress (Neon, 2026-12-19；Part 1)`
+
 #### T5-EXT-01 专业工具扩展控件第一批（`CodeEditor`、`TerminalView`、`Timeline`、`WaveformView`、`SpectrumView`）
 - **范围**：`include/lunivect/ext/`（或按 `RFC-0023` 路径）、`src/ext/`、`metadata/widgets/`、`tests/ext/`、`apps/gallery/`、`CMakeLists.txt`
 - **依赖**：`T5-UI-05`、`T5-UI-06`

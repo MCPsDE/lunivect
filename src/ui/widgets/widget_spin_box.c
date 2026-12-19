@@ -236,16 +236,46 @@ static void lnv_wsb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     cr = lnv_w_content_rect_(n, bounds);
     txt = st->editing ? st->edit_buf : st->display_buf;
     tlen = st->editing ? st->edit_len : strlen(st->display_buf);
-    if (tlen > 0u && cr.w > 24.0f) {
-        LnvUiTextParams_ tp;
-        LnvRect tr = lnv_rect(cr.x + 6.0f, cr.y + 4.0f, cr.w - 28.0f, cr.h - 8.0f);
-        memset(&tp, 0, sizeof(tp));
-        tp.text = txt;
-        tp.text_len = tlen;
-        tp.max_width = tr.w;
-        tp.wrap = 0u;
-        (void)lnv_w_text_cache_measure_(self->ui, n, &st->tc, &tp);
-        lnv_w_text_cache_draw_(self->ui, canvas, &st->tc, lnv_vec2(tr.x, tr.y), tr, true, fg);
+    {
+        bool is_rtl = (n->layout_cache.direction == 2u);
+        const float btn_w = 22.0f;
+        float btn_x = is_rtl ? bounds.x : (bounds.x + bounds.w - btn_w);
+        float sep_x = is_rtl ? (bounds.x + btn_w) : btn_x;
+        float mid_y = bounds.y + bounds.h * 0.5f;
+        LnvColor8 sep_c = lnv_w_theme_color_(self->ui, n, "color.border", lnv_color8(0xCBu, 0xD2u, 0xDCu, 0xFFu));
+        LnvPaint sp = lnv_paint_solid(lnv_w_color_with_alpha_(sep_c, 0.7f));
+        LnvColor8 ic_col = lnv_w_color_with_alpha_(fg, disabled ? 0.45f : 0.8f);
+        float icon_sz = fminf(10.0f, fmaxf(6.0f, bounds.h * 0.34f));
+
+        if (tlen > 0u && cr.w > btn_w + 6.0f) {
+            LnvUiTextParams_ tp;
+            float tx = is_rtl ? (cr.x + btn_w + 4.0f) : (cr.x + 6.0f);
+            LnvRect tr = lnv_rect(tx, cr.y + 4.0f, cr.w - btn_w - 8.0f, cr.h - 8.0f);
+            memset(&tp, 0, sizeof(tp));
+            tp.text = txt;
+            tp.text_len = tlen;
+            tp.max_width = tr.w;
+            tp.wrap = 0u;
+            (void)lnv_w_text_cache_measure_(self->ui, n, &st->tc, &tp);
+            lnv_w_text_cache_draw_(
+                self->ui, canvas, &st->tc,
+                lnv_vec2(tr.x, bounds.y + fmaxf(0.0f, (bounds.h - st->tc.measured_h) * 0.5f)), tr, true, fg);
+        }
+
+        if (bounds.w > btn_w + 8.0f && bounds.h >= 16.0f) {
+            lnv_canvas_fill_rect(canvas, lnv_rect(sep_x, bounds.y + 1.0f, 1.0f, fmaxf(0.0f, bounds.h - 2.0f)), &sp);
+            lnv_canvas_fill_rect(canvas, lnv_rect(btn_x + 1.0f, mid_y, btn_w - 2.0f, 1.0f), &sp);
+            lnv_w_draw_icon_(
+                canvas, "chevron-up",
+                lnv_rect(btn_x + (btn_w - icon_sz) * 0.5f, bounds.y + (bounds.h * 0.5f - icon_sz) * 0.5f,
+                         icon_sz, icon_sz),
+                ic_col);
+            lnv_w_draw_icon_(
+                canvas, "chevron-down",
+                lnv_rect(btn_x + (btn_w - icon_sz) * 0.5f, mid_y + (bounds.h * 0.5f - icon_sz) * 0.5f,
+                         icon_sz, icon_sz),
+                ic_col);
+        }
     }
     lnv_w_draw_focus_ring_(self->ui, n, canvas, bounds, lnv_corner_radii(4.0f));
 }
@@ -258,9 +288,11 @@ static bool lnv_wsb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
 
     if (event->type == LNV_UI_EVENT_POINTER_DOWN && event->input != NULL &&
         event->input->u.pointer.button == LNV_BUTTON_LEFT) {
-        float btn_x = n->layout.bounds.x + n->layout.bounds.w - 22.0f;
+        bool is_rtl = (n->layout_cache.direction == 2u);
+        bool in_stepper = is_rtl ? (event->position.x <= n->layout.bounds.x + 22.0f)
+                                 : (event->position.x >= n->layout.bounds.x + n->layout.bounds.w - 22.0f);
         (void)lnv_node_focus(self->ui, self->node, LNV_FOCUS_POINTER);
-        if (event->position.x >= btn_x) {
+        if (in_stepper) {
             float mid_y = n->layout.bounds.y + n->layout.bounds.h * 0.5f;
             double delta = (event->position.y < mid_y) ? st->step : -st->step;
             st->editing = false;

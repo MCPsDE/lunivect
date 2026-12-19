@@ -443,9 +443,12 @@ static void lnv_wtv_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
         item_node = lnv_wtv_acquire_slot_(self->ui, st, vt, rw->node_id);
         if (item_node.id != 0u) {
             LnvUiNode_ *in = lnv_ui_get_node_(self->ui, item_node);
-            float x_off = content_rect.x + (float)rw->depth * indent;
+            bool is_rtl = (n->layout_cache.direction == 2u);
+            const float disc_gutter = 20.0f;
+            float lead_off = 4.0f + (float)rw->depth * indent + disc_gutter;
+            float x_off = is_rtl ? content_rect.x : (content_rect.x + lead_off);
             float y_off = content_rect.y + (float)i * item_ext - scroll_y;
-            float w = fmaxf(0.0f, content_rect.w - (float)rw->depth * indent);
+            float w = fmaxf(0.0f, content_rect.w - lead_off);
             if (st->delegate.bind_item != NULL) {
                 uint32_t saved_lay = self->ui->in_layout_depth;
                 self->ui->in_layout_depth = 0u;
@@ -494,12 +497,28 @@ static void lnv_wtv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     if (last_row > st->row_count) last_row = st->row_count;
 
     sp = lnv_paint_solid(lnv_color8(sel_col.r, sel_col.g, sel_col.b, 48u));
-    for (i = first_row; i < last_row; ++i) {
-        uint64_t dummy = 0ull;
-        if (lnv_hashmap_u64_get(&st->selected_set, st->rows[i].node_id, &dummy)) {
-            LnvRect rr = lnv_rect(bounds.x, bounds.y + (float)i * item_ext - scroll_y, bounds.w, item_ext);
-            lnv_canvas_fill_rect(canvas, rr, &sp);
+    {
+        bool is_rtl = (n->layout_cache.direction == 2u);
+        float indent = lnv_wtv_float_prop_(self->ui, n, LNV_PROP_INDENT, 18.0f);
+        LnvColor8 icon_col = lnv_w_color_with_alpha_(lnv_w_effective_fg_(self->ui, n), 0.72f);
+        lnv_canvas_push_clip_rect(canvas, bounds);
+        for (i = first_row; i < last_row; ++i) {
+            const LnvWtvRow_ *rw = &st->rows[i];
+            float ry = bounds.y + (float)i * item_ext - scroll_y;
+            uint64_t dummy = 0ull;
+            if (lnv_hashmap_u64_get(&st->selected_set, rw->node_id, &dummy)) {
+                LnvRect rr = lnv_rect(bounds.x, ry, bounds.w, item_ext);
+                lnv_canvas_fill_rect(canvas, rr, &sp);
+            }
+            if (rw->has_children) {
+                const char *iname = rw->expanded ? "chevron-down" : (is_rtl ? "chevron-left" : "chevron-right");
+                float ix = is_rtl ? (bounds.x + bounds.w - 4.0f - (float)rw->depth * indent - 16.0f)
+                                  : (bounds.x + 6.0f + (float)rw->depth * indent);
+                LnvRect ibox = lnv_rect(ix, ry + (item_ext - 12.0f) * 0.5f, 12.0f, 12.0f);
+                lnv_w_draw_icon_(canvas, iname, ibox, icon_col);
+            }
         }
+        lnv_canvas_pop(canvas);
     }
     lnv_w_draw_focus_ring_(self->ui, n, canvas, bounds, lnv_corner_radii(4.0f));
 }
@@ -509,6 +528,35 @@ static bool lnv_wtv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     LnvUiTreeViewState_ *st = (LnvUiTreeViewState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     if (st == NULL || n == NULL || (n->states & LNV_STATE_DISABLED) != 0u || event == NULL) return false;
+
+    if (event->type == LNV_UI_EVENT_POINTER_DOWN && event->input != NULL &&
+        event->input->u.pointer.button == LNV_BUTTON_LEFT && st->row_count > 0u) {
+        float item_ext = fmaxf(8.0f, lnv_wtv_float_prop_(self->ui, n, LNV_PROP_ITEM_EXTENT, 28.0f));
+        float indent = lnv_wtv_float_prop_(self->ui, n, LNV_PROP_INDENT, 18.0f);
+        float scroll_y = 0.0f;
+        const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(self->ui, LNV_PROP_SCROLL_OFFSET);
+        uint32_t row_idx;
+        if (pe != NULL) {
+            LnvValue sv;
+            (void)lnv_uiprop_eval_(self->ui, n, pe, &sv);
+            if (sv.type == LNV_VALUE_POINT && sv.u.vec2.y > 0.0f) scroll_y = sv.u.vec2.y;
+        }
+        row_idx = (uint32_t)floorf((event->input->u.pointer.y - n->layout.bounds.y + scroll_y) / item_ext);
+        if (row_idx < st->row_count) {
+            const LnvWtvRow_ *rw = &st->rows[row_idx];
+            bool is_rtl = (n->layout_cache.direction == 2u);
+            float ptx = event->input->u.pointer.x;
+            float gx0 = is_rtl ? (n->layout.bounds.x + n->layout.bounds.w - 4.0f - (float)rw->depth * indent - 20.0f)
+                               : (n->layout.bounds.x + 4.0f + (float)rw->depth * indent);
+            (void)lnv_node_focus(self->ui, self->node, LNV_FOCUS_POINTER);
+            (void)lnv_tree_view_select_node(self->ui, self->node, rw->node_id, true);
+            if (rw->has_children && ptx >= gx0 && ptx <= gx0 + 20.0f) {
+                if (rw->expanded) (void)lnv_tree_view_collapse(self->ui, self->node, rw->node_id);
+                else (void)lnv_tree_view_expand(self->ui, self->node, rw->node_id);
+            }
+            return true;
+        }
+    }
 
     if (event->type == LNV_UI_EVENT_KEY_DOWN && event->input != NULL && st->row_count > 0u) {
         LnvKey k = event->input->u.key.key;
