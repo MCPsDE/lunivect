@@ -19,6 +19,13 @@ static void lnv_host_caps(const LnvPlatform *p, LnvPlatformCaps *out)
     out->text_input = p->host.set_text_input != NULL;
 }
 
+static void lnv_host_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(out);
+    /* Host backend owns native windows externally: OS window position/icon/topmost/modal are false. */
+}
+
 static void lnv_host_pump(LnvPlatform *p, int64_t timeout_ns)
 {
     if (lnv_platform_queue_empty_(p)) lnv_platform_wait_wake_(p, timeout_ns);
@@ -113,6 +120,19 @@ static const LnvPlatformBackendIface lnv_host_iface_ = {
     NULL,   /* window_restore */
     NULL,   /* window_is_maximized */
     NULL,   /* window_set_a11y_get_object */
+    lnv_host_caps_ex,
+    NULL,   /* window_get_position */
+    NULL,   /* window_set_position */
+    NULL,   /* window_set_min_size */
+    NULL,   /* window_set_max_size */
+    NULL,   /* window_set_icon */
+    NULL,   /* window_set_always_on_top */
+    NULL,   /* window_is_always_on_top */
+    NULL,   /* window_set_parent */
+    NULL,   /* window_set_modal */
+    NULL,   /* window_display_id */
+    NULL,   /* window_coord_frame */
+    NULL,   /* display_info_ex */
 };
 
 LnvResult lnv_platform_host_init_(LnvPlatform *p)

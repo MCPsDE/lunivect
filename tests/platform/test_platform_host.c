@@ -889,6 +889,217 @@ static void test_rfc0021_services_versioning(void)
     lnv_context_destroy(ctx);
 }
 
+typedef struct MetaWrongThreadArgs_ {
+    LnvPlatform *p;
+    LnvPlatformWindow *w;
+} MetaWrongThreadArgs_;
+
+static void meta_wrong_thread_fn_(void *arg)
+{
+    MetaWrongThreadArgs_ *a = (MetaWrongThreadArgs_ *)arg;
+    LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
+    LnvDisplayInfoEx di = lnv_display_info_ex_default();
+    int32_t ix = 123, iy = 456;
+    float fx = 1.5f, fy = 2.5f;
+    uint8_t px[4] = {255u, 0u, 0u, 255u};
+    LnvPlatformIcon ic = {1u, 1u, px};
+    LNV_CHECK_EQ_INT(lnv_platform_caps_ex(a->p, &cx), LNV_ERR_WRONG_THREAD);
+    LNV_CHECK_EQ_INT(lnv_platform_display_info_ex(a->p, 0u, &di), LNV_ERR_WRONG_THREAD);
+    LNV_CHECK_EQ_INT(lnv_platform_window_get_position(a->w, &ix, &iy), LNV_ERR_WRONG_THREAD);
+    LNV_CHECK(ix == 123 && iy == 456);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_position(a->w, 10, 20), LNV_ERR_WRONG_THREAD);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_min_size(a->w, 100, 100), LNV_ERR_WRONG_THREAD);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_max_size(a->w, 800, 600), LNV_ERR_WRONG_THREAD);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_icon(a->w, &ic, 1u), LNV_ERR_WRONG_THREAD);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_always_on_top(a->w, true), LNV_ERR_WRONG_THREAD);
+    LNV_CHECK(!lnv_platform_window_is_always_on_top(a->w));
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_parent(a->w, NULL), LNV_ERR_WRONG_THREAD);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_modal(a->w, false), LNV_ERR_WRONG_THREAD);
+    LNV_CHECK_EQ_U64(lnv_platform_window_display_id(a->w), 0u);
+    LNV_CHECK_EQ_INT(lnv_platform_window_client_to_desktop(a->w, 1.0f, 2.0f, &ix, &iy), LNV_ERR_WRONG_THREAD);
+    LNV_CHECK(ix == 123 && iy == 456);
+    LNV_CHECK_EQ_INT(lnv_platform_window_desktop_to_client(a->w, 10, 20, &fx, &fy), LNV_ERR_WRONG_THREAD);
+    LNV_CHECK(fx == 1.5f && fy == 2.5f);
+}
+
+static void test_host_caps_ex_and_window_metadata(void)
+{
+    HostFx f, f2;
+    LnvPlatformWindow *w = NULL, *w2 = NULL, *old_w = NULL, *other_w = NULL;
+    LnvPlatformCapsEx cx;
+    LnvDisplayInfoEx di;
+    int32_t x = 777, y = 888;
+    float lx = 3.25f, ly = 4.75f;
+    uint8_t px[4] = {10u, 20u, 30u, 255u};
+    LnvPlatformIcon ic = {1u, 1u, px};
+
+    LNV_REQUIRE(hfx_init(&f, true));
+    LNV_REQUIRE(hfx_init(&f2, true));
+    w = host_window(&f, 320, 240, 1.5f);
+    w2 = host_window(&f, 200, 150, 1.0f);
+    other_w = host_window(&f2, 160, 120, 1.0f);
+    LNV_REQUIRE(w != NULL && w2 != NULL && other_w != NULL);
+
+    /* 1. lnv_platform_caps_ex: invalid args leave buffer untouched; partial & full sizes work. */
+    LNV_CHECK_EQ_INT(lnv_platform_caps_ex(NULL, &cx), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_caps_ex(f.p, NULL), LNV_ERR_INVALID_ARGUMENT);
+    cx = lnv_platform_caps_ex_default();
+    cx.window_position = true;
+    cx.size = 0u;
+    LNV_CHECK_EQ_INT(lnv_platform_caps_ex(f.p, &cx), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(cx.size == 0u && cx.window_position);
+    cx.size = 3u;
+    LNV_CHECK_EQ_INT(lnv_platform_caps_ex(f.p, &cx), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(cx.window_position);
+    cx.size = (uint32_t)sizeof(uint32_t);
+    LNV_CHECK_OK(lnv_platform_caps_ex(f.p, &cx));
+    LNV_CHECK_EQ_U64(cx.size, sizeof(uint32_t));
+    LNV_CHECK(cx.window_position);
+    cx = lnv_platform_caps_ex_default();
+    LNV_CHECK_OK(lnv_platform_caps_ex(f.p, &cx));
+    LNV_CHECK_EQ_U64(cx.size, sizeof(LnvPlatformCapsEx));
+    LNV_CHECK(!cx.window_position && !cx.window_icon && !cx.window_always_on_top && !cx.window_parent_modal);
+    LNV_CHECK(!cx.clipboard_mime && !cx.outgoing_dnd && !cx.tray && !cx.app_menu && !cx.system_prefs && !cx.system_locale);
+
+    /* 2. Old-ABI LnvPlatformWindowDesc (size through host_scale only) still creates cleanly. */
+    {
+        LnvPlatformWindowDesc od;
+        memset(&od, 0, sizeof(od));
+        od.size = (uint32_t)LNV_SIZE_THROUGH(LnvPlatformWindowDesc, host_scale);
+        od.title = "old-abi";
+        od.width = 240;
+        od.height = 180;
+        od.flags = LNV_PLATFORM_WINDOW_RESIZABLE;
+        od.host_surface.kind = LNV_NATIVE_SURFACE_WIN32;
+        od.host_surface.window = (void *)(uintptr_t)0x9001u;
+        od.host_scale = 1.25f;
+        LNV_CHECK_OK(lnv_platform_window_create(f.p, &od, &old_w));
+        LNV_REQUIRE(old_w != NULL);
+        lnv_platform_window_destroy(old_w);
+    }
+
+    /* 3. New create validations: MODAL without parent, cross-platform parent, invalid min/max. */
+    {
+        LnvPlatformWindowDesc d = lnv_platform_window_desc_default();
+        LnvPlatformWindow *bad = NULL;
+        d.host_surface.kind = LNV_NATIVE_SURFACE_WIN32;
+        d.host_surface.window = (void *)(uintptr_t)0x9002u;
+        d.flags = LNV_PLATFORM_WINDOW_MODAL;
+        LNV_CHECK_EQ_INT(lnv_platform_window_create(f.p, &d, &bad), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK(bad == NULL);
+
+        d.flags = LNV_PLATFORM_WINDOW_RESIZABLE;
+        d.parent = other_w;
+        LNV_CHECK_EQ_INT(lnv_platform_window_create(f.p, &d, &bad), LNV_ERR_INVALID_ARGUMENT);
+        d.parent = NULL;
+
+        d.min_width = -1;
+        LNV_CHECK_EQ_INT(lnv_platform_window_create(f.p, &d, &bad), LNV_ERR_INVALID_ARGUMENT);
+        d.min_width = 500;
+        d.max_width = 400;
+        LNV_CHECK_EQ_INT(lnv_platform_window_create(f.p, &d, &bad), LNV_ERR_INVALID_ARGUMENT);
+        d.min_width = 0;
+        d.max_width = 0;
+        d.flags = 0x200u; /* unknown flag bit */
+        LNV_CHECK_EQ_INT(lnv_platform_window_create(f.p, &d, &bad), LNV_ERR_INVALID_ARGUMENT);
+    }
+
+    /* 4. Window metadata validation & host UNSUPPORTED / fallback guarantees. */
+    LNV_CHECK_EQ_INT(lnv_platform_window_get_position(NULL, &x, &y), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_get_position(w, NULL, NULL), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_get_position(w, &x, &y), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK(x == 777 && y == 888);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_position(NULL, 0, 0), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_position(w, -100, -50), LNV_ERR_UNSUPPORTED);
+
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_min_size(NULL, 100, 100), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_min_size(w, -1, 100), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_min_size(w, 65537, 100), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_min_size(w, 100, 100), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_max_size(NULL, 800, 600), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_max_size(w, 100, -5), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_max_size(w, 800, 600), LNV_ERR_UNSUPPORTED);
+
+    /* Icon limits and validation before backend dispatch. */
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_icon(NULL, NULL, 0u), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_icon(w, &ic, 0u), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_icon(w, NULL, 1u), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_icon(w, &ic, LNV_PLATFORM_MAX_ICON_IMAGES + 1u), LNV_ERR_LIMIT_EXCEEDED);
+    {
+        LnvPlatformIcon bad_dim = {LNV_PLATFORM_MAX_ICON_DIM + 1u, 16u, px};
+        LnvPlatformIcon zero_dim = {0u, 16u, px};
+        LnvPlatformIcon null_px = {16u, 16u, NULL};
+        LnvPlatformIcon big5[5];
+        uint32_t i;
+        LNV_CHECK_EQ_INT(lnv_platform_window_set_icon(w, &bad_dim, 1u), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_INT(lnv_platform_window_set_icon(w, &zero_dim, 1u), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_platform_window_set_icon(w, &null_px, 1u), LNV_ERR_INVALID_ARGUMENT);
+        for (i = 0u; i < 5u; ++i) {
+            big5[i].width = 1024u;
+            big5[i].height = 1024u;
+            big5[i].rgba8 = px;
+        }
+        /* 5 * 1024 * 1024 * 4 = 20 MiB > 16 MiB limit. */
+        LNV_CHECK_EQ_INT(lnv_platform_window_set_icon(w, big5, 5u), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_INT(lnv_platform_window_set_icon(w, &ic, 1u), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK_EQ_INT(lnv_platform_window_set_icon(w, NULL, 0u), LNV_ERR_UNSUPPORTED);
+    }
+
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_always_on_top(NULL, true), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_always_on_top(w, true), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK(!lnv_platform_window_is_always_on_top(NULL));
+    LNV_CHECK(!lnv_platform_window_is_always_on_top(w));
+
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_parent(NULL, w2), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_parent(w, w), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_parent(w, other_w), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_parent(w, w2), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_modal(NULL, true), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_modal(w, true), LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_modal(w, false), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_U64(lnv_platform_window_display_id(NULL), 0u);
+    LNV_CHECK_EQ_U64(lnv_platform_window_display_id(w), 0u);
+
+    /* 5. Coordinate transforms and display_info_ex validation. */
+    LNV_CHECK_EQ_INT(lnv_platform_window_client_to_desktop(NULL, 0.0f, 0.0f, &x, &y), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_client_to_desktop(w, 0.0f, 0.0f, NULL, NULL), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_client_to_desktop(w, NAN, 0.0f, &x, &y), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_client_to_desktop(w, 0.0f, INFINITY, &x, &y), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_client_to_desktop(w, 10.0f, 20.0f, &x, &y), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK(x == 777 && y == 888);
+    LNV_CHECK_EQ_INT(lnv_platform_window_desktop_to_client(NULL, 0, 0, &lx, &ly), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_desktop_to_client(w, 0, 0, NULL, NULL), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_desktop_to_client(w, 10, 20, &lx, &ly), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK(lx == 3.25f && ly == 4.75f);
+
+    di = lnv_display_info_ex_default();
+    di.id = 99u;
+    LNV_CHECK_EQ_INT(lnv_platform_display_info_ex(NULL, 0u, &di), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_display_info_ex(f.p, 0u, NULL), LNV_ERR_INVALID_ARGUMENT);
+    di.size = 2u;
+    LNV_CHECK_EQ_INT(lnv_platform_display_info_ex(f.p, 0u, &di), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_U64(di.id, 99u);
+    di.size = (uint32_t)sizeof(di);
+    LNV_CHECK_EQ_INT(lnv_platform_display_info_ex(f.p, 0u, &di), LNV_ERR_UNSUPPORTED);
+    LNV_CHECK_EQ_U64(di.id, 99u);
+
+    /* 6. Wrong-thread rejection across all new APIs. */
+    {
+        MetaWrongThreadArgs_ args;
+        LnvThread *th = NULL;
+        args.p = f.p;
+        args.w = w;
+        LNV_REQUIRE(lnv_thread_create(NULL, meta_wrong_thread_fn_, &args, "plat-meta-wt", &th) == LNV_OK);
+        lnv_thread_join(th);
+    }
+
+    lnv_platform_window_destroy(other_w);
+    lnv_platform_window_destroy(w2);
+    lnv_platform_window_destroy(w);
+    hfx_destroy(&f2);
+    hfx_destroy(&f);
+}
+
 LNV_TEST_SUITE(platform_host) = {
     {"platform.host.basics", test_host_basics},
     {"platform.host.events", test_host_events},
@@ -901,5 +1112,6 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.open_url_and_hit_test", test_host_open_url_and_hit_test},
     {"platform.host.raw_input", test_host_raw_input},
     {"platform.host.rfc0021_services_versioning", test_rfc0021_services_versioning},
+    {"platform.host.caps_ex_and_window_metadata", test_host_caps_ex_and_window_metadata},
 };
 LNV_TEST_SUITE_COUNT(platform_host);

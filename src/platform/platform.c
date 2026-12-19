@@ -5,6 +5,7 @@
  */
 #include "platform_internal.h"
 
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -349,6 +350,29 @@ void lnv_platform_caps(const LnvPlatform *platform, LnvPlatformCaps *out_caps)
     lnv_platform_copy_cstr_(out_caps->backend_name, sizeof(out_caps->backend_name), platform->be->name);
 }
 
+LnvResult lnv_platform_caps_ex(const LnvPlatform *platform, LnvPlatformCapsEx *out_caps)
+{
+    static const char fn[] = "lnv_platform_caps_ex";
+    LnvPlatformCapsEx full;
+    size_t copy_n;
+    LnvResult r;
+    LNV_VERIFY_ARG(platform != NULL && out_caps != NULL);
+    r = lnv_platform_enter_(platform, fn);
+    if (r != LNV_OK) return r;
+    if (out_caps->size < (uint32_t)sizeof(uint32_t)) {
+        return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: out_caps->size %u is too small", fn,
+                                  (unsigned)out_caps->size);
+    }
+    full = lnv_platform_caps_ex_default();
+    if (platform->be->caps_ex != NULL) {
+        platform->be->caps_ex(platform, &full);
+    }
+    copy_n = (size_t)out_caps->size < sizeof(full) ? (size_t)out_caps->size : sizeof(full);
+    full.size = (uint32_t)copy_n;
+    memcpy(out_caps, &full, copy_n);
+    return LNV_OK;
+}
+
 /* ==== Events =================================================================================== */
 
 bool lnv_platform_poll_event(LnvPlatform *platform, LnvEvent *out)
@@ -451,6 +475,7 @@ LnvResult lnv_platform_push_event(LnvPlatform *platform, const LnvEvent *event)
 LnvResult lnv_platform_window_create(LnvPlatform *platform, const LnvPlatformWindowDesc *desc, LnvPlatformWindow **out_window)
 {
     static const char fn[] = "lnv_platform_window_create";
+    LnvPlatformWindowDesc d;
     LnvPlatformWindow *w;
     LnvResult r;
     LNV_VERIFY_ARG(out_window != NULL);
@@ -461,30 +486,64 @@ LnvResult lnv_platform_window_create(LnvPlatform *platform, const LnvPlatformWin
     if (!LNV_DESC_HAS(desc, LnvPlatformWindowDesc, host_scale)) {
         return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: desc->size %u is too small", fn, (unsigned)desc->size);
     }
-    if (desc->width <= 0 || desc->height <= 0 || desc->width > 65536 || desc->height > 65536) {
+    d = lnv_platform_window_desc_default();
+    d.title = desc->title;
+    d.width = desc->width;
+    d.height = desc->height;
+    d.flags = desc->flags;
+    d.host_surface = desc->host_surface;
+    d.host_scale = desc->host_scale;
+    if (LNV_DESC_HAS(desc, LnvPlatformWindowDesc, parent)) d.parent = desc->parent;
+    if (LNV_DESC_HAS(desc, LnvPlatformWindowDesc, min_width)) d.min_width = desc->min_width;
+    if (LNV_DESC_HAS(desc, LnvPlatformWindowDesc, min_height)) d.min_height = desc->min_height;
+    if (LNV_DESC_HAS(desc, LnvPlatformWindowDesc, max_width)) d.max_width = desc->max_width;
+    if (LNV_DESC_HAS(desc, LnvPlatformWindowDesc, max_height)) d.max_height = desc->max_height;
+
+    if (d.width <= 0 || d.height <= 0 || d.width > 65536 || d.height > 65536) {
         return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: size %dx%d must be 1..65536 in each dimension", fn,
-                                  (int)desc->width, (int)desc->height);
+                                  (int)d.width, (int)d.height);
     }
-    if (desc->flags & ~(uint32_t)0x3Fu) {
-        return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: unknown flags 0x%x", fn, (unsigned)desc->flags);
+    if (d.flags & ~(uint32_t)0x1FFu) {
+        return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: unknown flags 0x%x", fn, (unsigned)d.flags);
     }
-    if (!(desc->host_scale >= 0.0f) || desc->host_scale > 16.0f) {
+    if (!(d.host_scale >= 0.0f) || d.host_scale > 16.0f) {
         return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: host_scale must be 0..16", fn);
+    }
+    if (d.parent != NULL && d.parent->platform != platform) {
+        return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: parent window belongs to another platform", fn);
+    }
+    if ((d.flags & LNV_PLATFORM_WINDOW_MODAL) != 0u && d.parent == NULL) {
+        return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: LNV_PLATFORM_WINDOW_MODAL requires non-NULL parent", fn);
+    }
+    if (d.min_width < 0 || d.min_height < 0 || d.max_width < 0 || d.max_height < 0 ||
+        d.min_width > 65536 || d.min_height > 65536 || d.max_width > 65536 || d.max_height > 65536) {
+        return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: min/max size constraints must be in 0..65536", fn);
+    }
+    if ((d.min_width > 0 && d.max_width > 0 && d.min_width > d.max_width) ||
+        (d.min_height > 0 && d.max_height > 0 && d.min_height > d.max_height)) {
+        return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: min size cannot exceed max size", fn);
     }
     w = (LnvPlatformWindow *)lnv_alloc(platform->allocator, sizeof(LnvPlatformWindow), LNV_ALIGNOF(LnvPlatformWindow));
     if (w == NULL) return lnv_platform_fail_(platform, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
     memset(w, 0, sizeof(*w));
     w->platform = platform;
-    w->flags = desc->flags;
-    w->width = desc->width;
-    w->height = desc->height;
+    w->flags = d.flags;
+    w->width = d.width;
+    w->height = d.height;
+    w->min_width = d.min_width;
+    w->min_height = d.min_height;
+    w->max_width = d.max_width;
+    w->max_height = d.max_height;
+    w->parent = d.parent;
+    w->always_on_top = (d.flags & LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP) != 0u;
+    w->modal = (d.flags & LNV_PLATFORM_WINDOW_MODAL) != 0u;
     w->scale = 1.0f;
-    lnv_platform_copy_cstr_(w->title, sizeof(w->title), desc->title);
+    lnv_platform_copy_cstr_(w->title, sizeof(w->title), d.title);
     do {   /* ids are non-zero and unique among live windows */
         w->id = platform->next_window_id++;
         if (platform->next_window_id == 0) platform->next_window_id = 1;
     } while (w->id == 0 || lnv_platform_find_window_(platform, w->id) != NULL);
-    r = platform->be->window_create(platform, w, desc);
+    r = platform->be->window_create(platform, w, &d);
     if (r != LNV_OK) {
         lnv_free(platform->allocator, w, sizeof(LnvPlatformWindow), LNV_ALIGNOF(LnvPlatformWindow));
         return r;
@@ -499,10 +558,30 @@ void lnv_platform_window_destroy(LnvPlatformWindow *window)
 {
     LnvPlatform *p;
     LnvPlatformWindow **link;
+    LnvPlatformWindow *c;
     size_t i;
     if (window == NULL) return;
     p = window->platform;
     if (lnv_platform_enter_(p, "lnv_platform_window_destroy") != LNV_OK) return;
+    /* Detach any surviving children before destroying the parent (RFC-0026 §2.1). */
+    for (c = p->windows; c != NULL; c = c->next) {
+        if (c != window && c->parent == window) {
+            LNV_LOG_WARNF(p->ctx, "platform",
+                          "lnv_platform_window_destroy: detaching surviving child window %u from destroyed parent %u",
+                          (unsigned)c->id, (unsigned)window->id);
+            if (c->modal) {
+                if (p->be->window_set_modal != NULL) (void)p->be->window_set_modal(p, c, false);
+                c->modal = false;
+            }
+            if (p->be->window_set_parent != NULL) (void)p->be->window_set_parent(p, c, NULL);
+            c->parent = NULL;
+        }
+    }
+    if (window->modal) {
+        if (p->be->window_set_modal != NULL) (void)p->be->window_set_modal(p, window, false);
+        window->modal = false;
+    }
+    window->parent = NULL;
     for (link = &p->windows; *link != NULL; link = &(*link)->next) {
         if (*link == window) {
             *link = window->next;
@@ -686,6 +765,301 @@ LnvResult lnv_platform_window_set_a11y_get_object(LnvPlatformWindow *window,
                             window_set_a11y_get_object, fn, user);
 }
 
+/* ==== Extended Window Metadata & Mixed-DPI Coordinates (RFC-0026 §2.1-2.2) ==================== */
+
+LnvResult lnv_platform_window_get_position(const LnvPlatformWindow *window, int32_t *out_x, int32_t *out_y)
+{
+    static const char fn[] = "lnv_platform_window_get_position";
+    int32_t x = 0, y = 0;
+    LnvResult r;
+    LNV_VERIFY_ARG(window != NULL && (out_x != NULL || out_y != NULL));
+    r = lnv_platform_enter_(window->platform, fn);
+    if (r != LNV_OK) return r;
+    if (window->platform->be->window_get_position == NULL) {
+        return lnv_platform_fail_(window->platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend",
+                                  fn, window->platform->be->name);
+    }
+    r = window->platform->be->window_get_position(window->platform, window, &x, &y);
+    if (r != LNV_OK) return r;
+    if (out_x != NULL) *out_x = x;
+    if (out_y != NULL) *out_y = y;
+    return LNV_OK;
+}
+
+LnvResult lnv_platform_window_set_position(LnvPlatformWindow *window, int32_t x, int32_t y)
+{
+    LNV_PLATFORM_WINDOW_OP_(window, "lnv_platform_window_set_position", window_set_position, x, y);
+}
+
+LnvResult lnv_platform_window_set_min_size(LnvPlatformWindow *window, int32_t min_w_dip, int32_t min_h_dip)
+{
+    static const char fn[] = "lnv_platform_window_set_min_size";
+    LnvResult r;
+    LNV_VERIFY_ARG(window != NULL);
+    r = lnv_platform_enter_(window->platform, fn);
+    if (r != LNV_OK) return r;
+    if (min_w_dip < 0 || min_h_dip < 0 || min_w_dip > 65536 || min_h_dip > 65536) {
+        return lnv_platform_fail_(window->platform, LNV_ERR_INVALID_ARGUMENT, "%s: min size %dx%d must be in 0..65536",
+                                  fn, (int)min_w_dip, (int)min_h_dip);
+    }
+    if ((min_w_dip > 0 && window->max_width > 0 && min_w_dip > window->max_width) ||
+        (min_h_dip > 0 && window->max_height > 0 && min_h_dip > window->max_height)) {
+        return lnv_platform_fail_(window->platform, LNV_ERR_INVALID_ARGUMENT, "%s: min size cannot exceed max size", fn);
+    }
+    if (window->platform->be->window_set_min_size == NULL) {
+        return lnv_platform_fail_(window->platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend",
+                                  fn, window->platform->be->name);
+    }
+    r = window->platform->be->window_set_min_size(window->platform, window, min_w_dip, min_h_dip);
+    if (r == LNV_OK) {
+        window->min_width = min_w_dip;
+        window->min_height = min_h_dip;
+    }
+    return r;
+}
+
+LnvResult lnv_platform_window_set_max_size(LnvPlatformWindow *window, int32_t max_w_dip, int32_t max_h_dip)
+{
+    static const char fn[] = "lnv_platform_window_set_max_size";
+    LnvResult r;
+    LNV_VERIFY_ARG(window != NULL);
+    r = lnv_platform_enter_(window->platform, fn);
+    if (r != LNV_OK) return r;
+    if (max_w_dip < 0 || max_h_dip < 0 || max_w_dip > 65536 || max_h_dip > 65536) {
+        return lnv_platform_fail_(window->platform, LNV_ERR_INVALID_ARGUMENT, "%s: max size %dx%d must be in 0..65536",
+                                  fn, (int)max_w_dip, (int)max_h_dip);
+    }
+    if ((max_w_dip > 0 && window->min_width > 0 && max_w_dip < window->min_width) ||
+        (max_h_dip > 0 && window->min_height > 0 && max_h_dip < window->min_height)) {
+        return lnv_platform_fail_(window->platform, LNV_ERR_INVALID_ARGUMENT, "%s: max size cannot be below min size", fn);
+    }
+    if (window->platform->be->window_set_max_size == NULL) {
+        return lnv_platform_fail_(window->platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend",
+                                  fn, window->platform->be->name);
+    }
+    r = window->platform->be->window_set_max_size(window->platform, window, max_w_dip, max_h_dip);
+    if (r == LNV_OK) {
+        window->max_width = max_w_dip;
+        window->max_height = max_h_dip;
+    }
+    return r;
+}
+
+LnvResult lnv_platform_window_set_icon(LnvPlatformWindow *window, const LnvPlatformIcon *icons, uint32_t count)
+{
+    static const char fn[] = "lnv_platform_window_set_icon";
+    LnvResult r;
+    size_t total_bytes = 0u;
+    uint32_t i;
+    LNV_VERIFY_ARG(window != NULL);
+    r = lnv_platform_enter_(window->platform, fn);
+    if (r != LNV_OK) return r;
+    if (count == 0u) {
+        if (icons != NULL) {
+            return lnv_platform_fail_(window->platform, LNV_ERR_INVALID_ARGUMENT,
+                                      "%s: pass icons == NULL when count == 0 to clear icon", fn);
+        }
+    } else {
+        if (count > LNV_PLATFORM_MAX_ICON_IMAGES) {
+            return lnv_platform_fail_(window->platform, LNV_ERR_LIMIT_EXCEEDED,
+                                      "%s: icon count %u exceeds limit %u", fn, (unsigned)count,
+                                      (unsigned)LNV_PLATFORM_MAX_ICON_IMAGES);
+        }
+        if (icons == NULL) {
+            return lnv_platform_fail_(window->platform, LNV_ERR_INVALID_ARGUMENT, "%s: icons array is NULL", fn);
+        }
+        for (i = 0u; i < count; ++i) {
+            size_t pixels = 0u, bytes = 0u, next_total = 0u;
+            if (icons[i].rgba8 == NULL || icons[i].width == 0u || icons[i].height == 0u) {
+                return lnv_platform_fail_(window->platform, LNV_ERR_INVALID_ARGUMENT,
+                                          "%s: icon[%u] has invalid dimensions or NULL rgba8", fn, (unsigned)i);
+            }
+            if (icons[i].width > LNV_PLATFORM_MAX_ICON_DIM || icons[i].height > LNV_PLATFORM_MAX_ICON_DIM) {
+                return lnv_platform_fail_(window->platform, LNV_ERR_LIMIT_EXCEEDED,
+                                          "%s: icon[%u] dimension %ux%u exceeds %u", fn, (unsigned)i,
+                                          (unsigned)icons[i].width, (unsigned)icons[i].height,
+                                          (unsigned)LNV_PLATFORM_MAX_ICON_DIM);
+            }
+            if (lnv_mul_overflow_size((size_t)icons[i].width, (size_t)icons[i].height, &pixels) ||
+                lnv_mul_overflow_size(pixels, 4u, &bytes) ||
+                lnv_add_overflow_size(total_bytes, bytes, &next_total)) {
+                return lnv_platform_fail_(window->platform, LNV_ERR_OVERFLOW, "%s: icon[%u] byte size overflow", fn,
+                                          (unsigned)i);
+            }
+            total_bytes = next_total;
+            if (total_bytes > LNV_PLATFORM_MAX_ICON_BYTES) {
+                return lnv_platform_fail_(window->platform, LNV_ERR_LIMIT_EXCEEDED,
+                                          "%s: total icon bytes exceed %u", fn, (unsigned)LNV_PLATFORM_MAX_ICON_BYTES);
+            }
+        }
+    }
+    if (window->platform->be->window_set_icon == NULL) {
+        return lnv_platform_fail_(window->platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend",
+                                  fn, window->platform->be->name);
+    }
+    return window->platform->be->window_set_icon(window->platform, window, icons, count);
+}
+
+LnvResult lnv_platform_window_set_always_on_top(LnvPlatformWindow *window, bool on_top)
+{
+    static const char fn[] = "lnv_platform_window_set_always_on_top";
+    LnvResult r;
+    LNV_VERIFY_ARG(window != NULL);
+    r = lnv_platform_enter_(window->platform, fn);
+    if (r != LNV_OK) return r;
+    if (window->platform->be->window_set_always_on_top == NULL) {
+        return lnv_platform_fail_(window->platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend",
+                                  fn, window->platform->be->name);
+    }
+    r = window->platform->be->window_set_always_on_top(window->platform, window, on_top);
+    if (r == LNV_OK) window->always_on_top = on_top;
+    return r;
+}
+
+bool lnv_platform_window_is_always_on_top(const LnvPlatformWindow *window)
+{
+    LNV_VERIFY_ARG_RET(window != NULL, false);
+    if (lnv_platform_enter_(window->platform, "lnv_platform_window_is_always_on_top") != LNV_OK) return false;
+    if (window->platform->be->window_is_always_on_top == NULL) return false;
+    return window->platform->be->window_is_always_on_top(window->platform, window);
+}
+
+LnvResult lnv_platform_window_set_parent(LnvPlatformWindow *window, LnvPlatformWindow *parent)
+{
+    static const char fn[] = "lnv_platform_window_set_parent";
+    const LnvPlatformWindow *cur;
+    LnvResult r;
+    LNV_VERIFY_ARG(window != NULL);
+    r = lnv_platform_enter_(window->platform, fn);
+    if (r != LNV_OK) return r;
+    if (parent == window) {
+        return lnv_platform_fail_(window->platform, LNV_ERR_INVALID_ARGUMENT, "%s: window cannot be its own parent", fn);
+    }
+    if (parent != NULL) {
+        if (parent->platform != window->platform) {
+            return lnv_platform_fail_(window->platform, LNV_ERR_INVALID_ARGUMENT,
+                                      "%s: parent window belongs to another platform", fn);
+        }
+        for (cur = parent; cur != NULL; cur = cur->parent) {
+            if (cur == window) {
+                return lnv_platform_fail_(window->platform, LNV_ERR_INVALID_ARGUMENT,
+                                          "%s: ancestor cycle detected in parent chain", fn);
+            }
+        }
+    }
+    if (window->platform->be->window_set_parent == NULL) {
+        return lnv_platform_fail_(window->platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend",
+                                  fn, window->platform->be->name);
+    }
+    if (parent == NULL && window->modal) {
+        if (window->platform->be->window_set_modal != NULL) {
+            r = window->platform->be->window_set_modal(window->platform, window, false);
+            if (r != LNV_OK) return r;
+        }
+        window->modal = false;
+    }
+    r = window->platform->be->window_set_parent(window->platform, window, parent);
+    if (r == LNV_OK) window->parent = parent;
+    return r;
+}
+
+LnvResult lnv_platform_window_set_modal(LnvPlatformWindow *window, bool modal)
+{
+    static const char fn[] = "lnv_platform_window_set_modal";
+    LnvResult r;
+    LNV_VERIFY_ARG(window != NULL);
+    r = lnv_platform_enter_(window->platform, fn);
+    if (r != LNV_OK) return r;
+    if (modal && window->parent == NULL) {
+        return lnv_platform_fail_(window->platform, LNV_ERR_PRECONDITION,
+                                  "%s: enabling modal requires a non-NULL parent window", fn);
+    }
+    if (window->platform->be->window_set_modal == NULL) {
+        return lnv_platform_fail_(window->platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend",
+                                  fn, window->platform->be->name);
+    }
+    r = window->platform->be->window_set_modal(window->platform, window, modal);
+    if (r == LNV_OK) window->modal = modal;
+    return r;
+}
+
+uint32_t lnv_platform_window_display_id(const LnvPlatformWindow *window)
+{
+    LNV_VERIFY_ARG_RET(window != NULL, 0u);
+    if (lnv_platform_enter_(window->platform, "lnv_platform_window_display_id") != LNV_OK) return 0u;
+    if (window->platform->be->window_display_id == NULL) return 0u;
+    return window->platform->be->window_display_id(window->platform, window);
+}
+
+LnvResult lnv_platform_window_client_to_desktop(const LnvPlatformWindow *window,
+                                                float local_x_dip, float local_y_dip,
+                                                int32_t *out_desktop_x, int32_t *out_desktop_y)
+{
+    static const char fn[] = "lnv_platform_window_client_to_desktop";
+    int32_t ox = 0, oy = 0;
+    float coord_scale = 1.0f;
+    double vx, vy, rx, ry;
+    LnvResult r;
+    LNV_VERIFY_ARG(window != NULL && (out_desktop_x != NULL || out_desktop_y != NULL));
+    r = lnv_platform_enter_(window->platform, fn);
+    if (r != LNV_OK) return r;
+    if (!isfinite(local_x_dip) || !isfinite(local_y_dip)) {
+        return lnv_platform_fail_(window->platform, LNV_ERR_INVALID_ARGUMENT,
+                                  "%s: local DIP coordinates must be finite", fn);
+    }
+    if (window->platform->be->window_coord_frame == NULL) {
+        return lnv_platform_fail_(window->platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend",
+                                  fn, window->platform->be->name);
+    }
+    r = window->platform->be->window_coord_frame(window->platform, window, &ox, &oy, &coord_scale);
+    if (r != LNV_OK) return r;
+    if (!isfinite(coord_scale) || !(coord_scale > 0.0f)) {
+        return lnv_platform_fail_(window->platform, LNV_ERR_IO, "%s: backend reported invalid coord_scale", fn);
+    }
+    vx = (double)ox + (double)local_x_dip * (double)coord_scale;
+    vy = (double)oy + (double)local_y_dip * (double)coord_scale;
+    /* Symmetric round half away from zero (RFC-0026 §2.2). */
+    rx = (vx >= 0.0) ? floor(vx + 0.5) : ceil(vx - 0.5);
+    ry = (vy >= 0.0) ? floor(vy + 0.5) : ceil(vy - 0.5);
+    if (!isfinite(rx) || !isfinite(ry) ||
+        rx < (double)INT32_MIN || rx > (double)INT32_MAX ||
+        ry < (double)INT32_MIN || ry > (double)INT32_MAX) {
+        return lnv_platform_fail_(window->platform, LNV_ERR_OVERFLOW,
+                                  "%s: desktop coordinate exceeds int32 range", fn);
+    }
+    if (out_desktop_x != NULL) *out_desktop_x = (int32_t)rx;
+    if (out_desktop_y != NULL) *out_desktop_y = (int32_t)ry;
+    return LNV_OK;
+}
+
+LnvResult lnv_platform_window_desktop_to_client(const LnvPlatformWindow *window,
+                                                int32_t desktop_x, int32_t desktop_y,
+                                                float *out_local_x_dip, float *out_local_y_dip)
+{
+    static const char fn[] = "lnv_platform_window_desktop_to_client";
+    int32_t ox = 0, oy = 0;
+    float coord_scale = 1.0f;
+    float lx, ly;
+    LnvResult r;
+    LNV_VERIFY_ARG(window != NULL && (out_local_x_dip != NULL || out_local_y_dip != NULL));
+    r = lnv_platform_enter_(window->platform, fn);
+    if (r != LNV_OK) return r;
+    if (window->platform->be->window_coord_frame == NULL) {
+        return lnv_platform_fail_(window->platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend",
+                                  fn, window->platform->be->name);
+    }
+    r = window->platform->be->window_coord_frame(window->platform, window, &ox, &oy, &coord_scale);
+    if (r != LNV_OK) return r;
+    if (!isfinite(coord_scale) || !(coord_scale > 0.0f)) {
+        return lnv_platform_fail_(window->platform, LNV_ERR_IO, "%s: backend reported invalid coord_scale", fn);
+    }
+    lx = (float)(((double)desktop_x - (double)ox) / (double)coord_scale);
+    ly = (float)(((double)desktop_y - (double)oy) / (double)coord_scale);
+    if (out_local_x_dip != NULL) *out_local_x_dip = lx;
+    if (out_local_y_dip != NULL) *out_local_y_dip = ly;
+    return LNV_OK;
+}
+
 /* ==== Clipboard, dialogs, displays, theme ======================================================= */
 
 LnvResult lnv_platform_clipboard_set_text(LnvPlatform *platform, const char *utf8)
@@ -767,6 +1141,36 @@ LnvResult lnv_platform_display_info(LnvPlatform *platform, uint32_t index, LnvDi
         return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: display %u does not exist", fn, (unsigned)index);
     }
     return platform->be->display_info(platform, index, out_info);
+}
+
+LnvResult lnv_platform_display_info_ex(LnvPlatform *platform, uint32_t index, LnvDisplayInfoEx *out_info)
+{
+    static const char fn[] = "lnv_platform_display_info_ex";
+    LnvDisplayInfoEx full;
+    size_t copy_n;
+    LnvResult r;
+    LNV_VERIFY_ARG(platform != NULL && out_info != NULL);
+    r = lnv_platform_enter_(platform, fn);
+    if (r != LNV_OK) return r;
+    if (out_info->size < (uint32_t)sizeof(uint32_t)) {
+        return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: out_info->size %u is too small", fn,
+                                  (unsigned)out_info->size);
+    }
+    if (platform->be->display_info_ex == NULL) {
+        return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend", fn,
+                                  platform->be->name);
+    }
+    if (index >= lnv_platform_display_count(platform)) {
+        return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: display %u does not exist", fn,
+                                  (unsigned)index);
+    }
+    full = lnv_display_info_ex_default();
+    r = platform->be->display_info_ex(platform, index, &full);
+    if (r != LNV_OK) return r;
+    copy_n = (size_t)out_info->size < sizeof(full) ? (size_t)out_info->size : sizeof(full);
+    full.size = (uint32_t)copy_n;
+    memcpy(out_info, &full, copy_n);
+    return LNV_OK;
 }
 
 LnvSystemTheme lnv_platform_system_theme(LnvPlatform *platform)

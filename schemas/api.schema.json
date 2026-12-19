@@ -10530,6 +10530,12 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_platform_caps_ex",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_caps_ex(const LnvPlatform *platform, LnvPlatformCapsEx *out_caps);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_platform_poll_event",
           "header": "lunivect/platform.h",
           "signature": "LNV_API bool lnv_platform_poll_event(LnvPlatform *platform, LnvEvent *out);",
@@ -10686,6 +10692,78 @@
           "stability": "stable"
         },
         {
+          "name": "lnv_platform_window_get_position",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_window_get_position(const LnvPlatformWindow *window, int32_t *out_x, int32_t *out_y);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_window_set_position",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_window_set_position(LnvPlatformWindow *window, int32_t x, int32_t y);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_window_set_min_size",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_window_set_min_size(LnvPlatformWindow *window, int32_t min_w_dip, int32_t min_h_dip);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_window_set_max_size",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_window_set_max_size(LnvPlatformWindow *window, int32_t max_w_dip, int32_t max_h_dip);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_window_set_icon",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_window_set_icon(LnvPlatformWindow *window, const LnvPlatformIcon *icons, uint32_t count);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_window_set_always_on_top",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_window_set_always_on_top(LnvPlatformWindow *window, bool on_top);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_window_is_always_on_top",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API bool lnv_platform_window_is_always_on_top(const LnvPlatformWindow *window);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_window_set_parent",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_window_set_parent(LnvPlatformWindow *window, LnvPlatformWindow *parent);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_window_set_modal",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_window_set_modal(LnvPlatformWindow *window, bool modal);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_window_display_id",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API uint32_t lnv_platform_window_display_id(const LnvPlatformWindow *window);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_window_client_to_desktop",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_window_client_to_desktop(const LnvPlatformWindow *window, float local_x_dip, float local_y_dip, int32_t *out_desktop_x, int32_t *out_desktop_y);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_platform_window_desktop_to_client",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_window_desktop_to_client(const LnvPlatformWindow *window, int32_t desktop_x, int32_t desktop_y, float *out_local_x_dip, float *out_local_y_dip);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_platform_clipboard_set_text",
           "header": "lunivect/platform.h",
           "signature": "LNV_API LnvResult lnv_platform_clipboard_set_text(LnvPlatform *platform, const char *utf8);",
@@ -10714,6 +10792,12 @@
           "header": "lunivect/platform.h",
           "signature": "LNV_API LnvResult lnv_platform_display_info(LnvPlatform *platform, uint32_t index, LnvDisplayInfo *out_info);",
           "stability": "stable"
+        },
+        {
+          "name": "lnv_platform_display_info_ex",
+          "header": "lunivect/platform.h",
+          "signature": "LNV_API LnvResult lnv_platform_display_info_ex(LnvPlatform *platform, uint32_t index, LnvDisplayInfoEx *out_info);",
+          "stability": "experimental"
         },
         {
           "name": "lnv_platform_system_theme",
@@ -10801,6 +10885,11 @@
           "stability": "stable"
         },
         {
+          "name": "LnvPlatformCapsEx",
+          "header": "lunivect/platform.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvPlatformLiveResizeFn",
           "header": "lunivect/platform.h",
           "stability": "stable"
@@ -10826,6 +10915,11 @@
           "stability": "stable"
         },
         {
+          "name": "LnvPlatformIcon",
+          "header": "lunivect/platform.h",
+          "stability": "experimental"
+        },
+        {
           "name": "LnvFileDialogKind",
           "header": "lunivect/platform.h",
           "stability": "stable"
@@ -10844,6 +10938,11 @@
           "name": "LnvDisplayInfo",
           "header": "lunivect/platform.h",
           "stability": "stable"
+        },
+        {
+          "name": "LnvDisplayInfoEx",
+          "header": "lunivect/platform.h",
+          "stability": "experimental"
         },
         {
           "name": "LnvSystemTheme",
@@ -10958,6 +11057,42 @@
           "header": "lunivect/platform.h",
           "value": "0x20u",
           "stability": "stable"
+        },
+        {
+          "name": "LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP",
+          "header": "lunivect/platform.h",
+          "value": "0x40u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PLATFORM_WINDOW_MODAL",
+          "header": "lunivect/platform.h",
+          "value": "0x80u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PLATFORM_WINDOW_UTILITY",
+          "header": "lunivect/platform.h",
+          "value": "0x100u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PLATFORM_MAX_ICON_IMAGES",
+          "header": "lunivect/platform.h",
+          "value": "8u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PLATFORM_MAX_ICON_DIM",
+          "header": "lunivect/platform.h",
+          "value": "1024u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_PLATFORM_MAX_ICON_BYTES",
+          "header": "lunivect/platform.h",
+          "value": "(16u * 1024u * 1024u)",
+          "stability": "experimental"
         },
         {
           "name": "LNV_FILE_DIALOG_OPEN",
