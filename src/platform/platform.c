@@ -42,7 +42,7 @@ static LnvResult lnv_platform_check_window_live_(const LnvPlatformWindow *w, con
     return LNV_OK;
 }
 
-static void lnv_platform_drop_window_events_(LnvPlatform *p, uint32_t window_id)
+void lnv_platform_drop_window_events_(LnvPlatform *p, uint32_t window_id)
 {
     size_t i;
     for (i = p->head; i < p->queue.count; ++i) {
@@ -51,25 +51,36 @@ static void lnv_platform_drop_window_events_(LnvPlatform *p, uint32_t window_id)
     }
 }
 
-/* Detach surviving children of `parent`; if detaching a child fails (e.g. modal clear or
- * SDL_SetWindowParent fails), mark that child `native_lost` and attempt to detach or lose its
- * own descendants before the parent's native window is recursively destroyed (KI-180). */
-static void lnv_platform_detach_or_lose_children_(LnvPlatform *p, LnvPlatformWindow *parent, uint32_t depth)
+/* Iteratively detach surviving children of `root` across arbitrary parent-chain depths (no fixed
+ * depth cap; KI-180). Whenever detaching a child fails, mark it `native_lost`, clear its local
+ * parent/modal/surface, drop its pending events, and propagate iteratively to its descendants
+ * before the parent's native window is recursively destroyed. */
+static void lnv_platform_detach_or_lose_children_(LnvPlatform *p, LnvPlatformWindow *root)
 {
     LnvPlatformWindow *c;
-    if (depth >= 64u) return;
-    for (c = p->windows; c != NULL; c = c->next) {
-        if (c == parent || c->parent != parent) continue;
-        if (c->native_lost) {
-            c->parent = NULL;
-            c->modal = false;
-            continue;
-        }
-        LNV_LOG_WARNF(p->ctx, "platform",
-                      "lnv_platform_window_destroy: detaching surviving child window %u from destroyed parent %u",
-                      (unsigned)c->id, (unsigned)parent->id);
-        {
-            bool detached = true;
+    bool progress = true;
+    for (c = p->windows; c != NULL; c = c->next) c->detach_losing = false;
+    root->detach_losing = true;
+    while (progress) {
+        progress = false;
+        for (c = p->windows; c != NULL; c = c->next) {
+            LnvPlatformWindow *cur_parent;
+            bool detached;
+            if (c == root || c->detach_losing || c->parent == NULL || !c->parent->detach_losing) {
+                continue;
+            }
+            cur_parent = c->parent;
+            if (c->native_lost) {
+                c->parent = NULL;
+                c->modal = false;
+                c->detach_losing = true;
+                progress = true;
+                continue;
+            }
+            LNV_LOG_WARNF(p->ctx, "platform",
+                          "lnv_platform_window_destroy: detaching surviving child window %u from destroyed parent %u",
+                          (unsigned)c->id, (unsigned)cur_parent->id);
+            detached = true;
             if (c->modal) {
                 if (p->be->window_set_modal == NULL || p->be->window_set_modal(p, c, false) != LNV_OK) {
                     detached = false;
@@ -87,16 +98,19 @@ static void lnv_platform_detach_or_lose_children_(LnvPlatform *p, LnvPlatformWin
             } else {
                 LNV_LOG_ERRORF(p->ctx, "platform",
                                "lnv_platform_window_destroy: failed to detach child window %u from destroyed parent %u; marking child native_lost",
-                               (unsigned)c->id, (unsigned)parent->id);
-                lnv_platform_detach_or_lose_children_(p, c, depth + 1u);
+                               (unsigned)c->id, (unsigned)cur_parent->id);
                 c->native_lost = true;
                 c->parent = NULL;
                 c->modal = false;
                 memset(&c->surface, 0, sizeof(c->surface));
                 lnv_platform_drop_window_events_(p, c->id);
+                c->detach_losing = true;
+                progress = true;
             }
         }
     }
+    for (c = p->windows; c != NULL; c = c->next) c->detach_losing = false;
+    root->detach_losing = false;
 }
 
 static void lnv_platform_copy_cstr_(char *dst, size_t cap, const char *src)
@@ -633,7 +647,7 @@ void lnv_platform_window_destroy(LnvPlatformWindow *window)
     p = window->platform;
     if (lnv_platform_enter_(p, "lnv_platform_window_destroy") != LNV_OK) return;
     /* Detach any surviving children before destroying the parent (RFC-0026 §2.1, KI-180). */
-    lnv_platform_detach_or_lose_children_(p, window, 0u);
+    lnv_platform_detach_or_lose_children_(p, window);
     if (!window->native_lost && window->modal) {
         if (p->be->window_set_modal != NULL) (void)p->be->window_set_modal(p, window, false);
         window->modal = false;

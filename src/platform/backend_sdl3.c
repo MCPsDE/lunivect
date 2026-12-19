@@ -1003,12 +1003,20 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
 
 static bool lnv_sdl_is_descendant_(SDL_Window *candidate, SDL_Window *ancestor)
 {
-    SDL_Window *cur = candidate != NULL ? SDL_GetWindowParent(candidate) : NULL;
-    int guard = 0;
-    while (cur != NULL && guard < 256) {
-        if (cur == ancestor) return true;
-        cur = SDL_GetWindowParent(cur);
-        ++guard;
+    SDL_Window *slow = candidate != NULL ? SDL_GetWindowParent(candidate) : NULL;
+    SDL_Window *fast = slow;
+    while (slow != NULL) {
+        if (slow == ancestor) return true;
+        slow = SDL_GetWindowParent(slow);
+        if (fast != NULL) {
+            fast = SDL_GetWindowParent(fast);
+            if (fast == ancestor) return true;
+            if (fast != NULL) {
+                fast = SDL_GetWindowParent(fast);
+                if (fast == ancestor) return true;
+            }
+            if (fast == slow) break; /* defensive cycle guard; no fixed depth truncation */
+        }
     }
     return false;
 }
@@ -1052,6 +1060,7 @@ static void lnv_sdl_window_destroy(LnvPlatform *p, LnvPlatformWindow *w)
                 c->parent = NULL;
                 c->modal = false;
                 memset(&c->surface, 0, sizeof(c->surface));
+                lnv_platform_drop_window_events_(p, c->id);
             }
         }
         lnv_sdl_teardown_native_hooks_(sw);

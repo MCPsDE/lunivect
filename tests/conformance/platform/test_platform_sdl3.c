@@ -1856,6 +1856,82 @@ static void test_multiwindow_metadata_and_mixed_dpi(void)
     sfx_destroy(&f);
 }
 
+/* KI-180 (rev 2): real SDL3 deep parent chain (> 256 levels) with non-leaf re-parenting and
+ * continuous detach failure must iteratively invalidate every native descendant without hitting
+ * 64/256 cutoffs, drop queued events, and avoid dangling SDL_Window* or double-destroy. */
+static void test_deep_parent_chain_detach_failure(void)
+{
+    SdlFx f;
+    LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
+    LnvPlatformWindow *chain_a[135];
+    LnvPlatformWindow *chain_b[135];
+    LnvEvent ev, got;
+    uint32_t i;
+
+    SFX_INIT(&f);
+    LNV_CHECK_OK(lnv_platform_caps_ex(f.p, &cx));
+    if (!cx.window_parent_modal) {
+        sfx_destroy(&f);
+        return;
+    }
+
+    for (i = 0u; i < 135u; ++i) {
+        LnvPlatformWindowDesc d = lnv_platform_window_desc_default();
+        d.title = "sdl3-deep-a";
+        d.width = 160;
+        d.height = 120;
+        d.flags = LNV_PLATFORM_WINDOW_HIDDEN;
+        d.parent = (i == 0u) ? NULL : chain_a[i - 1u];
+        LNV_REQUIRE(lnv_platform_window_create(f.p, &d, &chain_a[i]) == LNV_OK && chain_a[i] != NULL);
+    }
+    for (i = 0u; i < 135u; ++i) {
+        LnvPlatformWindowDesc d = lnv_platform_window_desc_default();
+        d.title = "sdl3-deep-b";
+        d.width = 160;
+        d.height = 120;
+        d.flags = LNV_PLATFORM_WINDOW_HIDDEN;
+        d.parent = (i == 0u) ? NULL : chain_b[i - 1u];
+        LNV_REQUIRE(lnv_platform_window_create(f.p, &d, &chain_b[i]) == LNV_OK && chain_b[i] != NULL);
+    }
+    /* Re-parent non-leaf chain_b[0] under chain_a[134] -> 270-level chain (> 256). */
+    LNV_REQUIRE(lnv_platform_window_set_parent(chain_b[0], chain_a[134]) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_parent(chain_a[0], chain_b[134]), LNV_ERR_INVALID_ARGUMENT);
+
+    /* Queue pending event for deepest descendant (depth 269). */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_WINDOW_EXPOSED;
+    ev.window_id = lnv_platform_window_id(chain_b[134]);
+    LNV_CHECK_OK(lnv_platform_push_event(f.p, &ev));
+
+    /* Destroy root while set_parent(NULL) continuously fails. */
+    lnv_sdl_set_detach_fail_for_test_(f.p, 2u);
+    lnv_platform_window_destroy(chain_a[0]);
+    lnv_sdl_set_detach_fail_for_test_(f.p, 0u);
+
+    for (i = 1u; i < 135u; ++i) {
+        LNV_CHECK(chain_a[i]->native_lost);
+        LNV_CHECK(chain_a[i]->parent == NULL);
+        LNV_CHECK(lnv_sdl_window_handle_for_test_(chain_a[i]) == NULL);
+    }
+    for (i = 0u; i < 135u; ++i) {
+        LNV_CHECK(chain_b[i]->native_lost);
+        LNV_CHECK(chain_b[i]->parent == NULL);
+        LNV_CHECK(lnv_sdl_window_handle_for_test_(chain_b[i]) == NULL);
+    }
+
+    /* Pending event for invalidated deep descendant must not be delivered. */
+    while (lnv_platform_poll_event(f.p, &got)) {
+        LNV_CHECK(got.window_id != lnv_platform_window_id(chain_b[134]));
+    }
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_title(chain_b[134], "dead-deep"), LNV_ERR_IO);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_min_size(chain_b[134], 100, 80), LNV_ERR_IO);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_parent(chain_b[134], NULL), LNV_ERR_IO);
+
+    for (i = 135u; i > 0u; --i) lnv_platform_window_destroy(chain_b[i - 1u]);
+    for (i = 1u; i < 135u; ++i) lnv_platform_window_destroy(chain_a[i]);
+    sfx_destroy(&f);
+}
+
 LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.caps_and_displays", test_caps_and_displays},
     {"conformance.platform.window_lifecycle_1000", test_window_lifecycle_1000},
@@ -1874,6 +1950,7 @@ LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.live_resize", test_live_resize},
     {"conformance.platform.raw_input", test_raw_input_conformance},
     {"conformance.platform.multiwindow_metadata_and_mixed_dpi", test_multiwindow_metadata_and_mixed_dpi},
+    {"conformance.platform.deep_parent_chain_detach_failure", test_deep_parent_chain_detach_failure},
 #if defined(LNV_TEST_PLATFORM_GPU)
     {"conformance.platform.gpu_swapchain", test_gpu_swapchain_on_window},
 #endif

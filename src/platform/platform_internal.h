@@ -78,6 +78,7 @@ struct LnvPlatformWindow {
     bool always_on_top;
     bool modal;
     bool native_lost;                  /* parent destroy could not detach native child; handle is dead */
+    bool detach_losing;                /* transient iterative mark during lnv_platform_window_destroy */
     LnvNativeSurface surface;
     LnvSystemCursor cursor;
     LnvPlatformHitTestFn hit_test_fn;
@@ -154,6 +155,7 @@ LnvResult lnv_platform_fail_(const LnvPlatform *p, LnvResult r, const char *fmt,
 LnvResult lnv_platform_queue_event_(LnvPlatform *p, const LnvEvent *ev, const char *const *strings, uint32_t count);
 bool lnv_platform_queue_empty_(const LnvPlatform *p);
 LnvPlatformWindow *lnv_platform_find_window_(const LnvPlatform *p, uint32_t id);
+void lnv_platform_drop_window_events_(LnvPlatform *p, uint32_t window_id);
 /* The wait used by backends without their own: sleeps until lnv_platform_wake or the timeout. */
 void lnv_platform_wait_wake_(LnvPlatform *p, int64_t timeout_ns);
 void lnv_platform_signal_wake_(LnvPlatform *p);

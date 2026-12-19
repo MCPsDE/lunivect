@@ -1149,7 +1149,7 @@ typedef struct FakeNativeWin_ {
 
 typedef struct DetachMockState_ {
     const LnvPlatformBackendIface *orig_be;
-    FakeNativeWin_ wins[16];
+    FakeNativeWin_ wins[384];
     uint32_t win_count;
     bool fail_clear_modal;
     bool fail_clear_parent;
@@ -1200,7 +1200,7 @@ static LnvResult dm_window_create_(LnvPlatform *p, LnvPlatformWindow *w, const L
     if (!lnv_native_surface_is_valid(&desc->host_surface)) {
         return lnv_platform_fail_(p, LNV_ERR_INVALID_ARGUMENT, "dm: need host_surface");
     }
-    if (g_detach_mock_->win_count >= 16u) return LNV_ERR_OUT_OF_MEMORY;
+    if (g_detach_mock_->win_count >= 384u) return LNV_ERR_OUT_OF_MEMORY;
     w->surface = desc->host_surface;
     w->scale = desc->host_scale > 0.0f ? desc->host_scale : 1.0f;
     w->pixel_width = (int32_t)((float)w->width * w->scale + 0.5f);
@@ -1417,6 +1417,117 @@ static void test_host_parent_destroy_detach_failure_safety(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+/* KI-180 (rev 2): deep parent chain (> 256 levels) with non-leaf re-parenting and continuous
+ * detach failures must invalidate every descendant iteratively (no 64/256 truncation), clear
+ * parent/modal/pending events, reject dead-handle queries/ops, and avoid double-destroy. */
+static void test_host_deep_chain_and_reparent_detach_failure(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatform *p = NULL;
+    LnvPlatformBackendIface mock_be;
+    DetachMockState_ st;
+    LnvPlatformWindow *chain_a[150];
+    LnvPlatformWindow *chain_b[150];
+    LnvNativeSurface surf;
+    LnvEvent ev, got;
+    uint32_t i;
+
+    lnv_tracking_allocator_init(&tr, lnv_default_allocator());
+    cd.allocator = &tr.iface;
+    cd.flags = LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+
+    memset(&st, 0, sizeof(st));
+    st.orig_be = p->be;
+    mock_be = *p->be;
+    mock_be.caps_ex = dm_caps_ex_;
+    mock_be.window_create = dm_window_create_;
+    mock_be.window_destroy = dm_window_destroy_;
+    mock_be.window_set_title = dm_set_title_;
+    mock_be.window_set_min_size = dm_set_min_size_;
+    mock_be.window_set_parent = dm_set_parent_;
+    mock_be.window_set_modal = dm_set_modal_;
+    p->be = &mock_be;
+    g_detach_mock_ = &st;
+
+    /* Build two 150-node chains, then re-parent non-leaf chain_b[0] under chain_a[149] (depth 300 > 256). */
+    for (i = 0u; i < 150u; ++i) {
+        chain_a[i] = dm_create_win_(p, "chain-a", i == 0u ? NULL : chain_a[i - 1u], LNV_PLATFORM_WINDOW_RESIZABLE);
+        LNV_REQUIRE(chain_a[i] != NULL);
+    }
+    for (i = 0u; i < 150u; ++i) {
+        chain_b[i] = dm_create_win_(p, "chain-b", i == 0u ? NULL : chain_b[i - 1u], LNV_PLATFORM_WINDOW_RESIZABLE);
+        LNV_REQUIRE(chain_b[i] != NULL);
+    }
+    LNV_REQUIRE(lnv_platform_window_set_parent(chain_b[0], chain_a[149]) == LNV_OK);
+    /* Ancestor cycle across the 300-level re-parented chain must still be rejected. */
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_parent(chain_a[0], chain_b[149]), LNV_ERR_INVALID_ARGUMENT);
+
+    /* Queue pending events on deep descendants (depths 70, 150, 260, 299). */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_WINDOW_EXPOSED;
+    ev.window_id = lnv_platform_window_id(chain_a[70]);
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    ev.window_id = lnv_platform_window_id(chain_b[0]);
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    ev.window_id = lnv_platform_window_id(chain_b[110]);
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    ev.window_id = lnv_platform_window_id(chain_b[149]);
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+
+    /* Destroy root while set_parent(NULL) continuously fails for every level. */
+    st.fail_clear_parent = true;
+    lnv_platform_window_destroy(chain_a[0]);
+    st.fail_clear_parent = false;
+
+    /* Every single descendant across all 299 remaining levels must be invalidated cleanly. */
+    for (i = 1u; i < 150u; ++i) {
+        LNV_CHECK(chain_a[i]->native_lost);
+        LNV_CHECK(chain_a[i]->parent == NULL);
+        LNV_CHECK(!chain_a[i]->modal);
+    }
+    for (i = 0u; i < 150u; ++i) {
+        LNV_CHECK(chain_b[i]->native_lost);
+        LNV_CHECK(chain_b[i]->parent == NULL);
+        LNV_CHECK(!chain_b[i]->modal);
+    }
+
+    /* All queued events for invalidated deep descendants must have been dropped. */
+    LNV_CHECK(!lnv_platform_poll_event(p, &got));
+
+    /* Queries & ops on deep descendants past depth 64 and depth 256 must fail safely without touching backend. */
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_title(chain_a[70], "dead-70"), LNV_ERR_IO);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_min_size(chain_b[0], 100, 80), LNV_ERR_IO);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_parent(chain_b[110], NULL), LNV_ERR_IO);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_modal(chain_b[149], false), LNV_ERR_IO);
+    LNV_CHECK_EQ_INT(lnv_platform_window_native_surface(chain_b[149], &surf), LNV_ERR_IO);
+    LNV_CHECK(!lnv_platform_window_is_maximized(chain_b[149]));
+    LNV_CHECK(!lnv_platform_window_is_always_on_top(chain_b[149]));
+    LNV_CHECK_EQ_U64(lnv_platform_window_display_id(chain_b[149]), 0u);
+    LNV_CHECK_EQ_INT(st.dead_op_calls, 0);
+
+    /* Destroy all 299 descendants (mixed order) without double-destroy or leaks. */
+    for (i = 150u; i > 0u; --i) lnv_platform_window_destroy(chain_b[i - 1u]);
+    for (i = 1u; i < 150u; ++i) lnv_platform_window_destroy(chain_a[i]);
+    LNV_CHECK_EQ_INT(st.double_destroy_calls, 0);
+
+    p->be = st.orig_be;
+    g_detach_mock_ = NULL;
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    {
+        LnvAllocStats sf;
+        lnv_tracking_allocator_stats(&tr, &sf);
+        LNV_CHECK_EQ_U64(sf.live_bytes, 0u);
+    }
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 LNV_TEST_SUITE(platform_host) = {
     {"platform.host.basics", test_host_basics},
     {"platform.host.events", test_host_events},
@@ -1431,5 +1542,6 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.rfc0021_services_versioning", test_rfc0021_services_versioning},
     {"platform.host.caps_ex_and_window_metadata", test_host_caps_ex_and_window_metadata},
     {"platform.host.parent_destroy_detach_failure_safety", test_host_parent_destroy_detach_failure_safety},
+    {"platform.host.deep_chain_and_reparent_detach_failure", test_host_deep_chain_and_reparent_detach_failure},
 };
 LNV_TEST_SUITE_COUNT(platform_host);
