@@ -1,0 +1,1897 @@
+/*
+ * Lunivect UI Pro - Workspace DockSpace widget (T5-UI-07 Step 1, RFC-0023 §2.7).
+ * Implements layout tree (SPLIT / TABS), panel lifecycle, atomic failure, callback reentrancy
+ * safety, minimum-size preservation, pointer/splitter interaction, keyboard equivalent paths
+ * (Ctrl+Tab / Ctrl+Shift+Tab, close request), and accessible TAB_LIST / TAB / SPLITTER semantics.
+ * SPDX-License-Identifier: MIT
+ */
+#include "widget_common.h"
+#include "lunivect/ui_pro.h"
+
+#include <math.h>
+#include <string.h>
+
+#define LNV_WDS_MIN_RATIO         0.05f
+#define LNV_WDS_MAX_RATIO         0.95f
+#define LNV_WDS_CLOSE_SZ          14.0f
+#define LNV_WDS_TAB_PAD_X         10.0f
+#define LNV_WDS_MIN_TAB_W         56.0f
+#define LNV_WDS_MAX_TAB_W         220.0f
+#define LNV_WDS_SPLITTER_HIT_MIN  8.0f
+#define LNV_WDS_SPLITTER_KEY_STEP 0.05f
+
+#define LNV_WDS_SUB_KIND_MASK     0xFFFF0000u
+#define LNV_WDS_SUB_INDEX_MASK    0x0000FFFFu
+#define LNV_WDS_SUB_TABLIST_BASE  0x10000u
+#define LNV_WDS_SUB_TAB_BASE      0x20000u
+#define LNV_WDS_SUB_SPLITTER_BASE 0x30000u
+
+typedef enum LnvDockNodeKind_ {
+    LNV_DOCK_NODE_FREE_ = 0,
+    LNV_DOCK_NODE_TABS_ = 1,
+    LNV_DOCK_NODE_SPLIT_ = 2
+} LnvDockNodeKind_;
+
+typedef struct LnvDockPanel_ {
+    bool occupied;
+    char *panel_id;
+    size_t panel_id_len;
+    char *title_utf8;
+    size_t title_len;
+    LnvNode content;
+    float min_width_dip;
+    float min_height_dip;
+    bool closable;
+    bool floatable;
+    int32_t tab_group_idx;
+    LnvUiTextCache_ title_tc;
+    LnvRect tab_rect;
+    LnvRect close_rect;
+} LnvDockPanel_;
+
+typedef struct LnvDockTreeNode_ {
+    LnvDockNodeKind_ kind;
+    int32_t parent;
+    /* SPLIT */
+    bool vertical; /* false = horizontal split (left/right), true = vertical split (top/bottom) */
+    float split_ratio;
+    int32_t child_a;
+    int32_t child_b;
+    LnvRect splitter_rect;
+    /* TABS */
+    uint32_t *panel_slots;
+    uint32_t panel_count;
+    uint32_t panel_cap;
+    uint32_t active_tab;
+    LnvRect tab_bar_rect;
+    LnvRect content_rect;
+    /* Common arranged rect (local DIP) */
+    LnvRect bounds_rect;
+} LnvDockTreeNode_;
+
+typedef struct LnvUiDockSpaceState_ {
+    LnvDockPanel_ *panels;
+    uint32_t panels_cap;
+    uint32_t panel_count;
+
+    LnvDockTreeNode_ *nodes;
+    uint32_t nodes_cap;
+    uint32_t node_count;
+
+    int32_t root_node;
+    int32_t default_center_node;
+    int32_t active_panel_slot;
+
+    /* Pointer interaction state */
+    int32_t hovered_panel_slot;
+    int32_t hovered_close_slot;
+    int32_t hovered_splitter_node;
+    int32_t dragging_splitter_node;
+    bool drag_ratio_changed;
+} LnvUiDockSpaceState_;
+
+/* ==== Basic Helpers & Property Readers ======================================================= */
+
+static bool lnv_wds_pt_in_(LnvVec2 pt, LnvRect r)
+{
+    return r.w > 0.0f && r.h > 0.0f && pt.x >= r.x && pt.y >= r.y && pt.x < r.x + r.w && pt.y < r.y + r.h;
+}
+
+static LnvResult lnv_wds_resolve_(const LnvUi *ui, LnvNode dock,
+                                  LnvUiDockSpaceState_ **out_st, const LnvUiNode_ **out_n)
+{
+    const LnvUiNode_ *n;
+    LnvResult r;
+    LNV_VERIFY_ARG(ui != NULL);
+    r = lnv_context_check_thread(ui->ctx);
+    if (r != LNV_OK) return r;
+    n = lnv_ui_get_node_(ui, dock);
+    if (n == NULL) return LNV_ERR_STALE_HANDLE;
+    if (n->widget_id != LNV_WIDGET_DOCK_SPACE || n->widget_state == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (out_st != NULL) *out_st = (LnvUiDockSpaceState_ *)n->widget_state;
+    if (out_n != NULL) *out_n = n;
+    return LNV_OK;
+}
+
+static float lnv_wds_float_prop_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId pid, float def_v, float min_v)
+{
+    const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, pid);
+    LnvValue v;
+    float out = def_v;
+    if (pe != NULL && lnv_uiprop_is_applicable_(ui, n, pe)) {
+        (void)lnv_uiprop_eval_(ui, n, pe, &v);
+        if (v.type == LNV_VALUE_FLOAT && isfinite(v.u.f)) out = v.u.f;
+    }
+    if (out < min_v) out = min_v;
+    return out;
+}
+
+static bool lnv_wds_bool_prop_(const LnvUi *ui, const LnvUiNode_ *n, LnvPropId pid, bool def_v)
+{
+    const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(ui, pid);
+    LnvValue v;
+    if (pe == NULL || !lnv_uiprop_is_applicable_(ui, n, pe)) return def_v;
+    (void)lnv_uiprop_eval_(ui, n, pe, &v);
+    return (v.type == LNV_VALUE_BOOL) ? v.u.b : def_v;
+}
+
+static LnvResult lnv_wds_validate_panel_id_(const char *id, size_t *out_len)
+{
+    size_t len, i;
+    if (id == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    len = strlen(id);
+    if (len == 0u) return LNV_ERR_INVALID_ARGUMENT;
+    if (len > LNV_DOCK_MAX_PANEL_ID_BYTES) return LNV_ERR_LIMIT_EXCEEDED;
+    for (i = 0u; i < len; ++i) {
+        unsigned char c = (unsigned char)id[i];
+        if (c < 0x20u || c == 0x7Fu) return LNV_ERR_INVALID_DATA;
+    }
+    if (!lnv_utf8_validate(id, len, NULL)) return LNV_ERR_INVALID_DATA;
+    if (out_len != NULL) *out_len = len;
+    return LNV_OK;
+}
+
+static LnvResult lnv_wds_validate_title_(const char *title, size_t *out_len)
+{
+    size_t len;
+    if (title == NULL) {
+        if (out_len != NULL) *out_len = 0u;
+        return LNV_OK;
+    }
+    len = strlen(title);
+    if (len > LNV_DOCK_MAX_TITLE_BYTES) return LNV_ERR_LIMIT_EXCEEDED;
+    if (len > 0u && !lnv_utf8_validate(title, len, NULL)) return LNV_ERR_INVALID_DATA;
+    if (out_len != NULL) *out_len = len;
+    return LNV_OK;
+}
+
+static LnvResult lnv_wds_validate_zone_ratio_(LnvDockDropZone zone, float ratio, float *out_clamped)
+{
+    float clamped;
+    if (zone > LNV_DOCK_DROP_BOTTOM) return LNV_ERR_INVALID_ARGUMENT;
+    if (!isfinite(ratio)) return LNV_ERR_INVALID_ARGUMENT;
+    clamped = ratio;
+    if (clamped < LNV_WDS_MIN_RATIO) clamped = LNV_WDS_MIN_RATIO;
+    if (clamped > LNV_WDS_MAX_RATIO) clamped = LNV_WDS_MAX_RATIO;
+    if (out_clamped != NULL) *out_clamped = clamped;
+    return LNV_OK;
+}
+
+static char *lnv_wds_strdup_(const LnvAllocator *alloc, const char *s, size_t len)
+{
+    char *copy = (char *)lnv_alloc(alloc, len + 1u, 1u);
+    if (copy == NULL) return NULL;
+    if (len > 0u) memcpy(copy, s, len);
+    copy[len] = '\0';
+    return copy;
+}
+
+static void lnv_wds_emit_event_(LnvUi *ui, LnvNode dock_h, LnvUiEventType ev_type,
+                                const char *panel_id, size_t panel_id_len)
+{
+    char id_buf[LNV_DOCK_MAX_PANEL_ID_BYTES + 1u];
+    LnvDockEventArgs args;
+    if (panel_id != NULL) {
+        size_t copy_len = panel_id_len;
+        if (copy_len > LNV_DOCK_MAX_PANEL_ID_BYTES) copy_len = LNV_DOCK_MAX_PANEL_ID_BYTES;
+        memcpy(id_buf, panel_id, copy_len);
+        id_buf[copy_len] = '\0';
+        args.panel_id = id_buf;
+    } else {
+        args.panel_id = NULL;
+    }
+    (void)lnv_uiev_dispatch_ext_(ui, dock_h, ev_type, LNV_ROUTING_BUBBLE, &args);
+}
+
+/* ==== Slot & Layout Tree Allocation Helpers ================================================== */
+
+static int32_t lnv_wds_find_panel_(const LnvUiDockSpaceState_ *st, const char *panel_id, size_t len)
+{
+    uint32_t i;
+    if (st == NULL || panel_id == NULL) return -1;
+    for (i = 0u; i < st->panels_cap; ++i) {
+        if (st->panels[i].occupied && st->panels[i].panel_id_len == len &&
+            memcmp(st->panels[i].panel_id, panel_id, len) == 0) {
+            return (int32_t)i;
+        }
+    }
+    return -1;
+}
+
+static LnvResult lnv_wds_ensure_panel_slot_(LnvUi *ui, LnvUiDockSpaceState_ *st, int32_t *out_slot)
+{
+    uint32_t i, new_cap;
+    size_t old_bytes, new_bytes;
+    LnvDockPanel_ *next;
+    for (i = 0u; i < st->panels_cap; ++i) {
+        if (!st->panels[i].occupied) {
+            *out_slot = (int32_t)i;
+            return LNV_OK;
+        }
+    }
+    if (st->panels_cap >= LNV_DOCK_MAX_PANELS) return LNV_ERR_LIMIT_EXCEEDED;
+    new_cap = (st->panels_cap == 0u) ? 8u : (st->panels_cap * 2u);
+    if (new_cap > LNV_DOCK_MAX_PANELS) new_cap = LNV_DOCK_MAX_PANELS;
+    if (lnv_mul_overflow_size((size_t)st->panels_cap, sizeof(LnvDockPanel_), &old_bytes) ||
+        lnv_mul_overflow_size((size_t)new_cap, sizeof(LnvDockPanel_), &new_bytes)) {
+        return LNV_ERR_OUT_OF_MEMORY;
+    }
+    next = (LnvDockPanel_ *)lnv_alloc(ui->alloc, new_bytes, LNV_ALIGNOF(LnvDockPanel_));
+    if (next == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    memset(next, 0, new_bytes);
+    if (st->panels != NULL) {
+        memcpy(next, st->panels, old_bytes);
+        lnv_free(ui->alloc, st->panels, old_bytes, LNV_ALIGNOF(LnvDockPanel_));
+    }
+    *out_slot = (int32_t)st->panels_cap;
+    st->panels = next;
+    st->panels_cap = new_cap;
+    return LNV_OK;
+}
+
+static LnvResult lnv_wds_ensure_free_nodes_(LnvUi *ui, LnvUiDockSpaceState_ *st, uint32_t need_free)
+{
+    uint32_t free_cnt = 0u, i, new_cap;
+    size_t old_bytes, new_bytes;
+    LnvDockTreeNode_ *next;
+    if (need_free == 0u) return LNV_OK;
+    if (st->node_count + need_free > LNV_DOCK_MAX_NODES) return LNV_ERR_LIMIT_EXCEEDED;
+    for (i = 0u; i < st->nodes_cap; ++i) {
+        if (st->nodes[i].kind == LNV_DOCK_NODE_FREE_) {
+            free_cnt++;
+            if (free_cnt >= need_free) return LNV_OK;
+        }
+    }
+    new_cap = (st->nodes_cap == 0u) ? 8u : st->nodes_cap;
+    while (new_cap - st->node_count < need_free) {
+        if (new_cap >= LNV_DOCK_MAX_NODES) return LNV_ERR_LIMIT_EXCEEDED;
+        new_cap *= 2u;
+        if (new_cap > LNV_DOCK_MAX_NODES) new_cap = LNV_DOCK_MAX_NODES;
+    }
+    if (lnv_mul_overflow_size((size_t)st->nodes_cap, sizeof(LnvDockTreeNode_), &old_bytes) ||
+        lnv_mul_overflow_size((size_t)new_cap, sizeof(LnvDockTreeNode_), &new_bytes)) {
+        return LNV_ERR_OUT_OF_MEMORY;
+    }
+    next = (LnvDockTreeNode_ *)lnv_alloc(ui->alloc, new_bytes, LNV_ALIGNOF(LnvDockTreeNode_));
+    if (next == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    memset(next, 0, new_bytes);
+    if (st->nodes != NULL) {
+        memcpy(next, st->nodes, old_bytes);
+        lnv_free(ui->alloc, st->nodes, old_bytes, LNV_ALIGNOF(LnvDockTreeNode_));
+    }
+    st->nodes = next;
+    st->nodes_cap = new_cap;
+    return LNV_OK;
+}
+
+/* Allocates one free node slot; caller must have called lnv_wds_ensure_free_nodes_ first. */
+static int32_t lnv_wds_alloc_node_slot_(LnvUiDockSpaceState_ *st, LnvDockNodeKind_ kind)
+{
+    uint32_t i;
+    for (i = 0u; i < st->nodes_cap; ++i) {
+        if (st->nodes[i].kind == LNV_DOCK_NODE_FREE_) {
+            memset(&st->nodes[i], 0, sizeof(LnvDockTreeNode_));
+            st->nodes[i].kind = kind;
+            st->nodes[i].parent = -1;
+            st->nodes[i].child_a = -1;
+            st->nodes[i].child_b = -1;
+            st->nodes[i].split_ratio = 0.5f;
+            st->node_count++;
+            return (int32_t)i;
+        }
+    }
+    return -1;
+}
+
+static void lnv_wds_free_node_slot_(LnvUi *ui, LnvUiDockSpaceState_ *st, int32_t idx)
+{
+    LnvDockTreeNode_ *tn;
+    if (idx < 0 || (uint32_t)idx >= st->nodes_cap) return;
+    tn = &st->nodes[idx];
+    if (tn->kind == LNV_DOCK_NODE_FREE_) return;
+    if (tn->panel_slots != NULL) {
+        size_t bytes = (size_t)tn->panel_cap * sizeof(uint32_t);
+        lnv_free(ui->alloc, tn->panel_slots, bytes, LNV_ALIGNOF(uint32_t));
+    }
+    memset(tn, 0, sizeof(*tn));
+    tn->kind = LNV_DOCK_NODE_FREE_;
+    tn->parent = -1;
+    tn->child_a = -1;
+    tn->child_b = -1;
+    if (st->node_count > 0u) st->node_count--;
+}
+
+static LnvResult lnv_wds_tabs_reserve_(LnvUi *ui, LnvDockTreeNode_ *tabs, uint32_t min_cap)
+{
+    uint32_t new_cap;
+    size_t old_bytes, new_bytes;
+    uint32_t *next;
+    if (tabs->panel_cap >= min_cap) return LNV_OK;
+    new_cap = (tabs->panel_cap == 0u) ? 4u : tabs->panel_cap;
+    while (new_cap < min_cap) new_cap *= 2u;
+    if (lnv_mul_overflow_size((size_t)tabs->panel_cap, sizeof(uint32_t), &old_bytes) ||
+        lnv_mul_overflow_size((size_t)new_cap, sizeof(uint32_t), &new_bytes)) {
+        return LNV_ERR_OUT_OF_MEMORY;
+    }
+    next = (uint32_t *)lnv_alloc(ui->alloc, new_bytes, LNV_ALIGNOF(uint32_t));
+    if (next == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    if (tabs->panel_slots != NULL) {
+        memcpy(next, tabs->panel_slots, old_bytes);
+        lnv_free(ui->alloc, tabs->panel_slots, old_bytes, LNV_ALIGNOF(uint32_t));
+    }
+    tabs->panel_slots = next;
+    tabs->panel_cap = new_cap;
+    return LNV_OK;
+}
+
+static uint32_t lnv_wds_node_depth_(const LnvUiDockSpaceState_ *st, int32_t idx)
+{
+    uint32_t d = 0u;
+    int32_t cur = idx;
+    while (cur >= 0 && (uint32_t)cur < st->nodes_cap && d <= LNV_DOCK_MAX_DEPTH + 4u) {
+        d++;
+        cur = st->nodes[cur].parent;
+    }
+    return d;
+}
+
+static bool lnv_wds_is_ancestor_node_(const LnvUiDockSpaceState_ *st, int32_t anc, int32_t desc)
+{
+    int32_t cur = desc;
+    uint32_t guard = 0u;
+    while (cur >= 0 && (uint32_t)cur < st->nodes_cap && guard <= LNV_DOCK_MAX_DEPTH + 4u) {
+        if (cur == anc) return true;
+        cur = st->nodes[cur].parent;
+        guard++;
+    }
+    return false;
+}
+
+static int32_t lnv_wds_first_tabs_rec_(const LnvUiDockSpaceState_ *st, int32_t idx, uint32_t depth)
+{
+    const LnvDockTreeNode_ *tn;
+    int32_t res;
+    if (idx < 0 || (uint32_t)idx >= st->nodes_cap || depth > LNV_DOCK_MAX_DEPTH + 2u) return -1;
+    tn = &st->nodes[idx];
+    if (tn->kind == LNV_DOCK_NODE_TABS_) return idx;
+    if (tn->kind == LNV_DOCK_NODE_SPLIT_) {
+        res = lnv_wds_first_tabs_rec_(st, tn->child_a, depth + 1u);
+        if (res >= 0) return res;
+        return lnv_wds_first_tabs_rec_(st, tn->child_b, depth + 1u);
+    }
+    return -1;
+}
+
+static void lnv_wds_collect_panels_rec_(const LnvUiDockSpaceState_ *st, int32_t idx, uint32_t depth,
+                                        uint32_t *out_slots, uint32_t *io_count, uint32_t max_count)
+{
+    const LnvDockTreeNode_ *tn;
+    uint32_t i;
+    if (idx < 0 || (uint32_t)idx >= st->nodes_cap || depth > LNV_DOCK_MAX_DEPTH + 2u) return;
+    tn = &st->nodes[idx];
+    if (tn->kind == LNV_DOCK_NODE_TABS_) {
+        for (i = 0u; i < tn->panel_count && *io_count < max_count; ++i) {
+            out_slots[(*io_count)++] = tn->panel_slots[i];
+        }
+    } else if (tn->kind == LNV_DOCK_NODE_SPLIT_) {
+        lnv_wds_collect_panels_rec_(st, tn->child_a, depth + 1u, out_slots, io_count, max_count);
+        lnv_wds_collect_panels_rec_(st, tn->child_b, depth + 1u, out_slots, io_count, max_count);
+    }
+}
+
+/* Synchronize LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT for all panels according to each TABS active_tab. */
+static void lnv_wds_sync_visibility_(LnvUi *ui, LnvNode dock_h, LnvUiDockSpaceState_ *st)
+{
+    uint32_t i;
+    for (i = 0u; i < st->panels_cap; ++i) {
+        LnvDockPanel_ *p = &st->panels[i];
+        LnvUiNode_ *cn;
+        bool visible = false;
+        if (!p->occupied) continue;
+        if (p->tab_group_idx >= 0 && (uint32_t)p->tab_group_idx < st->nodes_cap) {
+            const LnvDockTreeNode_ *g = &st->nodes[p->tab_group_idx];
+            if (g->kind == LNV_DOCK_NODE_TABS_ && g->active_tab < g->panel_count &&
+                g->panel_slots[g->active_tab] == i) {
+                visible = true;
+            }
+        }
+        cn = lnv_ui_get_node_(ui, p->content);
+        if (cn == NULL) continue;
+        if (visible) {
+            if ((cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) {
+                cn->flags &= (uint16_t)(0xFFFFu ^ LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT);
+                lnv_ui_mark_node_dirty_(ui, cn, LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
+                                                LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+            }
+        } else {
+            if ((cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) == 0u) {
+                cn->flags |= (uint16_t)LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT;
+                if (ui->focused_node.id != 0u && lnv_uiev_is_ancestor_ext_(ui, p->content, ui->focused_node)) {
+                    (void)lnv_node_focus(ui, dock_h, LNV_FOCUS_PROGRAM);
+                }
+                lnv_ui_mark_node_dirty_(ui, cn, LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+            }
+        }
+    }
+}
+
+/* Remove panel slot `p_slot` from its owning TABS group, collapsing empty TABS + parent SPLIT. */
+static void lnv_wds_unlink_panel_from_tree_(LnvUi *ui, LnvUiDockSpaceState_ *st, uint32_t p_slot)
+{
+    int32_t g_idx = st->panels[p_slot].tab_group_idx;
+    LnvDockTreeNode_ *g;
+    uint32_t i, found_pos = 0u;
+    bool found = false;
+
+    if (g_idx < 0 || (uint32_t)g_idx >= st->nodes_cap) return;
+    g = &st->nodes[g_idx];
+    if (g->kind != LNV_DOCK_NODE_TABS_) return;
+
+    for (i = 0u; i < g->panel_count; ++i) {
+        if (g->panel_slots[i] == p_slot) {
+            found_pos = i;
+            found = true;
+            break;
+        }
+    }
+    if (!found) return;
+
+    for (i = found_pos; i + 1u < g->panel_count; ++i) {
+        g->panel_slots[i] = g->panel_slots[i + 1u];
+    }
+    g->panel_count--;
+    st->panels[p_slot].tab_group_idx = -1;
+
+    if (g->panel_count > 0u) {
+        if (g->active_tab >= g->panel_count) {
+            g->active_tab = g->panel_count - 1u;
+        } else if (found_pos < g->active_tab) {
+            g->active_tab--;
+        }
+        return;
+    }
+
+    /* Collapse empty TABS node g. */
+    if (g->parent < 0) {
+        st->root_node = -1;
+        st->default_center_node = -1;
+        lnv_wds_free_node_slot_(ui, st, g_idx);
+    } else {
+        int32_t par_idx = g->parent;
+        LnvDockTreeNode_ *par = &st->nodes[par_idx];
+        int32_t sib_idx = (par->child_a == g_idx) ? par->child_b : par->child_a;
+        int32_t gp_idx = par->parent;
+        if (sib_idx >= 0 && (uint32_t)sib_idx < st->nodes_cap) {
+            st->nodes[sib_idx].parent = gp_idx;
+        }
+        if (gp_idx < 0) {
+            st->root_node = sib_idx;
+        } else {
+            LnvDockTreeNode_ *gp = &st->nodes[gp_idx];
+            if (gp->child_a == par_idx) gp->child_a = sib_idx;
+            else gp->child_b = sib_idx;
+        }
+        if (st->dragging_splitter_node == par_idx) st->dragging_splitter_node = -1;
+        if (st->hovered_splitter_node == par_idx) st->hovered_splitter_node = -1;
+        lnv_wds_free_node_slot_(ui, st, g_idx);
+        lnv_wds_free_node_slot_(ui, st, par_idx);
+        if (st->default_center_node == g_idx || st->default_center_node == par_idx) {
+            st->default_center_node = lnv_wds_first_tabs_rec_(st, st->root_node, 0u);
+        }
+    }
+}
+
+/* Attach panel slot `p_slot` into `dst_group` (CENTER) or split `dst_group` (LEFT/RIGHT/TOP/BOTTOM).
+ * Caller MUST have already ensured free tree nodes (2 for split) and reserved array capacity! */
+static void lnv_wds_link_panel_into_group_(LnvUiDockSpaceState_ *st, uint32_t p_slot,
+                                           int32_t dst_group, LnvDockDropZone zone, float clamped_ratio,
+                                           uint32_t *prealloc_new_slots, uint32_t prealloc_new_cap)
+{
+    if (zone == LNV_DOCK_DROP_CENTER) {
+        LnvDockTreeNode_ *g = &st->nodes[dst_group];
+        g->panel_slots[g->panel_count] = p_slot;
+        g->active_tab = g->panel_count;
+        g->panel_count++;
+        st->panels[p_slot].tab_group_idx = dst_group;
+        return;
+    }
+
+    {
+        int32_t split_idx = lnv_wds_alloc_node_slot_(st, LNV_DOCK_NODE_SPLIT_);
+        int32_t new_tabs_idx = lnv_wds_alloc_node_slot_(st, LNV_DOCK_NODE_TABS_);
+        int32_t old_parent = st->nodes[dst_group].parent;
+        bool is_vertical = (zone == LNV_DOCK_DROP_TOP || zone == LNV_DOCK_DROP_BOTTOM);
+        bool new_first = (zone == LNV_DOCK_DROP_LEFT || zone == LNV_DOCK_DROP_TOP);
+        LnvDockTreeNode_ *sp = &st->nodes[split_idx];
+        LnvDockTreeNode_ *nt = &st->nodes[new_tabs_idx];
+
+        nt->panel_slots = prealloc_new_slots;
+        nt->panel_cap = prealloc_new_cap;
+        nt->panel_slots[0] = p_slot;
+        nt->panel_count = 1u;
+        nt->active_tab = 0u;
+        nt->parent = split_idx;
+        st->panels[p_slot].tab_group_idx = new_tabs_idx;
+
+        sp->parent = old_parent;
+        sp->vertical = is_vertical;
+        sp->split_ratio = new_first ? clamped_ratio : (1.0f - clamped_ratio);
+        sp->child_a = new_first ? new_tabs_idx : dst_group;
+        sp->child_b = new_first ? dst_group : new_tabs_idx;
+        st->nodes[dst_group].parent = split_idx;
+
+        if (old_parent < 0) {
+            st->root_node = split_idx;
+        } else {
+            LnvDockTreeNode_ *gp = &st->nodes[old_parent];
+            if (gp->child_a == dst_group) gp->child_a = split_idx;
+            else gp->child_b = split_idx;
+        }
+    }
+}
+
+/* ==== Subtree Minimum Size, Measure & Arrange ================================================ */
+
+static void lnv_wds_subtree_min_size_(const LnvUiDockSpaceState_ *st, int32_t idx, uint32_t depth,
+                                      float tab_bar_h, float splitter_t,
+                                      float *out_min_w, float *out_min_h)
+{
+    const LnvDockTreeNode_ *tn;
+    *out_min_w = 0.0f;
+    *out_min_h = 0.0f;
+    if (idx < 0 || (uint32_t)idx >= st->nodes_cap || depth > LNV_DOCK_MAX_DEPTH + 2u) return;
+    tn = &st->nodes[idx];
+    if (tn->kind == LNV_DOCK_NODE_TABS_) {
+        uint32_t i;
+        float mw = 0.0f, mh = 0.0f;
+        for (i = 0u; i < tn->panel_count; ++i) {
+            const LnvDockPanel_ *p = &st->panels[tn->panel_slots[i]];
+            if (p->min_width_dip > mw) mw = p->min_width_dip;
+            if (p->min_height_dip > mh) mh = p->min_height_dip;
+        }
+        *out_min_w = mw;
+        *out_min_h = mh + tab_bar_h;
+    } else if (tn->kind == LNV_DOCK_NODE_SPLIT_) {
+        float aw = 0.0f, ah = 0.0f, bw = 0.0f, bh = 0.0f;
+        lnv_wds_subtree_min_size_(st, tn->child_a, depth + 1u, tab_bar_h, splitter_t, &aw, &ah);
+        lnv_wds_subtree_min_size_(st, tn->child_b, depth + 1u, tab_bar_h, splitter_t, &bw, &bh);
+        if (!tn->vertical) {
+            *out_min_w = aw + splitter_t + bw;
+            *out_min_h = fmaxf(ah, bh);
+        } else {
+            *out_min_w = fmaxf(aw, bw);
+            *out_min_h = ah + splitter_t + bh;
+        }
+    }
+}
+
+static void lnv_wds_compute_split_extents_(float avail, float ratio, float min_a, float min_b,
+                                           float *out_a, float *out_b)
+{
+    float ea, eb;
+    if (avail <= 0.0f) {
+        *out_a = 0.0f;
+        *out_b = 0.0f;
+        return;
+    }
+    ea = avail * ratio;
+    if (min_a + min_b <= avail) {
+        if (ea < min_a) ea = min_a;
+        if (avail - ea < min_b) ea = avail - min_b;
+    } else if (min_a + min_b > 0.0f) {
+        ea = avail * (min_a / (min_a + min_b));
+    }
+    if (ea < 0.0f) ea = 0.0f;
+    if (ea > avail) ea = avail;
+    eb = avail - ea;
+    *out_a = ea;
+    *out_b = eb;
+}
+
+static void lnv_wds_arrange_rec_(const LnvWidgetSelf *self, const LnvUiNode_ *n, LnvUiDockSpaceState_ *st,
+                                 int32_t idx, uint32_t depth, LnvRect area,
+                                 float tab_bar_h, float splitter_t, bool allow_close, bool is_rtl)
+{
+    LnvDockTreeNode_ *tn;
+    if (idx < 0 || (uint32_t)idx >= st->nodes_cap || depth > LNV_DOCK_MAX_DEPTH + 2u) return;
+    tn = &st->nodes[idx];
+    tn->bounds_rect = area;
+
+    if (tn->kind == LNV_DOCK_NODE_SPLIT_) {
+        float aw = 0.0f, ah = 0.0f, bw = 0.0f, bh = 0.0f;
+        float ea = 0.0f, eb = 0.0f;
+        LnvRect ra, rb;
+        lnv_wds_subtree_min_size_(st, tn->child_a, depth + 1u, tab_bar_h, splitter_t, &aw, &ah);
+        lnv_wds_subtree_min_size_(st, tn->child_b, depth + 1u, tab_bar_h, splitter_t, &bw, &bh);
+        if (!tn->vertical) {
+            float st_eff = fminf(splitter_t, area.w);
+            float avail = fmaxf(0.0f, area.w - st_eff);
+            lnv_wds_compute_split_extents_(avail, tn->split_ratio, aw, bw, &ea, &eb);
+            ra = lnv_rect(area.x, area.y, ea, area.h);
+            tn->splitter_rect = lnv_rect(area.x + ea, area.y, st_eff, area.h);
+            rb = lnv_rect(area.x + ea + st_eff, area.y, eb, area.h);
+        } else {
+            float st_eff = fminf(splitter_t, area.h);
+            float avail = fmaxf(0.0f, area.h - st_eff);
+            lnv_wds_compute_split_extents_(avail, tn->split_ratio, ah, bh, &ea, &eb);
+            ra = lnv_rect(area.x, area.y, area.w, ea);
+            tn->splitter_rect = lnv_rect(area.x, area.y + ea, area.w, st_eff);
+            rb = lnv_rect(area.x, area.y + ea + st_eff, area.w, eb);
+        }
+        lnv_wds_arrange_rec_(self, n, st, tn->child_a, depth + 1u, ra, tab_bar_h, splitter_t, allow_close, is_rtl);
+        lnv_wds_arrange_rec_(self, n, st, tn->child_b, depth + 1u, rb, tab_bar_h, splitter_t, allow_close, is_rtl);
+        return;
+    }
+
+    if (tn->kind == LNV_DOCK_NODE_TABS_) {
+        float bh = fminf(tab_bar_h, area.h);
+        float x_cur;
+        uint32_t i;
+        float tab_w;
+        tn->tab_bar_rect = lnv_rect(area.x, area.y, area.w, bh);
+        tn->content_rect = lnv_rect(area.x, area.y + bh, area.w, fmaxf(0.0f, area.h - bh));
+
+        if (tn->panel_count > 0u) {
+            tab_w = area.w / (float)tn->panel_count;
+            if (tab_w > LNV_WDS_MAX_TAB_W) tab_w = LNV_WDS_MAX_TAB_W;
+            if (tab_w < LNV_WDS_MIN_TAB_W && area.w >= LNV_WDS_MIN_TAB_W * (float)tn->panel_count) {
+                tab_w = LNV_WDS_MIN_TAB_W;
+            }
+            x_cur = is_rtl ? (area.x + area.w) : area.x;
+            for (i = 0u; i < tn->panel_count; ++i) {
+                LnvDockPanel_ *p = &st->panels[tn->panel_slots[i]];
+                float tx = is_rtl ? (x_cur - tab_w) : x_cur;
+                bool show_close = allow_close && p->closable && tab_w >= LNV_WDS_CLOSE_SZ + 14.0f;
+                p->tab_rect = lnv_rect(tx, area.y, tab_w, bh);
+                if (show_close) {
+                    float cx = is_rtl ? (tx + 5.0f) : (tx + tab_w - LNV_WDS_CLOSE_SZ - 5.0f);
+                    float cy = area.y + (bh - LNV_WDS_CLOSE_SZ) * 0.5f;
+                    p->close_rect = lnv_rect(cx, cy, LNV_WDS_CLOSE_SZ, LNV_WDS_CLOSE_SZ);
+                } else {
+                    p->close_rect = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
+                }
+                x_cur = is_rtl ? (x_cur - tab_w) : (x_cur + tab_w);
+
+                if (i == tn->active_tab) {
+                    LnvUiNode_ *cn = lnv_ui_get_node_(self->ui, p->content);
+                    if (cn != NULL && cn->layout_cache.visibility == 0u) {
+                        LnvConstraints cc;
+                        cc.min_width = 0.0f;
+                        cc.max_width = tn->content_rect.w;
+                        cc.min_height = 0.0f;
+                        cc.max_height = tn->content_rect.h;
+                        (void)lnv_uilay_measure_node_ext_(self->ui, cn, cc);
+                        lnv_widget_arrange_child(self, p->content, tn->content_rect);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* ==== Draw =================================================================================== */
+
+static void lnv_wds_draw_rec_(const LnvWidgetSelf *self, const LnvUiNode_ *n, LnvUiDockSpaceState_ *st,
+                              LnvCanvas *canvas, LnvRect bounds, int32_t idx, uint32_t depth,
+                              bool allow_close, bool is_rtl)
+{
+    LnvUi *ui = self->ui;
+    LnvDockTreeNode_ *tn;
+    LnvColor8 bg_bar, bg_active, bg_hover, border_col, fg, muted, accent;
+    if (idx < 0 || (uint32_t)idx >= st->nodes_cap || depth > LNV_DOCK_MAX_DEPTH + 2u) return;
+    tn = &st->nodes[idx];
+
+    bg_bar = lnv_w_theme_color_(ui, n, "color.surfaceSubtle", lnv_color8(239u, 242u, 246u, 255u));
+    bg_active = lnv_w_theme_color_(ui, n, "color.surface", lnv_color8(255u, 255u, 255u, 255u));
+    bg_hover = lnv_w_theme_color_(ui, n, "color.surfaceHover", lnv_color8(230u, 234u, 240u, 255u));
+    border_col = lnv_w_theme_color_(ui, n, "color.border", lnv_color8(203u, 210u, 220u, 255u));
+    fg = lnv_w_effective_fg_(ui, n);
+    muted = lnv_w_theme_color_(ui, n, "color.textMuted", lnv_color8(90u, 100u, 114u, 255u));
+    accent = lnv_w_theme_color_(ui, n, "color.accent", lnv_color8(37u, 99u, 235u, 255u));
+
+    if (tn->kind == LNV_DOCK_NODE_SPLIT_) {
+        LnvRect sr = lnv_rect(bounds.x + tn->splitter_rect.x, bounds.y + tn->splitter_rect.y,
+                              tn->splitter_rect.w, tn->splitter_rect.h);
+        LnvPaint sp = lnv_paint_solid((st->dragging_splitter_node == idx || st->hovered_splitter_node == idx)
+                                          ? accent : border_col);
+        lnv_canvas_fill_rect(canvas, sr, &sp);
+        lnv_wds_draw_rec_(self, n, st, canvas, bounds, tn->child_a, depth + 1u, allow_close, is_rtl);
+        lnv_wds_draw_rec_(self, n, st, canvas, bounds, tn->child_b, depth + 1u, allow_close, is_rtl);
+        return;
+    }
+
+    if (tn->kind == LNV_DOCK_NODE_TABS_) {
+        LnvRect bar_abs = lnv_rect(bounds.x + tn->tab_bar_rect.x, bounds.y + tn->tab_bar_rect.y,
+                                   tn->tab_bar_rect.w, tn->tab_bar_rect.h);
+        LnvPaint bar_p = lnv_paint_solid(bg_bar);
+        LnvPaint bdr_p = lnv_paint_solid(border_col);
+        uint32_t i;
+
+        lnv_canvas_fill_rect(canvas, bar_abs, &bar_p);
+        lnv_canvas_fill_rect(canvas, lnv_rect(bar_abs.x, bar_abs.y + bar_abs.h - 1.0f, bar_abs.w, 1.0f), &bdr_p);
+
+        lnv_canvas_push_clip_rect(canvas, bar_abs);
+        for (i = 0u; i < tn->panel_count; ++i) {
+            uint32_t p_slot = tn->panel_slots[i];
+            LnvDockPanel_ *p = &st->panels[p_slot];
+            bool is_group_active = (i == tn->active_tab);
+            bool is_dock_active = ((int32_t)p_slot == st->active_panel_slot);
+            bool is_hovered = ((int32_t)p_slot == st->hovered_panel_slot);
+            LnvRect tr = lnv_rect(bounds.x + p->tab_rect.x, bounds.y + p->tab_rect.y,
+                                  p->tab_rect.w, p->tab_rect.h);
+            const char *label = (p->title_len > 0u) ? p->title_utf8 : p->panel_id;
+            size_t label_len = (p->title_len > 0u) ? p->title_len : p->panel_id_len;
+            LnvUiTextParams_ tp;
+            LnvMeasureResult tm;
+            float text_x, text_w, text_y;
+            LnvColor8 tcol = is_group_active ? fg : muted;
+
+            if (is_group_active) {
+                LnvPaint ap = lnv_paint_solid(bg_active);
+                lnv_canvas_fill_rect(canvas, tr, &ap);
+                if (is_dock_active) {
+                    LnvPaint acp = lnv_paint_solid(accent);
+                    lnv_canvas_fill_rect(canvas, lnv_rect(tr.x, tr.y, tr.w, 2.0f), &acp);
+                }
+            } else if (is_hovered) {
+                LnvPaint hp = lnv_paint_solid(bg_hover);
+                lnv_canvas_fill_rect(canvas, tr, &hp);
+            }
+
+            lnv_canvas_fill_rect(canvas, lnv_rect(tr.x + tr.w - 1.0f, tr.y + 4.0f, 1.0f, fmaxf(0.0f, tr.h - 8.0f)), &bdr_p);
+
+            memset(&tp, 0, sizeof(tp));
+            tp.text = label;
+            tp.text_len = label_len;
+            tp.max_width = fmaxf(8.0f, tr.w - LNV_WDS_TAB_PAD_X * 2.0f - (p->close_rect.w > 0.0f ? (LNV_WDS_CLOSE_SZ + 6.0f) : 0.0f));
+            tp.wrap = 0u;
+            tp.overflow = 1u;
+            tp.max_lines = 1u;
+            tm = lnv_w_text_cache_measure_(ui, n, &p->title_tc, &tp);
+
+            text_w = tp.max_width;
+            text_x = is_rtl ? (tr.x + (p->close_rect.w > 0.0f ? (LNV_WDS_CLOSE_SZ + 10.0f) : LNV_WDS_TAB_PAD_X))
+                            : (tr.x + LNV_WDS_TAB_PAD_X);
+            text_y = tr.y + (tr.h - tm.size.y) * 0.5f;
+            lnv_w_text_cache_draw_(ui, canvas, &p->title_tc, lnv_vec2(text_x, text_y),
+                                   lnv_rect(text_x, tr.y, text_w, tr.h), true, tcol);
+
+            if (allow_close && p->closable && p->close_rect.w > 0.0f) {
+                LnvRect cr = lnv_rect(bounds.x + p->close_rect.x, bounds.y + p->close_rect.y,
+                                      p->close_rect.w, p->close_rect.h);
+                LnvColor8 ccol = ((int32_t)p_slot == st->hovered_close_slot) ? fg : muted;
+                lnv_w_draw_icon_(canvas, "close", cr, ccol);
+            }
+        }
+        lnv_canvas_pop(canvas);
+    }
+}
+
+/* ==== Hit Testing Helpers (Local DIP) ======================================================== */
+
+static int32_t lnv_wds_hit_splitter_rec_(const LnvUiDockSpaceState_ *st, int32_t idx, uint32_t depth, LnvVec2 pt)
+{
+    const LnvDockTreeNode_ *tn;
+    LnvRect hr;
+    int32_t r;
+    if (idx < 0 || (uint32_t)idx >= st->nodes_cap || depth > LNV_DOCK_MAX_DEPTH + 2u) return -1;
+    tn = &st->nodes[idx];
+    if (tn->kind != LNV_DOCK_NODE_SPLIT_) return -1;
+    hr = tn->splitter_rect;
+    if (!tn->vertical && hr.w < LNV_WDS_SPLITTER_HIT_MIN) {
+        float pad = (LNV_WDS_SPLITTER_HIT_MIN - hr.w) * 0.5f;
+        hr.x -= pad;
+        hr.w += pad * 2.0f;
+    } else if (tn->vertical && hr.h < LNV_WDS_SPLITTER_HIT_MIN) {
+        float pad = (LNV_WDS_SPLITTER_HIT_MIN - hr.h) * 0.5f;
+        hr.y -= pad;
+        hr.h += pad * 2.0f;
+    }
+    if (lnv_wds_pt_in_(pt, hr)) return idx;
+    r = lnv_wds_hit_splitter_rec_(st, tn->child_a, depth + 1u, pt);
+    if (r >= 0) return r;
+    return lnv_wds_hit_splitter_rec_(st, tn->child_b, depth + 1u, pt);
+}
+
+static bool lnv_wds_hit_tab_rec_(const LnvUiDockSpaceState_ *st, int32_t idx, uint32_t depth, LnvVec2 pt,
+                                 bool allow_close, int32_t *out_panel_slot, bool *out_on_close)
+{
+    const LnvDockTreeNode_ *tn;
+    uint32_t i;
+    if (idx < 0 || (uint32_t)idx >= st->nodes_cap || depth > LNV_DOCK_MAX_DEPTH + 2u) return false;
+    tn = &st->nodes[idx];
+    if (tn->kind == LNV_DOCK_NODE_SPLIT_) {
+        if (lnv_wds_hit_tab_rec_(st, tn->child_a, depth + 1u, pt, allow_close, out_panel_slot, out_on_close)) return true;
+        return lnv_wds_hit_tab_rec_(st, tn->child_b, depth + 1u, pt, allow_close, out_panel_slot, out_on_close);
+    }
+    if (tn->kind == LNV_DOCK_NODE_TABS_ && lnv_wds_pt_in_(pt, tn->tab_bar_rect)) {
+        for (i = 0u; i < tn->panel_count; ++i) {
+            uint32_t p_slot = tn->panel_slots[i];
+            const LnvDockPanel_ *p = &st->panels[p_slot];
+            if (lnv_wds_pt_in_(pt, p->tab_rect)) {
+                *out_panel_slot = (int32_t)p_slot;
+                *out_on_close = (allow_close && p->closable && lnv_wds_pt_in_(pt, p->close_rect));
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static int32_t lnv_wds_first_splitter_rec_(const LnvUiDockSpaceState_ *st, int32_t idx)
+{
+    if (idx < 0 || (uint32_t)idx >= st->nodes_cap) return -1;
+    return (st->nodes[idx].kind == LNV_DOCK_NODE_SPLIT_) ? idx : -1;
+}
+
+/* ==== Widget Callbacks ======================================================================= */
+
+static LnvResult lnv_wds_init_(const LnvWidgetSelf *self)
+{
+    LnvUiDockSpaceState_ *st = (LnvUiDockSpaceState_ *)self->state;
+    if (st == NULL) return LNV_ERR_STALE_HANDLE;
+    memset(st, 0, sizeof(*st));
+    st->root_node = -1;
+    st->default_center_node = -1;
+    st->active_panel_slot = -1;
+    st->hovered_panel_slot = -1;
+    st->hovered_close_slot = -1;
+    st->hovered_splitter_node = -1;
+    st->dragging_splitter_node = -1;
+    return LNV_OK;
+}
+
+static void lnv_wds_fini_(const LnvWidgetSelf *self)
+{
+    LnvUiDockSpaceState_ *st = (LnvUiDockSpaceState_ *)self->state;
+    uint32_t i;
+    if (st == NULL) return;
+    /* Note: attached panel content subtrees are reclaimed automatically by lnv_uitree_reclaim_rec_. */
+    if (st->panels != NULL) {
+        for (i = 0u; i < st->panels_cap; ++i) {
+            if (!st->panels[i].occupied) continue;
+            lnv_w_text_cache_fini_(self->ui, &st->panels[i].title_tc);
+            if (st->panels[i].panel_id != NULL) {
+                lnv_free(self->ui->alloc, st->panels[i].panel_id, st->panels[i].panel_id_len + 1u, 1u);
+            }
+            if (st->panels[i].title_utf8 != NULL) {
+                lnv_free(self->ui->alloc, st->panels[i].title_utf8, st->panels[i].title_len + 1u, 1u);
+            }
+        }
+        lnv_free(self->ui->alloc, st->panels, (size_t)st->panels_cap * sizeof(LnvDockPanel_), LNV_ALIGNOF(LnvDockPanel_));
+    }
+    if (st->nodes != NULL) {
+        for (i = 0u; i < st->nodes_cap; ++i) {
+            if (st->nodes[i].panel_slots != NULL) {
+                lnv_free(self->ui->alloc, st->nodes[i].panel_slots,
+                         (size_t)st->nodes[i].panel_cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+            }
+        }
+        lnv_free(self->ui->alloc, st->nodes, (size_t)st->nodes_cap * sizeof(LnvDockTreeNode_),
+                 LNV_ALIGNOF(LnvDockTreeNode_));
+    }
+    memset(st, 0, sizeof(*st));
+}
+
+static LnvMeasureResult lnv_wds_measure_(const LnvWidgetSelf *self, LnvConstraints c)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    const LnvUiDockSpaceState_ *st = (const LnvUiDockSpaceState_ *)self->state;
+    float min_w = 0.0f, min_h = 0.0f;
+    float tab_bar_h = 28.0f, splitter_t = 4.0f;
+    LnvMeasureResult mr;
+    if (n != NULL && st != NULL) {
+        tab_bar_h = lnv_wds_float_prop_(self->ui, n, LNV_PROP_TAB_BAR_HEIGHT, 28.0f, 18.0f);
+        splitter_t = lnv_wds_float_prop_(self->ui, n, LNV_PROP_SPLITTER_THICKNESS, 4.0f, 2.0f);
+        if (st->root_node >= 0) {
+            lnv_wds_subtree_min_size_(st, st->root_node, 0u, tab_bar_h, splitter_t, &min_w, &min_h);
+        }
+    }
+    mr.size.x = isfinite(c.max_width) ? fmaxf(c.min_width, fminf(c.max_width, fmaxf(min_w, 240.0f)))
+                                      : fmaxf(c.min_width, fmaxf(min_w, 240.0f));
+    mr.size.y = isfinite(c.max_height) ? fmaxf(c.min_height, fminf(c.max_height, fmaxf(min_h, 160.0f)))
+                                       : fmaxf(c.min_height, fmaxf(min_h, 160.0f));
+    mr.baseline = NAN;
+    return mr;
+}
+
+static void lnv_wds_arrange_(const LnvWidgetSelf *self, LnvRect bounds)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    LnvUiDockSpaceState_ *st = (LnvUiDockSpaceState_ *)self->state;
+    LnvRect cr;
+    float tab_bar_h, splitter_t;
+    bool allow_close, is_rtl;
+    if (n == NULL || st == NULL) return;
+    cr = lnv_w_content_rect_(n, lnv_rect(0.0f, 0.0f, bounds.w, bounds.h));
+    tab_bar_h = lnv_wds_float_prop_(self->ui, n, LNV_PROP_TAB_BAR_HEIGHT, 28.0f, 18.0f);
+    splitter_t = lnv_wds_float_prop_(self->ui, n, LNV_PROP_SPLITTER_THICKNESS, 4.0f, 2.0f);
+    allow_close = lnv_wds_bool_prop_(self->ui, n, LNV_PROP_ALLOW_CLOSE, true);
+    is_rtl = (n->layout_cache.direction == 2u);
+    if (st->root_node >= 0) {
+        lnv_wds_arrange_rec_(self, n, st, st->root_node, 0u, cr, tab_bar_h, splitter_t, allow_close, is_rtl);
+    }
+}
+
+static void lnv_wds_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    LnvUiDockSpaceState_ *st = (LnvUiDockSpaceState_ *)self->state;
+    LnvColor8 bg_col;
+    LnvPaint bg_paint;
+    bool allow_close, is_rtl;
+    if (n == NULL || st == NULL) return;
+    bg_col = lnv_w_theme_color_(self->ui, n, "color.surface", lnv_color8(255u, 255u, 255u, 255u));
+    bg_paint = lnv_paint_solid(bg_col);
+    lnv_canvas_fill_rect(canvas, bounds, &bg_paint);
+    allow_close = lnv_wds_bool_prop_(self->ui, n, LNV_PROP_ALLOW_CLOSE, true);
+    is_rtl = (n->layout_cache.direction == 2u);
+    if (st->root_node >= 0) {
+        lnv_wds_draw_rec_(self, n, st, canvas, bounds, st->root_node, 0u, allow_close, is_rtl);
+    }
+    lnv_w_draw_focus_ring_(self->ui, n, canvas, bounds, lnv_corner_radii(2.0f));
+}
+
+static bool lnv_wds_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
+{
+    LnvUi *ui = self->ui;
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
+    LnvUiDockSpaceState_ *st = (LnvUiDockSpaceState_ *)self->state;
+    bool allow_close;
+    if (n == NULL || st == NULL || event == NULL || (n->states & LNV_STATE_DISABLED) != 0u) return false;
+    allow_close = lnv_wds_bool_prop_(ui, n, LNV_PROP_ALLOW_CLOSE, true);
+
+    /* Keyboard equivalent paths (RFC-0023 §2.7 Rev4): work when DockSpace or any descendant has focus. */
+    if (event->type == LNV_UI_EVENT_KEY_DOWN && event->input != NULL) {
+        const LnvKeyEventData *ke = &event->input->u.key;
+        bool ctrl_only = ((ke->mods & LNV_MOD_CTRL) != 0u) && ((ke->mods & (LNV_MOD_ALT | LNV_MOD_SUPER)) == 0u);
+
+        /* Ctrl+Tab (forward) / Ctrl+Shift+Tab (reverse): explicitly LNV_MOD_CTRL, NEVER LNV_MOD_PRIMARY. */
+        if (ke->key == LNV_KEY_TAB && ctrl_only && st->panel_count > 0u) {
+            uint32_t ordered[LNV_DOCK_MAX_PANELS];
+            uint32_t cnt = 0u, i, cur_pos = 0u, next_pos;
+            char next_id[LNV_DOCK_MAX_PANEL_ID_BYTES + 1u];
+            lnv_wds_collect_panels_rec_(st, st->root_node, 0u, ordered, &cnt, LNV_DOCK_MAX_PANELS);
+            if (cnt == 0u) return false;
+            for (i = 0u; i < cnt; ++i) {
+                if ((int32_t)ordered[i] == st->active_panel_slot) {
+                    cur_pos = i;
+                    break;
+                }
+            }
+            if ((ke->mods & LNV_MOD_SHIFT) != 0u) {
+                next_pos = (cur_pos == 0u) ? (cnt - 1u) : (cur_pos - 1u);
+            } else {
+                next_pos = (cur_pos + 1u) % cnt;
+            }
+            {
+                const LnvDockPanel_ *np = &st->panels[ordered[next_pos]];
+                memcpy(next_id, np->panel_id, np->panel_id_len + 1u);
+            }
+            (void)lnv_dock_space_activate_panel(ui, self->node, next_id);
+            return true;
+        }
+
+        /* Ctrl+W (or Delete when DockSpace itself holds focus): close request ONLY (never auto-remove). */
+        if ((((ke->key == (LnvKey)'w' || ke->key == (LnvKey)'W') && ctrl_only && (ke->mods & LNV_MOD_SHIFT) == 0u) ||
+             (ke->key == LNV_KEY_DELETE && event->target.id == self->node.id)) &&
+            st->active_panel_slot >= 0 && (uint32_t)st->active_panel_slot < st->panels_cap &&
+            st->panels[st->active_panel_slot].occupied) {
+            const LnvDockPanel_ *ap = &st->panels[st->active_panel_slot];
+            if (allow_close && ap->closable) {
+                lnv_wds_emit_event_(ui, self->node, LNV_UI_EVENT_PANEL_CLOSE, ap->panel_id, ap->panel_id_len);
+                return true;
+            }
+            return false;
+        }
+
+        /* Keyboard splitter adjustment (Alt+Arrow) and keyboard dock re-arrangement (Ctrl+Shift+Arrow). */
+        if (ctrl_only && (ke->mods & LNV_MOD_SHIFT) != 0u &&
+            (ke->key == LNV_KEY_LEFT || ke->key == LNV_KEY_RIGHT ||
+             ke->key == LNV_KEY_UP || ke->key == LNV_KEY_DOWN) &&
+            st->panel_count >= 2u && st->active_panel_slot >= 0 &&
+            (uint32_t)st->active_panel_slot < st->panels_cap && st->panels[st->active_panel_slot].occupied) {
+            uint32_t ordered[LNV_DOCK_MAX_PANELS];
+            uint32_t cnt = 0u, i;
+            int32_t anchor_slot = -1;
+            LnvDockDropZone zone = LNV_DOCK_DROP_CENTER;
+            if (ke->key == LNV_KEY_LEFT) zone = LNV_DOCK_DROP_LEFT;
+            else if (ke->key == LNV_KEY_RIGHT) zone = LNV_DOCK_DROP_RIGHT;
+            else if (ke->key == LNV_KEY_UP) zone = LNV_DOCK_DROP_TOP;
+            else zone = LNV_DOCK_DROP_BOTTOM;
+
+            lnv_wds_collect_panels_rec_(st, st->root_node, 0u, ordered, &cnt, LNV_DOCK_MAX_PANELS);
+            for (i = 0u; i < cnt; ++i) {
+                if ((int32_t)ordered[i] != st->active_panel_slot) {
+                    anchor_slot = (int32_t)ordered[i];
+                    break;
+                }
+            }
+            if (anchor_slot >= 0) {
+                char act_id[LNV_DOCK_MAX_PANEL_ID_BYTES + 1u];
+                char anc_id[LNV_DOCK_MAX_PANEL_ID_BYTES + 1u];
+                const LnvDockPanel_ *ap = &st->panels[st->active_panel_slot];
+                const LnvDockPanel_ *anp = &st->panels[anchor_slot];
+                memcpy(act_id, ap->panel_id, ap->panel_id_len + 1u);
+                memcpy(anc_id, anp->panel_id, anp->panel_id_len + 1u);
+                (void)lnv_dock_space_dock_panel(ui, self->node, act_id, anc_id, zone, 0.5f);
+                return true;
+            }
+        }
+
+        /* When DockSpace itself has focus, Left/Right/Up/Down adjusts the root splitter if any. */
+        if (event->target.id == self->node.id && (ke->mods == 0u) &&
+            (ke->key == LNV_KEY_LEFT || ke->key == LNV_KEY_RIGHT ||
+             ke->key == LNV_KEY_UP || ke->key == LNV_KEY_DOWN)) {
+            int32_t sp_idx = lnv_wds_first_splitter_rec_(st, st->root_node);
+            if (sp_idx >= 0) {
+                LnvDockTreeNode_ *sp = &st->nodes[sp_idx];
+                float delta = 0.0f;
+                if (!sp->vertical && ke->key == LNV_KEY_LEFT) delta = -LNV_WDS_SPLITTER_KEY_STEP;
+                else if (!sp->vertical && ke->key == LNV_KEY_RIGHT) delta = LNV_WDS_SPLITTER_KEY_STEP;
+                else if (sp->vertical && ke->key == LNV_KEY_UP) delta = -LNV_WDS_SPLITTER_KEY_STEP;
+                else if (sp->vertical && ke->key == LNV_KEY_DOWN) delta = LNV_WDS_SPLITTER_KEY_STEP;
+                if (delta != 0.0f) {
+                    float nr = sp->split_ratio + delta;
+                    if (nr < LNV_WDS_MIN_RATIO) nr = LNV_WDS_MIN_RATIO;
+                    if (nr > LNV_WDS_MAX_RATIO) nr = LNV_WDS_MAX_RATIO;
+                    if (nr != sp->split_ratio) {
+                        const char *act_id = NULL;
+                        size_t act_len = 0u;
+                        sp->split_ratio = nr;
+                        if (st->active_panel_slot >= 0 && (uint32_t)st->active_panel_slot < st->panels_cap &&
+                            st->panels[st->active_panel_slot].occupied) {
+                            act_id = st->panels[st->active_panel_slot].panel_id;
+                            act_len = st->panels[st->active_panel_slot].panel_id_len;
+                        }
+                        lnv_ui_mark_node_dirty_(ui, (LnvUiNode_ *)(uintptr_t)n,
+                                                LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+                        lnv_wds_emit_event_(ui, self->node, LNV_UI_EVENT_LAYOUT_CHANGE, act_id, act_len);
+                    }
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /* Pointer interaction (only when coordinates are finite). */
+    if ((event->type == LNV_UI_EVENT_POINTER_MOVE || event->type == LNV_UI_EVENT_POINTER_DOWN ||
+         event->type == LNV_UI_EVENT_POINTER_UP || event->type == LNV_UI_EVENT_POINTER_CANCEL) &&
+        event->input != NULL) {
+        LnvVec2 pt = event->position;
+        if (!isfinite(pt.x) || !isfinite(pt.y)) return false;
+
+        if (event->type == LNV_UI_EVENT_POINTER_DOWN && event->input->u.pointer.button == LNV_BUTTON_LEFT) {
+            int32_t sp_idx = lnv_wds_hit_splitter_rec_(st, st->root_node, 0u, pt);
+            if (sp_idx >= 0) {
+                st->dragging_splitter_node = sp_idx;
+                st->drag_ratio_changed = false;
+                (void)lnv_node_capture_pointer(ui, self->node, event->input->u.pointer.pointer_id);
+                (void)lnv_node_focus(ui, self->node, LNV_FOCUS_POINTER);
+                return true;
+            }
+            {
+                int32_t hit_slot = -1;
+                bool on_close = false;
+                if (lnv_wds_hit_tab_rec_(st, st->root_node, 0u, pt, allow_close, &hit_slot, &on_close) &&
+                    hit_slot >= 0 && (uint32_t)hit_slot < st->panels_cap && st->panels[hit_slot].occupied) {
+                    /* Snapshot panel_id by value before focus/event callbacks (reentrancy-safe). */
+                    char id_copy[LNV_DOCK_MAX_PANEL_ID_BYTES + 1u];
+                    size_t id_len = st->panels[hit_slot].panel_id_len;
+                    memcpy(id_copy, st->panels[hit_slot].panel_id, id_len + 1u);
+
+                    (void)lnv_node_focus(ui, self->node, LNV_FOCUS_POINTER);
+                    if (lnv_wds_resolve_(ui, self->node, &st, &n) != LNV_OK ||
+                        st == NULL || n == NULL || (n->states & LNV_STATE_DISABLED) != 0u) {
+                        return true;
+                    }
+                    {
+                        int32_t cur_slot = lnv_wds_find_panel_(st, id_copy, id_len);
+                        if (cur_slot < 0) return true;
+                        if (on_close) {
+                            bool allow_now = lnv_wds_bool_prop_(ui, n, LNV_PROP_ALLOW_CLOSE, true);
+                            /* Close button dispatches onPanelClose ONLY; never auto-removes panel. */
+                            if (allow_now && st->panels[cur_slot].closable) {
+                                lnv_wds_emit_event_(ui, self->node, LNV_UI_EVENT_PANEL_CLOSE, id_copy, id_len);
+                            }
+                        } else {
+                            (void)lnv_dock_space_activate_panel(ui, self->node, id_copy);
+                        }
+                    }
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        if (event->type == LNV_UI_EVENT_POINTER_MOVE) {
+            if (st->dragging_splitter_node >= 0 && (uint32_t)st->dragging_splitter_node < st->nodes_cap &&
+                st->nodes[st->dragging_splitter_node].kind == LNV_DOCK_NODE_SPLIT_) {
+                LnvDockTreeNode_ *sp = &st->nodes[st->dragging_splitter_node];
+                float splitter_t = lnv_wds_float_prop_(ui, n, LNV_PROP_SPLITTER_THICKNESS, 4.0f, 2.0f);
+                float avail = sp->vertical ? fmaxf(1.0f, sp->bounds_rect.h - splitter_t)
+                                           : fmaxf(1.0f, sp->bounds_rect.w - splitter_t);
+                float rel = sp->vertical ? (pt.y - sp->bounds_rect.y) : (pt.x - sp->bounds_rect.x);
+                float nr = rel / avail;
+                if (nr < LNV_WDS_MIN_RATIO) nr = LNV_WDS_MIN_RATIO;
+                if (nr > LNV_WDS_MAX_RATIO) nr = LNV_WDS_MAX_RATIO;
+                if (fabsf(nr - sp->split_ratio) > 1e-4f) {
+                    sp->split_ratio = nr;
+                    st->drag_ratio_changed = true;
+                    lnv_ui_mark_node_dirty_(ui, (LnvUiNode_ *)(uintptr_t)n,
+                                            LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+                }
+                return true;
+            }
+            {
+                int32_t new_sp = lnv_wds_hit_splitter_rec_(st, st->root_node, 0u, pt);
+                int32_t new_tab = -1, new_close = -1;
+                bool on_close = false;
+                if (new_sp < 0 && lnv_wds_hit_tab_rec_(st, st->root_node, 0u, pt, allow_close, &new_tab, &on_close)) {
+                    if (on_close) new_close = new_tab;
+                }
+                if (new_sp != st->hovered_splitter_node || new_tab != st->hovered_panel_slot ||
+                    new_close != st->hovered_close_slot) {
+                    st->hovered_splitter_node = new_sp;
+                    st->hovered_panel_slot = new_tab;
+                    st->hovered_close_slot = new_close;
+                    lnv_ui_mark_node_dirty_(ui, (LnvUiNode_ *)(uintptr_t)n, LNV_UI_DIRTY_RENDER);
+                }
+            }
+            return false;
+        }
+
+        if (event->type == LNV_UI_EVENT_POINTER_UP || event->type == LNV_UI_EVENT_POINTER_CANCEL) {
+            if (st->dragging_splitter_node >= 0) {
+                bool changed = st->drag_ratio_changed;
+                const char *act_id = NULL;
+                size_t act_len = 0u;
+                st->dragging_splitter_node = -1;
+                st->drag_ratio_changed = false;
+                lnv_ui_release_pointer(ui, event->input->u.pointer.pointer_id);
+                if (changed) {
+                    if (st->active_panel_slot >= 0 && (uint32_t)st->active_panel_slot < st->panels_cap &&
+                        st->panels[st->active_panel_slot].occupied) {
+                        act_id = st->panels[st->active_panel_slot].panel_id;
+                        act_len = st->panels[st->active_panel_slot].panel_id_len;
+                    }
+                    lnv_wds_emit_event_(ui, self->node, LNV_UI_EVENT_LAYOUT_CHANGE, act_id, act_len);
+                }
+                return true;
+            }
+        }
+    }
+
+    if (event->type == LNV_UI_EVENT_POINTER_LEAVE) {
+        if (st->hovered_panel_slot >= 0 || st->hovered_close_slot >= 0 || st->hovered_splitter_node >= 0) {
+            st->hovered_panel_slot = -1;
+            st->hovered_close_slot = -1;
+            st->hovered_splitter_node = -1;
+            lnv_ui_mark_node_dirty_(ui, (LnvUiNode_ *)(uintptr_t)n, LNV_UI_DIRTY_RENDER);
+        }
+    }
+
+    return false;
+}
+
+/* ==== Semantics & Virtual Children (TAB_LIST / TAB / SPLITTER) =============================== */
+
+static void lnv_wds_semantics_(const LnvWidgetSelf *self, LnvSemantics *out)
+{
+    LNV_UNUSED(self);
+    out->role = LNV_ROLE_DOCK_SPACE;
+    out->value = NAN;
+    out->min_value = NAN;
+    out->max_value = NAN;
+}
+
+static void lnv_wds_sem_collect_rec_(const LnvUiDockSpaceState_ *st, int32_t idx, uint32_t depth,
+                                     uint32_t *out_sub_ids, uint32_t max, uint32_t *io_total)
+{
+    const LnvDockTreeNode_ *tn;
+    uint32_t i;
+    if (idx < 0 || (uint32_t)idx >= st->nodes_cap || depth > LNV_DOCK_MAX_DEPTH + 2u) return;
+    tn = &st->nodes[idx];
+    if (tn->kind == LNV_DOCK_NODE_TABS_) {
+        if (out_sub_ids != NULL && *io_total < max) {
+            out_sub_ids[*io_total] = LNV_WDS_SUB_TABLIST_BASE | (uint32_t)idx;
+        }
+        (*io_total)++;
+        for (i = 0u; i < tn->panel_count; ++i) {
+            if (out_sub_ids != NULL && *io_total < max) {
+                out_sub_ids[*io_total] = LNV_WDS_SUB_TAB_BASE | tn->panel_slots[i];
+            }
+            (*io_total)++;
+        }
+    } else if (tn->kind == LNV_DOCK_NODE_SPLIT_) {
+        if (out_sub_ids != NULL && *io_total < max) {
+            out_sub_ids[*io_total] = LNV_WDS_SUB_SPLITTER_BASE | (uint32_t)idx;
+        }
+        (*io_total)++;
+        lnv_wds_sem_collect_rec_(st, tn->child_a, depth + 1u, out_sub_ids, max, io_total);
+        lnv_wds_sem_collect_rec_(st, tn->child_b, depth + 1u, out_sub_ids, max, io_total);
+    }
+}
+
+static uint32_t lnv_wds_sem_virtual_children_(const LnvWidgetSelf *self, uint32_t *out_sub_ids, uint32_t max)
+{
+    const LnvUiDockSpaceState_ *st = (const LnvUiDockSpaceState_ *)self->state;
+    uint32_t total = 0u;
+    if (st == NULL || st->root_node < 0) return 0u;
+    lnv_wds_sem_collect_rec_(st, st->root_node, 0u, out_sub_ids, max, &total);
+    return total;
+}
+
+static LnvResult lnv_wds_sem_info_(const LnvWidgetSelf *self, uint32_t sub_id, LnvSemanticInfo *io_info)
+{
+    const LnvUi *ui = self->ui;
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
+    const LnvUiDockSpaceState_ *st = (const LnvUiDockSpaceState_ *)self->state;
+    uint32_t kind = sub_id & LNV_WDS_SUB_KIND_MASK;
+    uint32_t idx = sub_id & LNV_WDS_SUB_INDEX_MASK;
+    LnvRect wb;
+
+    if (n == NULL || st == NULL) return LNV_ERR_STALE_HANDLE;
+    if (sub_id == 0u) return LNV_OK;
+    wb = n->layout.has_arranged ? lnv_node_window_bounds(ui, self->node) : lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
+
+    if (kind == LNV_WDS_SUB_TABLIST_BASE) {
+        const LnvDockTreeNode_ *g;
+        if (idx >= st->nodes_cap || st->nodes[idx].kind != LNV_DOCK_NODE_TABS_) return LNV_ERR_NOT_FOUND;
+        g = &st->nodes[idx];
+        io_info->base.role = LNV_ROLE_TAB_LIST;
+        io_info->base.name = "Dock Tabs";
+        io_info->flags |= LNV_SEM_FLAG_HORIZONTAL;
+        io_info->set_size = g->panel_count;
+        if (n->layout.has_arranged) {
+            io_info->bounds_dip = lnv_rect(wb.x + g->tab_bar_rect.x, wb.y + g->tab_bar_rect.y,
+                                           g->tab_bar_rect.w, g->tab_bar_rect.h);
+        }
+        return LNV_OK;
+    }
+
+    if (kind == LNV_WDS_SUB_TAB_BASE) {
+        const LnvDockPanel_ *p;
+        const LnvDockTreeNode_ *g = NULL;
+        uint32_t i, pos = 1u;
+        if (idx >= st->panels_cap || !st->panels[idx].occupied) return LNV_ERR_NOT_FOUND;
+        p = &st->panels[idx];
+        if (p->tab_group_idx >= 0 && (uint32_t)p->tab_group_idx < st->nodes_cap &&
+            st->nodes[p->tab_group_idx].kind == LNV_DOCK_NODE_TABS_) {
+            g = &st->nodes[p->tab_group_idx];
+            for (i = 0u; i < g->panel_count; ++i) {
+                if (g->panel_slots[i] == idx) {
+                    pos = i + 1u;
+                    break;
+                }
+            }
+        }
+        io_info->base.role = LNV_ROLE_TAB;
+        io_info->base.name = (p->title_len > 0u) ? p->title_utf8 : p->panel_id;
+        io_info->controls = lnv_semantic_id_node(p->content);
+        io_info->pos_in_set = pos;
+        io_info->set_size = (g != NULL) ? g->panel_count : 1u;
+        io_info->base.states |= LNV_SEM_STATE_FOCUSABLE;
+        if (g != NULL && g->active_tab < g->panel_count && g->panel_slots[g->active_tab] == idx) {
+            io_info->base.states |= LNV_SEM_STATE_SELECTED;
+            if ((int32_t)idx == st->active_panel_slot && (n->states & LNV_STATE_FOCUSED) != 0u) {
+                io_info->base.states |= LNV_SEM_STATE_FOCUSED;
+            }
+        }
+        io_info->base.actions = LNV_SEM_ACTION_SELECT | LNV_SEM_ACTION_CLICK | LNV_SEM_ACTION_FOCUS;
+        if (n->layout.has_arranged) {
+            io_info->bounds_dip = lnv_rect(wb.x + p->tab_rect.x, wb.y + p->tab_rect.y,
+                                           p->tab_rect.w, p->tab_rect.h);
+        }
+        return LNV_OK;
+    }
+
+    if (kind == LNV_WDS_SUB_SPLITTER_BASE) {
+        const LnvDockTreeNode_ *sp;
+        if (idx >= st->nodes_cap || st->nodes[idx].kind != LNV_DOCK_NODE_SPLIT_) return LNV_ERR_NOT_FOUND;
+        sp = &st->nodes[idx];
+        io_info->base.role = LNV_ROLE_SPLITTER;
+        io_info->base.name = "Dock Splitter";
+        io_info->flags |= sp->vertical ? LNV_SEM_FLAG_HORIZONTAL : LNV_SEM_FLAG_VERTICAL;
+        io_info->base.value = sp->split_ratio;
+        io_info->base.min_value = LNV_WDS_MIN_RATIO;
+        io_info->base.max_value = LNV_WDS_MAX_RATIO;
+        io_info->base.states |= LNV_SEM_STATE_FOCUSABLE;
+        io_info->base.actions = LNV_SEM_ACTION_FOCUS | LNV_SEM_ACTION_INCREMENT |
+                                LNV_SEM_ACTION_DECREMENT | LNV_SEM_ACTION_SET_VALUE;
+        if (n->layout.has_arranged) {
+            io_info->bounds_dip = lnv_rect(wb.x + sp->splitter_rect.x, wb.y + sp->splitter_rect.y,
+                                           sp->splitter_rect.w, sp->splitter_rect.h);
+        }
+        return LNV_OK;
+    }
+
+    return LNV_ERR_NOT_FOUND;
+}
+
+static LnvResult lnv_wds_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id, uint32_t action, const LnvValue *arg)
+{
+    LnvUi *ui = self->ui;
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, self->node);
+    LnvUiDockSpaceState_ *st = (LnvUiDockSpaceState_ *)self->state;
+    uint32_t kind = sub_id & LNV_WDS_SUB_KIND_MASK;
+    uint32_t idx = sub_id & LNV_WDS_SUB_INDEX_MASK;
+
+    if (sub_id == 0u) return LNV_ERR_UNSUPPORTED;
+    if (n == NULL || st == NULL) return LNV_ERR_STALE_HANDLE;
+
+    if (kind == LNV_WDS_SUB_TAB_BASE) {
+        char id_copy[LNV_DOCK_MAX_PANEL_ID_BYTES + 1u];
+        if (idx >= st->panels_cap || !st->panels[idx].occupied) return LNV_ERR_NOT_FOUND;
+        memcpy(id_copy, st->panels[idx].panel_id, st->panels[idx].panel_id_len + 1u);
+        if (action == LNV_SEM_ACTION_SELECT || action == LNV_SEM_ACTION_CLICK) {
+            return lnv_dock_space_activate_panel(ui, self->node, id_copy);
+        }
+        if (action == LNV_SEM_ACTION_FOCUS) {
+            LnvResult ar = lnv_dock_space_activate_panel(ui, self->node, id_copy);
+            if (ar != LNV_OK) return ar;
+            return lnv_node_focus(ui, self->node, LNV_FOCUS_PROGRAM);
+        }
+        return LNV_ERR_UNSUPPORTED;
+    }
+
+    if (kind == LNV_WDS_SUB_SPLITTER_BASE) {
+        LnvDockTreeNode_ *sp;
+        float nr;
+        if (idx >= st->nodes_cap || st->nodes[idx].kind != LNV_DOCK_NODE_SPLIT_) return LNV_ERR_NOT_FOUND;
+        sp = &st->nodes[idx];
+        if (action == LNV_SEM_ACTION_FOCUS) {
+            return lnv_node_focus(ui, self->node, LNV_FOCUS_PROGRAM);
+        }
+        nr = sp->split_ratio;
+        if (action == LNV_SEM_ACTION_INCREMENT) {
+            nr += LNV_WDS_SPLITTER_KEY_STEP;
+        } else if (action == LNV_SEM_ACTION_DECREMENT) {
+            nr -= LNV_WDS_SPLITTER_KEY_STEP;
+        } else if (action == LNV_SEM_ACTION_SET_VALUE) {
+            if (arg == NULL) return LNV_ERR_INVALID_ARGUMENT;
+            if (arg->type == LNV_VALUE_FLOAT && isfinite(arg->u.f)) nr = arg->u.f;
+            else if (arg->type == LNV_VALUE_INT32) nr = (float)arg->u.i;
+            else return LNV_ERR_INVALID_ARGUMENT;
+        } else {
+            return LNV_ERR_UNSUPPORTED;
+        }
+        if (nr < LNV_WDS_MIN_RATIO) nr = LNV_WDS_MIN_RATIO;
+        if (nr > LNV_WDS_MAX_RATIO) nr = LNV_WDS_MAX_RATIO;
+        if (nr != sp->split_ratio) {
+            const char *act_id = NULL;
+            size_t act_len = 0u;
+            sp->split_ratio = nr;
+            if (st->active_panel_slot >= 0 && (uint32_t)st->active_panel_slot < st->panels_cap &&
+                st->panels[st->active_panel_slot].occupied) {
+                act_id = st->panels[st->active_panel_slot].panel_id;
+                act_len = st->panels[st->active_panel_slot].panel_id_len;
+            }
+            lnv_ui_mark_node_dirty_(ui, (LnvUiNode_ *)(uintptr_t)n,
+                                    LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+            lnv_wds_emit_event_(ui, self->node, LNV_UI_EVENT_LAYOUT_CHANGE, act_id, act_len);
+        }
+        return LNV_OK;
+    }
+
+    return LNV_ERR_UNSUPPORTED;
+}
+
+static uint32_t lnv_wds_sem_focused_sub_id_(const LnvWidgetSelf *self)
+{
+    const LnvUiDockSpaceState_ *st = (const LnvUiDockSpaceState_ *)self->state;
+    if (st == NULL || st->active_panel_slot < 0 || (uint32_t)st->active_panel_slot >= st->panels_cap ||
+        !st->panels[st->active_panel_slot].occupied) {
+        return 0u;
+    }
+    return LNV_WDS_SUB_TAB_BASE | (uint32_t)st->active_panel_slot;
+}
+
+static uint32_t lnv_wds_sem_hit_test_sub_id_(const LnvWidgetSelf *self, LnvVec2 local_point)
+{
+    const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
+    const LnvUiDockSpaceState_ *st = (const LnvUiDockSpaceState_ *)self->state;
+    int32_t sp_idx, tab_slot = -1;
+    bool on_close = false;
+    if (n == NULL || st == NULL || st->root_node < 0) return 0u;
+    sp_idx = lnv_wds_hit_splitter_rec_(st, st->root_node, 0u, local_point);
+    if (sp_idx >= 0) return LNV_WDS_SUB_SPLITTER_BASE | (uint32_t)sp_idx;
+    if (lnv_wds_hit_tab_rec_(st, st->root_node, 0u, local_point, true, &tab_slot, &on_close) && tab_slot >= 0) {
+        return LNV_WDS_SUB_TAB_BASE | (uint32_t)tab_slot;
+    }
+    return 0u;
+}
+
+/* ==== Public DockSpace API (RFC-0023 §2.7 Step 1) ============================================ */
+
+LnvResult lnv_dock_space_add_panel(LnvUi *ui, LnvNode dock, const LnvDockPanelDesc *desc,
+                                   const char *anchor_panel_id, LnvDockDropZone zone,
+                                   float split_ratio)
+{
+    LnvUiDockSpaceState_ *st = NULL;
+    const LnvUiNode_ *n = NULL;
+    LnvDockPanelDesc def_desc = lnv_dock_panel_desc_default();
+    LnvUiNode_ *content_n;
+    LnvResult r;
+    size_t id_len = 0u, title_len = 0u, anchor_len = 0u;
+    float clamped_ratio = 0.5f;
+    int32_t dst_group = -1;
+    int32_t p_slot = -1;
+    char *id_copy = NULL;
+    char *title_copy = NULL;
+    uint32_t *new_tabs_slots = NULL;
+    bool empty_tree;
+    bool need_split;
+
+    r = lnv_wds_resolve_(ui, dock, &st, &n);
+    if (r != LNV_OK || st == NULL || n == NULL) return (r != LNV_OK) ? r : LNV_ERR_STALE_HANDLE;
+    if (desc == NULL || desc->size < def_desc.size) return LNV_ERR_INVALID_ARGUMENT;
+
+    r = lnv_wds_validate_panel_id_(desc->panel_id, &id_len);
+    if (r != LNV_OK) return r;
+    r = lnv_wds_validate_title_(desc->title_utf8, &title_len);
+    if (r != LNV_OK) return r;
+    if (!isfinite(desc->min_width_dip) || desc->min_width_dip < 0.0f ||
+        !isfinite(desc->min_height_dip) || desc->min_height_dip < 0.0f) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    r = lnv_wds_validate_zone_ratio_(zone, split_ratio, &clamped_ratio);
+    if (r != LNV_OK) return r;
+
+    /* Reject self-anchor by UTF-8 byte content (never raw C pointer equality). */
+    if (anchor_panel_id != NULL) {
+        anchor_len = strlen(anchor_panel_id);
+        if (anchor_len == id_len && memcmp(anchor_panel_id, desc->panel_id, id_len) == 0) {
+            return LNV_ERR_INVALID_ARGUMENT;
+        }
+    }
+
+    /* Validate content subtree: valid, detached, not root, not DockSpace or its ancestor. */
+    content_n = lnv_ui_get_node_(ui, desc->content);
+    if (content_n == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    if (desc->content.id == ui->root.id || desc->content.id == dock.id) return LNV_ERR_INVALID_ARGUMENT;
+    if (content_n->parent.id != 0u) return LNV_ERR_INVALID_ARGUMENT;
+    if (lnv_uiev_is_ancestor_ext_(ui, desc->content, dock)) return LNV_ERR_INVALID_ARGUMENT;
+
+    if (lnv_wds_find_panel_(st, desc->panel_id, id_len) >= 0) return LNV_ERR_ALREADY_EXISTS;
+    if (st->panel_count >= LNV_DOCK_MAX_PANELS) return LNV_ERR_LIMIT_EXCEEDED;
+
+    empty_tree = (st->root_node < 0);
+    if (anchor_panel_id != NULL) {
+        int32_t anchor_slot = lnv_wds_find_panel_(st, anchor_panel_id, anchor_len);
+        if (anchor_slot < 0) return LNV_ERR_NOT_FOUND;
+        dst_group = st->panels[anchor_slot].tab_group_idx;
+    } else if (!empty_tree) {
+        dst_group = st->default_center_node;
+        if (dst_group < 0) dst_group = lnv_wds_first_tabs_rec_(st, st->root_node, 0u);
+    }
+
+    need_split = (!empty_tree && zone != LNV_DOCK_DROP_CENTER);
+    if (need_split) {
+        if (lnv_wds_node_depth_(st, dst_group) + 1u > LNV_DOCK_MAX_DEPTH) return LNV_ERR_LIMIT_EXCEEDED;
+    }
+
+    /* Pre-allocate EVERYTHING before mutating tree or attaching content (atomic failure guarantee). */
+    r = lnv_wds_ensure_panel_slot_(ui, st, &p_slot);
+    if (r != LNV_OK) return r;
+
+    r = lnv_wds_ensure_free_nodes_(ui, st, empty_tree ? 1u : (need_split ? 2u : 0u));
+    if (r != LNV_OK) return r;
+
+    if (!empty_tree && !need_split) {
+        r = lnv_wds_tabs_reserve_(ui, &st->nodes[dst_group], st->nodes[dst_group].panel_count + 1u);
+        if (r != LNV_OK) return r;
+    } else {
+        new_tabs_slots = (uint32_t *)lnv_alloc(ui->alloc, 4u * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+        if (new_tabs_slots == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    }
+
+    id_copy = lnv_wds_strdup_(ui->alloc, desc->panel_id, id_len);
+    if (id_copy == NULL) {
+        if (new_tabs_slots != NULL) lnv_free(ui->alloc, new_tabs_slots, 4u * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+        return LNV_ERR_OUT_OF_MEMORY;
+    }
+    title_copy = lnv_wds_strdup_(ui->alloc, (desc->title_utf8 != NULL) ? desc->title_utf8 : "", title_len);
+    if (title_copy == NULL) {
+        lnv_free(ui->alloc, id_copy, id_len + 1u, 1u);
+        if (new_tabs_slots != NULL) lnv_free(ui->alloc, new_tabs_slots, 4u * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+        return LNV_ERR_OUT_OF_MEMORY;
+    }
+
+    /* Attach content subtree last among fallible operations so failure never takes ownership. */
+    r = lnv_uitree_attach_internal_(ui, dock, desc->content);
+    if (r != LNV_OK) {
+        lnv_free(ui->alloc, title_copy, title_len + 1u, 1u);
+        lnv_free(ui->alloc, id_copy, id_len + 1u, 1u);
+        if (new_tabs_slots != NULL) lnv_free(ui->alloc, new_tabs_slots, 4u * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+        return r;
+    }
+
+    /* Commit infallible state mutations. */
+    {
+        LnvDockPanel_ *p = &st->panels[p_slot];
+        memset(p, 0, sizeof(*p));
+        p->occupied = true;
+        p->panel_id = id_copy;
+        p->panel_id_len = id_len;
+        p->title_utf8 = title_copy;
+        p->title_len = title_len;
+        p->content = desc->content;
+        p->min_width_dip = desc->min_width_dip;
+        p->min_height_dip = desc->min_height_dip;
+        p->closable = desc->closable;
+        p->floatable = desc->floatable;
+        p->tab_group_idx = -1;
+        st->panel_count++;
+
+        if (empty_tree) {
+            int32_t first_g = lnv_wds_alloc_node_slot_(st, LNV_DOCK_NODE_TABS_);
+            LnvDockTreeNode_ *g = &st->nodes[first_g];
+            g->panel_slots = new_tabs_slots;
+            g->panel_cap = 4u;
+            g->panel_slots[0] = (uint32_t)p_slot;
+            g->panel_count = 1u;
+            g->active_tab = 0u;
+            p->tab_group_idx = first_g;
+            st->root_node = first_g;
+            st->default_center_node = first_g;
+        } else {
+            lnv_wds_link_panel_into_group_(st, (uint32_t)p_slot, dst_group, zone, clamped_ratio,
+                                           new_tabs_slots, 4u);
+        }
+
+        st->active_panel_slot = p_slot;
+        lnv_wds_sync_visibility_(ui, dock, st);
+        lnv_ui_mark_node_dirty_(ui, (LnvUiNode_ *)(uintptr_t)n,
+                                LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
+                                LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+        lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(dock));
+    }
+
+    /* Emit events AFTER state commit using stack-copied ID; re-check liveness between events. */
+    {
+        char id_snap[LNV_DOCK_MAX_PANEL_ID_BYTES + 1u];
+        memcpy(id_snap, desc->panel_id, id_len + 1u);
+        lnv_wds_emit_event_(ui, dock, LNV_UI_EVENT_ACTIVE_PANEL_CHANGE, id_snap, id_len);
+        if (lnv_wds_resolve_(ui, dock, NULL, NULL) == LNV_OK) {
+            lnv_wds_emit_event_(ui, dock, LNV_UI_EVENT_LAYOUT_CHANGE, id_snap, id_len);
+        }
+    }
+    return LNV_OK;
+}
+
+LnvResult lnv_dock_space_remove_panel(LnvUi *ui, LnvNode dock, const char *panel_id)
+{
+    LnvUiDockSpaceState_ *st = NULL;
+    const LnvUiNode_ *n = NULL;
+    LnvResult r;
+    size_t id_len = 0u;
+    int32_t p_slot;
+    int32_t old_group;
+    bool was_active;
+    LnvNode content_to_destroy;
+    char removed_id_snap[LNV_DOCK_MAX_PANEL_ID_BYTES + 1u];
+    char next_active_snap[LNV_DOCK_MAX_PANEL_ID_BYTES + 1u];
+    size_t next_active_len = 0u;
+    bool has_next_active = false;
+
+    r = lnv_wds_resolve_(ui, dock, &st, &n);
+    if (r != LNV_OK || st == NULL || n == NULL) return (r != LNV_OK) ? r : LNV_ERR_STALE_HANDLE;
+    if (panel_id == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    id_len = strlen(panel_id);
+    if (id_len == 0u || id_len > LNV_DOCK_MAX_PANEL_ID_BYTES) return LNV_ERR_INVALID_ARGUMENT;
+
+    p_slot = lnv_wds_find_panel_(st, panel_id, id_len);
+    if (p_slot < 0) return LNV_ERR_NOT_FOUND;
+
+    memcpy(removed_id_snap, st->panels[p_slot].panel_id, id_len + 1u);
+    old_group = st->panels[p_slot].tab_group_idx;
+    was_active = (st->active_panel_slot == p_slot);
+    content_to_destroy = st->panels[p_slot].content;
+
+    /* Detach from layout tree (collapsing empty group/split). */
+    lnv_wds_unlink_panel_from_tree_(ui, st, (uint32_t)p_slot);
+
+    /* Free panel metadata & clear slot before destroying content node (safe against reentrancy). */
+    lnv_w_text_cache_fini_(ui, &st->panels[p_slot].title_tc);
+    lnv_free(ui->alloc, st->panels[p_slot].panel_id, st->panels[p_slot].panel_id_len + 1u, 1u);
+    lnv_free(ui->alloc, st->panels[p_slot].title_utf8, st->panels[p_slot].title_len + 1u, 1u);
+    memset(&st->panels[p_slot], 0, sizeof(LnvDockPanel_));
+    st->panels[p_slot].tab_group_idx = -1;
+    if (st->panel_count > 0u) st->panel_count--;
+    if (st->hovered_panel_slot == p_slot) st->hovered_panel_slot = -1;
+    if (st->hovered_close_slot == p_slot) st->hovered_close_slot = -1;
+
+    if (was_active) {
+        int32_t new_act = -1;
+        if (old_group >= 0 && (uint32_t)old_group < st->nodes_cap &&
+            st->nodes[old_group].kind == LNV_DOCK_NODE_TABS_ && st->nodes[old_group].panel_count > 0u) {
+            new_act = (int32_t)st->nodes[old_group].panel_slots[st->nodes[old_group].active_tab];
+        } else if (st->root_node >= 0) {
+            int32_t fg = lnv_wds_first_tabs_rec_(st, st->root_node, 0u);
+            if (fg >= 0 && st->nodes[fg].panel_count > 0u) {
+                new_act = (int32_t)st->nodes[fg].panel_slots[st->nodes[fg].active_tab];
+            }
+        }
+        st->active_panel_slot = new_act;
+        if (new_act >= 0 && (uint32_t)new_act < st->panels_cap && st->panels[new_act].occupied) {
+            next_active_len = st->panels[new_act].panel_id_len;
+            memcpy(next_active_snap, st->panels[new_act].panel_id, next_active_len + 1u);
+            has_next_active = true;
+        }
+    }
+
+    /* Detach & destroy owned content subtree (deferred-destroy safe when callback_depth > 0). */
+    if (lnv_ui_get_node_(ui, content_to_destroy) != NULL) {
+        if (ui->focused_node.id != 0u && lnv_uiev_is_ancestor_ext_(ui, content_to_destroy, ui->focused_node)) {
+            (void)lnv_node_focus(ui, dock, LNV_FOCUS_PROGRAM);
+        }
+        lnv_uitree_detach_internal_(ui, content_to_destroy);
+        lnv_node_destroy(ui, content_to_destroy);
+    }
+
+    if (lnv_wds_resolve_(ui, dock, &st, &n) != LNV_OK || st == NULL || n == NULL) return LNV_OK;
+    lnv_wds_sync_visibility_(ui, dock, st);
+    lnv_ui_mark_node_dirty_(ui, (LnvUiNode_ *)(uintptr_t)n,
+                            LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
+                            LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+    lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(dock));
+
+    if (was_active) {
+        lnv_wds_emit_event_(ui, dock, LNV_UI_EVENT_ACTIVE_PANEL_CHANGE,
+                            has_next_active ? next_active_snap : NULL, next_active_len);
+    }
+    if (lnv_wds_resolve_(ui, dock, NULL, NULL) == LNV_OK) {
+        lnv_wds_emit_event_(ui, dock, LNV_UI_EVENT_LAYOUT_CHANGE, removed_id_snap, id_len);
+    }
+    return LNV_OK;
+}
+
+LnvResult lnv_dock_space_activate_panel(LnvUi *ui, LnvNode dock, const char *panel_id)
+{
+    LnvUiDockSpaceState_ *st = NULL;
+    const LnvUiNode_ *n = NULL;
+    LnvResult r;
+    size_t id_len = 0u;
+    int32_t p_slot, g_idx;
+    bool changed = false;
+    char id_snap[LNV_DOCK_MAX_PANEL_ID_BYTES + 1u];
+
+    r = lnv_wds_resolve_(ui, dock, &st, &n);
+    if (r != LNV_OK || st == NULL || n == NULL) return (r != LNV_OK) ? r : LNV_ERR_STALE_HANDLE;
+    if (panel_id == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    id_len = strlen(panel_id);
+    if (id_len == 0u || id_len > LNV_DOCK_MAX_PANEL_ID_BYTES) return LNV_ERR_INVALID_ARGUMENT;
+
+    p_slot = lnv_wds_find_panel_(st, panel_id, id_len);
+    if (p_slot < 0) return LNV_ERR_NOT_FOUND;
+
+    g_idx = st->panels[p_slot].tab_group_idx;
+    if (g_idx >= 0 && (uint32_t)g_idx < st->nodes_cap && st->nodes[g_idx].kind == LNV_DOCK_NODE_TABS_) {
+        LnvDockTreeNode_ *g = &st->nodes[g_idx];
+        uint32_t i;
+        for (i = 0u; i < g->panel_count; ++i) {
+            if (g->panel_slots[i] == (uint32_t)p_slot) {
+                if (g->active_tab != i) {
+                    g->active_tab = i;
+                    changed = true;
+                }
+                break;
+            }
+        }
+    }
+    if (st->active_panel_slot != p_slot) {
+        st->active_panel_slot = p_slot;
+        changed = true;
+    }
+
+    if (!changed) return LNV_OK;
+
+    memcpy(id_snap, st->panels[p_slot].panel_id, id_len + 1u);
+    lnv_wds_sync_visibility_(ui, dock, st);
+    lnv_ui_mark_node_dirty_(ui, (LnvUiNode_ *)(uintptr_t)n,
+                            LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
+                            LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+    lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(dock));
+    lnv_wds_emit_event_(ui, dock, LNV_UI_EVENT_ACTIVE_PANEL_CHANGE, id_snap, id_len);
+    return LNV_OK;
+}
+
+LnvResult lnv_dock_space_dock_panel(LnvUi *ui, LnvNode dock, const char *panel_id,
+                                    const char *anchor_panel_id, LnvDockDropZone zone,
+                                    float split_ratio)
+{
+    LnvUiDockSpaceState_ *st = NULL;
+    const LnvUiNode_ *n = NULL;
+    LnvResult r;
+    size_t id_len = 0u, anchor_len = 0u;
+    float clamped_ratio = 0.5f;
+    int32_t p_slot, src_group, dst_group;
+    bool need_split;
+    bool src_will_collapse;
+    uint32_t *new_tabs_slots = NULL;
+    bool active_changed;
+    char id_snap[LNV_DOCK_MAX_PANEL_ID_BYTES + 1u];
+
+    r = lnv_wds_resolve_(ui, dock, &st, &n);
+    if (r != LNV_OK || st == NULL || n == NULL) return (r != LNV_OK) ? r : LNV_ERR_STALE_HANDLE;
+    if (panel_id == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    id_len = strlen(panel_id);
+    if (id_len == 0u || id_len > LNV_DOCK_MAX_PANEL_ID_BYTES) return LNV_ERR_INVALID_ARGUMENT;
+
+    r = lnv_wds_validate_zone_ratio_(zone, split_ratio, &clamped_ratio);
+    if (r != LNV_OK) return r;
+
+    /* Reject self-anchor by UTF-8 byte content (never raw C pointer equality). */
+    if (anchor_panel_id != NULL) {
+        anchor_len = strlen(anchor_panel_id);
+        if (anchor_len == id_len && memcmp(anchor_panel_id, panel_id, id_len) == 0) {
+            return LNV_ERR_INVALID_ARGUMENT;
+        }
+    }
+
+    p_slot = lnv_wds_find_panel_(st, panel_id, id_len);
+    if (p_slot < 0) return LNV_ERR_NOT_FOUND;
+
+    if (anchor_panel_id != NULL) {
+        int32_t anchor_slot = lnv_wds_find_panel_(st, anchor_panel_id, anchor_len);
+        if (anchor_slot < 0) return LNV_ERR_NOT_FOUND;
+        dst_group = st->panels[anchor_slot].tab_group_idx;
+    } else {
+        dst_group = st->default_center_node;
+        if (dst_group < 0) dst_group = lnv_wds_first_tabs_rec_(st, st->root_node, 0u);
+    }
+    if (dst_group < 0) return LNV_ERR_NOT_FOUND;
+
+    src_group = st->panels[p_slot].tab_group_idx;
+    if (src_group < 0) return LNV_ERR_INVALID_DATA;
+
+    /* Edge case: panel is the sole occupant of dst_group; re-docking onto itself is a no-op. */
+    if (src_group == dst_group && st->nodes[src_group].panel_count == 1u) {
+        return lnv_dock_space_activate_panel(ui, dock, panel_id);
+    }
+
+    /* Edge case: CENTER onto the same group just activates the panel in place. */
+    if (src_group == dst_group && zone == LNV_DOCK_DROP_CENTER) {
+        return lnv_dock_space_activate_panel(ui, dock, panel_id);
+    }
+
+    need_split = (zone != LNV_DOCK_DROP_CENTER);
+    src_will_collapse = (st->nodes[src_group].panel_count == 1u);
+
+    if (need_split) {
+        uint32_t eff_depth = lnv_wds_node_depth_(st, dst_group);
+        if (src_will_collapse && st->nodes[src_group].parent >= 0 &&
+            lnv_wds_is_ancestor_node_(st, st->nodes[src_group].parent, dst_group)) {
+            if (eff_depth > 1u) eff_depth--;
+        }
+        if (eff_depth + 1u > LNV_DOCK_MAX_DEPTH) return LNV_ERR_LIMIT_EXCEEDED;
+    }
+
+    /* Pre-allocate before mutating tree (atomic failure guarantee). */
+    if (!need_split) {
+        r = lnv_wds_tabs_reserve_(ui, &st->nodes[dst_group], st->nodes[dst_group].panel_count + 1u);
+        if (r != LNV_OK) return r;
+    } else {
+        uint32_t net_nodes = src_will_collapse ? 0u : 2u;
+        if (st->node_count + net_nodes > LNV_DOCK_MAX_NODES) return LNV_ERR_LIMIT_EXCEEDED;
+        /* When src_will_collapse is true, unlink frees 2 slots before link allocates 2 slots;
+         * ensure capacity only if net_nodes > 0. */
+        if (net_nodes > 0u) {
+            r = lnv_wds_ensure_free_nodes_(ui, st, 2u);
+            if (r != LNV_OK) return r;
+        }
+        new_tabs_slots = (uint32_t *)lnv_alloc(ui->alloc, 4u * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+        if (new_tabs_slots == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    }
+
+    /* Infallible commit: unlink from src_group, then link into dst_group. */
+    memcpy(id_snap, st->panels[p_slot].panel_id, id_len + 1u);
+    active_changed = (st->active_panel_slot != p_slot);
+
+    lnv_wds_unlink_panel_from_tree_(ui, st, (uint32_t)p_slot);
+    lnv_wds_link_panel_into_group_(st, (uint32_t)p_slot, dst_group, zone, clamped_ratio,
+                                   new_tabs_slots, 4u);
+    st->active_panel_slot = p_slot;
+
+    lnv_wds_sync_visibility_(ui, dock, st);
+    lnv_ui_mark_node_dirty_(ui, (LnvUiNode_ *)(uintptr_t)n,
+                            LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
+                            LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+    lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(dock));
+
+    if (active_changed) {
+        lnv_wds_emit_event_(ui, dock, LNV_UI_EVENT_ACTIVE_PANEL_CHANGE, id_snap, id_len);
+    }
+    if (lnv_wds_resolve_(ui, dock, NULL, NULL) == LNV_OK) {
+        lnv_wds_emit_event_(ui, dock, LNV_UI_EVENT_LAYOUT_CHANGE, id_snap, id_len);
+    }
+    return LNV_OK;
+}
+
+LnvResult lnv_dock_space_panel_count(const LnvUi *ui, LnvNode dock, uint32_t *out_count)
+{
+    LnvUiDockSpaceState_ *st = NULL;
+    LnvResult r;
+    if (out_count == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_wds_resolve_(ui, dock, &st, NULL);
+    if (r != LNV_OK || st == NULL) return (r != LNV_OK) ? r : LNV_ERR_STALE_HANDLE;
+    *out_count = st->panel_count;
+    return LNV_OK;
+}
+
+LnvResult lnv_dock_space_active_panel(const LnvUi *ui, LnvNode dock,
+                                      char *out_buf, size_t buf_cap, size_t *out_len)
+{
+    LnvUiDockSpaceState_ *st = NULL;
+    const LnvDockPanel_ *p;
+    LnvResult r;
+    r = lnv_wds_resolve_(ui, dock, &st, NULL);
+    if (r != LNV_OK || st == NULL) return (r != LNV_OK) ? r : LNV_ERR_STALE_HANDLE;
+    if (out_buf == NULL && buf_cap > 0u) return LNV_ERR_INVALID_ARGUMENT;
+    if (out_buf == NULL && out_len == NULL) return LNV_ERR_INVALID_ARGUMENT;
+
+    if (st->active_panel_slot < 0 || (uint32_t)st->active_panel_slot >= st->panels_cap ||
+        !st->panels[st->active_panel_slot].occupied) {
+        if (out_len != NULL) *out_len = 0u;
+        return LNV_ERR_NOT_FOUND;
+    }
+
+    p = &st->panels[st->active_panel_slot];
+    if (out_len != NULL) *out_len = p->panel_id_len;
+    if (buf_cap < p->panel_id_len + 1u) {
+        return LNV_ERR_LIMIT_EXCEEDED;
+    }
+    memcpy(out_buf, p->panel_id, p->panel_id_len + 1u);
+    return LNV_OK;
+}
+
+/* ==== Registration =========================================================================== */
+
+static const LnvWidgetCallbacks lnv_cb_dock_space_ = {
+    (uint32_t)sizeof(LnvWidgetCallbacks),
+    lnv_wds_init_,
+    lnv_wds_fini_,
+    lnv_wds_measure_,
+    lnv_wds_arrange_,
+    lnv_wds_draw_,
+    lnv_wds_on_event_,
+    lnv_wds_semantics_,
+    NULL,
+    NULL,
+    lnv_wds_sem_virtual_children_,
+    lnv_wds_sem_info_,
+    lnv_wds_sem_action_,
+    lnv_wds_sem_focused_sub_id_,
+    lnv_wds_sem_hit_test_sub_id_,
+    NULL,
+    NULL,
+    NULL
+};
+
+LnvResult lnv_ui_register_widget_dock_space(LnvUi *ui)
+{
+    return lnv_uireg_register_builtin_class_(ui, &lnv_meta_widget_dock_space_, &lnv_cb_dock_space_,
+                                             sizeof(LnvUiDockSpaceState_), LNV_ALIGNOF(LnvUiDockSpaceState_));
+}

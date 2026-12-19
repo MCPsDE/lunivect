@@ -34,7 +34,8 @@ set(LNV_UI_SOURCES
     widgets/widget_rich_text.c
     widgets/widget_tree_view.c
     widgets/widget_table_view.c
-    widgets/widget_property_grid.c)
+    widgets/widget_property_grid.c
+    widgets/widget_dock_space.c)
 list(TRANSFORM LNV_UI_SOURCES PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/")
 set(LNV_UI_SOURCES ${LNV_UI_SOURCES} PARENT_SCOPE)   # also compiled into liblunivect (LNV_BUILD_SHARED)
 

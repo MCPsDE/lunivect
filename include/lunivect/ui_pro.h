@@ -750,6 +750,120 @@ LNV_API LnvResult lnv_property_source_from_ui_node(LnvUi *ui, LnvNode target, Ln
  */
 LNV_API void lnv_property_source_destroy(LnvPropertySource *source);
 
+/* ==== DockSpace (RFC-0023 §2.7, Step 1: layout tree & panel lifecycle) ======================= */
+
+#define LNV_DOCK_MAX_DEPTH          32u
+#define LNV_DOCK_MAX_NODES          1024u
+#define LNV_DOCK_MAX_PANELS         256u
+#define LNV_DOCK_MAX_PANEL_ID_BYTES 128u
+#define LNV_DOCK_MAX_TITLE_BYTES    256u
+
+typedef uint32_t LnvDockDropZone;
+#define LNV_DOCK_DROP_CENTER 0u
+#define LNV_DOCK_DROP_LEFT   1u
+#define LNV_DOCK_DROP_RIGHT  2u
+#define LNV_DOCK_DROP_TOP    3u
+#define LNV_DOCK_DROP_BOTTOM 4u
+
+typedef struct LnvDockEventArgs {
+    const char *panel_id;   /* Valid only synchronously during event dispatch; do not cache pointer */
+} LnvDockEventArgs;
+
+typedef struct LnvDockPanelDesc {
+    uint32_t size;
+    const char *panel_id;   /* Unique stable UTF-8 identifier (1..128 bytes, no NUL/control chars) */
+    const char *title_utf8; /* Optional UTF-8 title (0..256 bytes; NULL falls back to panel_id) */
+    LnvNode content;        /* Detached content subtree in the same LnvUi; ownership moves on LNV_OK */
+    float min_width_dip;
+    float min_height_dip;
+    bool closable;
+    bool floatable;
+} LnvDockPanelDesc;
+
+LNV_INLINE LnvDockPanelDesc lnv_dock_panel_desc_default(void)
+{
+    LnvDockPanelDesc d;
+    d.size = (uint32_t)sizeof(LnvDockPanelDesc);
+    d.panel_id = NULL;
+    d.title_utf8 = NULL;
+    d.content.id = 0u;
+    d.min_width_dip = 120.0f;
+    d.min_height_dip = 80.0f;
+    d.closable = true;
+    d.floatable = true;
+    return d;
+}
+
+/**
+ * Add a panel to `dock` relative to `anchor_panel_id` (`NULL` targets the default center group, or
+ * creates the first group when empty). Rejects self-anchor by UTF-8 bytes, invalid `zone`, non-finite
+ * `split_ratio` (finite values clamp to [0.05, 0.95]), duplicate `panel_id`, or unknown non-NULL anchor.
+ * @thread ui-thread
+ * @ownership Borrows `ui`, `desc`, and `anchor_panel_id`. Deep-copies `panel_id` and `title_utf8` and
+ *            takes ownership of `desc->content` ONLY when returning `LNV_OK`; on failure `desc->content`
+ *            remains caller-owned and workspace state is unchanged.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_ALREADY_EXISTS,
+ *         LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY,
+ *         or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_dock_space_add_panel(LnvUi *ui, LnvNode dock, const LnvDockPanelDesc *desc,
+                                           const char *anchor_panel_id, LnvDockDropZone zone,
+                                           float split_ratio);
+
+/**
+ * Remove the panel identified by `panel_id` from `dock`, collapsing empty groups/splits and
+ * destroying its owned content subtree. Safe to call reentrantly from DockSpace event callbacks.
+ * @thread ui-thread
+ * @ownership Borrows `ui` and `panel_id`; destroys the panel's owned content subtree.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_dock_space_remove_panel(LnvUi *ui, LnvNode dock, const char *panel_id);
+
+/**
+ * Make `panel_id` the active tab in its group and the active panel of `dock`.
+ * @thread ui-thread
+ * @ownership Borrows `ui` and `panel_id`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_dock_space_activate_panel(LnvUi *ui, LnvNode dock, const char *panel_id);
+
+/**
+ * Re-dock an existing panel `panel_id` relative to `anchor_panel_id` (`NULL` targets the default
+ * center group). Preserves existing layout atomically on any validation or allocation failure.
+ * @thread ui-thread
+ * @ownership Borrows `ui`, `panel_id`, and `anchor_panel_id`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED,
+ *         LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_dock_space_dock_panel(LnvUi *ui, LnvNode dock, const char *panel_id,
+                                            const char *anchor_panel_id, LnvDockDropZone zone,
+                                            float split_ratio);
+
+/**
+ * Query total number of registered panels in `dock`.
+ * @thread ui-thread
+ * @ownership Borrows `ui`; writes `*out_count`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_dock_space_panel_count(const LnvUi *ui, LnvNode dock, uint32_t *out_count);
+
+/**
+ * Copy the active panel's UTF-8 `panel_id` into `out_buf` (NUL-terminated). If `buf_cap` is too
+ * small, returns `LNV_ERR_LIMIT_EXCEEDED` and writes the required byte count (excluding NUL) to `*out_len`.
+ * @thread ui-thread
+ * @ownership Borrows `ui`; writes caller buffer `out_buf` and optional `*out_len`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED,
+ *         LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_dock_space_active_panel(const LnvUi *ui, LnvNode dock,
+                                              char *out_buf, size_t buf_cap, size_t *out_len);
+
 LNV_EXTERN_C_END
 
 #endif /* LUNIVECT_UI_PRO_H */

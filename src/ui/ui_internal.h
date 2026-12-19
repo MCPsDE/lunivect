@@ -578,6 +578,7 @@ extern const LnvWidgetClassDesc lnv_meta_widget_rich_text_;
 extern const LnvWidgetClassDesc lnv_meta_widget_tree_view_;
 extern const LnvWidgetClassDesc lnv_meta_widget_table_view_;
 extern const LnvWidgetClassDesc lnv_meta_widget_property_grid_;
+extern const LnvWidgetClassDesc lnv_meta_widget_dock_space_;
 extern const LnvWidgetClassDesc lnv_meta_widget_list_view_;
 extern const LnvWidgetClassDesc lnv_meta_widget_split_view_;
 extern const LnvWidgetClassDesc lnv_meta_widget_menu_;

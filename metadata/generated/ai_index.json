@@ -207,6 +207,26 @@
       "events": []
     },
     {
+      "name": "DockSpace",
+      "id": 41,
+      "base": "Control",
+      "abstract": false,
+      "category": "container",
+      "content": "none",
+      "summary": "Workspace docking container with arbitrary splits, tabbed groups, keyboard switching, and accessible tab/splitter roles.",
+      "properties": [
+        "tabBarHeight",
+        "splitterThickness",
+        "allowFloating",
+        "allowClose"
+      ],
+      "events": [
+        "onLayoutChange",
+        "onPanelClose",
+        "onActivePanelChange"
+      ]
+    },
+    {
       "name": "Grid",
       "id": 9,
       "base": "Control",

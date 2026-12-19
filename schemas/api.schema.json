@@ -14497,6 +14497,42 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_dock_space_add_panel",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_dock_space_add_panel(LnvUi *ui, LnvNode dock, const LnvDockPanelDesc *desc, const char *anchor_panel_id, LnvDockDropZone zone, float split_ratio);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_dock_space_remove_panel",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_dock_space_remove_panel(LnvUi *ui, LnvNode dock, const char *panel_id);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_dock_space_activate_panel",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_dock_space_activate_panel(LnvUi *ui, LnvNode dock, const char *panel_id);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_dock_space_dock_panel",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_dock_space_dock_panel(LnvUi *ui, LnvNode dock, const char *panel_id, const char *anchor_panel_id, LnvDockDropZone zone, float split_ratio);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_dock_space_panel_count",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_dock_space_panel_count(const LnvUi *ui, LnvNode dock, uint32_t *out_count);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_dock_space_active_panel",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_dock_space_active_panel(const LnvUi *ui, LnvNode dock, char *out_buf, size_t buf_cap, size_t *out_len);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_ui_register_widget_menu_separator",
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_menu_separator(LnvUi *ui);",
@@ -14549,6 +14585,12 @@
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_dock(LnvUi *ui);",
           "stability": "stable"
+        },
+        {
+          "name": "lnv_ui_register_widget_dock_space",
+          "header": "lunivect/ui_widgets.h",
+          "signature": "LNV_API LnvResult lnv_ui_register_widget_dock_space(LnvUi *ui);",
+          "stability": "experimental"
         },
         {
           "name": "lnv_ui_register_widget_grid",
@@ -15257,6 +15299,21 @@
         },
         {
           "name": "LnvPropertySourceVtbl",
+          "header": "lunivect/ui_pro.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvDockDropZone",
+          "header": "lunivect/ui_pro.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvDockEventArgs",
+          "header": "lunivect/ui_pro.h",
+          "stability": "experimental"
+        },
+        {
+          "name": "LnvDockPanelDesc",
           "header": "lunivect/ui_pro.h",
           "stability": "experimental"
         },
@@ -16912,6 +16969,66 @@
           "stability": "experimental"
         },
         {
+          "name": "LNV_DOCK_MAX_DEPTH",
+          "header": "lunivect/ui_pro.h",
+          "value": "32u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_DOCK_MAX_NODES",
+          "header": "lunivect/ui_pro.h",
+          "value": "1024u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_DOCK_MAX_PANELS",
+          "header": "lunivect/ui_pro.h",
+          "value": "256u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_DOCK_MAX_PANEL_ID_BYTES",
+          "header": "lunivect/ui_pro.h",
+          "value": "128u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_DOCK_MAX_TITLE_BYTES",
+          "header": "lunivect/ui_pro.h",
+          "value": "256u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_DOCK_DROP_CENTER",
+          "header": "lunivect/ui_pro.h",
+          "value": "0u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_DOCK_DROP_LEFT",
+          "header": "lunivect/ui_pro.h",
+          "value": "1u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_DOCK_DROP_RIGHT",
+          "header": "lunivect/ui_pro.h",
+          "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_DOCK_DROP_TOP",
+          "header": "lunivect/ui_pro.h",
+          "value": "3u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_DOCK_DROP_BOTTOM",
+          "header": "lunivect/ui_pro.h",
+          "value": "4u",
+          "stability": "experimental"
+        },
+        {
           "name": "LNV_WIDGET_NODE",
           "header": "lunivect/ui_widgets.h",
           "value": "1u",
@@ -17149,6 +17266,12 @@
           "name": "LNV_WIDGET_PROPERTY_GRID",
           "header": "lunivect/ui_widgets.h",
           "value": "40u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_WIDGET_DOCK_SPACE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "41u",
           "stability": "stable"
         },
         {
@@ -17998,6 +18121,24 @@
           "stability": "stable"
         },
         {
+          "name": "LNV_PROP_ALLOW_CLOSE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "142u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_ALLOW_FLOATING",
+          "header": "lunivect/ui_widgets.h",
+          "value": "143u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_PROP_TAB_BAR_HEIGHT",
+          "header": "lunivect/ui_widgets.h",
+          "value": "144u",
+          "stability": "stable"
+        },
+        {
           "name": "LNV_UI_EVENT_CLICK",
           "header": "lunivect/ui_widgets.h",
           "value": "14u",
@@ -18073,6 +18214,24 @@
           "name": "LNV_UI_EVENT_PROPERTY_CHANGE",
           "header": "lunivect/ui_widgets.h",
           "value": "266u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_EVENT_ACTIVE_PANEL_CHANGE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "267u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_EVENT_LAYOUT_CHANGE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "268u",
+          "stability": "stable"
+        },
+        {
+          "name": "LNV_UI_EVENT_PANEL_CLOSE",
+          "header": "lunivect/ui_widgets.h",
+          "value": "269u",
           "stability": "stable"
         }
       ]

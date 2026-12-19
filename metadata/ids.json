@@ -39,7 +39,8 @@
     "RichText": 37,
     "TableView": 38,
     "TreeView": 39,
-    "PropertyGrid": 40
+    "PropertyGrid": 40,
+    "DockSpace": 41
   },
   "properties": {
     "Absolute.bottom": 1,
@@ -182,7 +183,10 @@
     "showHeader": 138,
     "filterText": 139,
     "nameColumnRatio": 140,
-    "showDescriptions": 141
+    "showDescriptions": 141,
+    "allowClose": 142,
+    "allowFloating": 143,
+    "tabBarHeight": 144
   },
   "events": {
     "onChange": 256,
@@ -197,7 +201,10 @@
     "onTabChange": 263,
     "onTabCloseRequested": 264,
     "onSortRequest": 265,
-    "onPropertyChange": 266
+    "onPropertyChange": 266,
+    "onActivePanelChange": 267,
+    "onLayoutChange": 268,
+    "onPanelClose": 269
   },
   "custom_states": {}
 }
