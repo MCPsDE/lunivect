@@ -13,6 +13,7 @@
 #include "lnv_test.h"
 #include "lunivect/core.h"
 #include "lunivect/platform.h"
+#include "platform_internal.h"
 #if defined(LNV_TEST_PLATFORM_GPU)
 #  include "lunivect/gpu.h"
 #endif
@@ -26,6 +27,7 @@
 #  include <windows.h>
 #endif
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1414,6 +1416,522 @@ static void test_raw_input_conformance(void)
     sfx_destroy(&f);
 }
 
+static void test_multiwindow_metadata_and_mixed_dpi(void)
+{
+    SdlFx f;
+    LnvPlatformCaps caps;
+    LnvPlatformCapsEx cx;
+    LnvPlatformWindow *parent = NULL, *child = NULL, *old_w = NULL;
+    uint32_t dcount = 0u, i;
+    bool is_wayland;
+    bool is_headless;
+    bool expect_window_icon;
+    bool saw_primary = false;
+
+    SFX_INIT(&f);
+    lnv_platform_caps(f.p, &caps);
+    is_wayland = (strcmp(caps.video_driver, "wayland") == 0);
+    is_headless = (strcmp(caps.video_driver, "dummy") == 0 || strcmp(caps.video_driver, "offscreen") == 0);
+    /* Only Win32 and X11 expose true per-window icon support in SDL3 (KI-180): Cocoa mutates
+     * the global NSApp Dock icon and Wayland relies on an optional unqueryable protocol. */
+    expect_window_icon = (strcmp(caps.video_driver, "windows") == 0 || strcmp(caps.video_driver, "x11") == 0);
+
+    /* 1. Extended caps accurately reflect backend & Wayland/Cocoa/headless degradation. */
+    cx = lnv_platform_caps_ex_default();
+    LNV_CHECK_OK(lnv_platform_caps_ex(f.p, &cx));
+    LNV_CHECK_EQ_U64(cx.size, sizeof(LnvPlatformCapsEx));
+    LNV_CHECK_EQ_INT(cx.window_icon ? 1 : 0, expect_window_icon ? 1 : 0);
+    if (is_wayland) {
+        LNV_CHECK(!cx.window_position);
+        LNV_CHECK(!cx.window_always_on_top);
+        LNV_CHECK(!cx.window_icon);
+        LNV_CHECK(cx.window_parent_modal);
+    } else if (is_headless) {
+        LNV_CHECK(!cx.window_position);
+        LNV_CHECK(!cx.window_always_on_top);
+        LNV_CHECK(!cx.window_icon);
+        LNV_CHECK(!cx.window_parent_modal);
+    } else {
+        LNV_CHECK(cx.window_position);
+        LNV_CHECK(cx.window_always_on_top);
+        LNV_CHECK(cx.window_parent_modal);
+    }
+    LNV_CHECK(!cx.clipboard_mime && !cx.outgoing_dnd && !cx.tray && !cx.app_menu && !cx.system_prefs && !cx.system_locale);
+
+    /* 2. Old-ABI LnvPlatformWindowDesc size compatibility. */
+    {
+        LnvPlatformWindowDesc od;
+        memset(&od, 0, sizeof(od));
+        od.size = (uint32_t)LNV_SIZE_THROUGH(LnvPlatformWindowDesc, host_scale);
+        od.title = "sdl3-old-abi";
+        od.width = 240;
+        od.height = 180;
+        od.flags = LNV_PLATFORM_WINDOW_RESIZABLE | LNV_PLATFORM_WINDOW_HIDDEN;
+        LNV_CHECK_OK(lnv_platform_window_create(f.p, &od, &old_w));
+        LNV_REQUIRE(old_w != NULL);
+        lnv_platform_window_destroy(old_w);
+    }
+
+    /* 3. Extended displays (LnvDisplayInfoEx): non-overlapping topology & partial-size ABI. */
+    dcount = lnv_platform_display_count(f.p);
+    for (i = 0u; i < dcount; ++i) {
+        LnvDisplayInfoEx di = lnv_display_info_ex_default();
+        LnvDisplayInfoEx small_di;
+        LNV_CHECK_OK(lnv_platform_display_info_ex(f.p, i, &di));
+        LNV_CHECK(di.id != 0u);
+        LNV_CHECK(di.desktop_w > 0 && di.desktop_h > 0);
+        LNV_CHECK(di.pixel_w > 0 && di.pixel_h > 0);
+        LNV_CHECK(di.content_scale > 0.0f && isfinite(di.content_scale));
+        LNV_CHECK(di.coord_scale > 0.0f && isfinite(di.coord_scale));
+        if (di.primary) saw_primary = true;
+        memset(&small_di, 0x5Au, sizeof(small_di));
+        small_di.size = (uint32_t)LNV_SIZE_THROUGH(LnvDisplayInfoEx, id);
+        LNV_CHECK_OK(lnv_platform_display_info_ex(f.p, i, &small_di));
+        LNV_CHECK_EQ_U64(small_di.size, LNV_SIZE_THROUGH(LnvDisplayInfoEx, id));
+        LNV_CHECK_EQ_U64(small_di.id, di.id);
+    }
+    if (dcount > 0u) LNV_CHECK(saw_primary);
+    {
+        LnvDisplayInfoEx oob = lnv_display_info_ex_default();
+        oob.id = 0x12345678u;
+        LNV_CHECK_EQ_INT(lnv_platform_display_info_ex(f.p, dcount + 1u, &oob), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_U64(oob.id, 0x12345678u);
+    }
+
+    /* 4. Create parent + utility/modal child with min/max constraints, icon, always-on-top, and cycle guard. */
+    {
+        LnvPlatformWindowDesc pd = lnv_platform_window_desc_default();
+        pd.title = "parent-meta";
+        pd.width = 360;
+        pd.height = 240;
+        pd.flags = LNV_PLATFORM_WINDOW_RESIZABLE | LNV_PLATFORM_WINDOW_HIDDEN;
+        pd.min_width = 160;
+        pd.min_height = 120;
+        pd.max_width = 800;
+        pd.max_height = 600;
+        LNV_REQUIRE(lnv_platform_window_create(f.p, &pd, &parent) == LNV_OK && parent != NULL);
+    }
+    LNV_CHECK_OK(lnv_platform_window_set_min_size(parent, 180, 140));
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_max_size(parent, 100, 500), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_OK(lnv_platform_window_set_max_size(parent, 900, 700));
+    LNV_CHECK_OK(lnv_platform_window_set_min_size(parent, 0, 0));
+    LNV_CHECK_OK(lnv_platform_window_set_max_size(parent, 0, 0));
+
+    /* 4a. Mixed-DPI DIP min/max re-application on coords_per_dip change (100% -> 150% -> 100% and
+     * single-axis unlimited; KI-180). [400..500] x [300..360] forces non-overlapping intervals
+     * across 1.0x <-> 1.5x (600 > 500 and 500 < 600) to verify transition ordering. */
+    {
+        SDL_Window *psdl = (SDL_Window *)lnv_sdl_window_handle_for_test_(parent);
+        int gw = 0, gh = 0;
+        SDL_Event se;
+        LnvEvent ev;
+        LNV_REQUIRE(psdl != NULL);
+
+        lnv_sdl_set_scale_override_for_test_(parent, 1.0f);
+        LNV_CHECK_OK(lnv_platform_window_set_min_size(parent, 400, 300));
+        LNV_CHECK_OK(lnv_platform_window_set_max_size(parent, 500, 360));
+        LNV_CHECK(SDL_GetWindowMinimumSize(psdl, &gw, &gh) && gw == 400 && gh == 300);
+        LNV_CHECK(SDL_GetWindowMaximumSize(psdl, &gw, &gh) && gw == 500 && gh == 360);
+
+        lnv_sdl_set_scale_override_for_test_(parent, 1.5f);
+        memset(&se, 0, sizeof(se));
+        se.type = SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED;
+        se.window.windowID = SDL_GetWindowID(psdl);
+        SDL_PushEvent(&se);
+        while (lnv_platform_poll_event(f.p, &ev)) {
+        }
+        LNV_CHECK(SDL_GetWindowMinimumSize(psdl, &gw, &gh) && gw == 600 && gh == 450);
+        LNV_CHECK(SDL_GetWindowMaximumSize(psdl, &gw, &gh) && gw == 750 && gh == 540);
+
+        lnv_sdl_set_scale_override_for_test_(parent, 1.0f);
+        memset(&se, 0, sizeof(se));
+        se.type = SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED;
+        se.window.windowID = SDL_GetWindowID(psdl);
+        SDL_PushEvent(&se);
+        while (lnv_platform_poll_event(f.p, &ev)) {
+        }
+        LNV_CHECK(SDL_GetWindowMinimumSize(psdl, &gw, &gh) && gw == 400 && gh == 300);
+        LNV_CHECK(SDL_GetWindowMaximumSize(psdl, &gw, &gh) && gw == 500 && gh == 360);
+
+        /* Single-axis unlimited: min=(320, 0), max=(0, 440) across 100% -> 150% -> 100%, then clear. */
+        LNV_CHECK_OK(lnv_platform_window_set_min_size(parent, 320, 0));
+        LNV_CHECK_OK(lnv_platform_window_set_max_size(parent, 0, 440));
+        LNV_CHECK(SDL_GetWindowMinimumSize(psdl, &gw, &gh) && gw == 320 && gh == 0);
+        LNV_CHECK(SDL_GetWindowMaximumSize(psdl, &gw, &gh) && gw == 0 && gh == 440);
+
+        lnv_sdl_set_scale_override_for_test_(parent, 1.5f);
+        memset(&se, 0, sizeof(se));
+        se.type = SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED;
+        se.window.windowID = SDL_GetWindowID(psdl);
+        SDL_PushEvent(&se);
+        while (lnv_platform_poll_event(f.p, &ev)) {
+        }
+        LNV_CHECK(SDL_GetWindowMinimumSize(psdl, &gw, &gh) && gw == 480 && gh == 0);
+        LNV_CHECK(SDL_GetWindowMaximumSize(psdl, &gw, &gh) && gw == 0 && gh == 660);
+
+        lnv_sdl_set_scale_override_for_test_(parent, 1.0f);
+        memset(&se, 0, sizeof(se));
+        se.type = SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED;
+        se.window.windowID = SDL_GetWindowID(psdl);
+        SDL_PushEvent(&se);
+        while (lnv_platform_poll_event(f.p, &ev)) {
+        }
+        LNV_CHECK(SDL_GetWindowMinimumSize(psdl, &gw, &gh) && gw == 320 && gh == 0);
+        LNV_CHECK(SDL_GetWindowMaximumSize(psdl, &gw, &gh) && gw == 0 && gh == 440);
+
+        LNV_CHECK_OK(lnv_platform_window_set_min_size(parent, 0, 0));
+        LNV_CHECK_OK(lnv_platform_window_set_max_size(parent, 0, 0));
+        LNV_CHECK(SDL_GetWindowMinimumSize(psdl, &gw, &gh) && gw == 0 && gh == 0);
+        LNV_CHECK(SDL_GetWindowMaximumSize(psdl, &gw, &gh) && gw == 0 && gh == 0);
+        lnv_sdl_set_scale_override_for_test_(parent, 0.0f);
+    }
+
+    /* Multi-resolution icon (16x16 + 32x32 RGBA8): strict capability vs actual result check (KI-180). */
+    {
+        uint8_t px16[16u * 16u * 4u];
+        uint8_t px32[32u * 32u * 4u];
+        LnvPlatformIcon icons[2];
+        LnvResult ir;
+        memset(px16, 0xCC, sizeof(px16));
+        memset(px32, 0x88, sizeof(px32));
+        icons[0].width = 16u; icons[0].height = 16u; icons[0].rgba8 = px16;
+        icons[1].width = 32u; icons[1].height = 32u; icons[1].rgba8 = px32;
+        ir = lnv_platform_window_set_icon(parent, icons, 2u);
+        if (cx.window_icon) {
+            LNV_CHECK_EQ_INT(ir, LNV_OK);
+        } else {
+            LNV_CHECK_EQ_INT(ir, LNV_ERR_UNSUPPORTED);
+        }
+#if defined(_WIN32)
+        if (cx.window_icon && ir == LNV_OK) {
+            LNV_CHECK_OK(lnv_platform_window_set_icon(parent, NULL, 0u));
+        }
+#endif
+    }
+
+    /* Creation vs caps_ex consistency for ALWAYS_ON_TOP (KI-180). */
+    {
+        LnvPlatformWindowDesc td = lnv_platform_window_desc_default();
+        LnvPlatformWindow *top_w = NULL;
+        LnvResult tr;
+        td.title = "topmost-create";
+        td.width = 200;
+        td.height = 140;
+        td.flags = LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP | LNV_PLATFORM_WINDOW_HIDDEN;
+        tr = lnv_platform_window_create(f.p, &td, &top_w);
+        if (cx.window_always_on_top) {
+            LNV_CHECK_EQ_INT(tr, LNV_OK);
+            LNV_REQUIRE(top_w != NULL);
+            LNV_CHECK(lnv_platform_window_is_always_on_top(top_w));
+            lnv_platform_window_destroy(top_w);
+        } else {
+            LNV_CHECK_EQ_INT(tr, LNV_ERR_UNSUPPORTED);
+            LNV_CHECK(top_w == NULL);
+        }
+    }
+
+    if (cx.window_always_on_top) {
+        LNV_CHECK_OK(lnv_platform_window_set_always_on_top(parent, true));
+        LNV_CHECK(lnv_platform_window_is_always_on_top(parent));
+        LNV_CHECK_OK(lnv_platform_window_set_always_on_top(parent, false));
+        LNV_CHECK(!lnv_platform_window_is_always_on_top(parent));
+    } else {
+        LNV_CHECK_EQ_INT(lnv_platform_window_set_always_on_top(parent, true), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK(!lnv_platform_window_is_always_on_top(parent));
+    }
+
+    if (dcount > 0u) {
+        uint32_t did = lnv_platform_window_display_id(parent);
+        LNV_CHECK(did != 0u || is_wayland);
+    }
+
+    /* Child window with parent + modal + utility; verify cycle guard, parent clear clears modal, and parent destroy detaches cleanly. */
+    if (cx.window_parent_modal) {
+        LnvPlatformWindowDesc cd = lnv_platform_window_desc_default();
+        cd.title = "child-modal";
+        cd.width = 220;
+        cd.height = 140;
+        cd.flags = LNV_PLATFORM_WINDOW_UTILITY | LNV_PLATFORM_WINDOW_MODAL | LNV_PLATFORM_WINDOW_HIDDEN;
+        cd.parent = parent;
+        LNV_REQUIRE(lnv_platform_window_create(f.p, &cd, &child) == LNV_OK && child != NULL);
+        /* Ancestor cycle rejected: parent cannot become child of its own child. */
+        LNV_CHECK_EQ_INT(lnv_platform_window_set_parent(parent, child), LNV_ERR_INVALID_ARGUMENT);
+        /* Clearing parent automatically clears modal state first. */
+        LNV_CHECK_OK(lnv_platform_window_set_parent(child, NULL));
+        LNV_CHECK_EQ_INT(lnv_platform_window_set_modal(child, true), LNV_ERR_PRECONDITION);
+        /* Re-attach parent + modal, then destroy parent FIRST: child must detach safely without UAF. */
+        LNV_CHECK_OK(lnv_platform_window_set_parent(child, parent));
+        LNV_CHECK_OK(lnv_platform_window_set_modal(child, true));
+    } else {
+        LnvPlatformWindowDesc cd = lnv_platform_window_desc_default();
+        LnvPlatformWindow *bad_c = NULL;
+        cd.title = "headless-child-reject";
+        cd.width = 180;
+        cd.height = 120;
+        cd.flags = LNV_PLATFORM_WINDOW_HIDDEN;
+        cd.parent = parent;
+        LNV_CHECK_EQ_INT(lnv_platform_window_create(f.p, &cd, &bad_c), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK(bad_c == NULL);
+    }
+
+    /* 5. Window position & mixed-DPI client<->desktop conversion (incl. negative symmetric rounding & overflow). */
+    if (is_wayland) {
+        int32_t px = 42, py = 84;
+        float fx = 1.25f, fy = 2.5f;
+        LNV_CHECK_EQ_INT(lnv_platform_window_get_position(parent, &px, &py), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK(px == 42 && py == 84);
+        LNV_CHECK_EQ_INT(lnv_platform_window_set_position(parent, 100, 100), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK_EQ_INT(lnv_platform_window_client_to_desktop(parent, 10.0f, 20.0f, &px, &py), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK(px == 42 && py == 84);
+        LNV_CHECK_EQ_INT(lnv_platform_window_desktop_to_client(parent, 100, 200, &fx, &fy), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK(fx == 1.25f && fy == 2.5f);
+    } else if (cx.window_position) {
+        int32_t ox = 0, oy = 0, dx = 0, dy = 0;
+        float lx = 0.0f, ly = 0.0f;
+        float coord_scale = 1.0f;
+        float tol;
+
+        LNV_CHECK_OK(lnv_platform_window_get_position(parent, &ox, &oy));
+        /* Derive exact coord_scale via delta of 1000 DIP. */
+        {
+            int32_t dx0 = 0, dx1000 = 0;
+            LNV_CHECK_OK(lnv_platform_window_client_to_desktop(parent, 0.0f, 0.0f, &dx0, NULL));
+            LNV_CHECK_OK(lnv_platform_window_client_to_desktop(parent, 1000.0f, 0.0f, &dx1000, NULL));
+            LNV_CHECK_EQ_INT(dx0, ox);
+            coord_scale = (float)(dx1000 - dx0) / 1000.0f;
+            LNV_CHECK(coord_scale > 0.0f);
+        }
+        tol = 0.5f / coord_scale + 1e-4f;
+
+        /* Symmetric half-away-from-zero rounding on positive and negative virtual desktop coordinates.
+         * Search even integer bases so exact binary float inputs hit 0-ULP .5 midpoints at any
+         * standard scale factor (1.0, 1.25, 1.5, 1.75, 2.0, ...), distinguishing half-away-from-zero
+         * from both floor(v + 0.5) and round-half-to-even. */
+        {
+            int neg_exact_hits = 0, pos_exact_hits = 0;
+            int32_t m;
+            for (m = -100; m >= -120; m -= 2) {
+                double target = (double)m - 0.5;
+                float local_x = (float)((target - (double)ox) / (double)coord_scale);
+                double exact = (double)ox + (double)local_x * (double)coord_scale;
+                if (exact == target) {
+                    int32_t got_x = 0;
+                    LNV_CHECK_OK(lnv_platform_window_client_to_desktop(parent, local_x, 0.0f, &got_x, NULL));
+                    LNV_CHECK_EQ_INT(got_x, m - 1);
+                    neg_exact_hits++;
+                }
+            }
+            for (m = 100; m <= 120; m += 2) {
+                double target = (double)m + 0.5;
+                float local_x = (float)((target - (double)ox) / (double)coord_scale);
+                double exact = (double)ox + (double)local_x * (double)coord_scale;
+                if (exact == target) {
+                    int32_t got_x = 0;
+                    LNV_CHECK_OK(lnv_platform_window_client_to_desktop(parent, local_x, 0.0f, &got_x, NULL));
+                    LNV_CHECK_EQ_INT(got_x, m + 1);
+                    pos_exact_hits++;
+                }
+            }
+            LNV_CHECK(neg_exact_hits > 0 && pos_exact_hits > 0);
+            /* Sub-half points round toward zero. */
+            {
+                float lx_neg = (float)((-100.4 - (double)ox) / (double)coord_scale);
+                float lx_pos = (float)((100.4 - (double)ox) / (double)coord_scale);
+                int32_t gx_neg = 0, gx_pos = 0;
+                LNV_CHECK_OK(lnv_platform_window_client_to_desktop(parent, lx_neg, 0.0f, &gx_neg, NULL));
+                LNV_CHECK_OK(lnv_platform_window_client_to_desktop(parent, lx_pos, 0.0f, &gx_pos, NULL));
+                LNV_CHECK_EQ_INT(gx_neg, -100);
+                LNV_CHECK_EQ_INT(gx_pos, 100);
+            }
+        }
+
+        /* LNV_EVENT_WINDOW_MOVED preserves existing DIP semantics (RFC-0026 §2.2). */
+        {
+            SDL_Event se;
+            LnvEvent ev;
+            bool saw_moved = false;
+            SDL_Window *sw = NULL;
+            SDL_Window **wins = SDL_GetWindows(NULL);
+            if (wins != NULL) {
+                size_t wi;
+                for (wi = 0u; wins[wi] != NULL; ++wi) {
+                    int wx = 0, wy = 0;
+                    if (SDL_GetWindowPosition(wins[wi], &wx, &wy) && wx == ox && wy == oy) {
+                        sw = wins[wi];
+                        break;
+                    }
+                }
+                SDL_free(wins);
+            }
+            if (sw != NULL) {
+                memset(&se, 0, sizeof(se));
+                se.type = SDL_EVENT_WINDOW_MOVED;
+                se.window.windowID = SDL_GetWindowID(sw);
+                se.window.data1 = 300;
+                se.window.data2 = 450;
+                SDL_PushEvent(&se);
+                while (lnv_platform_poll_event(f.p, &ev)) {
+                    if (ev.type == LNV_EVENT_WINDOW_MOVED && ev.window_id == lnv_platform_window_id(parent)) {
+                        int32_t exp_x = (int32_t)(300.0f / coord_scale);
+                        int32_t exp_y = (int32_t)(450.0f / coord_scale);
+                        LNV_CHECK_EQ_INT(ev.u.window.x, exp_x);
+                        LNV_CHECK_EQ_INT(ev.u.window.y, exp_y);
+                        saw_moved = true;
+                        break;
+                    }
+                }
+                LNV_CHECK(saw_moved);
+            }
+        }
+
+        /* Forward & reverse round-trip error bounds (RFC-0026 §2.2). */
+        {
+            static const float k_samples[5] = {-250.3f, -12.75f, 0.0f, 37.33f, 512.6f};
+            size_t si;
+            for (si = 0u; si < 5u; ++si) {
+                float sx = k_samples[si], sy = k_samples[4u - si];
+                int32_t dxx = 0, dyy = 0;
+                LNV_CHECK_OK(lnv_platform_window_client_to_desktop(parent, sx, sy, &dx, &dy));
+                LNV_CHECK_OK(lnv_platform_window_desktop_to_client(parent, dx, dy, &lx, &ly));
+                LNV_CHECK(fabsf(lx - sx) <= tol);
+                LNV_CHECK(fabsf(ly - sy) <= tol);
+                LNV_CHECK_OK(lnv_platform_window_client_to_desktop(parent, lx, ly, &dxx, &dyy));
+                LNV_CHECK(abs(dxx - dx) <= 1 && abs(dyy - dy) <= 1);
+            }
+        }
+
+        /* Non-finite & int32 overflow rejected without touching outputs. */
+        dx = 555; dy = 666;
+        LNV_CHECK_EQ_INT(lnv_platform_window_client_to_desktop(parent, NAN, 0.0f, &dx, &dy), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK(dx == 555 && dy == 666);
+        LNV_CHECK_EQ_INT(lnv_platform_window_client_to_desktop(parent, 1e12f, 0.0f, &dx, &dy), LNV_ERR_OVERFLOW);
+        LNV_CHECK(dx == 555 && dy == 666);
+        LNV_CHECK_EQ_INT(lnv_platform_window_client_to_desktop(parent, -1e12f, 0.0f, &dx, &dy), LNV_ERR_OVERFLOW);
+        LNV_CHECK(dx == 555 && dy == 666);
+    }
+
+    /* Destroy parent BEFORE child to prove child detachment & clean subsequent destruction. */
+    lnv_platform_window_destroy(parent);
+    if (child != NULL) {
+        SDL_Window *csdl = (SDL_Window *)lnv_sdl_window_handle_for_test_(child);
+        LNV_CHECK(!child->native_lost);
+        LNV_CHECK(csdl != NULL && SDL_GetWindowParent(csdl) == NULL);
+        LNV_CHECK_EQ_INT(lnv_platform_window_set_modal(child, true), LNV_ERR_PRECONDITION);
+        LNV_CHECK_OK(lnv_platform_window_set_title(child, "detached-child-still-usable"));
+        LNV_CHECK_OK(lnv_platform_window_set_min_size(child, 120, 90));
+        lnv_platform_window_destroy(child);
+    }
+
+    /* Real SDL3 parent-destroy detach failure safety (KI-180): inject modal-clear and
+     * parent-clear failures to verify SDL_DestroyWindow's recursive child destruction never
+     * leaves a dangling SDL_Window* or causes double-destroy under ASan. */
+    if (cx.window_parent_modal) {
+        uint32_t mode;
+        for (mode = 1u; mode <= 2u; ++mode) {
+            LnvPlatformWindow *p2 = NULL, *c2 = NULL;
+            LnvPlatformWindowDesc d2 = lnv_platform_window_desc_default();
+            d2.title = "sdl3-detach-fail-parent";
+            d2.width = 240;
+            d2.height = 160;
+            d2.flags = LNV_PLATFORM_WINDOW_HIDDEN;
+            LNV_REQUIRE(lnv_platform_window_create(f.p, &d2, &p2) == LNV_OK && p2 != NULL);
+            d2.title = "sdl3-detach-fail-child";
+            d2.parent = p2;
+            d2.flags = LNV_PLATFORM_WINDOW_MODAL | LNV_PLATFORM_WINDOW_HIDDEN;
+            LNV_REQUIRE(lnv_platform_window_create(f.p, &d2, &c2) == LNV_OK && c2 != NULL);
+
+            lnv_sdl_set_detach_fail_for_test_(f.p, mode);
+            lnv_platform_window_destroy(p2);
+            lnv_sdl_set_detach_fail_for_test_(f.p, 0u);
+
+            LNV_CHECK(c2->native_lost);
+            LNV_CHECK(lnv_sdl_window_handle_for_test_(c2) == NULL);
+            LNV_CHECK_EQ_INT(lnv_platform_window_set_title(c2, "lost-child"), LNV_ERR_IO);
+            LNV_CHECK_EQ_INT(lnv_platform_window_set_min_size(c2, 100, 80), LNV_ERR_IO);
+            LNV_CHECK_EQ_INT(lnv_platform_window_set_parent(c2, NULL), LNV_ERR_IO);
+            LNV_CHECK_EQ_INT(lnv_platform_window_set_modal(c2, false), LNV_ERR_IO);
+            lnv_platform_window_destroy(c2);
+        }
+    }
+    sfx_destroy(&f);
+}
+
+/* KI-180 (rev 2): real SDL3 deep parent chain (> 256 levels) with non-leaf re-parenting and
+ * continuous detach failure must iteratively invalidate every native descendant without hitting
+ * 64/256 cutoffs, drop queued events, and avoid dangling SDL_Window* or double-destroy. */
+static void test_deep_parent_chain_detach_failure(void)
+{
+    SdlFx f;
+    LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
+    LnvPlatformWindow *chain_a[135];
+    LnvPlatformWindow *chain_b[135];
+    LnvEvent ev, got;
+    uint32_t i;
+
+    SFX_INIT(&f);
+    LNV_CHECK_OK(lnv_platform_caps_ex(f.p, &cx));
+    if (!cx.window_parent_modal) {
+        sfx_destroy(&f);
+        return;
+    }
+
+    for (i = 0u; i < 135u; ++i) {
+        LnvPlatformWindowDesc d = lnv_platform_window_desc_default();
+        d.title = "sdl3-deep-a";
+        d.width = 160;
+        d.height = 120;
+        d.flags = LNV_PLATFORM_WINDOW_HIDDEN;
+        d.parent = (i == 0u) ? NULL : chain_a[i - 1u];
+        LNV_REQUIRE(lnv_platform_window_create(f.p, &d, &chain_a[i]) == LNV_OK && chain_a[i] != NULL);
+    }
+    for (i = 0u; i < 135u; ++i) {
+        LnvPlatformWindowDesc d = lnv_platform_window_desc_default();
+        d.title = "sdl3-deep-b";
+        d.width = 160;
+        d.height = 120;
+        d.flags = LNV_PLATFORM_WINDOW_HIDDEN;
+        d.parent = (i == 0u) ? NULL : chain_b[i - 1u];
+        LNV_REQUIRE(lnv_platform_window_create(f.p, &d, &chain_b[i]) == LNV_OK && chain_b[i] != NULL);
+    }
+    /* Re-parent non-leaf chain_b[0] under chain_a[134] -> 270-level chain (> 256). */
+    LNV_REQUIRE(lnv_platform_window_set_parent(chain_b[0], chain_a[134]) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_parent(chain_a[0], chain_b[134]), LNV_ERR_INVALID_ARGUMENT);
+
+    /* Queue pending event for deepest descendant (depth 269). */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_WINDOW_EXPOSED;
+    ev.window_id = lnv_platform_window_id(chain_b[134]);
+    LNV_CHECK_OK(lnv_platform_push_event(f.p, &ev));
+
+    /* Destroy root while set_parent(NULL) continuously fails. */
+    lnv_sdl_set_detach_fail_for_test_(f.p, 2u);
+    lnv_platform_window_destroy(chain_a[0]);
+    lnv_sdl_set_detach_fail_for_test_(f.p, 0u);
+
+    for (i = 1u; i < 135u; ++i) {
+        LNV_CHECK(chain_a[i]->native_lost);
+        LNV_CHECK(chain_a[i]->parent == NULL);
+        LNV_CHECK(lnv_sdl_window_handle_for_test_(chain_a[i]) == NULL);
+    }
+    for (i = 0u; i < 135u; ++i) {
+        LNV_CHECK(chain_b[i]->native_lost);
+        LNV_CHECK(chain_b[i]->parent == NULL);
+        LNV_CHECK(lnv_sdl_window_handle_for_test_(chain_b[i]) == NULL);
+    }
+
+    /* Pending event for invalidated deep descendant must not be delivered. */
+    while (lnv_platform_poll_event(f.p, &got)) {
+        LNV_CHECK(got.window_id != lnv_platform_window_id(chain_b[134]));
+    }
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_title(chain_b[134], "dead-deep"), LNV_ERR_IO);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_min_size(chain_b[134], 100, 80), LNV_ERR_IO);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_parent(chain_b[134], NULL), LNV_ERR_IO);
+
+    for (i = 135u; i > 0u; --i) lnv_platform_window_destroy(chain_b[i - 1u]);
+    for (i = 1u; i < 135u; ++i) lnv_platform_window_destroy(chain_a[i]);
+    sfx_destroy(&f);
+}
+
 LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.caps_and_displays", test_caps_and_displays},
     {"conformance.platform.window_lifecycle_1000", test_window_lifecycle_1000},
@@ -1431,6 +1949,8 @@ LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.custom_chrome", test_custom_chrome},
     {"conformance.platform.live_resize", test_live_resize},
     {"conformance.platform.raw_input", test_raw_input_conformance},
+    {"conformance.platform.multiwindow_metadata_and_mixed_dpi", test_multiwindow_metadata_and_mixed_dpi},
+    {"conformance.platform.deep_parent_chain_detach_failure", test_deep_parent_chain_detach_failure},
 #if defined(LNV_TEST_PLATFORM_GPU)
     {"conformance.platform.gpu_swapchain", test_gpu_swapchain_on_window},
 #endif

@@ -1080,12 +1080,23 @@ LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **
     if (w == NULL) return lnv_context_fail(app->ctx, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
     memset(w, 0, sizeof(*w));
     w->app = app;
-    memset(&pd, 0, sizeof(pd));
-    pd.size = (uint32_t)sizeof(pd);
+    pd = lnv_platform_window_desc_default();
     pd.title = desc->title;
     pd.width = desc->width;
     pd.height = desc->height;
     pd.flags = desc->flags;
+    if (LNV_DESC_HAS(desc, LnvWindowDesc, parent) && desc->parent != NULL) {
+        if (desc->parent->app != app || desc->parent->dead || desc->parent->pw == NULL) {
+            lnv_free(app->allocator, w, sizeof(LnvWindow), LNV_ALIGNOF(LnvWindow));
+            return lnv_context_fail(app->ctx, LNV_ERR_INVALID_ARGUMENT,
+                                    "%s: parent window does not belong to this app or is already destroyed", fn);
+        }
+        pd.parent = desc->parent->pw;
+    }
+    if (LNV_DESC_HAS(desc, LnvWindowDesc, min_width)) pd.min_width = desc->min_width;
+    if (LNV_DESC_HAS(desc, LnvWindowDesc, min_height)) pd.min_height = desc->min_height;
+    if (LNV_DESC_HAS(desc, LnvWindowDesc, max_width)) pd.max_width = desc->max_width;
+    if (LNV_DESC_HAS(desc, LnvWindowDesc, max_height)) pd.max_height = desc->max_height;
     r = lnv_platform_window_create(app->platform, &pd, &w->pw);
     if (r == LNV_OK) {
         lnv_context_log(app->ctx, LNV_LOG_TRACE, "app.startup", __FILE__, __LINE__, "window_created");

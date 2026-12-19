@@ -47,16 +47,38 @@ typedef struct LnvPlatformBackendIface {
     /* Optional addition (RFC-0017 §4.1): NULL returns LNV_ERR_UNSUPPORTED. */
     LnvResult (*window_set_a11y_get_object)(LnvPlatform *p, LnvPlatformWindow *w,
                                             LnvPlatformA11yGetObjectFn fn, void *user);
+    /* Optional additions (RFC-0026 §2.1-2.2): NULL returns LNV_ERR_UNSUPPORTED (or false/0). */
+    void (*caps_ex)(const LnvPlatform *p, LnvPlatformCapsEx *out);
+    LnvResult (*window_get_position)(const LnvPlatform *p, const LnvPlatformWindow *w, int32_t *out_x, int32_t *out_y);
+    LnvResult (*window_set_position)(LnvPlatform *p, LnvPlatformWindow *w, int32_t x, int32_t y);
+    LnvResult (*window_set_min_size)(LnvPlatform *p, LnvPlatformWindow *w, int32_t min_w_dip, int32_t min_h_dip);
+    LnvResult (*window_set_max_size)(LnvPlatform *p, LnvPlatformWindow *w, int32_t max_w_dip, int32_t max_h_dip);
+    LnvResult (*window_set_icon)(LnvPlatform *p, LnvPlatformWindow *w, const LnvPlatformIcon *icons, uint32_t count);
+    LnvResult (*window_set_always_on_top)(LnvPlatform *p, LnvPlatformWindow *w, bool on_top);
+    bool (*window_is_always_on_top)(const LnvPlatform *p, const LnvPlatformWindow *w);
+    LnvResult (*window_set_parent)(LnvPlatform *p, LnvPlatformWindow *w, LnvPlatformWindow *parent);
+    LnvResult (*window_set_modal)(LnvPlatform *p, LnvPlatformWindow *w, bool modal);
+    uint32_t (*window_display_id)(const LnvPlatform *p, const LnvPlatformWindow *w);
+    LnvResult (*window_coord_frame)(const LnvPlatform *p, const LnvPlatformWindow *w,
+                                    int32_t *out_origin_x, int32_t *out_origin_y, float *out_coord_scale);
+    LnvResult (*display_info_ex)(LnvPlatform *p, uint32_t index, LnvDisplayInfoEx *out);
 } LnvPlatformBackendIface;
 
 struct LnvPlatformWindow {
     LnvPlatform *platform;
     LnvPlatformWindow *next;
+    LnvPlatformWindow *parent;         /* non-owning parent window (RFC-0026 §2.1) */
     uint32_t id;
     LnvPlatformWindowFlags flags;
     int32_t width, height;             /* DIP, as of the last delivered RESIZED event */
     int32_t pixel_width, pixel_height;
+    int32_t min_width, min_height;     /* DIP, 0 = unlimited */
+    int32_t max_width, max_height;     /* DIP, 0 = unlimited */
     float scale;                       /* pixels per DIP */
+    bool always_on_top;
+    bool modal;
+    bool native_lost;                  /* parent destroy could not detach native child; handle is dead */
+    bool detach_losing;                /* transient iterative mark during lnv_platform_window_destroy */
     LnvNativeSurface surface;
     LnvSystemCursor cursor;
     LnvPlatformHitTestFn hit_test_fn;
@@ -133,6 +155,7 @@ LnvResult lnv_platform_fail_(const LnvPlatform *p, LnvResult r, const char *fmt,
 LnvResult lnv_platform_queue_event_(LnvPlatform *p, const LnvEvent *ev, const char *const *strings, uint32_t count);
 bool lnv_platform_queue_empty_(const LnvPlatform *p);
 LnvPlatformWindow *lnv_platform_find_window_(const LnvPlatform *p, uint32_t id);
+void lnv_platform_drop_window_events_(LnvPlatform *p, uint32_t window_id);
 /* The wait used by backends without their own: sleeps until lnv_platform_wake or the timeout. */
 void lnv_platform_wait_wake_(LnvPlatform *p, int64_t timeout_ns);
 void lnv_platform_signal_wake_(LnvPlatform *p);
@@ -153,8 +176,13 @@ void lnv_platform_raw_input_win32_stop_(LnvPlatform *p);
 
 /* ---- Backends ---------------------------------------------------------------------------------- */
 LnvResult lnv_platform_host_init_(LnvPlatform *p);
-#if defined(LNV_PLATFORM_HAS_SDL3)
+#if defined(LNV_PLATFORM_HAS_SDL3) || defined(LNV_TEST_PLATFORM_SDL3)
 LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc);
+/* Internal test hooks (not LNV_API; used only by tests/conformance/platform/test_platform_sdl3.c). */
+void lnv_sdl_set_scale_override_for_test_(LnvPlatformWindow *w, float coords_per_dip);
+/* bit 0 (1u): fail window_set_modal(false); bit 1 (2u): fail window_set_parent(NULL). */
+void lnv_sdl_set_detach_fail_for_test_(LnvPlatform *p, uint32_t mask);
+void *lnv_sdl_window_handle_for_test_(const LnvPlatformWindow *w);
 #endif
 
 #endif /* LUNIVECT_SRC_PLATFORM_INTERNAL_H */

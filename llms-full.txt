@@ -19,7 +19,7 @@
   - [Module image](#module-image) (5 functions, 6 types)
   - [Module layout](#module-layout) (15 functions, 11 types)
   - [Module media](#module-media) (66 functions, 57 types)
-  - [Module platform](#module-platform) (42 functions, 24 types)
+  - [Module platform](#module-platform) (56 functions, 27 types)
   - [Module render2d](#module-render2d) (42 functions, 24 types)
   - [Module render3d](#module-render3d) (30 functions, 39 types)
   - [Module scene3d](#module-scene3d) (32 functions, 13 types)
@@ -1369,12 +1369,13 @@ LNV_API LnvResult lnv_media_player_step_manual(LnvMediaPlayer *player, uint32_t 
 
 Headers: `lunivect/platform.h`
 
-Types: `LnvPlatform`, `LnvPlatformWindow`, `LnvPlatformBackend`, `LnvPlatformHostServices`, `LnvPlatformDesc`, `LnvEventTimeSource`, `LnvPlatformCaps`, `LnvPlatformLiveResizeFn`, `LnvPlatformWindowFlags`, `LnvPlatformWindowDesc`, `LnvPlatformHitTestFn`, `LnvPlatformA11yGetObjectFn`, `LnvFileDialogKind`, `LnvFileDialogFilter`, `LnvFileDialogDesc`, `LnvDisplayInfo`, `LnvSystemTheme`, `LnvRawInputDeviceMask`, `LnvRawInputFlags`, `LnvRawInputTimestampSource`, `LnvPlatformRawInputCaps`, `LnvRawInputDesc`, `LnvRawInputEvent`, `LnvRawInputStats`
+Types: `LnvPlatform`, `LnvPlatformWindow`, `LnvPlatformBackend`, `LnvPlatformHostServices`, `LnvPlatformDesc`, `LnvEventTimeSource`, `LnvPlatformCaps`, `LnvPlatformCapsEx`, `LnvPlatformLiveResizeFn`, `LnvPlatformWindowFlags`, `LnvPlatformWindowDesc`, `LnvPlatformHitTestFn`, `LnvPlatformA11yGetObjectFn`, `LnvPlatformIcon`, `LnvFileDialogKind`, `LnvFileDialogFilter`, `LnvFileDialogDesc`, `LnvDisplayInfo`, `LnvDisplayInfoEx`, `LnvSystemTheme`, `LnvRawInputDeviceMask`, `LnvRawInputFlags`, `LnvRawInputTimestampSource`, `LnvPlatformRawInputCaps`, `LnvRawInputDesc`, `LnvRawInputEvent`, `LnvRawInputStats`
 
 ```c
 LNV_API LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *desc, LnvPlatform **out_platform);;
 LNV_API void lnv_platform_destroy(LnvPlatform *platform);;
 LNV_API void lnv_platform_caps(const LnvPlatform *platform, LnvPlatformCaps *out_caps);;
+LNV_API LnvResult lnv_platform_caps_ex(const LnvPlatform *platform, LnvPlatformCapsEx *out_caps);;
 LNV_API bool lnv_platform_poll_event(LnvPlatform *platform, LnvEvent *out);;
 LNV_API bool lnv_platform_wait_event(LnvPlatform *platform, int64_t timeout_ns, LnvEvent *out);;
 LNV_API void lnv_platform_wake(LnvPlatform *platform);;
@@ -1401,11 +1402,24 @@ LNV_API LnvResult lnv_platform_window_set_text_input(LnvPlatformWindow *window, 
 LNV_API LnvResult lnv_platform_window_set_cursor(LnvPlatformWindow *window, LnvSystemCursor cursor);;
 LNV_API LnvResult lnv_platform_window_set_hit_test(LnvPlatformWindow *window, LnvPlatformHitTestFn fn, void *user);;
 LNV_API LnvResult lnv_platform_window_set_a11y_get_object(LnvPlatformWindow *window, LnvPlatformA11yGetObjectFn fn, void *user);;
+LNV_API LnvResult lnv_platform_window_get_position(const LnvPlatformWindow *window, int32_t *out_x, int32_t *out_y);;
+LNV_API LnvResult lnv_platform_window_set_position(LnvPlatformWindow *window, int32_t x, int32_t y);;
+LNV_API LnvResult lnv_platform_window_set_min_size(LnvPlatformWindow *window, int32_t min_w_dip, int32_t min_h_dip);;
+LNV_API LnvResult lnv_platform_window_set_max_size(LnvPlatformWindow *window, int32_t max_w_dip, int32_t max_h_dip);;
+LNV_API LnvResult lnv_platform_window_set_icon(LnvPlatformWindow *window, const LnvPlatformIcon *icons, uint32_t count);;
+LNV_API LnvResult lnv_platform_window_set_always_on_top(LnvPlatformWindow *window, bool on_top);;
+LNV_API bool lnv_platform_window_is_always_on_top(const LnvPlatformWindow *window);;
+LNV_API LnvResult lnv_platform_window_set_parent(LnvPlatformWindow *window, LnvPlatformWindow *parent);;
+LNV_API LnvResult lnv_platform_window_set_modal(LnvPlatformWindow *window, bool modal);;
+LNV_API uint32_t lnv_platform_window_display_id(const LnvPlatformWindow *window);;
+LNV_API LnvResult lnv_platform_window_client_to_desktop(const LnvPlatformWindow *window, float local_x_dip, float local_y_dip, int32_t *out_desktop_x, int32_t *out_desktop_y);;
+LNV_API LnvResult lnv_platform_window_desktop_to_client(const LnvPlatformWindow *window, int32_t desktop_x, int32_t desktop_y, float *out_local_x_dip, float *out_local_y_dip);;
 LNV_API LnvResult lnv_platform_clipboard_set_text(LnvPlatform *platform, const char *utf8);;
 LNV_API LnvResult lnv_platform_clipboard_get_text(LnvPlatform *platform, LnvStrBuf *out);;
 LNV_API LnvResult lnv_platform_show_file_dialog(LnvPlatform *platform, const LnvFileDialogDesc *desc);;
 LNV_API uint32_t lnv_platform_display_count(LnvPlatform *platform);;
 LNV_API LnvResult lnv_platform_display_info(LnvPlatform *platform, uint32_t index, LnvDisplayInfo *out_info);;
+LNV_API LnvResult lnv_platform_display_info_ex(LnvPlatform *platform, uint32_t index, LnvDisplayInfoEx *out_info);;
 LNV_API LnvSystemTheme lnv_platform_system_theme(LnvPlatform *platform);;
 LNV_API LnvResult lnv_platform_open_url(LnvPlatform *platform, const char *url);;
 LNV_API LnvResult lnv_platform_raw_input_caps(const LnvPlatform *platform, LnvPlatformRawInputCaps *out_caps);;
