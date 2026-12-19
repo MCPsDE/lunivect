@@ -9,6 +9,7 @@
 #include "ui_internal.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -1647,6 +1648,1342 @@ static void pro_push_click_(LnvUi *ui, float x, float y, int64_t t_ns)
     rt_step_(ui, t_ns + 2 * LNV_NS_PER_MS);
 }
 
+/* ==== T5-UI-07 Step 1: DockSpace Layout Tree, Lifecycle, Reentrancy, Keyboard & Semantics ==== */
+
+static void ds_push_key_(LnvUi *ui, LnvKey key, uint32_t mods, int64_t t_ns)
+{
+    LnvEvent ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.timestamp_ns = t_ns;
+    ev.u.key.key = key;
+    ev.u.key.mods = mods;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    ev.type = LNV_EVENT_KEY_UP;
+    ev.timestamp_ns = t_ns + LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    rt_step_(ui, t_ns + 2 * LNV_NS_PER_MS);
+}
+
+static void ds_push_click_(LnvUi *ui, float x, float y, int64_t t_ns)
+{
+    pro_push_click_(ui, x, y, t_ns);
+}
+
+static void test_pro_dock_space_lifecycle_splits_and_atomic_failure(void)
+{
+    ProFx_ f;
+    LnvNode dock, c1, c2, c3, c4, c_bad, c_oom, detached_parent;
+    LnvDockPanelDesc d;
+    uint32_t cnt = 99u;
+    char buf[160];
+    size_t out_len = 0u;
+    LnvRect b1, b2;
+
+    LNV_REQUIRE(pro_fx_init_host_text_(&f, NULL, false));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_DOCK_SPACE, &dock) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(f.ui, f.root, dock) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, dock, LNV_PROP_WIDTH, lnv_length_dp(600.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, dock, LNV_PROP_HEIGHT, lnv_length_dp(400.0f)));
+
+    /* DockSpace has content="none": direct lnv_node_append must be rejected. */
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &c_bad) == LNV_OK);
+    LNV_CHECK_EQ_INT(lnv_node_append(f.ui, dock, c_bad), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_U64(lnv_node_parent(f.ui, c_bad).id, 0u);
+
+    /* Empty DockSpace queries. */
+    LNV_CHECK_OK(lnv_dock_space_panel_count(f.ui, dock, &cnt));
+    LNV_CHECK_EQ_U64(cnt, 0u);
+    LNV_CHECK_EQ_INT(lnv_dock_space_active_panel(f.ui, dock, buf, sizeof(buf), &out_len), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_U64(out_len, 0u);
+
+    /* Validation & atomic failure: failed add_panel MUST NOT take ownership of desc.content! */
+    {
+        char id_a[16] = "editor";
+        char id_b[16] = "editor"; /* distinct pointer address, identical UTF-8 bytes */
+        char long_id[LNV_DOCK_MAX_PANEL_ID_BYTES + 4u];
+        memset(long_id, 'a', LNV_DOCK_MAX_PANEL_ID_BYTES + 2u);
+        long_id[LNV_DOCK_MAX_PANEL_ID_BYTES + 2u] = '\0';
+
+        /* Self-anchor by UTF-8 bytes (distinct pointers) -> INVALID_ARGUMENT. */
+        d = lnv_dock_panel_desc_default();
+        d.panel_id = id_a;
+        d.title_utf8 = "Editor";
+        d.content = c_bad;
+        LNV_CHECK_EQ_INT(lnv_dock_space_add_panel(f.ui, dock, &d, id_b, LNV_DOCK_DROP_LEFT, 0.5f),
+                         LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_U64(lnv_node_parent(f.ui, c_bad).id, 0u);
+
+        /* Non-NULL unknown anchor on empty tree -> NOT_FOUND. */
+        LNV_CHECK_EQ_INT(lnv_dock_space_add_panel(f.ui, dock, &d, "missing", LNV_DOCK_DROP_CENTER, 0.5f),
+                         LNV_ERR_NOT_FOUND);
+        LNV_CHECK_EQ_U64(lnv_node_parent(f.ui, c_bad).id, 0u);
+
+        /* Invalid zone / NaN / Inf split_ratio -> INVALID_ARGUMENT (even on empty tree). */
+        LNV_CHECK_EQ_INT(lnv_dock_space_add_panel(f.ui, dock, &d, NULL, 99u, 0.5f), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_dock_space_add_panel(f.ui, dock, &d, NULL, LNV_DOCK_DROP_LEFT, (float)NAN),
+                         LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_dock_space_add_panel(f.ui, dock, &d, NULL, LNV_DOCK_DROP_LEFT, (float)INFINITY),
+                         LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_dock_space_add_panel(f.ui, dock, &d, NULL, LNV_DOCK_DROP_LEFT, -(float)INFINITY),
+                         LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_U64(lnv_node_parent(f.ui, c_bad).id, 0u);
+
+        /* Invalid panel_id: empty / control char / over 128 bytes / invalid UTF-8. */
+        d.panel_id = "";
+        LNV_CHECK_EQ_INT(lnv_dock_space_add_panel(f.ui, dock, &d, NULL, LNV_DOCK_DROP_CENTER, 0.5f),
+                         LNV_ERR_INVALID_ARGUMENT);
+        d.panel_id = "bad\nid";
+        LNV_CHECK_EQ_INT(lnv_dock_space_add_panel(f.ui, dock, &d, NULL, LNV_DOCK_DROP_CENTER, 0.5f),
+                         LNV_ERR_INVALID_DATA);
+        d.panel_id = "\xFF\xFE";
+        LNV_CHECK_EQ_INT(lnv_dock_space_add_panel(f.ui, dock, &d, NULL, LNV_DOCK_DROP_CENTER, 0.5f),
+                         LNV_ERR_INVALID_DATA);
+        d.panel_id = long_id;
+        LNV_CHECK_EQ_INT(lnv_dock_space_add_panel(f.ui, dock, &d, NULL, LNV_DOCK_DROP_CENTER, 0.5f),
+                         LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_U64(lnv_node_parent(f.ui, c_bad).id, 0u);
+
+        /* Already-attached content subtree must be rejected without stealing it. */
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &detached_parent) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(f.ui, detached_parent, c_bad) == LNV_OK);
+        d.panel_id = "editor";
+        LNV_CHECK_EQ_INT(lnv_dock_space_add_panel(f.ui, dock, &d, NULL, LNV_DOCK_DROP_CENTER, 0.5f),
+                         LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_U64(lnv_node_parent(f.ui, c_bad).id, detached_parent.id);
+        lnv_node_destroy(f.ui, detached_parent);
+    }
+
+    /* Empty tree + NULL anchor creates first default center group & deep-copies strings. */
+    {
+        char stack_id[32] = "main_editor";
+        char stack_title[32] = "Main Editor";
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &c1) == LNV_OK);
+        d = lnv_dock_panel_desc_default();
+        d.panel_id = stack_id;
+        d.title_utf8 = stack_title;
+        d.content = c1;
+        d.min_width_dip = 150.0f;
+        d.min_height_dip = 90.0f;
+        LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+        /* Clobber caller stack buffers immediately to verify deep copy. */
+        memset(stack_id, 'X', sizeof(stack_id) - 1u);
+        memset(stack_title, 'Y', sizeof(stack_title) - 1u);
+
+        LNV_CHECK_OK(lnv_dock_space_panel_count(f.ui, dock, &cnt));
+        LNV_CHECK_EQ_U64(cnt, 1u);
+
+        /* Short buffer -> LIMIT_EXCEEDED with exact required length (excluding NUL). */
+        LNV_CHECK_EQ_INT(lnv_dock_space_active_panel(f.ui, dock, buf, 4u, &out_len), LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_U64(out_len, 11u);
+        LNV_CHECK_OK(lnv_dock_space_active_panel(f.ui, dock, buf, sizeof(buf), &out_len));
+        LNV_CHECK_EQ_U64(out_len, 11u);
+        LNV_CHECK(strcmp(buf, "main_editor") == 0);
+    }
+
+    /* Duplicate panel_id rejected without taking ownership of content. */
+    {
+        LnvNode c_dup;
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &c_dup) == LNV_OK);
+        d = lnv_dock_panel_desc_default();
+        d.panel_id = "main_editor";
+        d.content = c_dup;
+        LNV_CHECK_EQ_INT(lnv_dock_space_add_panel(f.ui, dock, &d, NULL, LNV_DOCK_DROP_CENTER, 0.5f),
+                         LNV_ERR_ALREADY_EXISTS);
+        LNV_CHECK_EQ_U64(lnv_node_parent(f.ui, c_dup).id, 0u);
+        lnv_node_destroy(f.ui, c_dup);
+    }
+
+    /* Split RIGHT with extreme finite split_ratio (clamped to [0.05, 0.95] & min_width enforced). */
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &c2) == LNV_OK);
+    d = lnv_dock_panel_desc_default();
+    d.panel_id = "inspector";
+    d.title_utf8 = "Inspector";
+    d.content = c2;
+    d.min_width_dip = 180.0f;
+    d.min_height_dip = 80.0f;
+    /* Ratio 0.001 clamps to 0.05, then min_width_dip=180 lifts inspector to >= 180 dip. */
+    LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, "main_editor", LNV_DOCK_DROP_RIGHT, 0.001f));
+
+    /* Add tabbed sibling into default center group (NULL anchor) & vertical split BOTTOM. */
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &c3) == LNV_OK);
+    d = lnv_dock_panel_desc_default();
+    d.panel_id = "outline";
+    d.title_utf8 = "Outline";
+    d.content = c3;
+    LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &c4) == LNV_OK);
+    d = lnv_dock_panel_desc_default();
+    d.panel_id = "console";
+    d.title_utf8 = "Console";
+    d.content = c4;
+    d.min_height_dip = 90.0f;
+    LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, "main_editor", LNV_DOCK_DROP_BOTTOM, 0.30f));
+
+    rt_step_(f.ui, 16 * LNV_NS_PER_MS);
+    b1 = lnv_node_window_bounds(f.ui, c3); /* active tab in center group */
+    b2 = lnv_node_window_bounds(f.ui, c2); /* inspector on right */
+    LNV_CHECK(b2.w >= 179.5f);
+    LNV_CHECK(b1.w >= 149.5f);
+    LNV_CHECK(lnv_node_window_bounds(f.ui, c4).h >= 89.5f);
+
+    /* dock_panel self-anchor (distinct pointers) & unknown anchor fail atomically. */
+    {
+        char a1[16] = "console";
+        char a2[16] = "console";
+        LNV_CHECK_EQ_INT(lnv_dock_space_dock_panel(f.ui, dock, a1, a2, LNV_DOCK_DROP_LEFT, 0.5f),
+                         LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_dock_space_dock_panel(f.ui, dock, "console", "no_such", LNV_DOCK_DROP_LEFT, 0.5f),
+                         LNV_ERR_NOT_FOUND);
+        LNV_CHECK_EQ_INT(lnv_dock_space_dock_panel(f.ui, dock, "console", "inspector", LNV_DOCK_DROP_LEFT, (float)NAN),
+                         LNV_ERR_INVALID_ARGUMENT);
+    }
+
+    /* OOM sweep on add_panel: must return OOM without taking ownership of c_oom. */
+    {
+        int attempt;
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &c_oom) == LNV_OK);
+        d = lnv_dock_panel_desc_default();
+        d.panel_id = "oom_panel";
+        d.title_utf8 = "OOM";
+        d.content = c_oom;
+        for (attempt = 0; attempt < 6; ++attempt) {
+            LnvResult ar;
+            f.stats.fail_after = attempt;
+            ar = lnv_dock_space_add_panel(f.ui, dock, &d, "inspector", LNV_DOCK_DROP_TOP, 0.4f);
+            f.stats.fail_after = -1;
+            if (ar == LNV_OK) {
+                LNV_CHECK_OK(lnv_dock_space_remove_panel(f.ui, dock, "oom_panel"));
+                break;
+            }
+            LNV_CHECK_EQ_INT(ar, LNV_ERR_OUT_OF_MEMORY);
+            LNV_CHECK_EQ_U64(lnv_node_parent(f.ui, c_oom).id, 0u);
+            LNV_CHECK_OK(lnv_dock_space_panel_count(f.ui, dock, &cnt));
+            LNV_CHECK_EQ_U64(cnt, 4u);
+        }
+        if (lnv_ui_get_node_(f.ui, c_oom) != NULL && lnv_node_parent(f.ui, c_oom).id == 0u) {
+            lnv_node_destroy(f.ui, c_oom);
+        }
+    }
+
+    /* OOM sweep on dock_panel: preserves prior active panel & panel count atomically. */
+    {
+        int attempt;
+        char before_act[160], after_act[160];
+        LNV_CHECK_OK(lnv_dock_space_active_panel(f.ui, dock, before_act, sizeof(before_act), NULL));
+        for (attempt = 0; attempt < 4; ++attempt) {
+            LnvResult dr;
+            f.stats.fail_after = attempt;
+            dr = lnv_dock_space_dock_panel(f.ui, dock, "outline", "inspector", LNV_DOCK_DROP_BOTTOM, 0.5f);
+            f.stats.fail_after = -1;
+            if (dr == LNV_OK) break;
+            LNV_CHECK_EQ_INT(dr, LNV_ERR_OUT_OF_MEMORY);
+            LNV_CHECK_OK(lnv_dock_space_panel_count(f.ui, dock, &cnt));
+            LNV_CHECK_EQ_U64(cnt, 4u);
+            LNV_CHECK_OK(lnv_dock_space_active_panel(f.ui, dock, after_act, sizeof(after_act), NULL));
+            LNV_CHECK(strcmp(before_act, after_act) == 0);
+        }
+    }
+
+    /* Depth limit (LNV_DOCK_MAX_DEPTH = 32): 33rd nested split rejects with LIMIT_EXCEEDED without taking content. */
+    {
+        LnvNode deep_dock, deep_c, extra_c;
+        char prev_id[32] = "d0";
+        uint32_t k;
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_DOCK_SPACE, &deep_dock) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(f.ui, f.root, deep_dock) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &deep_c) == LNV_OK);
+        d = lnv_dock_panel_desc_default();
+        d.panel_id = prev_id;
+        d.content = deep_c;
+        LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, deep_dock, &d, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+        for (k = 1u; k < LNV_DOCK_MAX_DEPTH; ++k) {
+            char cur_id[32];
+            LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &deep_c) == LNV_OK);
+            snprintf(cur_id, sizeof(cur_id), "d%u", k);
+            d = lnv_dock_panel_desc_default();
+            d.panel_id = cur_id;
+            d.content = deep_c;
+            LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, deep_dock, &d, prev_id, LNV_DOCK_DROP_RIGHT, 0.5f));
+            memcpy(prev_id, cur_id, sizeof(prev_id));
+        }
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &extra_c) == LNV_OK);
+        d = lnv_dock_panel_desc_default();
+        d.panel_id = "too_deep";
+        d.content = extra_c;
+        LNV_CHECK_EQ_INT(lnv_dock_space_add_panel(f.ui, deep_dock, &d, prev_id, LNV_DOCK_DROP_RIGHT, 0.5f),
+                         LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_U64(lnv_node_parent(f.ui, extra_c).id, 0u);
+        lnv_node_destroy(f.ui, extra_c);
+        lnv_node_destroy(f.ui, deep_dock);
+    }
+
+    /* Re-dock console into inspector's tab group (collapses console's old split), then remove all. */
+    LNV_CHECK_OK(lnv_dock_space_dock_panel(f.ui, dock, "console", "inspector", LNV_DOCK_DROP_CENTER, 0.5f));
+    LNV_CHECK_OK(lnv_dock_space_active_panel(f.ui, dock, buf, sizeof(buf), NULL));
+    LNV_CHECK(strcmp(buf, "console") == 0);
+    rt_step_(f.ui, 32 * LNV_NS_PER_MS);
+
+    LNV_CHECK_OK(lnv_dock_space_remove_panel(f.ui, dock, "console"));
+    /* Owned content c4 must have been destroyed. */
+    LNV_CHECK(lnv_ui_get_node_(f.ui, c4) == NULL);
+    LNV_CHECK_OK(lnv_dock_space_remove_panel(f.ui, dock, "inspector"));
+    LNV_CHECK_OK(lnv_dock_space_remove_panel(f.ui, dock, "outline"));
+    LNV_CHECK_OK(lnv_dock_space_remove_panel(f.ui, dock, "main_editor"));
+    LNV_CHECK_OK(lnv_dock_space_panel_count(f.ui, dock, &cnt));
+    LNV_CHECK_EQ_U64(cnt, 0u);
+    LNV_CHECK_EQ_INT(lnv_dock_space_active_panel(f.ui, dock, buf, sizeof(buf), &out_len), LNV_ERR_NOT_FOUND);
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
+typedef struct DsReenterCtx_ {
+    LnvUi *ui;
+    LnvNode dock;
+    int action; /* 0=observe only, 1=remove panel, 2=destroy dock, 3=dock_panel */
+    uint32_t h1_calls;
+    uint32_t h2_calls;
+    char h1_seen[LNV_DOCK_MAX_PANEL_ID_BYTES + 1u];
+    char h2_seen[LNV_DOCK_MAX_PANEL_ID_BYTES + 1u];
+} DsReenterCtx_;
+
+static void ds_reenter_h1_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    DsReenterCtx_ *ctx = (DsReenterCtx_ *)user;
+    const LnvDockEventArgs *args = (const LnvDockEventArgs *)ev->args;
+    LNV_UNUSED(ui);
+    ctx->h1_calls++;
+    if (args != NULL && args->panel_id != NULL) {
+        size_t len = strlen(args->panel_id);
+        if (len > LNV_DOCK_MAX_PANEL_ID_BYTES) len = LNV_DOCK_MAX_PANEL_ID_BYTES;
+        memcpy(ctx->h1_seen, args->panel_id, len);
+        ctx->h1_seen[len] = '\0';
+        if (ctx->action == 1) {
+            (void)lnv_dock_space_remove_panel(ctx->ui, ctx->dock, args->panel_id);
+        } else if (ctx->action == 2) {
+            lnv_node_destroy(ctx->ui, ctx->dock);
+        } else if (ctx->action == 3) {
+            (void)lnv_dock_space_dock_panel(ctx->ui, ctx->dock, args->panel_id, NULL, LNV_DOCK_DROP_LEFT, 0.4f);
+        }
+    }
+}
+
+static void ds_reenter_h2_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    DsReenterCtx_ *ctx = (DsReenterCtx_ *)user;
+    const LnvDockEventArgs *args = (const LnvDockEventArgs *)ev->args;
+    LNV_UNUSED(ui);
+    ctx->h2_calls++;
+    if (args != NULL && args->panel_id != NULL) {
+        size_t len = strlen(args->panel_id);
+        if (len > LNV_DOCK_MAX_PANEL_ID_BYTES) len = LNV_DOCK_MAX_PANEL_ID_BYTES;
+        memcpy(ctx->h2_seen, args->panel_id, len);
+        ctx->h2_seen[len] = '\0';
+    }
+}
+
+static void test_pro_dock_space_close_request_reentrancy_and_bubbling_id(void)
+{
+    ProFx_ f;
+    LnvNode dock, c1, c2;
+    LnvDockPanelDesc d;
+    DsReenterCtx_ rc;
+    uint32_t cnt = 0u;
+    LnvRect wb;
+
+    /* Part A: Close button / Ctrl+W only dispatches onPanelClose; allowClose/closable=false suppresses it. */
+    LNV_REQUIRE(pro_fx_init_host_text_(&f, NULL, false));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_DOCK_SPACE, &dock) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(f.ui, f.root, dock) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, dock, LNV_PROP_WIDTH, lnv_length_dp(400.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, dock, LNV_PROP_HEIGHT, lnv_length_dp(300.0f)));
+
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &c1) == LNV_OK);
+    d = lnv_dock_panel_desc_default();
+    d.panel_id = "doc_a";
+    d.title_utf8 = "Doc A";
+    d.content = c1;
+    d.closable = true;
+    LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &c2) == LNV_OK);
+    d = lnv_dock_panel_desc_default();
+    d.panel_id = "pinned_b";
+    d.title_utf8 = "Pinned B";
+    d.content = c2;
+    d.closable = false;
+    LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, "doc_a", LNV_DOCK_DROP_CENTER, 0.5f));
+    rt_step_(f.ui, 16 * LNV_NS_PER_MS);
+
+    memset(&rc, 0, sizeof(rc));
+    rc.ui = f.ui;
+    rc.dock = dock;
+    rc.action = 0;
+    LNV_CHECK_OK(lnv_node_on(f.ui, dock, LNV_UI_EVENT_PANEL_CLOSE, 0u, ds_reenter_h1_, &rc, NULL));
+    LNV_CHECK_OK(lnv_node_on(f.ui, f.root, LNV_UI_EVENT_PANEL_CLOSE, 0u, ds_reenter_h2_, &rc, NULL));
+
+    /* pinned_b (closable=false) is active: Ctrl+W must NOT emit onPanelClose. */
+    LNV_CHECK_OK(lnv_node_focus(f.ui, dock, LNV_FOCUS_PROGRAM));
+    ds_push_key_(f.ui, (LnvKey)'w', LNV_MOD_CTRL, 32 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(rc.h1_calls, 0u);
+
+    /* Activate doc_a, disable allowClose on DockSpace: Ctrl+W suppressed. */
+    LNV_CHECK_OK(lnv_dock_space_activate_panel(f.ui, dock, "doc_a"));
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, dock, LNV_PROP_ALLOW_CLOSE, false));
+    rt_step_(f.ui, 40 * LNV_NS_PER_MS);
+    ds_push_key_(f.ui, (LnvKey)'w', LNV_MOD_CTRL, 48 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(rc.h1_calls, 0u);
+
+    /* Re-enable allowClose: clicking doc_a close button dispatches onPanelClose WITHOUT removing panel. */
+    LNV_CHECK_OK(lnv_node_set_bool(f.ui, dock, LNV_PROP_ALLOW_CLOSE, true));
+    rt_step_(f.ui, 56 * LNV_NS_PER_MS);
+    wb = lnv_node_window_bounds(f.ui, dock);
+    /* 2 tabs across 400dp -> each tab is 200dp wide; doc_a is [0, 200), close icon near x = 200 - 5 - 7 = 188. */
+    ds_push_click_(f.ui, wb.x + 188.0f, wb.y + 14.0f, 64 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(rc.h1_calls, 1u);
+    LNV_CHECK_EQ_U64(rc.h2_calls, 1u);
+    LNV_CHECK(strcmp(rc.h1_seen, "doc_a") == 0);
+    LNV_CHECK(strcmp(rc.h2_seen, "doc_a") == 0);
+    LNV_CHECK_OK(lnv_dock_space_panel_count(f.ui, dock, &cnt));
+    LNV_CHECK_EQ_U64(cnt, 2u); /* still present until app explicitly removes it */
+
+    /* Part B: Reentrant remove_panel in H1; bubbling H2 must STILL safely read original args->panel_id! */
+    rc.action = 1;
+    rc.h1_seen[0] = '\0';
+    rc.h2_seen[0] = '\0';
+    ds_push_key_(f.ui, (LnvKey)'w', LNV_MOD_CTRL, 80 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(rc.h1_calls, 2u);
+    LNV_CHECK_EQ_U64(rc.h2_calls, 2u);
+    LNV_CHECK(strcmp(rc.h1_seen, "doc_a") == 0);
+    LNV_CHECK(strcmp(rc.h2_seen, "doc_a") == 0);
+    LNV_CHECK_OK(lnv_dock_space_panel_count(f.ui, dock, &cnt));
+    LNV_CHECK_EQ_U64(cnt, 1u);
+
+    /* Part C: Reentrant destroy of DockSpace itself inside H1; bubbling H2 still reads panel_id safely! */
+    {
+        LnvNode c3;
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &c3) == LNV_OK);
+        d = lnv_dock_panel_desc_default();
+        d.panel_id = "doom_tab";
+        d.content = c3;
+        d.closable = true;
+        LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, "pinned_b", LNV_DOCK_DROP_RIGHT, 0.5f));
+        rt_step_(f.ui, 96 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_node_focus(f.ui, dock, LNV_FOCUS_PROGRAM));
+        rc.action = 2;
+        rc.h1_seen[0] = '\0';
+        rc.h2_seen[0] = '\0';
+        ds_push_key_(f.ui, (LnvKey)'w', LNV_MOD_CTRL, 112 * LNV_NS_PER_MS);
+        LNV_CHECK_EQ_U64(rc.h1_calls, 3u);
+        LNV_CHECK_EQ_U64(rc.h2_calls, 3u);
+        LNV_CHECK(strcmp(rc.h1_seen, "doom_tab") == 0);
+        LNV_CHECK(strcmp(rc.h2_seen, "doom_tab") == 0);
+        LNV_CHECK_EQ_INT(lnv_dock_space_panel_count(f.ui, dock, &cnt), LNV_ERR_STALE_HANDLE);
+    }
+
+    /* Part D: Reentrant dock_panel inside onActivePanelChange must be safe. */
+    {
+        LnvNode dock2, p1, p2;
+        DsReenterCtx_ ac;
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_DOCK_SPACE, &dock2) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(f.ui, f.root, dock2) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &p1) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &p2) == LNV_OK);
+        d = lnv_dock_panel_desc_default();
+        d.panel_id = "p1";
+        d.content = p1;
+        LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock2, &d, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+        d.panel_id = "p2";
+        d.content = p2;
+        LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock2, &d, "p1", LNV_DOCK_DROP_CENTER, 0.5f));
+
+        memset(&ac, 0, sizeof(ac));
+        ac.ui = f.ui;
+        ac.dock = dock2;
+        ac.action = 3;
+        LNV_CHECK_OK(lnv_node_on(f.ui, dock2, LNV_UI_EVENT_ACTIVE_PANEL_CHANGE, 0u, ds_reenter_h1_, &ac, NULL));
+        LNV_CHECK_OK(lnv_dock_space_activate_panel(f.ui, dock2, "p1"));
+        LNV_CHECK(ac.h1_calls >= 1u);
+        rt_step_(f.ui, 128 * LNV_NS_PER_MS);
+    }
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
+static void test_pro_dock_space_keyboard_equivalents_and_semantics(void)
+{
+    ProFx_ f;
+    LnvNode dock, c1, c2, c3, inner_btn;
+    LnvDockPanelDesc d;
+    char buf[160];
+    uint32_t layout_events = 0u;
+    LnvSemanticId dock_sid, kids[32];
+    uint32_t kid_cnt = 0u, i;
+    LnvSemanticInfo info;
+    bool saw_tab_list = false, saw_tab = false, saw_splitter = false;
+    LnvSemanticId splitter_sid = {0u}, tab_c_sid = {0u};
+
+    LNV_REQUIRE(pro_fx_init_host_text_(&f, NULL, false));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_DOCK_SPACE, &dock) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(f.ui, f.root, dock) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, dock, LNV_PROP_WIDTH, lnv_length_dp(600.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, dock, LNV_PROP_HEIGHT, lnv_length_dp(400.0f)));
+
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &c1) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_BUTTON, &inner_btn) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(f.ui, c1, inner_btn) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &c2) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &c3) == LNV_OK);
+
+    d = lnv_dock_panel_desc_default();
+    d.panel_id = "alpha";
+    d.title_utf8 = "Alpha";
+    d.content = c1;
+    LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+
+    d.panel_id = "beta";
+    d.title_utf8 = "Beta";
+    d.content = c2;
+    LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, "alpha", LNV_DOCK_DROP_CENTER, 0.5f));
+
+    d.panel_id = "gamma";
+    d.title_utf8 = "Gamma";
+    d.content = c3;
+    LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, "alpha", LNV_DOCK_DROP_RIGHT, 0.4f));
+
+    LNV_CHECK_OK(lnv_dock_space_activate_panel(f.ui, dock, "alpha"));
+    rt_step_(f.ui, 16 * LNV_NS_PER_MS);
+
+    /* Focus inside descendant button: Ctrl+Tab cycles forward (alpha -> beta -> gamma -> alpha),
+     * Ctrl+Shift+Tab cycles backward (alpha -> gamma -> beta -> alpha), and Super+Tab is ignored! */
+    LNV_CHECK_OK(lnv_node_focus(f.ui, inner_btn, LNV_FOCUS_PROGRAM));
+    ds_push_key_(f.ui, LNV_KEY_TAB, LNV_MOD_SUPER, 24 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_dock_space_active_panel(f.ui, dock, buf, sizeof(buf), NULL));
+    LNV_CHECK(strcmp(buf, "alpha") == 0);
+
+    ds_push_key_(f.ui, LNV_KEY_TAB, LNV_MOD_CTRL, 32 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_dock_space_active_panel(f.ui, dock, buf, sizeof(buf), NULL));
+    LNV_CHECK(strcmp(buf, "beta") == 0);
+
+    ds_push_key_(f.ui, LNV_KEY_TAB, LNV_MOD_CTRL, 40 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_dock_space_active_panel(f.ui, dock, buf, sizeof(buf), NULL));
+    LNV_CHECK(strcmp(buf, "gamma") == 0);
+
+    ds_push_key_(f.ui, LNV_KEY_TAB, LNV_MOD_CTRL, 48 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_dock_space_active_panel(f.ui, dock, buf, sizeof(buf), NULL));
+    LNV_CHECK(strcmp(buf, "alpha") == 0);
+
+    ds_push_key_(f.ui, LNV_KEY_TAB, LNV_MOD_CTRL | LNV_MOD_SHIFT, 56 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_dock_space_active_panel(f.ui, dock, buf, sizeof(buf), NULL));
+    LNV_CHECK(strcmp(buf, "gamma") == 0);
+
+    ds_push_key_(f.ui, LNV_KEY_TAB, LNV_MOD_CTRL | LNV_MOD_SHIFT, 64 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_dock_space_active_panel(f.ui, dock, buf, sizeof(buf), NULL));
+    LNV_CHECK(strcmp(buf, "beta") == 0);
+
+    /* Semantics: DockSpace root + virtual TAB_LIST / TAB / SPLITTER children + actions. */
+    dock_sid = lnv_semantic_id_node(dock);
+    memset(&info, 0, sizeof(info));
+    info.size = (uint32_t)sizeof(info);
+    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, dock_sid, &info));
+    LNV_CHECK_EQ_U64(info.base.role, LNV_ROLE_DOCK_SPACE);
+
+    kid_cnt = lnv_ui_semantic_children_ex(f.ui, dock_sid, kids, 32u);
+    LNV_CHECK(kid_cnt >= 6u); /* 1 splitter + 2 tab_lists + 3 tabs (+ active content nodes) */
+    for (i = 0u; i < kid_cnt && i < 32u; ++i) {
+        memset(&info, 0, sizeof(info));
+        info.size = (uint32_t)sizeof(info);
+        if (lnv_ui_semantic_info(f.ui, kids[i], &info) != LNV_OK) continue;
+        if (info.base.role == LNV_ROLE_TAB_LIST) saw_tab_list = true;
+        if (info.base.role == LNV_ROLE_TAB) {
+            saw_tab = true;
+            if (info.base.name != NULL && strcmp(info.base.name, "Gamma") == 0) {
+                tab_c_sid = kids[i];
+            }
+        }
+        if (info.base.role == LNV_ROLE_SPLITTER) {
+            saw_splitter = true;
+            splitter_sid = kids[i];
+        }
+    }
+    LNV_CHECK(saw_tab_list && saw_tab && saw_splitter);
+    LNV_REQUIRE(tab_c_sid.node.id != 0u && splitter_sid.node.id != 0u);
+
+    /* Semantic TAB select activates Gamma; semantic SPLITTER increment updates split_ratio. */
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, tab_c_sid, LNV_SEM_ACTION_SELECT, NULL));
+    LNV_CHECK_OK(lnv_dock_space_active_panel(f.ui, dock, buf, sizeof(buf), NULL));
+    LNV_CHECK(strcmp(buf, "gamma") == 0);
+
+    {
+        float ratio_before = 0.0f, ratio_after = 0.0f;
+        memset(&info, 0, sizeof(info));
+        info.size = (uint32_t)sizeof(info);
+        LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, splitter_sid, &info));
+        ratio_before = info.base.value;
+
+        LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, splitter_sid, LNV_SEM_ACTION_INCREMENT, NULL));
+        memset(&info, 0, sizeof(info));
+        info.size = (uint32_t)sizeof(info);
+        LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, splitter_sid, &info));
+        ratio_after = info.base.value;
+        LNV_CHECK(ratio_after > ratio_before + 0.04f);
+    }
+
+    /* Keyboard dock equivalent (Ctrl+Shift+Down) & arrow splitter nudge fire onLayoutChange. */
+    {
+        DsReenterCtx_ lc;
+        memset(&lc, 0, sizeof(lc));
+        lc.ui = f.ui;
+        lc.dock = dock;
+        LNV_CHECK_OK(lnv_node_on(f.ui, dock, LNV_UI_EVENT_LAYOUT_CHANGE, 0u, ds_reenter_h1_, &lc, NULL));
+        LNV_CHECK_OK(lnv_node_focus(f.ui, dock, LNV_FOCUS_PROGRAM));
+        ds_push_key_(f.ui, LNV_KEY_LEFT, 0u, 80 * LNV_NS_PER_MS);
+        ds_push_key_(f.ui, LNV_KEY_DOWN, LNV_MOD_CTRL | LNV_MOD_SHIFT, 96 * LNV_NS_PER_MS);
+        layout_events = lc.h1_calls;
+        LNV_CHECK(layout_events >= 2u);
+    }
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
+/* ==== PR #307 Review Failing-First Regressions (Items 1-5) =================================== */
+
+typedef struct DsFocusReenterCtx_ {
+    LnvUi *ui;
+    LnvNode dock;
+    int mode; /* 1=remove B + recreate B, 2=destroy dock, 3=reentrant activate A */
+    uint32_t focus_lost_calls;
+    uint32_t active_events;
+    char last_active_ev[LNV_DOCK_MAX_PANEL_ID_BYTES + 1u];
+} DsFocusReenterCtx_;
+
+static void ds_focus_reenter_on_lost_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    DsFocusReenterCtx_ *fc = (DsFocusReenterCtx_ *)user;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    fc->focus_lost_calls++;
+    if (fc->mode == 1) {
+        LnvNode replacement;
+        LnvDockPanelDesc d = lnv_dock_panel_desc_default();
+        (void)lnv_dock_space_remove_panel(fc->ui, fc->dock, "b");
+        if (lnv_node_create(fc->ui, LNV_WIDGET_PANEL, &replacement) == LNV_OK) {
+            d.panel_id = "b";
+            d.title_utf8 = "Recreated B";
+            d.content = replacement;
+            (void)lnv_dock_space_add_panel(fc->ui, fc->dock, &d, "a", LNV_DOCK_DROP_CENTER, 0.5f);
+        }
+        /* Reset active event counter AFTER callback's own mutations so we catch any stale
+         * event emitted by the outer interrupted activate_panel("b") call. */
+        fc->active_events = 0u;
+        fc->last_active_ev[0] = '\0';
+    } else if (fc->mode == 2) {
+        lnv_node_destroy(fc->ui, fc->dock);
+    } else if (fc->mode == 3) {
+        (void)lnv_dock_space_activate_panel(fc->ui, fc->dock, "a");
+        fc->active_events = 0u;
+        fc->last_active_ev[0] = '\0';
+    }
+}
+
+static void ds_focus_reenter_on_active_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    DsFocusReenterCtx_ *fc = (DsFocusReenterCtx_ *)user;
+    const LnvDockEventArgs *args = (const LnvDockEventArgs *)ev->args;
+    LNV_UNUSED(ui);
+    fc->active_events++;
+    if (args != NULL && args->panel_id != NULL) {
+        size_t len = strlen(args->panel_id);
+        if (len > LNV_DOCK_MAX_PANEL_ID_BYTES) len = LNV_DOCK_MAX_PANEL_ID_BYTES;
+        memcpy(fc->last_active_ev, args->panel_id, len);
+        fc->last_active_ev[len] = '\0';
+    }
+}
+
+static void test_pro_dock_space_focus_loss_reentrancy_non_event_stack(void)
+{
+    int mode;
+    for (mode = 1; mode <= 3; ++mode) {
+        ProFx_ f;
+        LnvNode dock, pa, pb, btn_a;
+        LnvDockPanelDesc d;
+        DsFocusReenterCtx_ fc;
+
+        LNV_REQUIRE(pro_fx_init_host_text_(&f, NULL, false));
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_DOCK_SPACE, &dock) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(f.ui, f.root, dock) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, dock, LNV_PROP_WIDTH, lnv_length_dp(400.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, dock, LNV_PROP_HEIGHT, lnv_length_dp(300.0f)));
+
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &pa) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_BUTTON, &btn_a) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(f.ui, pa, btn_a) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &pb) == LNV_OK);
+
+        d = lnv_dock_panel_desc_default();
+        d.panel_id = "a";
+        d.content = pa;
+        LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+        d.panel_id = "b";
+        d.content = pb;
+        LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, "a", LNV_DOCK_DROP_CENTER, 0.5f));
+        LNV_CHECK_OK(lnv_dock_space_activate_panel(f.ui, dock, "a"));
+        rt_step_(f.ui, 16 * LNV_NS_PER_MS);
+
+        LNV_CHECK_OK(lnv_node_focus(f.ui, btn_a, LNV_FOCUS_PROGRAM));
+        memset(&fc, 0, sizeof(fc));
+        fc.ui = f.ui;
+        fc.dock = dock;
+        fc.mode = mode;
+        LNV_CHECK_OK(lnv_node_on(f.ui, btn_a, LNV_UI_EVENT_FOCUS_LOST, 0u, ds_focus_reenter_on_lost_, &fc, NULL));
+        LNV_CHECK_OK(lnv_node_on(f.ui, dock, LNV_UI_EVENT_ACTIVE_PANEL_CHANGE, 0u, ds_focus_reenter_on_active_, &fc, NULL));
+
+        if (mode == 1 || mode == 2) {
+            /* Direct non-event-stack public API call (callback_depth == 0)! */
+            LNV_CHECK_OK(lnv_dock_space_activate_panel(f.ui, dock, "b"));
+        } else {
+            LnvNode pc;
+            LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &pc) == LNV_OK);
+            d = lnv_dock_panel_desc_default();
+            d.panel_id = "c";
+            d.content = pc;
+            LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, "a", LNV_DOCK_DROP_CENTER, 0.5f));
+        }
+
+        LNV_CHECK_EQ_U64(fc.focus_lost_calls, 1u);
+        if (mode == 1) {
+            /* Outer interrupted activate_panel("b") MUST NOT emit a stale event for recreated "b"! */
+            LNV_CHECK_EQ_U64(fc.active_events, 0u);
+        } else if (mode == 2) {
+            uint32_t cnt = 0u;
+            LNV_CHECK_EQ_INT(lnv_dock_space_panel_count(f.ui, dock, &cnt), LNV_ERR_STALE_HANDLE);
+        } else {
+            char cur[64];
+            LNV_CHECK_EQ_U64(fc.active_events, 0u);
+            LNV_CHECK_OK(lnv_dock_space_active_panel(f.ui, dock, cur, sizeof(cur), NULL));
+            LNV_CHECK(strcmp(cur, "a") == 0);
+        }
+
+        pro_fx_destroy_(&f);
+        LNV_CHECK(f.stats.live_allocs == 0);
+    }
+}
+
+typedef struct DsMutProbeState_ {
+    LnvNode dock;
+    LnvNode spare_content;
+    uint32_t measure_hits;
+    uint32_t arrange_hits;
+    uint32_t draw_hits;
+    bool all_writes_rejected;
+    bool reads_ok;
+} DsMutProbeState_;
+
+static void ds_mut_probe_run_(LnvUi *ui, DsMutProbeState_ *ps)
+{
+    LnvDockPanelDesc d = lnv_dock_panel_desc_default();
+    uint32_t cnt = 0u;
+    char buf[64];
+    d.panel_id = "illegal";
+    d.content = ps->spare_content;
+    if (lnv_dock_space_add_panel(ui, ps->dock, &d, NULL, LNV_DOCK_DROP_CENTER, 0.5f) != LNV_ERR_PRECONDITION) {
+        ps->all_writes_rejected = false;
+    }
+    if (lnv_dock_space_remove_panel(ui, ps->dock, "p1") != LNV_ERR_PRECONDITION) {
+        ps->all_writes_rejected = false;
+    }
+    if (lnv_dock_space_activate_panel(ui, ps->dock, "p2") != LNV_ERR_PRECONDITION) {
+        ps->all_writes_rejected = false;
+    }
+    if (lnv_dock_space_dock_panel(ui, ps->dock, "p1", "p2", LNV_DOCK_DROP_RIGHT, 0.5f) != LNV_ERR_PRECONDITION) {
+        ps->all_writes_rejected = false;
+    }
+    if (lnv_dock_space_panel_count(ui, ps->dock, &cnt) != LNV_OK || cnt != 2u ||
+        lnv_dock_space_active_panel(ui, ps->dock, buf, sizeof(buf), NULL) != LNV_OK) {
+        ps->reads_ok = false;
+    }
+}
+
+static LnvMeasureResult ds_mut_probe_measure_(const LnvWidgetSelf *self, LnvConstraints c)
+{
+    DsMutProbeState_ *ps = (DsMutProbeState_ *)self->state;
+    LnvMeasureResult mr;
+    LNV_UNUSED(c);
+    if (ps != NULL && ps->dock.id != 0u) {
+        ps->measure_hits++;
+        ds_mut_probe_run_(self->ui, ps);
+    }
+    mr.size = lnv_vec2(40.0f, 40.0f);
+    mr.baseline = NAN;
+    return mr;
+}
+
+static void ds_mut_probe_arrange_(const LnvWidgetSelf *self, LnvRect bounds)
+{
+    DsMutProbeState_ *ps = (DsMutProbeState_ *)self->state;
+    LNV_UNUSED(bounds);
+    if (ps != NULL && ps->dock.id != 0u) {
+        ps->arrange_hits++;
+        ds_mut_probe_run_(self->ui, ps);
+    }
+}
+
+static void ds_mut_probe_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
+{
+    DsMutProbeState_ *ps = (DsMutProbeState_ *)self->state;
+    LNV_UNUSED(canvas);
+    LNV_UNUSED(bounds);
+    if (ps != NULL && ps->dock.id != 0u) {
+        ps->draw_hits++;
+        ds_mut_probe_run_(self->ui, ps);
+    }
+}
+
+static void test_pro_dock_space_layout_draw_mutability_guard(void)
+{
+    ProFx_ f;
+    static const LnvWidgetCallbacks probe_cb = {
+        (uint32_t)sizeof(LnvWidgetCallbacks),
+        NULL,
+        NULL,
+        ds_mut_probe_measure_,
+        ds_mut_probe_arrange_,
+        ds_mut_probe_draw_,
+        NULL,
+        NULL,
+        NULL,
+        NULL,
+        NULL,
+        NULL,
+        NULL,
+        NULL,
+        NULL,
+        NULL,
+        NULL,
+        NULL
+    };
+    LnvWidgetClassId probe_cls = 0u;
+    LnvWidgetClassDesc cd;
+    LnvNode dock, probe_n, p2, spare;
+    LnvDockPanelDesc d;
+    DsMutProbeState_ *ps;
+    uint32_t cnt = 0u;
+
+    LNV_REQUIRE(pro_fx_init_host_text_(&f, NULL, false));
+    memset(&cd, 0, sizeof(cd));
+    cd.size = (uint32_t)sizeof(cd);
+    cd.name = "DsMutProbe";
+    cd.base = "Control";
+    cd.content = LNV_CONTENT_NONE;
+    cd.callbacks = &probe_cb;
+    cd.state_size = sizeof(DsMutProbeState_);
+    cd.state_align = LNV_ALIGNOF(DsMutProbeState_);
+    LNV_CHECK_OK(lnv_ui_register_widget(f.ui, &cd, &probe_cls));
+
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_DOCK_SPACE, &dock) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(f.ui, f.root, dock) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, dock, LNV_PROP_WIDTH, lnv_length_dp(400.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, dock, LNV_PROP_HEIGHT, lnv_length_dp(300.0f)));
+
+    LNV_REQUIRE(lnv_node_create(f.ui, probe_cls, &probe_n) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &p2) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &spare) == LNV_OK);
+
+    d = lnv_dock_panel_desc_default();
+    d.panel_id = "p1";
+    d.content = probe_n;
+    LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+    d.panel_id = "p2";
+    d.content = p2;
+    LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, "p1", LNV_DOCK_DROP_RIGHT, 0.5f));
+
+    ps = (DsMutProbeState_ *)lnv_ui_get_node_(f.ui, probe_n)->widget_state;
+    ps->dock = dock;
+    ps->spare_content = spare;
+    ps->all_writes_rejected = true;
+    ps->reads_ok = true;
+
+    rt_step_(f.ui, 16 * LNV_NS_PER_MS);
+    /* Exercise draw phase mutability guard as well via in_draw flag (headless UI fixture has no canvas). */
+    {
+        LnvWidgetSelf draw_self;
+        draw_self.ui = f.ui;
+        draw_self.node = probe_n;
+        draw_self.state = ps;
+        f.ui->in_draw = true;
+        ds_mut_probe_draw_(&draw_self, NULL, lnv_rect(0.0f, 0.0f, 40.0f, 40.0f));
+        f.ui->in_draw = false;
+    }
+
+    LNV_CHECK(ps->measure_hits > 0u);
+    LNV_CHECK(ps->arrange_hits > 0u);
+    LNV_CHECK(ps->draw_hits > 0u);
+    LNV_CHECK(ps->all_writes_rejected);
+    LNV_CHECK(ps->reads_ok);
+    LNV_CHECK_OK(lnv_dock_space_panel_count(f.ui, dock, &cnt));
+    LNV_CHECK_EQ_U64(cnt, 2u);
+    LNV_CHECK_EQ_U64(lnv_node_parent(f.ui, spare).id, 0u);
+
+    lnv_node_destroy(f.ui, spare);
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
+static void test_pro_dock_space_ui_tree_total_depth_limit(void)
+{
+    ProFx_ f;
+    LnvNode parent, dock, sub_root, sub_cur, ok_root, ok_cur;
+    LnvDockPanelDesc d;
+    uint32_t i, cnt = 99u;
+
+    LNV_REQUIRE(pro_fx_init_host_text_(&f, NULL, false));
+    /* Place DockSpace at depth 241 under root (root = 0, 240 Panels -> DockSpace at 241). */
+    parent = f.root;
+    for (i = 0u; i < 240u; ++i) {
+        LnvNode p;
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &p) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(f.ui, parent, p) == LNV_OK);
+        parent = p;
+    }
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_DOCK_SPACE, &dock) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(f.ui, parent, dock) == LNV_OK);
+
+    /* Construct a detached subtree of height 20 -> total depth 241 + 1 + 20 = 262 > LNV_UI_MAX_DEPTH (256). */
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &sub_root) == LNV_OK);
+    sub_cur = sub_root;
+    for (i = 0u; i < 20u; ++i) {
+        LnvNode child;
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &child) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(f.ui, sub_cur, child) == LNV_OK);
+        sub_cur = child;
+    }
+
+    d = lnv_dock_panel_desc_default();
+    d.panel_id = "too_deep_ui_tree";
+    d.content = sub_root;
+    LNV_CHECK_EQ_INT(lnv_dock_space_add_panel(f.ui, dock, &d, NULL, LNV_DOCK_DROP_CENTER, 0.5f),
+                     LNV_ERR_LIMIT_EXCEEDED);
+    LNV_CHECK_EQ_U64(lnv_node_parent(f.ui, sub_root).id, 0u);
+    LNV_CHECK_OK(lnv_dock_space_panel_count(f.ui, dock, &cnt));
+    LNV_CHECK_EQ_U64(cnt, 0u);
+    lnv_node_destroy(f.ui, sub_root);
+
+    /* Within limit: height 10 -> 241 + 1 + 10 = 252 <= 256 succeeds. */
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &ok_root) == LNV_OK);
+    ok_cur = ok_root;
+    for (i = 0u; i < 10u; ++i) {
+        LnvNode child;
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &child) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(f.ui, ok_cur, child) == LNV_OK);
+        ok_cur = child;
+    }
+    d.panel_id = "within_ui_tree";
+    d.content = ok_root;
+    LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+    LNV_CHECK_OK(lnv_dock_space_panel_count(f.ui, dock, &cnt));
+    LNV_CHECK_EQ_U64(cnt, 1u);
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
+static void test_pro_dock_space_split_focus_shortcuts_nested_splitter_and_close_sem(void)
+{
+    ProFx_ f;
+    LnvNode dock, pa, pb, pc, btn_a, btn_b;
+    LnvDockPanelDesc d;
+    DsReenterCtx_ close_ctx;
+    char buf[64];
+    LnvSemanticId kids[48], s0_sid = {0u}, s1_sid = {0u}, close_a_sid = {0u};
+    uint32_t kid_cnt, i;
+    LnvSemanticInfo info;
+    float s0_before = 0.0f, s1_before = 0.0f, s0_after = 0.0f, s1_after = 0.0f;
+    uint32_t close_btn_count = 0u;
+
+    LNV_REQUIRE(pro_fx_init_host_text_(&f, NULL, false));
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_DOCK_SPACE, &dock) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(f.ui, f.root, dock) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, dock, LNV_PROP_WIDTH, lnv_length_dp(600.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, dock, LNV_PROP_HEIGHT, lnv_length_dp(400.0f)));
+
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &pa) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_BUTTON, &btn_a) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(f.ui, pa, btn_a) == LNV_OK);
+
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &pb) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_BUTTON, &btn_b) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(f.ui, pb, btn_b) == LNV_OK);
+
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &pc) == LNV_OK);
+
+    d = lnv_dock_panel_desc_default();
+    d.panel_id = "A";
+    d.title_utf8 = "Panel A";
+    d.content = pa;
+    d.closable = true;
+    LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+
+    d.panel_id = "B";
+    d.title_utf8 = "Panel B";
+    d.content = pb;
+    d.closable = true;
+    LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, "A", LNV_DOCK_DROP_RIGHT, 0.5f));
+
+    d.panel_id = "C";
+    d.title_utf8 = "Panel C";
+    d.content = pc;
+    d.closable = false;
+    LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, "B", LNV_DOCK_DROP_BOTTOM, 0.5f));
+
+    /* Last activated is B, then focus moves into A's descendant button! */
+    LNV_CHECK_OK(lnv_dock_space_activate_panel(f.ui, dock, "B"));
+    rt_step_(f.ui, 16 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_node_focus(f.ui, btn_a, LNV_FOCUS_PROGRAM));
+
+    memset(&close_ctx, 0, sizeof(close_ctx));
+    close_ctx.ui = f.ui;
+    close_ctx.dock = dock;
+    LNV_CHECK_OK(lnv_node_on(f.ui, dock, LNV_UI_EVENT_PANEL_CLOSE, 0u, ds_reenter_h1_, &close_ctx, NULL));
+
+    /* 1. Ctrl+W while focus is in A MUST request closing A (NOT B)! */
+    ds_push_key_(f.ui, (LnvKey)'w', LNV_MOD_CTRL, 24 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(close_ctx.h1_calls, 1u);
+    LNV_CHECK(strcmp(close_ctx.h1_seen, "A") == 0);
+
+    /* 2. Consecutive Ctrl+Tab across still-visible split groups:
+     *    - Forward #1: A -> B (even though B is already active and A remains visible; focus MUST move to B!)
+     *    - Forward #2: B -> C (even though B remains visible and C has no focusable child; focus MUST leave B!)
+     *    - Reverse #1 (Ctrl+Shift+Tab): C -> B (focus returns to B!)
+     *    - Ctrl+W after switching: MUST emit close request ONLY for B! */
+    ds_push_key_(f.ui, LNV_KEY_TAB, LNV_MOD_CTRL, 32 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_dock_space_active_panel(f.ui, dock, buf, sizeof(buf), NULL));
+    LNV_CHECK(strcmp(buf, "B") == 0);
+    LNV_CHECK_EQ_U64(lnv_ui_focused(f.ui).id, btn_b.id);
+
+    ds_push_key_(f.ui, LNV_KEY_TAB, LNV_MOD_CTRL, 36 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_dock_space_active_panel(f.ui, dock, buf, sizeof(buf), NULL));
+    LNV_CHECK(strcmp(buf, "C") == 0);
+    LNV_CHECK_EQ_U64(lnv_ui_focused(f.ui).id, dock.id);
+
+    ds_push_key_(f.ui, LNV_KEY_TAB, LNV_MOD_CTRL | LNV_MOD_SHIFT, 40 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_dock_space_active_panel(f.ui, dock, buf, sizeof(buf), NULL));
+    LNV_CHECK(strcmp(buf, "B") == 0);
+    LNV_CHECK_EQ_U64(lnv_ui_focused(f.ui).id, btn_b.id);
+
+    close_ctx.h1_seen[0] = '\0';
+    ds_push_key_(f.ui, (LnvKey)'w', LNV_MOD_CTRL, 44 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(close_ctx.h1_calls, 2u);
+    LNV_CHECK(strcmp(close_ctx.h1_seen, "B") == 0);
+
+    /* 3. Nested splitter focus: focus vertical child splitter S1, press Down -> S1 moves, S0 stays fixed! */
+    kid_cnt = lnv_ui_semantic_children_ex(f.ui, lnv_semantic_id_node(dock), kids, 48u);
+    for (i = 0u; i < kid_cnt && i < 48u; ++i) {
+        info = lnv_semantic_info_init();
+        if (lnv_ui_semantic_info(f.ui, kids[i], &info) != LNV_OK) continue;
+        if (info.base.role == LNV_ROLE_SPLITTER) {
+            if ((info.flags & LNV_SEM_FLAG_VERTICAL) != 0u) {
+                s0_sid = kids[i]; /* vertical divider line = horizontal left/right split */
+                s0_before = info.base.value;
+            } else if ((info.flags & LNV_SEM_FLAG_HORIZONTAL) != 0u) {
+                s1_sid = kids[i]; /* horizontal divider line = vertical top/bottom split */
+                s1_before = info.base.value;
+            }
+        }
+        if (info.base.role == LNV_ROLE_BUTTON) {
+            close_btn_count++;
+            if (info.controls.node.id == pa.id) {
+                close_a_sid = kids[i];
+            }
+        }
+    }
+    LNV_REQUIRE(s0_sid.node.id != 0u && s1_sid.node.id != 0u);
+    LNV_CHECK_EQ_U64(close_btn_count, 2u); /* A & B are closable; C is not */
+    LNV_REQUIRE(close_a_sid.node.id != 0u);
+
+    /* Semantic close button CLICK raises onPanelClose for A without auto-removing A. */
+    close_ctx.h1_seen[0] = '\0';
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, close_a_sid, LNV_SEM_ACTION_CLICK, NULL));
+    LNV_CHECK_EQ_U64(close_ctx.h1_calls, 3u);
+    LNV_CHECK(strcmp(close_ctx.h1_seen, "A") == 0);
+    {
+        uint32_t cnt = 0u;
+        LNV_CHECK_OK(lnv_dock_space_panel_count(f.ui, dock, &cnt));
+        LNV_CHECK_EQ_U64(cnt, 3u);
+    }
+
+    /* Focus nested splitter S1 and press Down arrow -> adjusts S1, leaves root S0 unchanged! */
+    LNV_CHECK_OK(lnv_ui_semantic_action_ex(f.ui, s1_sid, LNV_SEM_ACTION_FOCUS, NULL));
+    ds_push_key_(f.ui, LNV_KEY_DOWN, 0u, 48 * LNV_NS_PER_MS);
+    info = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, s0_sid, &info));
+    s0_after = info.base.value;
+    info = lnv_semantic_info_init();
+    LNV_CHECK_OK(lnv_ui_semantic_info(f.ui, s1_sid, &info));
+    s1_after = info.base.value;
+    LNV_CHECK(fabsf(s0_after - s0_before) < 1e-4f);
+    LNV_CHECK(s1_after > s1_before + 0.04f);
+
+    /* 4. Non-drag keyboard merge to center (Ctrl+Shift+M): merges focused B into center group (A). */
+    LNV_CHECK_OK(lnv_node_focus(f.ui, btn_b, LNV_FOCUS_PROGRAM));
+    ds_push_key_(f.ui, (LnvKey)'m', LNV_MOD_CTRL | LNV_MOD_SHIFT, 64 * LNV_NS_PER_MS);
+    /* After merging B into A's center group, B's old right-top split collapses, leaving only 1 splitter (S0)! */
+    {
+        uint32_t splitters_left = 0u;
+        kid_cnt = lnv_ui_semantic_children_ex(f.ui, lnv_semantic_id_node(dock), kids, 48u);
+        for (i = 0u; i < kid_cnt && i < 48u; ++i) {
+            info = lnv_semantic_info_init();
+            if (lnv_ui_semantic_info(f.ui, kids[i], &info) == LNV_OK && info.base.role == LNV_ROLE_SPLITTER) {
+                splitters_left++;
+            }
+        }
+        LNV_CHECK_EQ_U64(splitters_left, 1u);
+    }
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
+typedef struct DsCtrlTabReenterCtx_ {
+    LnvUi *ui;
+    LnvNode dock;
+    int mode; /* 1=rebuild target B on FOCUS_LOST, 2=destroy dock on FOCUS_LOST, 3=remove B on FOCUS_LOST, 4=remove B + activate C on FOCUS_GAINED */
+    uint32_t cb_calls;
+    uint32_t active_events;
+    uint32_t events_at_cb_end;
+    char last_active[64];
+} DsCtrlTabReenterCtx_;
+
+static void ds_ctrl_tab_reenter_on_active_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    DsCtrlTabReenterCtx_ *ctx = (DsCtrlTabReenterCtx_ *)user;
+    const LnvDockEventArgs *args = (const LnvDockEventArgs *)ev->args;
+    LNV_UNUSED(ui);
+    ctx->active_events++;
+    if (args != NULL && args->panel_id != NULL) {
+        size_t len = strlen(args->panel_id);
+        if (len >= sizeof(ctx->last_active)) len = sizeof(ctx->last_active) - 1u;
+        memcpy(ctx->last_active, args->panel_id, len);
+        ctx->last_active[len] = '\0';
+    }
+}
+
+static void ds_ctrl_tab_reenter_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    DsCtrlTabReenterCtx_ *ctx = (DsCtrlTabReenterCtx_ *)user;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    ctx->cb_calls++;
+    if (ctx->mode == 1) {
+        LnvNode pb2;
+        LnvDockPanelDesc d = lnv_dock_panel_desc_default();
+        (void)lnv_dock_space_remove_panel(ctx->ui, ctx->dock, "B");
+        if (lnv_node_create(ctx->ui, LNV_WIDGET_PANEL, &pb2) == LNV_OK) {
+            d.panel_id = "B";
+            d.title_utf8 = "Panel B Rebuilt";
+            d.content = pb2;
+            (void)lnv_dock_space_add_panel(ctx->ui, ctx->dock, &d, "A", LNV_DOCK_DROP_RIGHT, 0.5f);
+        }
+    } else if (ctx->mode == 2) {
+        lnv_node_destroy(ctx->ui, ctx->dock);
+    } else if (ctx->mode == 3) {
+        (void)lnv_dock_space_remove_panel(ctx->ui, ctx->dock, "B");
+    } else if (ctx->mode == 4) {
+        (void)lnv_dock_space_remove_panel(ctx->ui, ctx->dock, "B");
+        (void)lnv_dock_space_activate_panel(ctx->ui, ctx->dock, "C");
+    }
+    ctx->events_at_cb_end = ctx->active_events;
+}
+
+static void test_pro_dock_space_ctrl_tab_cross_group_focus_reentrancy(void)
+{
+    int pass;
+    /* pass 0..3: B is NOT active (A active -> Ctrl+Tab to B triggers changed=true + focus transfer);
+     * pass 4..7: B IS ALREADY active (A focused -> Ctrl+Tab to B triggers changed=false + focus transfer). */
+    for (pass = 0; pass < 8; ++pass) {
+        int mode = (pass % 4) + 1;
+        bool b_already_active = (pass >= 4);
+        ProFx_ f;
+        LnvNode dock, pa, pb, pc, btn_a, btn_b;
+        LnvDockPanelDesc d;
+        DsCtrlTabReenterCtx_ ctx;
+
+        LNV_REQUIRE(pro_fx_init_host_text_(&f, NULL, false));
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_DOCK_SPACE, &dock) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(f.ui, f.root, dock) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, dock, LNV_PROP_WIDTH, lnv_length_dp(600.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, dock, LNV_PROP_HEIGHT, lnv_length_dp(400.0f)));
+
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &pa) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_BUTTON, &btn_a) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(f.ui, pa, btn_a) == LNV_OK);
+
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &pb) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_BUTTON, &btn_b) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(f.ui, pb, btn_b) == LNV_OK);
+
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &pc) == LNV_OK);
+
+        d = lnv_dock_panel_desc_default();
+        d.panel_id = "A";
+        d.content = pa;
+        LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+        d.panel_id = "B";
+        d.content = pb;
+        LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, "A", LNV_DOCK_DROP_RIGHT, 0.5f));
+        d.panel_id = "C";
+        d.content = pc;
+        LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, "B", LNV_DOCK_DROP_BOTTOM, 0.5f));
+
+        LNV_CHECK_OK(lnv_dock_space_activate_panel(f.ui, dock, b_already_active ? "B" : "A"));
+        rt_step_(f.ui, 16 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_node_focus(f.ui, btn_a, LNV_FOCUS_PROGRAM));
+
+        memset(&ctx, 0, sizeof(ctx));
+        ctx.ui = f.ui;
+        ctx.dock = dock;
+        ctx.mode = mode;
+        LNV_CHECK_OK(lnv_node_on(f.ui, dock, LNV_UI_EVENT_ACTIVE_PANEL_CHANGE, 0u,
+                                 ds_ctrl_tab_reenter_on_active_, &ctx, NULL));
+        if (mode == 4) {
+            LNV_CHECK_OK(lnv_node_on(f.ui, btn_b, LNV_UI_EVENT_FOCUS_GAINED, 0u,
+                                     ds_ctrl_tab_reenter_cb_, &ctx, NULL));
+        } else {
+            LNV_CHECK_OK(lnv_node_on(f.ui, btn_a, LNV_UI_EVENT_FOCUS_LOST, 0u,
+                                     ds_ctrl_tab_reenter_cb_, &ctx, NULL));
+        }
+
+        ds_push_key_(f.ui, LNV_KEY_TAB, LNV_MOD_CTRL, 32 * LNV_NS_PER_MS);
+        LNV_CHECK_EQ_U64(ctx.cb_calls, 1u);
+        /* Outer interrupted Ctrl+Tab MUST NOT emit any stale onActivePanelChange after callback returns! */
+        LNV_CHECK_EQ_U64(ctx.active_events, ctx.events_at_cb_end);
+
+        if (mode == 1) {
+            uint32_t cnt = 0u;
+            LNV_CHECK_OK(lnv_dock_space_panel_count(f.ui, dock, &cnt));
+            LNV_CHECK_EQ_U64(cnt, 3u);
+        } else if (mode == 2) {
+            uint32_t cnt = 0u;
+            LNV_CHECK_EQ_INT(lnv_dock_space_panel_count(f.ui, dock, &cnt), LNV_ERR_STALE_HANDLE);
+        } else if (mode == 3) {
+            uint32_t cnt = 0u;
+            LNV_CHECK_OK(lnv_dock_space_panel_count(f.ui, dock, &cnt));
+            LNV_CHECK_EQ_U64(cnt, 2u);
+            LNV_CHECK(strcmp(ctx.last_active, "B") != 0);
+        } else {
+            char cur[64];
+            uint32_t cnt = 0u;
+            LNV_CHECK_OK(lnv_dock_space_panel_count(f.ui, dock, &cnt));
+            LNV_CHECK_EQ_U64(cnt, 2u);
+            LNV_CHECK_OK(lnv_dock_space_active_panel(f.ui, dock, cur, sizeof(cur), NULL));
+            LNV_CHECK(strcmp(cur, "C") == 0);
+            LNV_CHECK(strcmp(ctx.last_active, "C") == 0);
+        }
+
+        pro_fx_destroy_(&f);
+        LNV_CHECK(f.stats.live_allocs == 0);
+    }
+}
+
+static void test_pro_dock_space_padding_rtl_geometry_and_pointer_hit(void)
+{
+    int dir_idx;
+    for (dir_idx = 0; dir_idx < 2; ++dir_idx) {
+        ProFx_ f;
+        LnvNode outer, dock, pa, pb;
+        LnvDockPanelDesc d;
+        LnvValue pv;
+        LnvRect dock_wb, pa_wb;
+        DsReenterCtx_ close_ctx;
+        char buf[64];
+        bool is_rtl = (dir_idx == 1);
+        float expected_content_w, expected_content_h;
+        float tab_a_x, tab_b_x, close_a_x, tab_y;
+
+        LNV_REQUIRE(pro_fx_init_host_text_(&f, NULL, false));
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, f.root, LNV_PROP_DIRECTION, is_rtl ? 2u : 1u));
+
+        /* Nested offset outer container + non-zero DockSpace padding & borderThickness. */
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &outer) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(f.ui, f.root, outer) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, outer, LNV_PROP_WIDTH, lnv_length_dp(520.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, outer, LNV_PROP_HEIGHT, lnv_length_dp(360.0f)));
+        memset(&pv, 0, sizeof(pv));
+        pv.type = LNV_VALUE_THICKNESS;
+        pv.u.thickness = lnv_thickness(30.0f, 20.0f, 0.0f, 0.0f);
+        LNV_CHECK_OK(lnv_node_set(f.ui, outer, LNV_PROP_PADDING, &pv));
+
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_DOCK_SPACE, &dock) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(f.ui, outer, dock) == LNV_OK);
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, dock, LNV_PROP_WIDTH, lnv_length_dp(440.0f)));
+        LNV_CHECK_OK(lnv_node_set_length(f.ui, dock, LNV_PROP_HEIGHT, lnv_length_dp(300.0f)));
+        pv.u.thickness = lnv_thickness(16.0f, 12.0f, 20.0f, 10.0f);
+        LNV_CHECK_OK(lnv_node_set(f.ui, dock, LNV_PROP_PADDING, &pv));
+        pv.u.thickness = lnv_thickness(2.0f, 2.0f, 2.0f, 2.0f);
+        LNV_CHECK_OK(lnv_node_set(f.ui, dock, LNV_PROP_BORDER_THICKNESS, &pv));
+
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &pa) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &pb) == LNV_OK);
+        d = lnv_dock_panel_desc_default();
+        d.panel_id = "tab_a";
+        d.title_utf8 = "Tab A";
+        d.content = pa;
+        d.closable = true;
+        LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+        d.panel_id = "tab_b";
+        d.title_utf8 = "Tab B";
+        d.content = pb;
+        d.closable = true;
+        LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, "tab_a", LNV_DOCK_DROP_CENTER, 0.5f));
+        LNV_CHECK_OK(lnv_dock_space_activate_panel(f.ui, dock, "tab_a"));
+        rt_step_(f.ui, 16 * LNV_NS_PER_MS);
+
+        dock_wb = lnv_node_window_bounds(f.ui, dock);
+        pa_wb = lnv_node_window_bounds(f.ui, pa);
+        /* Insets deducted ONCE by ui_layout: left=18, top=14, right=22, bottom=12 -> 400 x 274 inner, minus 28 tab bar = 246. */
+        expected_content_w = 440.0f - (16.0f + 20.0f + 4.0f);
+        expected_content_h = 300.0f - (12.0f + 10.0f + 4.0f) - 28.0f;
+        LNV_CHECK(fabsf(pa_wb.w - expected_content_w) < 1.5f);
+        LNV_CHECK(fabsf(pa_wb.h - expected_content_h) < 1.5f);
+        LNV_CHECK(fabsf(pa_wb.x - (dock_wb.x + 18.0f)) < 1.5f);
+        LNV_CHECK(fabsf(pa_wb.y - (dock_wb.y + 14.0f + 28.0f)) < 1.5f);
+
+        /* Inner tab bar starts at dock_wb.x + 18, width 400 -> 2 tabs of 200dp each.
+         * LTR: tab_a=[18, 218), tab_b=[218, 418), tab_a close near 218-12=206.
+         * RTL: tab_a=[218, 418), tab_b=[18, 218), tab_a close near 218+12=230. */
+        tab_y = dock_wb.y + 14.0f + 14.0f;
+        tab_a_x = is_rtl ? (dock_wb.x + 318.0f) : (dock_wb.x + 118.0f);
+        tab_b_x = is_rtl ? (dock_wb.x + 118.0f) : (dock_wb.x + 318.0f);
+        close_a_x = is_rtl ? (dock_wb.x + 218.0f + 12.0f) : (dock_wb.x + 218.0f - 12.0f);
+
+        memset(&close_ctx, 0, sizeof(close_ctx));
+        close_ctx.ui = f.ui;
+        close_ctx.dock = dock;
+        LNV_CHECK_OK(lnv_node_on(f.ui, dock, LNV_UI_EVENT_PANEL_CLOSE, 0u, ds_reenter_h1_, &close_ctx, NULL));
+
+        /* Click Tab B -> activates tab_b. */
+        pro_push_click_(f.ui, tab_b_x, tab_y, 32 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_dock_space_active_panel(f.ui, dock, buf, sizeof(buf), NULL));
+        LNV_CHECK(strcmp(buf, "tab_b") == 0);
+
+        /* Click Tab A body -> activates tab_a. */
+        pro_push_click_(f.ui, tab_a_x, tab_y, 48 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_dock_space_active_panel(f.ui, dock, buf, sizeof(buf), NULL));
+        LNV_CHECK(strcmp(buf, "tab_a") == 0);
+
+        /* Click Tab A close button -> raises onPanelClose for tab_a! */
+        pro_push_click_(f.ui, close_a_x, tab_y, 64 * LNV_NS_PER_MS);
+        LNV_CHECK_EQ_U64(close_ctx.h1_calls, 1u);
+        LNV_CHECK(strcmp(close_ctx.h1_seen, "tab_a") == 0);
+
+        pro_fx_destroy_(&f);
+        LNV_CHECK(f.stats.live_allocs == 0);
+    }
+}
+
 static void test_pro_tree_view_pointer_reentrancy_offset_scroll_rtl(void)
 {
     int dir_idx;
@@ -1814,8 +3151,10 @@ static void test_pro_tree_view_pointer_reentrancy_offset_scroll_rtl(void)
                 LNV_CHECK_OK(lnv_tree_view_set_model(f.ui, tv, NULL));
             }
 
-            if (rc.heap_model != NULL) free(rc.heap_model);
+            /* Destroy UI before fallback free so any still-attached heap model survives
+             * TreeView unsubscribe in widget_tree_view.c:323-325 if a regression skipped callback. */
             pro_fx_destroy_(&f);
+            if (rc.heap_model != NULL) free(rc.heap_model);
             LNV_CHECK(f.stats.live_allocs == 0);
         }
     }
@@ -1961,5 +3300,14 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.property_grid_reflection_filter_and_edit", test_pro_property_grid_reflection_filter_and_edit},
     {"ui.pro.tree_view_pointer_reentrancy_offset_scroll_rtl", test_pro_tree_view_pointer_reentrancy_offset_scroll_rtl},
     {"ui.pro.spin_box_offset_rtl_pointer_and_semantics", test_pro_spin_box_offset_rtl_pointer_and_semantics},
+    {"ui.pro.dock_space_lifecycle_splits_and_atomic_failure", test_pro_dock_space_lifecycle_splits_and_atomic_failure},
+    {"ui.pro.dock_space_close_request_reentrancy_and_bubbling_id", test_pro_dock_space_close_request_reentrancy_and_bubbling_id},
+    {"ui.pro.dock_space_keyboard_equivalents_and_semantics", test_pro_dock_space_keyboard_equivalents_and_semantics},
+    {"ui.pro.dock_space_focus_loss_reentrancy_non_event_stack", test_pro_dock_space_focus_loss_reentrancy_non_event_stack},
+    {"ui.pro.dock_space_layout_draw_mutability_guard", test_pro_dock_space_layout_draw_mutability_guard},
+    {"ui.pro.dock_space_ui_tree_total_depth_limit", test_pro_dock_space_ui_tree_total_depth_limit},
+    {"ui.pro.dock_space_split_focus_shortcuts_nested_splitter_and_close_sem", test_pro_dock_space_split_focus_shortcuts_nested_splitter_and_close_sem},
+    {"ui.pro.dock_space_ctrl_tab_cross_group_focus_reentrancy", test_pro_dock_space_ctrl_tab_cross_group_focus_reentrancy},
+    {"ui.pro.dock_space_padding_rtl_geometry_and_pointer_hit", test_pro_dock_space_padding_rtl_geometry_and_pointer_hit},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

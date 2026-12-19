@@ -356,6 +356,30 @@ const LnvWidgetClassDesc lnv_meta_widget_dock_ = {
     NULL, 0u, 0u
 };
 
+static const LnvPropertyDesc lnv_meta_dock_space_props_[] = {
+    { "tabBarHeight", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(28.0f), NULL, 0u, 18.0f, INFINITY },
+    { "splitterThickness", LNV_VALUE_FLOAT, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_FLOAT_(4.0f), NULL, 0u, 2.0f, INFINITY },
+    { "allowFloating", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_RENDER | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
+    { "allowClose", LNV_VALUE_BOOL, LNV_PROP_AFFECTS_MEASURE | LNV_PROP_AFFECTS_ARRANGE | LNV_PROP_AFFECTS_RENDER | LNV_PROP_AFFECTS_SEMANTICS | LNV_PROP_BINDABLE, LNV_VAL_BOOL_(true), NULL, 0u, -INFINITY, INFINITY },
+};
+static const LnvEventDesc lnv_meta_dock_space_events_[] = {
+    { "onLayoutChange", LNV_ROUTING_BUBBLE },
+    { "onPanelClose", LNV_ROUTING_BUBBLE },
+    { "onActivePanelChange", LNV_ROUTING_BUBBLE },
+};
+const LnvWidgetClassDesc lnv_meta_widget_dock_space_ = {
+    (uint32_t)sizeof(LnvWidgetClassDesc),
+    "DockSpace",
+    "Control",
+    LNV_CONTENT_NONE,
+    lnv_meta_dock_space_props_, 4u,
+    lnv_meta_dock_space_events_, 3u,
+    LNV_STATE_HOVER | LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE | LNV_STATE_DISABLED,
+    LNV_ROLE_DOCK_SPACE,
+    true,
+    NULL, 0u, 0u
+};
+
 static const LnvGridTrack lnv_meta_grid_columns_tracks_[] = { { { 1.0f, LNV_UNIT_FILL }, 0.0f, INFINITY, NULL } };
 static const LnvGridTrack lnv_meta_grid_rows_tracks_[] = { { { 0.0f, LNV_UNIT_AUTO }, 0.0f, INFINITY, NULL } };
 static const LnvPropertyDesc lnv_meta_grid_props_[] = {
@@ -1013,6 +1037,7 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_COMBO_BOX, &lnv_meta_widget_combo_box_ },
     { LNV_WIDGET_DIALOG, &lnv_meta_widget_dialog_ },
     { LNV_WIDGET_DOCK, &lnv_meta_widget_dock_ },
+    { LNV_WIDGET_DOCK_SPACE, &lnv_meta_widget_dock_space_ },
     { LNV_WIDGET_GRID, &lnv_meta_widget_grid_ },
     { LNV_WIDGET_ICON, &lnv_meta_widget_icon_ },
     { LNV_WIDGET_IMAGE, &lnv_meta_widget_image_ },
@@ -1043,4 +1068,4 @@ const LnvMetaBuiltinEntry_ lnv_meta_builtin_widgets_[] = {
     { LNV_WIDGET_VIDEO_VIEW, &lnv_meta_widget_video_view_ },
     { LNV_WIDGET_WINDOW, &lnv_meta_widget_window_ },
 };
-const uint32_t lnv_meta_builtin_widget_count_ = 40u;
+const uint32_t lnv_meta_builtin_widget_count_ = 41u;

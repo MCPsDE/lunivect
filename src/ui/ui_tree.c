@@ -1022,8 +1022,18 @@ LnvResult lnv_uitree_attach_internal_(LnvUi *ui, LnvNode parent, LnvNode child)
 {
     LnvUiNode_ *pn = lnv_ui_get_node_(ui, parent);
     LnvUiNode_ *cn = lnv_ui_get_node_(ui, child);
+    uint32_t pdepth, cheight;
     if (pn == NULL || cn == NULL) return LNV_ERR_STALE_HANDLE;
     if (cn->parent.id == parent.id) return LNV_OK;
+    if (lnv_uitree_is_ancestor_(ui, child, parent)) {
+        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_uitree_attach_internal_: cycle detected");
+    }
+    pdepth = lnv_uitree_depth_from_root_(ui, pn);
+    cheight = lnv_uitree_subtree_height_(ui, cn);
+    if (pdepth + 1u + cheight > LNV_UI_MAX_DEPTH) {
+        return lnv_ui_fail_(ui, LNV_ERR_LIMIT_EXCEEDED, "lnv_uitree_attach_internal_: tree depth exceeds %u",
+                            (unsigned)LNV_UI_MAX_DEPTH);
+    }
     if (cn->parent.id != 0u) {
         /* Same as lnv_node_insert_before: callbacks run while unlinking; re-check both nodes afterwards. */
         LnvNode old_parent = cn->parent;
@@ -1036,6 +1046,13 @@ LnvResult lnv_uitree_attach_internal_(LnvUi *ui, LnvNode parent, LnvNode child)
         cn = lnv_ui_get_node_(ui, child);
         if (pn == NULL || cn == NULL) return LNV_ERR_STALE_HANDLE;
         if (cn->parent.id != 0u) return LNV_ERR_PRECONDITION;
+        if (lnv_uitree_is_ancestor_(ui, child, parent)) return LNV_ERR_INVALID_ARGUMENT;
+        pdepth = lnv_uitree_depth_from_root_(ui, pn);
+        cheight = lnv_uitree_subtree_height_(ui, cn);
+        if (pdepth + 1u + cheight > LNV_UI_MAX_DEPTH) {
+            return lnv_ui_fail_(ui, LNV_ERR_LIMIT_EXCEEDED, "lnv_uitree_attach_internal_: tree depth exceeds %u",
+                                (unsigned)LNV_UI_MAX_DEPTH);
+        }
     }
     cn->parent = parent;
     cn->prev_sibling = pn->last_child;

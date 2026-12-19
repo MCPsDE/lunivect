@@ -1937,6 +1937,11 @@ bool lnv_uiev_is_ancestor_ext_(const LnvUi *ui, LnvNode ancestor, LnvNode node)
     return lnv_uiev_is_ancestor_(ui, ancestor, node);
 }
 
+bool lnv_uiev_node_is_focusable_ext_(const LnvUi *ui, LnvNode node)
+{
+    return lnv_uiev_node_is_focusable_(ui, lnv_ui_get_node_(ui, node));
+}
+
 bool lnv_uiev_dispatch_ext_(LnvUi *ui, LnvNode target, LnvUiEventType type, uint32_t routing, const void *args)
 {
     return lnv_uiev_dispatch_internal_(ui, target, type, routing, ui->has_frame ? ui->frame.time_ns : 0, false,

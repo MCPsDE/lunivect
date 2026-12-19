@@ -578,6 +578,7 @@ extern const LnvWidgetClassDesc lnv_meta_widget_rich_text_;
 extern const LnvWidgetClassDesc lnv_meta_widget_tree_view_;
 extern const LnvWidgetClassDesc lnv_meta_widget_table_view_;
 extern const LnvWidgetClassDesc lnv_meta_widget_property_grid_;
+extern const LnvWidgetClassDesc lnv_meta_widget_dock_space_;
 extern const LnvWidgetClassDesc lnv_meta_widget_list_view_;
 extern const LnvWidgetClassDesc lnv_meta_widget_split_view_;
 extern const LnvWidgetClassDesc lnv_meta_widget_menu_;
@@ -729,6 +730,7 @@ bool lnv_uiev_command_info_(const LnvUi *ui, LnvCommand cmd, const char **out_la
 LnvResult lnv_uiev_exec_command_(LnvUi *ui, LnvCommand cmd, LnvNode source);
 LnvNode lnv_uiev_hit_test_node_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 parent_pt);
 bool lnv_uiev_is_ancestor_ext_(const LnvUi *ui, LnvNode ancestor, LnvNode node);
+bool lnv_uiev_node_is_focusable_ext_(const LnvUi *ui, LnvNode node);
 bool lnv_uiev_dispatch_ext_(LnvUi *ui, LnvNode target, LnvUiEventType type, uint32_t routing, const void *args);
 bool lnv_ui_dispatch_named_handler_(LnvUi *ui, const char *name, LnvUiEvent *event);
 

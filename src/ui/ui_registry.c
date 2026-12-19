@@ -53,6 +53,7 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_widgets_[] = {
     {"TreeView", LNV_WIDGET_TREE_VIEW},
     {"TableView", LNV_WIDGET_TABLE_VIEW},
     {"PropertyGrid", LNV_WIDGET_PROPERTY_GRID},
+    {"DockSpace", LNV_WIDGET_DOCK_SPACE},
 };
 
 static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
@@ -196,6 +197,9 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
     {"showHeader", LNV_PROP_SHOW_HEADER},
     {"nameColumnRatio", LNV_PROP_NAME_COLUMN_RATIO},
     {"showDescriptions", LNV_PROP_SHOW_DESCRIPTIONS},
+    {"allowClose", LNV_PROP_ALLOW_CLOSE},
+    {"allowFloating", LNV_PROP_ALLOW_FLOATING},
+    {"tabBarHeight", LNV_PROP_TAB_BAR_HEIGHT},
 };
 
 typedef struct LnvUiCoreEventSeed_ {
@@ -240,6 +244,9 @@ static const LnvUiCoreEventSeed_ lnv_uireg_core_events_[] = {
     {"onTabCloseRequested", LNV_UI_EVENT_TAB_CLOSE_REQUESTED, LNV_ROUTING_BUBBLE},
     {"onSortRequest", LNV_UI_EVENT_SORT_REQUEST, LNV_ROUTING_BUBBLE},
     {"onPropertyChange", LNV_UI_EVENT_PROPERTY_CHANGE, LNV_ROUTING_BUBBLE},
+    {"onActivePanelChange", LNV_UI_EVENT_ACTIVE_PANEL_CHANGE, LNV_ROUTING_BUBBLE},
+    {"onLayoutChange", LNV_UI_EVENT_LAYOUT_CHANGE, LNV_ROUTING_BUBBLE},
+    {"onPanelClose", LNV_UI_EVENT_PANEL_CLOSE, LNV_ROUTING_BUBBLE},
 };
 
 static uint32_t lnv_uireg_lookup_map_(const LnvUiBuiltinIdMap_ *map, size_t count, const char *name)

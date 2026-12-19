@@ -27,6 +27,8 @@
     "accessibleDescription",
     "accessibleLiveRegion",
     "accessibleName",
+    "allowClose",
+    "allowFloating",
     "background",
     "borderBrush",
     "borderThickness",
@@ -124,6 +126,7 @@
     "subtitleFontSize",
     "subtitleMarginBottom",
     "tabBarAlignment",
+    "tabBarHeight",
     "tabIndex",
     "tabOverflow",
     "tabPlacement",
@@ -464,6 +467,35 @@
       "animatable": false,
       "affects": [
         "semantics"
+      ]
+    },
+    "allowClose": {
+      "id": 142,
+      "owner": "DockSpace",
+      "type": "Bool",
+      "default": true,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "arrange",
+        "render",
+        "semantics"
+      ]
+    },
+    "allowFloating": {
+      "id": 143,
+      "owner": "DockSpace",
+      "type": "Bool",
+      "default": true,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "render"
       ]
     },
     "background": {
@@ -1822,7 +1854,7 @@
     },
     "splitterThickness": {
       "id": 99,
-      "owner": "SplitView",
+      "owner": "DockSpace",
       "type": "Float",
       "default": 4.0,
       "attached": false,
@@ -1834,7 +1866,7 @@
         "arrange",
         "render"
       ],
-      "min": 1.0
+      "min": 2.0
     },
     "step": {
       "id": 68,
@@ -1939,6 +1971,22 @@
         "end",
         "stretch"
       ]
+    },
+    "tabBarHeight": {
+      "id": 144,
+      "owner": "DockSpace",
+      "type": "Float",
+      "default": 28.0,
+      "attached": false,
+      "inherits": false,
+      "bindable": true,
+      "animatable": false,
+      "affects": [
+        "measure",
+        "arrange",
+        "render"
+      ],
+      "min": 18.0
     },
     "tabIndex": {
       "id": 69,

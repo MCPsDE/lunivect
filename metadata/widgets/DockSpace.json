@@ -1,0 +1,23 @@
+{
+  "name": "DockSpace",
+  "since": "0.5",
+  "stability": "experimental",
+  "category": "container",
+  "summary": "Workspace docking container with arbitrary splits, tabbed groups, keyboard switching, and accessible tab/splitter roles.",
+  "base": "Control",
+  "content": "none",
+  "focusable": true,
+  "semantics": { "role": "dock_space" },
+  "properties": [
+    { "name": "tabBarHeight", "type": "Float", "default": 28.0, "min": 18.0, "affects": ["measure", "arrange", "render"], "bindable": true, "doc": "Height of each tabbed group header bar in DIP." },
+    { "name": "splitterThickness", "type": "Float", "default": 4.0, "min": 2.0, "affects": ["measure", "arrange", "render"], "bindable": true, "doc": "Visual and layout thickness of each split divider bar in DIP." },
+    { "name": "allowFloating", "type": "Bool", "default": true, "affects": ["render"], "bindable": true, "doc": "Whether panels in this DockSpace may be detached into floating viewports." },
+    { "name": "allowClose", "type": "Bool", "default": true, "affects": ["measure", "arrange", "render", "semantics"], "bindable": true, "doc": "Whether closable panels display a close button and accept close requests." }
+  ],
+  "events": [
+    { "name": "onLayoutChange", "args": "LnvDockEventArgs", "routing": "bubble", "doc": "Raised when panels are added, removed, re-docked, or split ratios change." },
+    { "name": "onPanelClose", "args": "LnvDockEventArgs", "routing": "bubble", "doc": "Raised when the user requests closing a closable panel; does not auto-remove the panel." },
+    { "name": "onActivePanelChange", "args": "LnvDockEventArgs", "routing": "bubble", "doc": "Raised when the active panel changes." }
+  ],
+  "states": ["hover", "focused", "focusVisible", "disabled"]
+}

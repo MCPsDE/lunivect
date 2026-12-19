@@ -56,6 +56,7 @@ typedef struct LnvUi LnvUi;
 #define LNV_WIDGET_TABLE_VIEW 38u
 #define LNV_WIDGET_TREE_VIEW 39u
 #define LNV_WIDGET_PROPERTY_GRID 40u
+#define LNV_WIDGET_DOCK_SPACE 41u
 
 /* ==== Built-in property IDs ================================================================ */
 
@@ -200,6 +201,9 @@ typedef struct LnvUi LnvUi;
 #define LNV_PROP_FILTER_TEXT 139u
 #define LNV_PROP_NAME_COLUMN_RATIO 140u
 #define LNV_PROP_SHOW_DESCRIPTIONS 141u
+#define LNV_PROP_ALLOW_CLOSE 142u
+#define LNV_PROP_ALLOW_FLOATING 143u
+#define LNV_PROP_TAB_BAR_HEIGHT 144u
 
 /* ==== Built-in widget event IDs ============================================================ */
 
@@ -216,6 +220,9 @@ typedef struct LnvUi LnvUi;
 #define LNV_UI_EVENT_TAB_CLOSE_REQUESTED 264u
 #define LNV_UI_EVENT_SORT_REQUEST 265u
 #define LNV_UI_EVENT_PROPERTY_CHANGE 266u
+#define LNV_UI_EVENT_ACTIVE_PANEL_CHANGE 267u
+#define LNV_UI_EVENT_LAYOUT_CHANGE 268u
+#define LNV_UI_EVENT_PANEL_CLOSE 269u
 
 /* ==== Per-widget registration (linker strips unused widgets) ================================ */
 
@@ -291,6 +298,14 @@ LNV_API LnvResult lnv_ui_register_widget_dialog(LnvUi *ui);
  * @stability stable
  */
 LNV_API LnvResult lnv_ui_register_widget_dock(LnvUi *ui);
+/**
+ * Register the built-in `DockSpace` widget class on `ui` (RFC-0011 §6).
+ * @thread ui-thread
+ * @ownership Borrows `ui`; static class metadata is owned by the library.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_ALREADY_EXISTS, or LNV_ERR_OUT_OF_MEMORY.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_ui_register_widget_dock_space(LnvUi *ui);
 /**
  * Register the built-in `Grid` widget class on `ui` (RFC-0011 §6).
  * @thread ui-thread

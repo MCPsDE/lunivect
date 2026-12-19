@@ -47,6 +47,7 @@
 - [ComboBox](docs/api/widgets/ComboBox.md): Single-selection dropdown combo box with optional editable/filterable input and virtualized popup list.
 - [Dialog](docs/api/widgets/Dialog.md): Modal or modeless overlay dialog with themed backdrop scrim, title bar, close button, and focus trap.
 - [Dock](docs/api/widgets/Dock.md): Edge-docking layout container arranging children against left, top, right, bottom, or remaining fill area.
+- [DockSpace](docs/api/widgets/DockSpace.md): Workspace docking container with arbitrary splits, tabbed groups, keyboard switching, and accessible tab/splitter roles.
 - [Grid](docs/api/widgets/Grid.md): Two-dimensional track-based layout container supporting auto, star weights, spans, and shared track groups.
 - [Icon](docs/api/widgets/Icon.md): Vector or glyph icon rendered at a specified DIP size using the inherited foreground color.
 - [Image](docs/api/widgets/Image.md): Displays a borrowed Render2D image with configurable fit mode and optional tint.
