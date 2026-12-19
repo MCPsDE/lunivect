@@ -1062,6 +1062,11 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, LnvViewportId viewport, c
     case LNV_EVENT_WINDOW_FOCUS_GAINED:
         (void)lnv_ui_set_active_viewport(ui, viewport);
         break;
+    case LNV_EVENT_WINDOW_CLOSE_REQUESTED:
+        if (viewport != LNV_VIEWPORT_MAIN) {
+            lnv_dock_space_on_viewport_close_requested_(ui, viewport);
+        }
+        break;
     case LNV_EVENT_WINDOW_FOCUS_LOST: {
         uint32_t i;
         for (i = 0u; i < LNV_UI_MAX_ACTIVE_POINTERS; ++i) {

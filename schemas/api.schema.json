@@ -14563,9 +14563,21 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_dock_space_float_panel",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_dock_space_float_panel(LnvUi *ui, LnvNode dock, const char *panel_id, LnvRect placement_hint_dip);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_dock_space_dock_panel",
           "header": "lunivect/ui_pro.h",
           "signature": "LNV_API LnvResult lnv_dock_space_dock_panel(LnvUi *ui, LnvNode dock, const char *panel_id, const char *anchor_panel_id, LnvDockDropZone zone, float split_ratio);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_dock_space_is_floating",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_dock_space_is_floating(const LnvUi *ui, LnvNode dock, const char *panel_id, bool *out_floating);",
           "stability": "experimental"
         },
         {
@@ -17082,6 +17094,12 @@
           "name": "LNV_DOCK_MAX_PANELS",
           "header": "lunivect/ui_pro.h",
           "value": "256u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_DOCK_MAX_FLOATING",
+          "header": "lunivect/ui_pro.h",
+          "value": "32u",
           "stability": "experimental"
         },
         {

@@ -11,6 +11,7 @@
  */
 #include "lnv_test.h"
 #include "lunivect/app.h"
+#include "lunivect/ui_pro.h"
 
 #if defined(LNV_TEST_APP_SDL3)
 #  include <SDL3/SDL.h>
@@ -1435,6 +1436,204 @@ static void test_window_create_oom(void)
     fx_destroy_tracked_(&f, &tr);
 }
 
+/* ==== T5-UI-07 Step 3 Part 2: real native floating window host in LnvApp ====================== */
+
+typedef struct DockFloatClickSpy_ {
+    int clicks;
+} DockFloatClickSpy_;
+
+static void dock_float_btn_click_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    DockFloatClickSpy_ *s = (DockFloatClickSpy_ *)user;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    if (s != NULL) s->clicks++;
+}
+
+static uint32_t find_floating_window_id_from_stats_(LnvApp *app, uint32_t main_id, uint32_t ignore_id)
+{
+    LnvFrameStats stats[64];
+    uint32_t n = lnv_app_frame_stats(app, stats, 64u);
+    uint32_t i;
+    for (i = n; i > 0u; --i) {
+        uint32_t wid = stats[i - 1u].window_id;
+        if (wid != 0u && wid != main_id && wid != ignore_id) return wid;
+    }
+    return 0u;
+}
+
+static void test_dock_space_floating_window_lifecycle(void)
+{
+    LnvTrackingAllocator tr;
+    AppFx f;
+    LnvWindowDesc wd = lnv_window_desc_default();
+    LnvWindow *w = NULL;
+    LnvUi *ui;
+    LnvNode dock = {0u}, p_ed = {0u}, p_insp = {0u}, btn = {0u}, tf = {0u};
+    LnvDockPanelDesc pd;
+    DockFloatClickSpy_ spy;
+    uint32_t main_id = 0u, float_id = 0u, float_id2 = 0u;
+    bool is_fl = false, quit = false;
+    LnvAllocStats st_before, st_after;
+    int attempt;
+
+    memset(&spy, 0, sizeof(spy));
+    if (!fx_init_tracked_(&f, &tr, "conformance.app.dock_space_floating_window_lifecycle")) return;
+
+    wd_step_("create main UI window + DockSpace");
+    wd.title = "Lunivect DockSpace Host";
+    wd.width = 480;
+    wd.height = 320;
+    wd.frame_mode = LNV_FRAME_ON_DEMAND;
+    wd.ui = true;
+    LNV_REQUIRE(lnv_window_create(f.app, &wd, &w) == LNV_OK && w != NULL);
+    main_id = lnv_window_id(w);
+    ui = lnv_window_ui(w);
+    LNV_REQUIRE(ui != NULL);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(
+        ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_PRO) == LNV_OK);
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_DOCK_SPACE, &dock) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), dock) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &p_ed) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &p_insp) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &btn) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, btn, LNV_PROP_WIDTH, lnv_length_dp(160.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, btn, LNV_PROP_HEIGHT, lnv_length_dp(44.0f)));
+    LNV_CHECK_OK(lnv_node_on(ui, btn, LNV_UI_EVENT_CLICK, 0u, dock_float_btn_click_, &spy, NULL));
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, tf, LNV_PROP_WIDTH, lnv_length_dp(160.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, tf, LNV_PROP_HEIGHT, lnv_length_dp(32.0f)));
+    LNV_REQUIRE(lnv_node_append(ui, p_insp, btn) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, p_insp, tf) == LNV_OK);
+
+    pd = lnv_dock_panel_desc_default();
+    pd.panel_id = "editor"; pd.title_utf8 = "Editor"; pd.content = p_ed;
+    LNV_CHECK_OK(lnv_dock_space_add_panel(ui, dock, &pd, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+    pd = lnv_dock_panel_desc_default();
+    pd.panel_id = "inspector"; pd.title_utf8 = "Inspector"; pd.content = p_insp;
+    LNV_CHECK_OK(lnv_dock_space_add_panel(ui, dock, &pd, "editor", LNV_DOCK_DROP_RIGHT, 0.35f));
+
+    poll_n(&f, 2);
+
+    /* 1. OOM during native floating window creation rolls back cleanly with zero leaks. */
+    wd_step_("OOM rollback during float_panel");
+    lnv_tracking_allocator_stats(&tr, &st_before);
+    for (attempt = 0; attempt < 3; ++attempt) {
+        LnvResult fr;
+        lnv_tracking_allocator_fail_after(&tr, attempt);
+        fr = lnv_dock_space_float_panel(ui, dock, "inspector", lnv_rect(60.0f, 60.0f, 320.0f, 220.0f));
+        lnv_tracking_allocator_fail_after(&tr, -1);
+        LNV_CHECK_EQ_INT(fr, LNV_ERR_OUT_OF_MEMORY);
+        LNV_CHECK_OK(lnv_dock_space_is_floating(ui, dock, "inspector", &is_fl));
+        LNV_CHECK(!is_fl);
+    }
+    lnv_tracking_allocator_stats(&tr, &st_after);
+    LNV_CHECK_EQ_U64(st_after.live_count, st_before.live_count);
+
+    /* 2. Real native float -> independent swapchain presents frames + per-window input/DPI/focus/IME. */
+    wd_step_("real float + independent swapchain render");
+    LNV_CHECK_OK(lnv_dock_space_float_panel(ui, dock, "inspector", lnv_rect(80.0f, 80.0f, 320.0f, 220.0f)));
+    LNV_CHECK_OK(lnv_dock_space_is_floating(ui, dock, "inspector", &is_fl));
+    LNV_CHECK(is_fl);
+    LNV_CHECK(lnv_ui_active_viewport(ui) != LNV_VIEWPORT_MAIN);
+    poll_n(&f, 4);
+
+    float_id = find_floating_window_id_from_stats_(f.app, main_id, 0u);
+    LNV_REQUIRE(float_id != 0u);
+    LNV_CHECK(lnv_window_from_id(f.app, float_id) == NULL); /* App-owned aux window is encapsulated */
+
+    /* Push real resize + focus + click onto the floating OS window's window_id. */
+    wd_step_("input + DPI + focus + IME on floating window");
+    {
+        LnvEvent ev;
+        LnvPlatform *plat = lnv_app_platform(f.app);
+        LnvRect bb = lnv_node_window_bounds(ui, btn);
+        LNV_CHECK(bb.w >= 159.0f && bb.h >= 43.0f);
+
+        memset(&ev, 0, sizeof(ev));
+        ev.window_id = float_id;
+        ev.type = LNV_EVENT_WINDOW_SCALE_CHANGED;
+        ev.u.window.scale = 1.5f;
+        LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+
+        memset(&ev, 0, sizeof(ev));
+        ev.window_id = float_id;
+        ev.type = LNV_EVENT_WINDOW_FOCUS_GAINED;
+        LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+
+        /* Same coordinates pushed to main window must NOT click the floating button. */
+        memset(&ev, 0, sizeof(ev));
+        ev.window_id = main_id;
+        ev.timestamp_ns = lnv_time_now_ns();
+        ev.type = LNV_EVENT_POINTER_DOWN;
+        ev.u.pointer.pointer_id = 1u;
+        ev.u.pointer.pointer_type = LNV_POINTER_MOUSE;
+        ev.u.pointer.button = LNV_BUTTON_LEFT;
+        ev.u.pointer.buttons = LNV_BUTTON_MASK(LNV_BUTTON_LEFT);
+        ev.u.pointer.x = bb.x + 10.0f;
+        ev.u.pointer.y = bb.y + 10.0f;
+        ev.u.pointer.clicks = 1u;
+        LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+        ev.type = LNV_EVENT_POINTER_UP;
+        ev.u.pointer.buttons = 0u;
+        LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+        poll_n(&f, 2);
+        LNV_CHECK_EQ_INT(spy.clicks, 0);
+
+        /* Same coordinates pushed to the floating window MUST route to floating viewport and click btn. */
+        ev.window_id = float_id;
+        ev.timestamp_ns = lnv_time_now_ns();
+        ev.type = LNV_EVENT_POINTER_DOWN;
+        ev.u.pointer.buttons = LNV_BUTTON_MASK(LNV_BUTTON_LEFT);
+        LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+        ev.type = LNV_EVENT_POINTER_UP;
+        ev.u.pointer.buttons = 0u;
+        LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+        poll_n(&f, 3);
+        LNV_CHECK_EQ_INT(spy.clicks, 1);
+
+        /* Focusing TextField inside floating panel activates IME via set_text_input_viewport. */
+        LNV_CHECK_OK(lnv_node_focus(ui, tf, LNV_FOCUS_PROGRAM));
+        poll_n(&f, 2);
+    }
+
+    /* 3. Public redock back into main workspace destroys floating window & swapchain. */
+    wd_step_("public dock_panel redock");
+    LNV_CHECK_OK(lnv_dock_space_dock_panel(ui, dock, "inspector", "editor", LNV_DOCK_DROP_RIGHT, 0.35f));
+    LNV_CHECK_OK(lnv_dock_space_is_floating(ui, dock, "inspector", &is_fl));
+    LNV_CHECK(!is_fl);
+    LNV_CHECK(lnv_ui_active_viewport(ui) == LNV_VIEWPORT_MAIN);
+    poll_n(&f, 2);
+
+    /* 4. Float again, then send OS WINDOW_CLOSE_REQUESTED on floating window -> auto-redocks without quitting app. */
+    wd_step_("floating WINDOW_CLOSE_REQUESTED redocks without quit");
+    LNV_CHECK_OK(lnv_dock_space_float_panel(ui, dock, "inspector", lnv_rect(100.0f, 100.0f, 300.0f, 200.0f)));
+    poll_n(&f, 3);
+    float_id2 = find_floating_window_id_from_stats_(f.app, main_id, float_id);
+    LNV_REQUIRE(float_id2 != 0u);
+    {
+        LnvEvent cev;
+        memset(&cev, 0, sizeof(cev));
+        cev.type = LNV_EVENT_WINDOW_CLOSE_REQUESTED;
+        cev.window_id = float_id2;
+        LNV_CHECK_OK(lnv_platform_push_event(lnv_app_platform(f.app), &cev));
+        LNV_CHECK_OK(lnv_app_poll(f.app, &quit));
+        LNV_CHECK(!quit);
+        poll_n(&f, 2);
+        LNV_CHECK_OK(lnv_dock_space_is_floating(ui, dock, "inspector", &is_fl));
+        LNV_CHECK(!is_fl);
+    }
+
+    /* 5. Float a third time and destroy main window while still floating -> clean teardown with zero leaks. */
+    wd_step_("destroy main window with live floating viewport");
+    LNV_CHECK_OK(lnv_dock_space_float_panel(ui, dock, "inspector", lnv_rect(120.0f, 120.0f, 280.0f, 180.0f)));
+    poll_n(&f, 2);
+    lnv_window_destroy(w);
+    wd_step_("fx_destroy_tracked");
+    fx_destroy_tracked_(&f, &tr);
+}
+
 LNV_TEST_SUITE(app) = {
     {"app.args", test_app_args},
     {"app.oom.create_theme", test_app_create_oom_theme},
@@ -1453,5 +1652,6 @@ LNV_TEST_SUITE(app) = {
     {"conformance.app.ui_frame_overlay", test_ui_frame_overlay},
     {"conformance.app.set_theme_oom", test_set_theme_oom},
     {"conformance.app.window_create_oom", test_window_create_oom},
+    {"conformance.app.dock_space_floating_window_lifecycle", test_dock_space_floating_window_lifecycle},
 };
 LNV_TEST_SUITE_COUNT(app);
