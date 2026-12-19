@@ -2,7 +2,7 @@
  * lnvl-ls - Restricted C17 RFC 8259 JSON DOM parser & serializer (T4-LSP-01, ADR-0017 §2.3).
  * SPDX-License-Identifier: MIT
  */
-#include "lnvl_json.h"
+#include "core_json_internal.h"
 
 #include <errno.h>
 #include <inttypes.h>
@@ -17,18 +17,19 @@ typedef struct JsonParser_ {
     size_t              len;
     size_t              pos;
     uint32_t            depth;
-    LnvlJsonDoc        *doc;
+    LnvJsonLimits       limits;
+    LnvJsonDoc         *doc;
     LnvStrBuf           scratch;
     LnvResult           err;
 } JsonParser_;
 
 typedef struct ArrNode_ {
-    LnvlJsonVal    *val;
+    LnvJsonVal    *val;
     struct ArrNode_ *next;
 } ArrNode_;
 
 typedef struct ObjNode_ {
-    LnvlJsonMember   member;
+    LnvJsonMember   member;
     struct ObjNode_ *next;
 } ObjNode_;
 
@@ -44,14 +45,14 @@ static void jp_skip_ws_(JsonParser_ *p)
     }
 }
 
-static LnvlJsonVal *jp_new_val_(JsonParser_ *p, LnvlJsonKind kind)
+static LnvJsonVal *jp_new_val_(JsonParser_ *p, LnvJsonKind kind)
 {
-    LnvlJsonVal *v;
-    if (p->doc->node_count >= LNVL_JSON_MAX_NODES) {
+    LnvJsonVal *v;
+    if (p->doc->node_count >= p->limits.max_nodes) {
         p->err = LNV_ERR_LIMIT_EXCEEDED;
         return NULL;
     }
-    v = (LnvlJsonVal *)lnv_arena_alloc_zero(&p->doc->arena, sizeof(LnvlJsonVal), LNV_ALIGNOF(LnvlJsonVal));
+    v = (LnvJsonVal *)lnv_arena_alloc_zero(&p->doc->arena, sizeof(LnvJsonVal), LNV_ALIGNOF(LnvJsonVal));
     if (v == NULL) {
         p->err = LNV_ERR_OUT_OF_MEMORY;
         return NULL;
@@ -198,7 +199,7 @@ static bool jp_parse_string_raw_(JsonParser_ *p, const char **out_data, uint32_t
     return false;
 }
 
-static LnvlJsonVal *jp_parse_number_(JsonParser_ *p)
+static LnvJsonVal *jp_parse_number_(JsonParser_ *p)
 {
     size_t start = p->pos;
     bool neg = false;
@@ -269,7 +270,7 @@ static LnvlJsonVal *jp_parse_number_(JsonParser_ *p)
     }
 
     if (!has_frac && !has_exp && !int_overflow) {
-        LnvlJsonVal *v = jp_new_val_(p, LNVL_JSON_INT64);
+        LnvJsonVal *v = jp_new_val_(p, LNV_JSON_INT64);
         if (v == NULL) return NULL;
         if (neg) {
             if (acc == (uint64_t)INT64_MAX + 1u) {
@@ -287,36 +288,36 @@ static LnvlJsonVal *jp_parse_number_(JsonParser_ *p)
         size_t num_len = p->pos - start;
         double dval = 0.0;
         size_t consumed = 0u;
-        LnvlJsonVal *v;
+        LnvJsonVal *v;
 
         if (lnv_parse_f64(p->src + start, num_len, &dval, &consumed) != LNV_OK
             || consumed != num_len || !isfinite(dval)) {
             p->err = LNV_ERR_PARSE;
             return NULL;
         }
-        v = jp_new_val_(p, LNVL_JSON_DOUBLE);
+        v = jp_new_val_(p, LNV_JSON_DOUBLE);
         if (v == NULL) return NULL;
         v->u.f64 = dval;
         return v;
     }
 }
 
-static LnvlJsonVal *jp_parse_value_(JsonParser_ *p);
+static LnvJsonVal *jp_parse_value_(JsonParser_ *p);
 
-static LnvlJsonVal *jp_parse_array_(JsonParser_ *p)
+static LnvJsonVal *jp_parse_array_(JsonParser_ *p)
 {
-    LnvlJsonVal *v;
+    LnvJsonVal *v;
     ArrNode_ *head = NULL;
     ArrNode_ *tail = NULL;
     uint32_t count = 0u;
 
-    if (p->depth >= LNVL_JSON_MAX_DEPTH) {
+    if (p->depth >= p->limits.max_depth) {
         p->err = LNV_ERR_LIMIT_EXCEEDED;
         return NULL;
     }
     p->depth++;
     p->pos++; /* consume '[' */
-    v = jp_new_val_(p, LNVL_JSON_ARRAY);
+    v = jp_new_val_(p, LNV_JSON_ARRAY);
     if (v == NULL) {
         p->depth--;
         return NULL;
@@ -330,7 +331,7 @@ static LnvlJsonVal *jp_parse_array_(JsonParser_ *p)
     }
 
     for (;;) {
-        LnvlJsonVal *elem;
+        LnvJsonVal *elem;
         ArrNode_ *n;
         jp_skip_ws_(p);
         elem = jp_parse_value_(p);
@@ -376,12 +377,12 @@ static LnvlJsonVal *jp_parse_array_(JsonParser_ *p)
         size_t bytes = 0u;
         uint32_t idx = 0u;
         ArrNode_ *cur;
-        if (lnv_mul_overflow_size((size_t)count, sizeof(LnvlJsonVal *), &bytes)) {
+        if (lnv_mul_overflow_size((size_t)count, sizeof(LnvJsonVal *), &bytes)) {
             p->err = LNV_ERR_LIMIT_EXCEEDED;
             p->depth--;
             return NULL;
         }
-        v->u.arr.items = (LnvlJsonVal **)lnv_arena_alloc(&p->doc->arena, bytes, LNV_ALIGNOF(LnvlJsonVal *));
+        v->u.arr.items = (LnvJsonVal **)lnv_arena_alloc(&p->doc->arena, bytes, LNV_ALIGNOF(LnvJsonVal *));
         if (v->u.arr.items == NULL) {
             p->err = LNV_ERR_OUT_OF_MEMORY;
             p->depth--;
@@ -396,20 +397,20 @@ static LnvlJsonVal *jp_parse_array_(JsonParser_ *p)
     return v;
 }
 
-static LnvlJsonVal *jp_parse_object_(JsonParser_ *p)
+static LnvJsonVal *jp_parse_object_(JsonParser_ *p)
 {
-    LnvlJsonVal *v;
+    LnvJsonVal *v;
     ObjNode_ *head = NULL;
     ObjNode_ *tail = NULL;
     uint32_t count = 0u;
 
-    if (p->depth >= LNVL_JSON_MAX_DEPTH) {
+    if (p->depth >= p->limits.max_depth) {
         p->err = LNV_ERR_LIMIT_EXCEEDED;
         return NULL;
     }
     p->depth++;
     p->pos++; /* consume '{' */
-    v = jp_new_val_(p, LNVL_JSON_OBJECT);
+    v = jp_new_val_(p, LNV_JSON_OBJECT);
     if (v == NULL) {
         p->depth--;
         return NULL;
@@ -425,11 +426,11 @@ static LnvlJsonVal *jp_parse_object_(JsonParser_ *p)
     for (;;) {
         const char *k = NULL;
         uint32_t klen = 0u;
-        LnvlJsonVal *mval;
+        LnvJsonVal *mval;
         ObjNode_ *n;
 
         jp_skip_ws_(p);
-        if (p->doc->node_count >= LNVL_JSON_MAX_NODES) {
+        if (p->doc->node_count >= p->limits.max_nodes) {
             p->err = LNV_ERR_LIMIT_EXCEEDED;
             p->depth--;
             return NULL;
@@ -493,12 +494,12 @@ static LnvlJsonVal *jp_parse_object_(JsonParser_ *p)
         size_t bytes = 0u;
         uint32_t idx = 0u;
         ObjNode_ *cur;
-        if (lnv_mul_overflow_size((size_t)count, sizeof(LnvlJsonMember), &bytes)) {
+        if (lnv_mul_overflow_size((size_t)count, sizeof(LnvJsonMember), &bytes)) {
             p->err = LNV_ERR_LIMIT_EXCEEDED;
             p->depth--;
             return NULL;
         }
-        v->u.obj.members = (LnvlJsonMember *)lnv_arena_alloc(&p->doc->arena, bytes, LNV_ALIGNOF(LnvlJsonMember));
+        v->u.obj.members = (LnvJsonMember *)lnv_arena_alloc(&p->doc->arena, bytes, LNV_ALIGNOF(LnvJsonMember));
         if (v->u.obj.members == NULL) {
             p->err = LNV_ERR_OUT_OF_MEMORY;
             p->depth--;
@@ -513,7 +514,7 @@ static LnvlJsonVal *jp_parse_object_(JsonParser_ *p)
     return v;
 }
 
-static LnvlJsonVal *jp_parse_value_(JsonParser_ *p)
+static LnvJsonVal *jp_parse_value_(JsonParser_ *p)
 {
     char c;
     jp_skip_ws_(p);
@@ -527,9 +528,9 @@ static LnvlJsonVal *jp_parse_value_(JsonParser_ *p)
     if (c == '"') {
         const char *s = NULL;
         uint32_t slen = 0u;
-        LnvlJsonVal *v;
+        LnvJsonVal *v;
         if (!jp_parse_string_raw_(p, &s, &slen)) return NULL;
-        v = jp_new_val_(p, LNVL_JSON_STRING);
+        v = jp_new_val_(p, LNV_JSON_STRING);
         if (v == NULL) return NULL;
         v->u.str.data = s;
         v->u.str.len = slen;
@@ -539,21 +540,21 @@ static LnvlJsonVal *jp_parse_value_(JsonParser_ *p)
         return jp_parse_number_(p);
     }
     if (c == 't' && p->pos + 4u <= p->len && memcmp(p->src + p->pos, "true", 4u) == 0) {
-        LnvlJsonVal *v = jp_new_val_(p, LNVL_JSON_BOOL);
+        LnvJsonVal *v = jp_new_val_(p, LNV_JSON_BOOL);
         if (v == NULL) return NULL;
         v->u.b = true;
         p->pos += 4u;
         return v;
     }
     if (c == 'f' && p->pos + 5u <= p->len && memcmp(p->src + p->pos, "false", 5u) == 0) {
-        LnvlJsonVal *v = jp_new_val_(p, LNVL_JSON_BOOL);
+        LnvJsonVal *v = jp_new_val_(p, LNV_JSON_BOOL);
         if (v == NULL) return NULL;
         v->u.b = false;
         p->pos += 5u;
         return v;
     }
     if (c == 'n' && p->pos + 4u <= p->len && memcmp(p->src + p->pos, "null", 4u) == 0) {
-        LnvlJsonVal *v = jp_new_val_(p, LNVL_JSON_NULL);
+        LnvJsonVal *v = jp_new_val_(p, LNV_JSON_NULL);
         if (v == NULL) return NULL;
         p->pos += 4u;
         return v;
@@ -562,23 +563,28 @@ static LnvlJsonVal *jp_parse_value_(JsonParser_ *p)
     return NULL;
 }
 
-LnvResult lnvl_json_parse(const LnvAllocator *alloc, const char *data, size_t len,
-                          LnvlJsonDoc *out_doc)
+LnvResult lnv_json_parse_ex(const LnvAllocator *alloc, const char *data, size_t len,
+                            const LnvJsonLimits *limits, LnvJsonDoc *out_doc)
 {
+    LnvJsonLimits lim = (limits != NULL) ? *limits : lnv_json_limits_default();
     JsonParser_ p;
     if (out_doc == NULL || (len > 0u && data == NULL)) {
+        return LNV_ERR_INVALID_ARGUMENT;
+    }
+    if (lim.max_bytes == 0u || lim.max_depth == 0u || lim.max_nodes == 0u || lim.max_arena == 0u) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
     if (alloc == NULL) alloc = lnv_default_allocator();
     memset(out_doc, 0, sizeof(*out_doc));
     if (len == 0u) return LNV_ERR_PARSE;
-    if (len > LNVL_JSON_MAX_BYTES) return LNV_ERR_LIMIT_EXCEEDED;
+    if (len > lim.max_bytes) return LNV_ERR_LIMIT_EXCEEDED;
     if (!lnv_utf8_validate(data, len, NULL)) return LNV_ERR_PARSE;
 
-    lnv_arena_init(&out_doc->arena, alloc, 16u * 1024u, LNVL_JSON_MAX_ARENA);
+    lnv_arena_init(&out_doc->arena, alloc, 16u * 1024u, lim.max_arena);
     memset(&p, 0, sizeof(p));
     p.src = data;
     p.len = len;
+    p.limits = lim;
     p.doc = out_doc;
     p.err = LNV_OK;
     lnv_strbuf_init(&p.scratch, alloc);
@@ -595,28 +601,34 @@ LnvResult lnvl_json_parse(const LnvAllocator *alloc, const char *data, size_t le
     lnv_strbuf_destroy(&p.scratch);
     if (out_doc->root == NULL) {
         LnvResult err = p.err != LNV_OK ? p.err : LNV_ERR_PARSE;
-        lnvl_json_doc_destroy(out_doc);
+        lnv_json_doc_destroy(out_doc);
         return err;
     }
     return LNV_OK;
 }
 
-void lnvl_json_doc_destroy(LnvlJsonDoc *doc)
+LnvResult lnv_json_parse(const LnvAllocator *alloc, const char *data, size_t len,
+                         LnvJsonDoc *out_doc)
+{
+    return lnv_json_parse_ex(alloc, data, len, NULL, out_doc);
+}
+
+void lnv_json_doc_destroy(LnvJsonDoc *doc)
 {
     if (doc == NULL) return;
     lnv_arena_destroy(&doc->arena);
     memset(doc, 0, sizeof(*doc));
 }
 
-const LnvlJsonVal *lnvl_json_obj_get(const LnvlJsonVal *obj, const char *key)
+const LnvJsonVal *lnv_json_obj_get(const LnvJsonVal *obj, const char *key)
 {
     size_t klen;
     uint32_t i;
-    if (obj == NULL || obj->kind != LNVL_JSON_OBJECT || key == NULL) return NULL;
+    if (obj == NULL || obj->kind != LNV_JSON_OBJECT || key == NULL) return NULL;
     klen = strlen(key);
     /* Last matching key wins (consistent with typical JSON-RPC / ECMAScript objects). */
     for (i = obj->u.obj.count; i > 0u; i--) {
-        const LnvlJsonMember *m = &obj->u.obj.members[i - 1u];
+        const LnvJsonMember *m = &obj->u.obj.members[i - 1u];
         if ((size_t)m->key_len == klen && memcmp(m->key, key, klen) == 0) {
             return m->val;
         }
@@ -624,37 +636,78 @@ const LnvlJsonVal *lnvl_json_obj_get(const LnvlJsonVal *obj, const char *key)
     return NULL;
 }
 
-bool lnvl_json_get_str(const LnvlJsonVal *v, const char **out_s, uint32_t *out_len)
+bool lnv_json_obj_has_duplicate_keys(const LnvJsonVal *obj)
 {
-    if (v == NULL || v->kind != LNVL_JSON_STRING) return false;
+    uint32_t i, j;
+    if (obj == NULL || obj->kind != LNV_JSON_OBJECT) return false;
+    for (i = 0u; i < obj->u.obj.count; ++i) {
+        const LnvJsonMember *a = &obj->u.obj.members[i];
+        for (j = i + 1u; j < obj->u.obj.count; ++j) {
+            const LnvJsonMember *b = &obj->u.obj.members[j];
+            if (a->key_len == b->key_len &&
+                (a->key_len == 0u || memcmp(a->key, b->key, a->key_len) == 0)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool lnv_json_get_str(const LnvJsonVal *v, const char **out_s, uint32_t *out_len)
+{
+    if (v == NULL || v->kind != LNV_JSON_STRING) return false;
     if (out_s != NULL) *out_s = v->u.str.data;
     if (out_len != NULL) *out_len = v->u.str.len;
     return true;
 }
 
-bool lnvl_json_get_i64(const LnvlJsonVal *v, int64_t *out_i)
+bool lnv_json_str_is_clean_id(const LnvJsonVal *v, size_t max_bytes)
 {
-    if (v == NULL || v->kind != LNVL_JSON_INT64) return false;
+    size_t i;
+    if (v == NULL || v->kind != LNV_JSON_STRING) return false;
+    if (v->u.str.len == 0u || (size_t)v->u.str.len > max_bytes || v->u.str.data == NULL) return false;
+    if (strlen(v->u.str.data) != (size_t)v->u.str.len) return false; /* reject embedded NUL */
+    for (i = 0u; i < (size_t)v->u.str.len; ++i) {
+        if ((unsigned char)v->u.str.data[i] < 0x20u) return false;
+    }
+    return true;
+}
+
+bool lnv_json_get_i64(const LnvJsonVal *v, int64_t *out_i)
+{
+    if (v == NULL || v->kind != LNV_JSON_INT64) return false;
     if (out_i != NULL) *out_i = v->u.i64;
     return true;
 }
 
-bool lnvl_json_get_u32(const LnvlJsonVal *v, uint32_t *out_u)
+bool lnv_json_get_u32(const LnvJsonVal *v, uint32_t *out_u)
 {
-    if (v == NULL || v->kind != LNVL_JSON_INT64) return false;
+    if (v == NULL || v->kind != LNV_JSON_INT64) return false;
     if (v->u.i64 < 0 || v->u.i64 > (int64_t)UINT32_MAX) return false;
     if (out_u != NULL) *out_u = (uint32_t)v->u.i64;
     return true;
 }
 
-bool lnvl_json_get_bool(const LnvlJsonVal *v, bool *out_b)
+bool lnv_json_get_f64(const LnvJsonVal *v, double *out_f)
 {
-    if (v == NULL || v->kind != LNVL_JSON_BOOL) return false;
+    double d;
+    if (v == NULL) return false;
+    if (v->kind == LNV_JSON_DOUBLE) d = v->u.f64;
+    else if (v->kind == LNV_JSON_INT64) d = (double)v->u.i64;
+    else return false;
+    if (!isfinite(d)) return false;
+    if (out_f != NULL) *out_f = d;
+    return true;
+}
+
+bool lnv_json_get_bool(const LnvJsonVal *v, bool *out_b)
+{
+    if (v == NULL || v->kind != LNV_JSON_BOOL) return false;
     if (out_b != NULL) *out_b = v->u.b;
     return true;
 }
 
-LnvResult lnvl_json_write_str(LnvStrBuf *buf, const char *s, size_t len)
+LnvResult lnv_json_write_str(LnvStrBuf *buf, const char *s, size_t len)
 {
     size_t i;
     LnvResult r;
@@ -687,13 +740,13 @@ LnvResult lnvl_json_write_str(LnvStrBuf *buf, const char *s, size_t len)
     return lnv_strbuf_append_char(buf, '"');
 }
 
-LnvResult lnvl_json_write_cstr(LnvStrBuf *buf, const char *s)
+LnvResult lnv_json_write_cstr(LnvStrBuf *buf, const char *s)
 {
     if (s == NULL) s = "";
-    return lnvl_json_write_str(buf, s, strlen(s));
+    return lnv_json_write_str(buf, s, strlen(s));
 }
 
-LnvResult lnvl_json_write_i64(LnvStrBuf *buf, int64_t v)
+LnvResult lnv_json_write_i64(LnvStrBuf *buf, int64_t v)
 {
     char tmp[32];
     int n = snprintf(tmp, sizeof(tmp), "%" PRId64, v);
@@ -701,10 +754,21 @@ LnvResult lnvl_json_write_i64(LnvStrBuf *buf, int64_t v)
     return lnv_strbuf_append(buf, lnv_str_make(tmp, (size_t)n));
 }
 
-LnvResult lnvl_json_write_u64(LnvStrBuf *buf, uint64_t v)
+LnvResult lnv_json_write_u64(LnvStrBuf *buf, uint64_t v)
 {
     char tmp[32];
     int n = snprintf(tmp, sizeof(tmp), "%" PRIu64, v);
     if (n <= 0 || (size_t)n >= sizeof(tmp)) return LNV_ERR_IO;
     return lnv_strbuf_append(buf, lnv_str_make(tmp, (size_t)n));
+}
+
+LnvResult lnv_json_write_f64(LnvStrBuf *buf, double v)
+{
+    char tmp[64];
+    size_t len = 0u;
+    LnvResult r;
+    if (buf == NULL || !isfinite(v)) return LNV_ERR_INVALID_ARGUMENT;
+    r = lnv_format_f64(v, 9, tmp, sizeof(tmp), &len);
+    if (r != LNV_OK) return r;
+    return lnv_strbuf_append(buf, lnv_str_make(tmp, len));
 }

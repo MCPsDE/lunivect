@@ -4,7 +4,6 @@
 # SPDX-License-Identifier: MIT
 
 add_library(lnvl_ls_core STATIC
-    lnvl_json.c
     lnvl_lsp_pos.c
     lnvl_lsp_rpc.c
     lnvl_lsp_features.c

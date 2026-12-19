@@ -15,6 +15,7 @@ set(LNV_CORE_SOURCES
     time.c
     fs.c
     pak.c
+    core_json_internal.c
     native.c
     event.c
     context.c)
