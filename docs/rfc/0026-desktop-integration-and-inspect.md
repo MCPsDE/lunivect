@@ -317,25 +317,29 @@ LNV_API LnvResult lnv_platform_window_desktop_to_client(const LnvPlatformWindow 
 
 多窗口（含 `LnvApp` 多独立 `LnvWindow` 与 `DockSpace` 单 `LnvUi` 多视口浮动窗）下的输入法必须满足以下 6 条契约，且**全过程禁止在事件处理/焦点回调内重入泵取 OS 事件**：
 
-1. **进程内单活跃输入法窗口与会话代数（`text_input_epoch`）**：
-   - `LnvPlatform` 维护全局 `uint32_t active_text_input_window_id` 与单调递增的 `uint64_t next_text_input_epoch`；每个 `LnvPlatformWindow` 保存 `bool text_input_active`、`uint64_t text_input_epoch` 与 `LnvRect last_caret_dip`。
-   - 调用 `lnv_platform_window_set_text_input(win_B, true, caret)` 时，若已有另一窗口 `win_A` 处于活跃态，Platform 先对 `win_A` 调用 `SDL_StopTextInput(win_A)`、清零 `win_A->text_input_active` 并推进 `win_A->text_input_epoch`，再为 `win_B` 分配新的 `text_input_epoch` 并启用 `SDL_StartTextInput(win_B)`。
-   - **队列级会话标签（不改公共 `LnvEvent`）**：在 `src/platform/platform_internal.h` 的内部结构 `LnvQueuedEvent_` 中记录 `uint64_t ime_epoch`（仅对 `LNV_EVENT_TEXT_INPUT` / `LNV_EVENT_TEXT_EDITING` 有效，入队时快照目标窗口当前的 `text_input_epoch`）。
+1. **进程内单活跃输入法窗口、会话代数（`text_input_epoch`）与会话起始时间戳**：
+   - `LnvPlatform` 维护全局 `uint32_t active_text_input_window_id` 与单调递增的 `uint64_t next_text_input_epoch`；每个 `LnvPlatformWindow` 保存 `bool text_input_active`、`uint64_t text_input_epoch`、`int64_t text_input_started_ns`（开启当前会话时的单调时钟基线）与 `LnvRect last_caret_dip`。
+   - 调用 `lnv_platform_window_set_text_input(win_B, true, caret)` 时，若已有另一窗口 `win_A` 处于活跃态，Platform 先对 `win_A` 调用 `SDL_StopTextInput(win_A)`、清零 `win_A->text_input_active` 并推进 `win_A->text_input_epoch`，再为 `win_B` 分配新的 `text_input_epoch`、记录 `win_B->text_input_started_ns = lnv_time_now_ns()` 并启用 `SDL_StartTextInput(win_B)`。
+   - **队列级会话标签（严格封装在 `Lunivect::Platform` 内部，不改公共 `LnvEvent`）**：在 `src/platform/platform_internal.h` 的私有 `LnvQueuedEvent_` 中记录 `uint64_t ime_epoch`（入队时快照目标窗口当时的 `text_input_epoch`）。**`LnvApp` 绝不访问 `LnvQueuedEvent_` 或任何 `platform_internal.h` 私有字段**，仅消费 `lnv_platform_poll_event` / `wait_event` 返回的公共 `LnvEvent`。
 2. **焦点离开与提交截止点（Commit Cutoff）**：
    - 严禁在 `WINDOW_FOCUS_LOST` 处理器内重入调用 `SDL_PumpEvents` / `lnv_platform_poll_event` 强行拉取系统事件。
-   - **截止点前**：已在事件队列中排在 `LNV_EVENT_WINDOW_FOCUS_LOST(A)` 之前的 `LNV_EVENT_TEXT_INPUT(A)` 按 FIFO 顺序正常交付给窗口 A。
+   - **截止点前**：已进入 `LnvPlatform` 事件队列且排在 `LNV_EVENT_WINDOW_FOCUS_LOST(A)` 之前的 `LNV_EVENT_TEXT_INPUT(A)` 按 FIFO 顺序正常交付给窗口 A。
    - **截止点**：当 `LNV_EVENT_WINDOW_FOCUS_LOST(A)` 被交付（或 `LNV_EVENT_WINDOW_FOCUS_GAINED(B)` / `lnv_ui_set_active_viewport(..., vp_B)` / `set_text_input(A, false)` 被执行）时，窗口 A 的 IME 会话立即关闭（`A->text_input_active = false`，推进 `A->text_input_epoch`），`LnvUi` 取消/清空窗口 A 焦点控件的未提交组合串，并经 `LnvUiHostServices::set_text_input_viewport(user, vp_A, false, {0})` 关闭 A 的 OS 输入法。
-3. **迟到 `TEXT_INPUT` 与迟到 `TEXT_EDITING` 一律按归属丢弃（绝不串入窗口 B）**：
-   - `LnvPlatform` 交付事件前以及 `LnvApp` 路由事件时，同时校验 `LNV_EVENT_TEXT_INPUT` 与 `LNV_EVENT_TEXT_EDITING`：
-     - 若目标窗口不存在、`ev.window_id != active_text_input_window_id`、目标窗口 `text_input_active == false`，**或内部 `queued.ime_epoch != win->text_input_epoch`**，则**BOTH 迟到 `TEXT_INPUT` 与迟到 `TEXT_EDITING` 均静默丢弃**，绝不送入窗口 B 或当前聚焦的其他控件；若对应旧窗口仍存活且 OS 仍发送非空 `TEXT_EDITING`，额外调用一次 `SDL_StopTextInput(old_win)`（不泵事件）。
-4. **快速 `A → B → A` 切换归属**：
-   - `A` 首次获焦时拥有 `epoch = 1`；切至 `B` 后 `A` 关闭并推进为 `epoch = 2`（`B` 得 `epoch = 3`）；用户快速切回 `A` 时，若 `A` 的可编辑控件重新开启 IME，`A` 获得全新的 `epoch = 4`。
-   - 任何在 `A` 首次会话期间产生但迟到的 `TEXT_INPUT` / `TEXT_EDITING`（携带 `ime_epoch == 1`）因 `1 != 4` 被精确丢弃，不会错误注入到第二次回到 `A` 后的新编辑上下文中。
+3. **两层过滤边界（区分“已入平台队列的旧事件”与“滞留 SDL/OS 队列未翻译的迟到事件”，不过度承诺）**：
+   - **边界 A（已进入 `LnvPlatform` 队列后才发生会话切换的旧事件 —— 100% 精确识别）**：`LnvPlatform` 在 `poll_event` / `wait_event` 出队交付前校验内部 `queued.ime_epoch`：若目标窗口不存在、`ev.window_id != active_text_input_window_id`、目标窗口 `text_input_active == false`，或 `queued.ime_epoch != win->text_input_epoch`，则 `LnvPlatform` 在内部直接丢弃该 `TEXT_INPUT` / `TEXT_EDITING` 事件，**不返回给上层**。
+   - **边界 B（尚未翻译、仍滞留在 SDL/OS 原生队列里的迟到事件 —— 按活跃态与后端时间戳尽力过滤并诚实声明边界）**：`ime_epoch` 仅在事件进入 Lunivect 队列时打标，无法凭翻译时刻的当前 `text_input_epoch` 识别仍滞留在 SDL/OS 队列的旧事件。因此 `backend_sdl3` 在翻译 `SDL_EVENT_TEXT_INPUT` / `SDL_EVENT_TEXT_EDITING` 时执行两步策略：
+     1. 若目标窗口当前 `text_input_active == false` 或 `win->id != active_text_input_window_id`，翻译期直接丢弃（仅当 `win->text_input_active == false` 且底层 `SDL_TextInputActive(win)` 仍意外开启时，可防卫性调用一次 `SDL_StopTextInput(win)`，不泵事件）；
+     2. 若目标窗口当前已处于活跃态（例如快速 `A → B → A` 后 A 已开启新会话），将事件经 `lnv_sdl_time_` 映射后的单调时间戳与 `win->text_input_started_ns` 比较：凡 `ev.timestamp_ns < win->text_input_started_ns`（确定早于新会话开启时刻）的迟到事件在翻译期直接丢弃，且**绝不调用 `SDL_StopTextInput`**；
+     3. **诚实边界声明**：若 OS/输入法在 A 重新启用新会话**之后**才异步合成迟到提交并赋予 `>= text_input_started_ns` 的新时间戳（OS 未提供 IME 会话令牌），SDL3 边界上无法将其与 A 新会话的正常输入区分，按 A 当前活跃会话交付；本规范不对此类 OS 合成事件作不可实现的承诺。
+   - **`LnvApp` 路由职责**：`LnvApp` 仅基于公共 `LnvEvent::window_id` 将 `TEXT_INPUT` / `TEXT_EDITING` 路由至对应窗口（及该窗口对应的 `LnvViewportId`），绝不将窗口 A 的事件回退或转投给另一窗口 B。
+4. **快速 `A → B → A` 切换归属（禁止误关 A 的新 IME 会话）**：
+   - `A` 首次获焦拥有 `epoch = 1`；切至 `B` 后 `A` 关闭并推进为 `epoch = 2`（`B` 得 `epoch = 3`）；快速切回 `A` 并重新启用 IME 后，`A` 处于 `text_input_active == true`、`epoch = 4`、`text_input_started_ns = t_new`。
+   - 当队列中滞留的旧 `epoch = 1` 的非空 `TEXT_EDITING` 或 `TEXT_INPUT` 被出队校验时（以及翻译期时间戳 `< t_new` 的迟到事件），Platform **只能静默丢弃该旧事件，严禁调用 `SDL_StopTextInput(A)`**，确保 A 已重新启用的新 IME 会话不受干扰、后续新组合与提交完全正常。
 5. **组合期间销毁窗口（`lnv_platform_window_destroy`）**：
    - 若被销毁窗口是当前 `active_text_input_window_id`，先调用 `SDL_StopTextInput(win)` 并清零 `active_text_input_window_id`；`lnv_platform_window_destroy` 既有逻辑随后清掉队列中全部属于该 `window_id` 的待交付事件（含 `TEXT_INPUT`/`TEXT_EDITING`），杜绝悬空路由。
 6. **组合期间 DPI 变化与窗口移动**：
    - 收到 `LNV_EVENT_WINDOW_SCALE_CHANGED` 或 `LNV_EVENT_WINDOW_MOVED` 时，若该窗口 `text_input_active == true`，Platform 直接按该窗口更新后的 `coords_per_dip = SDL_GetWindowDisplayScale(win) / SDL_GetWindowPixelDensity(win)` 与缓存的 `last_caret_dip` 重算 `SDL_Rect` 并调用 `SDL_SetTextInputArea(win, &r, 0)`（不泵事件、不中断正在进行的组合串）。
-   - Embedded `host` 后端既有 `LnvPlatformHostServices::set_text_input(user, window_id, enabled, caret)` 同样纳入上述单活跃窗与 `ime_epoch` 校验逻辑。
+   - Embedded `host` 后端既有 `LnvPlatformHostServices::set_text_input(user, window_id, enabled, caret)` 同样纳入上述单活跃窗、内部 `ime_epoch` 与 `text_input_started_ns` 过滤逻辑。
 
 ---
 
@@ -535,25 +539,32 @@ SDL3 3.4.22 仅支持拖入（`SDL_EVENT_DROP_*`），不提供拖出 API。`T5-
 
 1. **发起即深拷贝（Eager Immutable Snapshot）**：
    - `lnv_platform_start_drag` 在进入任何 OS API 前完成全部校验与深拷贝（`text_utf8`、`file_paths_utf8`、`mime_items`、`preview_icon`），使用 `platform->allocator` 分配不可变载荷 `LnvDragPayload_`；调用返回后宿主可立即释放全部入参指针。1.0 不暴露外部延迟提供回调（OQ-3 原则同意方案 A）。
-2. **原生外壳与 `platform->allocator` 解耦（保证 100% 在平台线程释放且不越过 `LnvContext` 寿命）**：
-   - Windows COM `IDataObject` 或 macOS `NSPasteboardItemDataProvider` 外壳可能被外部进程/OS 在后台 RPC 线程或 `lnv_platform_destroy` 之后才执行最后一次 `Release`/`dealloc`。
-   - **硬性隔离设计**：OS 原生外壳对象（`IDataObject` / ObjC 委托 / `wl_data_source` listener）通过各自 OS 运行时管理自身极小外壳内存，仅持有一个受内部互斥锁 `LnvMutex` 保护的 `LnvDragPayload_ *payload` 指针（**不持有 `LnvPlatform *` 或 `LnvAllocator *`**）：
-     - 正常会话结束时，在 **platform-thread** 上加锁置 `shell->payload = NULL` 并立即使用 `platform->allocator` 释放 `LnvDragPayload_`；
-     - `lnv_platform_destroy` 时，先尽力取消/撤销活跃 OS 拖拽源，随后在 **platform-thread** 上加锁置 `shell->payload = NULL` 并立即使用 `platform->allocator` 释放全部 `LnvDragPayload_`；此后即使 OS 在任意线程延迟访问或释放 `shell`，`shell` 加锁见 `payload == NULL` 直接返回无数据并在末次引用归零时仅销毁自身极小外壳，**绝不在非平台线程调用 `LnvAllocator`，也绝不在 `lnv_context_destroy` 后访问已释放分配器**。
+2. **原生外壳并发读取协议与 `platform->allocator` 解耦（锁内复制到独立 OS 缓冲，禁止持锁跨 OS 回调或阻塞 I/O）**：
+   - Windows COM `IDataObject` 或 macOS `NSPasteboardItemDataProvider` 外壳可能被外部进程/OS 在后台 RPC/粘贴板线程或 `lnv_platform_destroy` 之后访问与释放。只锁住指针本身不足以保护读取期间的并发释放，因此本 RFC 规定如下严格并发协议：
+     - **OS 外壳独立内存**：OS 原生外壳对象（COM `IDataObject` / ObjC 委托 / `wl_data_source` listener）由各自 OS 运行时管理极小外壳内存，仅持有一个受内部 `LnvMutex` 保护的 `LnvDragPayload_ *payload` 指针（**不持有 `LnvPlatform *` 或 `LnvAllocator *`**）；
+     - **读者协议（后台线程或主线程读取 MIME 数据时）**：
+       1. 加锁；若 `shell->payload == NULL`，立即解锁并返回无数据（`DV_E_FORMATETC` / `nil` / 直接关闭 fd）；
+       2. **在持有锁期间，仅执行纯内存操作**：定位所请求的格式并将该格式字节**完整复制到独立存活的 OS 缓冲**（Win32 `GlobalAlloc(GMEM_MOVEABLE)` + `memcpy`、macOS `[NSData dataWithBytes:length:]`、Linux X11/Wayland 独立 `malloc` 缓冲供后续非阻塞/异步写 fd），**严禁在锁内调用任何 OS 回调、阻塞管道/套接字 I/O 或 `LnvAllocator`**；
+       3. 立即解锁；**解锁后绝不再读取或解引用 `shell->payload`**，后续向 OS 交付 `HGLOBAL` / `NSData` 或执行 Wayland `write(fd)` 均仅操作独立存活的 OS 缓冲并在完成后按 OS 语义释放；
+     - **写者/解绑协议（仅在 `platform-thread` 执行）**：正常会话结束或 `lnv_platform_destroy` 时，在 **platform-thread** 上加锁将 `shell->payload = NULL`、解锁，随后立即使用 `platform->allocator` 在平台线程释放 `LnvDragPayload_`。因所有并发读者均在锁内完成复制且解锁后绝不触碰已解绑载荷，此解绑与释放 100% 无数据竞争、100% 在平台线程归还 `LnvAllocator` 且绝不越过 `LnvContext` 寿命。
 3. **Windows 模态循环重入守卫与 `void lnv_platform_destroy` 规则（不改既有签名）**：
    - 进入 Win32 `DoDragDrop` 前置位 `platform->in_drag_modal = true`（与既有 `in_live` 对称），退出后清零：
      - `in_drag_modal == true` 期间，重入调用 `lnv_platform_start_drag` 返回 `LNV_ERR_BUSY`；`lnv_platform_poll_event` / `wait_event` 按 `in_live` 语义不重入泵 OS 事件；
      - 既有 `void lnv_platform_destroy(LnvPlatform *platform)`（`platform.h:117`）**保持 `void` 签名不变**。在 `in_drag_modal == true` 期间调用 `lnv_platform_destroy` 属于违反前置条件的非法重入：Debug/开启检查时记录错误并触发 `LNV_PANIC`；Release 下记录错误、尽力取消拖拽并直接返回（不释放活动栈帧正在使用的 `platform`；应用不得在模态拖拽回调栈内销毁 `platform`）。
-4. **拖拽中途销毁源窗口（`lnv_platform_window_destroy`）**：
+4. **拖拽中途销毁源窗口（`lnv_platform_window_destroy`）不吞掉完成通知**：
    - 先对绑定该窗口的活跃拖拽发起尽力取消并将 `session->source_window` 置空；载荷快照在会话真正终止前保持有效（不触碰已销毁窗口）。
-5. **取消与自然完成竞态（单次交付）及平台退出例外**：
-   - 每个拖拽会话维护 `bool complete_emitted`；无论由正常放置、用户取消、调用 `lnv_platform_cancel_drag` 还是销毁源窗口终结，仅首个终结路径置位 `complete_emitted = true` 并入队一次 `LNV_EVENT_DRAG_OUT_COMPLETE`（写入 `ev.u.drag_out`），后续重复终结或竞态回调一律忽略，保证**至多交付一次**（正常存活期恰好一次）。
-   - **退出例外**：若由 `lnv_platform_destroy` 强制终止未完成拖拽，因平台与事件队列同步销毁，**不再交付 `LNV_EVENT_DRAG_OUT_COMPLETE`**（与 `lnv_platform_window_destroy` 丢弃已排队事件一致）。
+   - **关键不变量**：`LNV_EVENT_DRAG_OUT_COMPLETE` 定义为**平台级事件（`ev.window_id == 0u`，同 `LNV_EVENT_FILE_DIALOG` / `LNV_EVENT_CLIPBOARD_CHANGED`），由 `ev.u.drag_out.drag_id` 关联对应拖拽会话**。由于 `src/platform/platform.c:514`（`lnv_platform_window_destroy`）会清掉队列中所有 `window_id == destroyed_window->id` 的待交付事件，将完成事件固定为 `window_id == 0u` 可确保无论源窗口是在完成事件入队之前还是入队之后销毁，已入队或随后产生的 `LNV_EVENT_DRAG_OUT_COMPLETE` 都**绝不会被源窗口销毁误删**。
+5. **完成状态串行化、取消与自然完成竞态（单次交付）及平台退出例外**：
+   - **串行化规则**：每个拖拽会话的 `complete_emitted` 与完成状态迁移**严格在 `platform-thread` 串行更新**（若某 OS 终结回调来自非平台线程，仅在互斥保护的待处理完成槽写入终结结果并调用 `lnv_platform_wake`，由平台线程在 `pump()` 中统一串行消费、解绑 `shell->payload`、释放 `LnvDragPayload_` 并入队事件）。
+   - 无论由正常放置、用户取消、调用 `lnv_platform_cancel_drag` 还是销毁源窗口终结，平台线程仅对首个终结迁移置位 `complete_emitted = true` 并入队一次 `LNV_EVENT_DRAG_OUT_COMPLETE`（`ev.window_id = 0u`，写入 `ev.u.drag_out`），后续重复终结或竞态回调一律忽略，保证正常平台存活期内**严格交付一次**。
+   - **退出例外**：若由 `lnv_platform_destroy` 强制终止未完成拖拽，平台线程直接解绑并释放载荷，因平台与事件队列同步销毁，**不再交付 `LNV_EVENT_DRAG_OUT_COMPLETE`**。
 
 ### 4.3 公共 C API 与事件（`core/event.h`、`platform.h`，`@stability experimental`）
 
 ```c
-/* core/event.h 增量事件类型与 LnvEvent::u.drag_out（24 字节，align 8，不增大 sizeof(LnvEvent)） */
+/* core/event.h 增量事件类型与 LnvEvent::u.drag_out（24 字节，align 8，不增大 sizeof(LnvEvent)）
+ * 平台级事件：ev.window_id 固定为 0u，应用通过 ev.u.drag_out.drag_id 关联对应拖拽会话
+ * （确保源窗口在中途销毁时不会按 platform.c:514 误清掉已排队的完成通知）。 */
 #define LNV_EVENT_DRAG_OUT_COMPLETE 0x505u
 
 typedef uint32_t LnvDragAction;
@@ -1114,11 +1125,11 @@ LNV_EXTERN_C_END
    - `host` 与 `sdl3` 后端覆盖 `min/max_size`、`always_on_top`、`parent/modal`（含防环与先销毁父窗防悬空）、图标尺寸/溢出边界、Wayland `get/set_position` 与 `client<->desktop` 返回 `LNV_ERR_UNSUPPORTED`；
    - **既有 `LNV_EVENT_WINDOW_MOVED` DIP 兼容性测试**：验证 `WINDOW_MOVED` 仍输出 DIP 坐标不回归；
    - **混合 DPI 与舍入/误差测试**：构造 100% + 150% + 200% 及**负坐标左置副屏**虚拟桌面布局，验证 `LnvDisplayInfoEx` 拓扑不重叠、`NaN`/`Inf` 返回 `INVALID_ARGUMENT`、越 `INT32` 边界返回 `OVERFLOW`、负坐标 `llround` 对称舍入、`client_to_desktop` → `desktop_to_client` 往返误差 `<= 0.5f / coord_scale + 1e-4f` DIP；
-   - **跨窗 IME 状态机测试（全平台 CI 可跑）**：覆盖 ① A 失焦前已入队的 `TEXT_INPUT` 正常送达 A；② A 失焦后迟到的 `TEXT_INPUT` 与 `TEXT_EDITING` 均丢弃、绝不串入 B；③ 快速 `A → B → A` 切换后旧 `ime_epoch` 迟到提交被丢弃；④ 组合中销毁窗口清理队列无 UAF；⑤ 组合中 `SCALE_CHANGED` 重算 `caret` 区域且不重入泵事件。
+   - **跨窗 IME 状态机与时序回归（全平台 CI 可跑）**：覆盖 ① A 失焦前已入队的 `TEXT_INPUT` 正常送达 A；② A 失焦后迟到的 `TEXT_INPUT` 与 `TEXT_EDITING`（队列内与翻译期）均丢弃、绝不串入 B；③ **快速 `A → B → A` 时序回归**：A 重新启用新 IME 会话后，队列中旧 `ime_epoch` 的非空 `TEXT_EDITING`/`TEXT_INPUT` 以及翻译期早于 `text_input_started_ns` 的旧事件仅被丢弃、**绝不调用 `SDL_StopTextInput` 关闭 A 的新会话**，随后向 A 发送新组合（`TEXT_EDITING`）与新提交（`TEXT_INPUT`）均正常生效；④ 组合中销毁窗口清理队列无 UAF；⑤ 组合中 `SCALE_CHANGED` 重算 `caret` 区域且不重入泵事件；⑥ 验证 `LnvApp` 仅通过公共 `LnvEvent` 路由（不访问 `platform_internal.h` 私有字段）。
 2. **多格式 MIME 剪贴板与对外拖放（`tests/platform/`、`tests/fuzz/`）**：
    - 剪贴板：验证带参数 MIME（`text/plain;charset=utf-8`）、非法字符与重复 MIME 拒绝、`list_formats` 256 条/32 KiB 上限与去重、写路径与 `host` 读路径 64 MiB 拦截；
    - **BMP vs 裸 DIB 与三桌面互通计划**：单元测试覆盖 24bpp/32bpp `BI_RGB`/`BI_BITFIELDS`、自底向上与自顶向下（含 `INT32_MIN`）、步长溢出、全 0 Alpha 提升、拒绝裸无文件头 DIB；新增 **`fuzz_clipboard_bmp`**（纳入 `ci.yml` 与 `run_campaign.py`）；人工/实机互通验收（并入 `TR-VAL-01`）验证 Windows（画图/截图工具 `CF_DIB`/`CF_DIBV5` ↔ `image/bmp`）、Linux（`xclip`/`wl-copy` `image/bmp` 与 `image/png` 降级）与 macOS（`com.microsoft.bmp` 往返与 `public.png` 经 `get_data("image/png")` + `Lunivect::Image` 互通）；
-   - 对外拖放：验证调用方释放入参后 ASan/UBSan 零 UAF、Windows STA/MTA 检查与 `in_drag_modal` 防重入、取消与自然完成竞态下 `LNV_EVENT_DRAG_OUT_COMPLETE` 仅交付一次、销毁源窗保活、以及 `lnv_platform_destroy` 退出时平台线程全量归还 `platform->allocator`（`live_allocs == 0` 且不交付退出后事件）与模拟外部异步 `shell` 在 `destroy` 后访问安全返回空。
+   - **对外拖放并发与时序验收（ASan + TSan）**：① 调用方释放入参后零 UAF、Windows STA/MTA 检查与 `in_drag_modal` 防重入；② **取消与自然完成竞态**：同时触发 `lnv_platform_cancel_drag` 与后台/OS 自然完成通知，验证平台线程串行裁决、`LNV_EVENT_DRAG_OUT_COMPLETE`（`ev.window_id == 0u`，匹配 `drag_id`）严格交付一次；③ **销毁源窗口不吞掉完成通知**：覆盖“拖拽进行中销毁源窗”以及“完成事件已入队但尚未 `poll_event` 时销毁源窗”两条路径，断言 `LNV_EVENT_DRAG_OUT_COMPLETE`（`window_id == 0u`、`drag_id` 匹配）均正常送达、不被 `platform.c:514` 清掉；④ **后台并发读取与退出时序（TSan）**：后台线程高频执行“加锁复制载荷到独立 OS 缓冲 → 解锁 → 在锁外模拟阻塞消费该独立缓冲”，同时平台线程执行 `lnv_platform_destroy` 解绑并释放 `LnvDragPayload_`，验证 TSan/ASan 零数据竞争、无死锁、解锁后零访问已解绑载荷、`platform->allocator` 在平台线程全量归还（`live_allocs == 0`）且退出后不再交付完成事件。
 3. **系统托盘与系统偏好/Locale（`tests/platform/`、`tests/app/`）**：
    - 托盘：验证菜单深度/总数/字节上限、重复 `item_id` 跨子菜单拒绝、**`set_menu`/`set_icon`/`set_tooltip` 失败后旧状态 100% 原子保留**、调用方立即释放入参无 UAF、点击入队 `LNV_EVENT_TRAY_ACTIVATED`；
    - Locale/方向：静态断言 `LNV_LOCALE_DIRECTION_{AUTO,LTR,RTL} == LNV_TEXT_DIRECTION_{AUTO,LTR,RTL}`（`0/1/2`）；**脚本子标签优先测试**覆盖 `ar-Latn`→LTR、`fa-Latn`→LTR、`ug-Latn`→LTR、`sd-Deva`→LTR、`pa-Guru`→LTR、`ku-Latn`→LTR、`ku-Arab`→RTL、`az-Arab`→RTL、`pa-Arab`→RTL、`he-IL`→RTL、`ar`→RTL、畸形/空/`NULL`→LTR；`LnvApp` 通过 `host` 回调测试高对比度/减少动画/强调色/RTL 联动。
