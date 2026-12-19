@@ -1719,9 +1719,11 @@ LNV_API LnvWindowHit lnv_ui_window_hit_test(const LnvUi *ui, LnvVec2 point);
 /**
  * Update logical dimensions and DPI scale for `viewport` before lnv_ui_update (RFC-0023 §2.7.1).
  * Each viewport maintains independent width, height, and content_scale for mixed-DPI monitors.
+ * Must not be called during measure, arrange, or draw callbacks.
  * @thread owner-thread
  * @ownership Borrows `ui` and `metrics`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_PRECONDITION,
+ *         or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_ui_set_viewport_metrics(LnvUi *ui, LnvViewportId viewport,

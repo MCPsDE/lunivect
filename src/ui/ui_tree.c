@@ -448,6 +448,15 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
     ui->text = d.text;
     ui->fonts_version = 1u;
     if (d.host != NULL) {
+        bool has_cfw = LNV_DESC_HAS(d.host, LnvUiHostServices, create_floating_window) &&
+                       d.host->create_floating_window != NULL;
+        bool has_dfw = LNV_DESC_HAS(d.host, LnvUiHostServices, destroy_floating_window) &&
+                       d.host->destroy_floating_window != NULL;
+        if (has_cfw != has_dfw) {
+            lnv_free(alloc, ui, sizeof(LnvUi), LNV_ALIGNOF(LnvUi));
+            return lnv_context_fail(ctx, LNV_ERR_INVALID_ARGUMENT,
+                                    "%s: create_floating_window and destroy_floating_window must be paired", fn);
+        }
         memset(&ui->host, 0, sizeof(ui->host));
         ui->host.size = (uint32_t)sizeof(LnvUiHostServices);
         ui->host.user = d.host->user;
@@ -457,10 +466,8 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
         ui->host.set_text_input = d.host->set_text_input;
         ui->host.open_url = d.host->open_url;
         ui->host.request_frame = d.host->request_frame;
-        if (LNV_DESC_HAS(d.host, LnvUiHostServices, create_floating_window)) {
+        if (has_cfw) {
             ui->host.create_floating_window = d.host->create_floating_window;
-        }
-        if (LNV_DESC_HAS(d.host, LnvUiHostServices, destroy_floating_window)) {
             ui->host.destroy_floating_window = d.host->destroy_floating_window;
         }
         if (LNV_DESC_HAS(d.host, LnvUiHostServices, set_text_input_viewport)) {
@@ -574,22 +581,28 @@ void lnv_ui_destroy(LnvUi *ui)
     alloc = ui->alloc;
 
     /* Clear semantic observer first so node teardown never invokes callbacks (RFC-0017 §3.2). */
+    ui->ui_destroying = true;
     ui->sem_observer = NULL;
     ui->sem_observer_v2 = NULL;
     ui->sem_observer_user = NULL;
 
-    /* Unregister any remaining secondary viewports, disabling active IME and notifying host windows. */
+    /* Unregister any remaining secondary viewports, disabling active IME and notifying host windows.
+       ui_destroying == true blocks re-entrant viewport creation from destroy_floating_window. */
     if (ui->main_ime_active) {
         lnv_ui_viewport_set_ime_state_(ui, LNV_VIEWPORT_MAIN, false, lnv_rect(0.0f, 0.0f, 0.0f, 0.0f));
     }
-    if (ui->viewport_count > 0u) {
+    while (ui->viewport_count > 0u) {
         uint32_t vi;
+        bool destroyed_any = false;
         for (vi = 0u; vi < LNV_UI_MAX_VIEWPORTS; ++vi) {
             if (ui->viewports[vi].active) {
                 LnvViewportId vid = ui->viewports[vi].id;
                 (void)lnv_ui_viewport_destroy_(ui, vid, true);
+                destroyed_any = true;
+                break;
             }
         }
+        if (!destroyed_any) break;
     }
 
     /* Destroy animation driver first so no callbacks fire during node teardown. */
@@ -960,6 +973,26 @@ void lnv_node_destroy(LnvUi *ui, LnvNode node)
     ui->callback_depth++;
     {
         LnvNode old_parent = n->parent;
+        /* Mark the entire subtree as tearing down BEFORE unregistering viewports so re-entrant
+           destroy_floating_window callbacks cannot register a new viewport inside it (KI-175). */
+        {
+            LnvNode stack_nodes[LNV_UI_MAX_DEPTH + 4u];
+            uint32_t sp = 0u;
+            stack_nodes[sp++] = node;
+            while (sp > 0u) {
+                LnvUiNode_ *cur = lnv_ui_get_node_(ui, stack_nodes[--sp]);
+                LnvNode ch;
+                if (cur == NULL) continue;
+                cur->flags |= (uint16_t)LNV_UI_NODE_FLAG_TEARDOWN;
+                ch = cur->first_child;
+                while (ch.id != 0u) {
+                    LnvUiNode_ *cn = lnv_ui_get_node_(ui, ch);
+                    if (cn == NULL) break;
+                    if (sp < LNV_UI_MAX_DEPTH + 4u) stack_nodes[sp++] = ch;
+                    ch = cn->next_sibling;
+                }
+            }
+        }
         lnv_uisem_notify_node_destroyed_(ui, n, old_parent);
         if (ui->viewport_count > 0u) {
             bool removed_any;
@@ -1003,6 +1036,39 @@ LnvNode lnv_ui_root(const LnvUi *ui)
     return ui->root;
 }
 
+static bool lnv_uitree_subtree_has_viewport_root_(const LnvUi *ui, LnvNode root_h)
+{
+    uint32_t i;
+    if (ui == NULL || root_h.id == 0u) return false;
+    for (i = 0u; i < LNV_UI_MAX_VIEWPORTS; ++i) {
+        if (!ui->viewports[i].active) continue;
+        if (ui->viewports[i].root.id == root_h.id || lnv_uitree_is_ancestor_(ui, root_h, ui->viewports[i].root)) {
+            return true;
+        }
+    }
+    for (i = 0u; i < ui->pending_vp_count; ++i) {
+        LnvNode pr = ui->pending_vp_roots[i];
+        if (pr.id != 0u && (pr.id == root_h.id || lnv_uitree_is_ancestor_(ui, root_h, pr))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool lnv_uitree_node_in_secondary_viewport_(const LnvUi *ui, LnvNode node)
+{
+    uint32_t i;
+    if (ui == NULL || node.id == 0u) return false;
+    if (lnv_ui_node_viewport_(ui, node) != LNV_VIEWPORT_MAIN) return true;
+    for (i = 0u; i < ui->pending_vp_count; ++i) {
+        LnvNode pr = ui->pending_vp_roots[i];
+        if (pr.id != 0u && (pr.id == node.id || lnv_uitree_is_ancestor_(ui, pr, node))) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* Validates moving `child` under `parent` before `before` (RFC-0011 §3). Sets `*out_noop` when `before` is
    `child` itself. Used before the move and again after the callbacks that unlinking `child` can run. */
 static LnvResult lnv_uitree_check_insert_(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode before, LnvUiNode_ **out_pn,
@@ -1026,6 +1092,11 @@ static LnvResult lnv_uitree_check_insert_(LnvUi *ui, LnvNode parent, LnvNode chi
     if ((cn->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) != 0u) {
         return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION,
                             "lnv_node_insert_before: node is the root of an active secondary viewport");
+    }
+    if ((ui->viewport_count > 0u || ui->pending_vp_count > 0u) &&
+        lnv_uitree_node_in_secondary_viewport_(ui, parent) && lnv_uitree_subtree_has_viewport_root_(ui, child)) {
+        return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION,
+                            "lnv_node_insert_before: moving subtree would nest secondary viewports");
     }
     if (before.id != 0u) {
         bn = lnv_ui_get_node_(ui, before);
@@ -1135,6 +1206,15 @@ LnvResult lnv_uitree_attach_internal_(LnvUi *ui, LnvNode parent, LnvNode child)
     uint32_t pdepth, cheight;
     if (pn == NULL || cn == NULL) return LNV_ERR_STALE_HANDLE;
     if (cn->parent.id == parent.id) return LNV_OK;
+    if ((cn->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) != 0u) {
+        return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION,
+                            "lnv_uitree_attach_internal_: node is the root of an active secondary viewport");
+    }
+    if ((ui->viewport_count > 0u || ui->pending_vp_count > 0u) &&
+        lnv_uitree_node_in_secondary_viewport_(ui, parent) && lnv_uitree_subtree_has_viewport_root_(ui, child)) {
+        return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION,
+                            "lnv_uitree_attach_internal_: moving subtree would nest secondary viewports");
+    }
     if (lnv_uitree_is_ancestor_(ui, child, parent)) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_uitree_attach_internal_: cycle detected");
     }
@@ -1156,6 +1236,11 @@ LnvResult lnv_uitree_attach_internal_(LnvUi *ui, LnvNode parent, LnvNode child)
         cn = lnv_ui_get_node_(ui, child);
         if (pn == NULL || cn == NULL) return LNV_ERR_STALE_HANDLE;
         if (cn->parent.id != 0u) return LNV_ERR_PRECONDITION;
+        if ((cn->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) != 0u) return LNV_ERR_PRECONDITION;
+        if ((ui->viewport_count > 0u || ui->pending_vp_count > 0u) &&
+            lnv_uitree_node_in_secondary_viewport_(ui, parent) && lnv_uitree_subtree_has_viewport_root_(ui, child)) {
+            return LNV_ERR_PRECONDITION;
+        }
         if (lnv_uitree_is_ancestor_(ui, child, parent)) return LNV_ERR_INVALID_ARGUMENT;
         pdepth = lnv_uitree_depth_from_root_(ui, pn);
         cheight = lnv_uitree_subtree_height_(ui, cn);
@@ -1673,6 +1758,34 @@ static bool lnv_ui_validate_viewport_metrics_(const LnvUiViewportMetrics *m)
     return true;
 }
 
+static bool lnv_ui_node_in_teardown_(const LnvUi *ui, LnvNode node)
+{
+    LnvNode cur = node;
+    uint32_t guard = 0u;
+    while (cur.id != 0u && guard++ <= LNV_UI_MAX_DEPTH + 1u) {
+        const LnvUiNode_ *n = lnv_ui_get_node_(ui, cur);
+        if (n == NULL) return true;
+        if ((n->flags & (LNV_UI_NODE_FLAG_TEARDOWN | LNV_UI_NODE_FLAG_DESTROYING)) != 0u) return true;
+        cur = n->parent;
+    }
+    return false;
+}
+
+static LnvViewportId lnv_ui_alloc_viewport_id_(LnvUi *ui)
+{
+    uint32_t tries;
+    for (tries = 0u; tries < LNV_UI_MAX_VIEWPORTS + 2u; ++tries) {
+        LnvViewportId id = ui->next_viewport_id;
+        if (id == LNV_VIEWPORT_MAIN) id = 1ull;
+        ui->next_viewport_id = id + 1ull;
+        if (ui->next_viewport_id == LNV_VIEWPORT_MAIN) ui->next_viewport_id = 1ull;
+        if (lnv_ui_viewport_find_(ui, id) == NULL) {
+            return id;
+        }
+    }
+    return LNV_VIEWPORT_MAIN;
+}
+
 LnvResult lnv_ui_viewport_create_(LnvUi *ui, LnvNode root_node, const char *title_utf8, LnvRect placement_hint_dip,
                                   const LnvUiViewportMetrics *initial_metrics, LnvViewportId *out_viewport)
 {
@@ -1689,10 +1802,18 @@ LnvResult lnv_ui_viewport_create_(LnvUi *ui, LnvNode root_node, const char *titl
     *out_viewport = LNV_VIEWPORT_MAIN;
     r = lnv_ui_check_mutable_(ui, "lnv_ui_viewport_create_");
     if (r != LNV_OK) return r;
+    if (ui->ui_destroying) {
+        return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION,
+                            "lnv_ui_viewport_create_: cannot create viewport while UI is destroying");
+    }
     if (!isfinite(placement_hint_dip.x) || !isfinite(placement_hint_dip.y) ||
         !isfinite(placement_hint_dip.w) || !isfinite(placement_hint_dip.h) ||
         placement_hint_dip.w < 0.0f || placement_hint_dip.h < 0.0f) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_viewport_create_: invalid placement_hint_dip");
+    }
+    if (ui->has_host && ui->host.create_floating_window != NULL && ui->host.destroy_floating_window == NULL) {
+        return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION,
+                            "lnv_ui_viewport_create_: host create_floating_window requires destroy_floating_window");
     }
     if (title_utf8 != NULL) {
         size_t tlen = strlen(title_utf8);
@@ -1714,11 +1835,15 @@ LnvResult lnv_ui_viewport_create_(LnvUi *ui, LnvNode root_node, const char *titl
 
     rn = lnv_ui_get_node_(ui, root_node);
     if (rn == NULL) return LNV_ERR_STALE_HANDLE;
+    if (lnv_ui_node_in_teardown_(ui, root_node)) {
+        return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION,
+                            "lnv_ui_viewport_create_: cannot create viewport inside tearing-down subtree");
+    }
     if ((rn->flags & (LNV_UI_NODE_FLAG_ROOT | LNV_UI_NODE_FLAG_POPUP_ROOT | LNV_UI_NODE_FLAG_VIEWPORT_ROOT)) != 0u) {
         return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION,
                             "lnv_ui_viewport_create_: node cannot become a secondary viewport root");
     }
-    if (ui->viewport_count >= LNV_UI_MAX_VIEWPORTS) {
+    if (ui->viewport_count + ui->pending_vp_count >= LNV_UI_MAX_VIEWPORTS) {
         return lnv_ui_fail_(ui, LNV_ERR_LIMIT_EXCEEDED,
                             "lnv_ui_viewport_create_: viewport limit (%u) exceeded",
                             (unsigned)LNV_UI_MAX_VIEWPORTS);
@@ -1735,20 +1860,44 @@ LnvResult lnv_ui_viewport_create_(LnvUi *ui, LnvNode root_node, const char *titl
                                 "lnv_ui_viewport_create_: nested secondary viewports are not allowed");
         }
     }
+    for (i = 0u; i < ui->pending_vp_count; ++i) {
+        LnvNode pr = ui->pending_vp_roots[i];
+        if (pr.id == root_node.id || lnv_uitree_is_ancestor_(ui, root_node, pr) ||
+            lnv_uitree_is_ancestor_(ui, pr, root_node)) {
+            return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION,
+                                "lnv_ui_viewport_create_: node or ancestor/descendant is already creating a viewport");
+        }
+    }
     if (free_idx == LNV_UI_MAX_VIEWPORTS) {
         return LNV_ERR_LIMIT_EXCEEDED;
     }
 
-    candidate_id = ui->next_viewport_id;
-    if (candidate_id == LNV_VIEWPORT_MAIN) candidate_id = 1ull;
+    /* Reserve a strictly unique ID BEFORE any host callback so recursive creations never collide
+       and failed/rolled-back IDs are permanently burned (never reused by later viewports; KI-175). */
+    candidate_id = lnv_ui_alloc_viewport_id_(ui);
+    if (candidate_id == LNV_VIEWPORT_MAIN) {
+        return LNV_ERR_LIMIT_EXCEEDED;
+    }
 
     /* Invoke optional host create_floating_window before committing slot; roll back atomically on error
        or if a re-entrant host callback destroyed `root_node` or violated invariants. */
     if (ui->has_host && ui->host.create_floating_window != NULL) {
+        uint32_t pi;
+        ui->pending_vp_roots[ui->pending_vp_count++] = root_node;
         ui->callback_depth++;
         r = ui->host.create_floating_window(ui->host.user, title_utf8 != NULL ? title_utf8 : "",
                                             placement_hint_dip, candidate_id, &host_win_id);
         ui->callback_depth--;
+        for (pi = ui->pending_vp_count; pi > 0u; --pi) {
+            if (ui->pending_vp_roots[pi - 1u].id == root_node.id) {
+                if (pi < ui->pending_vp_count) {
+                    memmove(&ui->pending_vp_roots[pi - 1u], &ui->pending_vp_roots[pi],
+                            (size_t)(ui->pending_vp_count - pi) * sizeof(LnvNode));
+                }
+                ui->pending_vp_count--;
+                break;
+            }
+        }
         if (ui->callback_depth == 0u && !ui->in_update) {
             lnv_ui_flush_deferred_destroys_(ui);
         }
@@ -1760,8 +1909,12 @@ LnvResult lnv_ui_viewport_create_(LnvUi *ui, LnvNode root_node, const char *titl
         /* Re-validate after re-entrant host callback. */
         rn = lnv_ui_get_node_(ui, root_node);
         free_idx = LNV_UI_MAX_VIEWPORTS;
-        if (rn == NULL) {
+        if (ui->ui_destroying) {
+            r = LNV_ERR_PRECONDITION;
+        } else if (rn == NULL) {
             r = LNV_ERR_STALE_HANDLE;
+        } else if (lnv_ui_node_in_teardown_(ui, root_node)) {
+            r = LNV_ERR_PRECONDITION;
         } else if ((rn->flags & (LNV_UI_NODE_FLAG_ROOT | LNV_UI_NODE_FLAG_POPUP_ROOT |
                                  LNV_UI_NODE_FLAG_VIEWPORT_ROOT)) != 0u) {
             r = LNV_ERR_PRECONDITION;
@@ -1803,8 +1956,6 @@ LnvResult lnv_ui_viewport_create_(LnvUi *ui, LnvNode root_node, const char *titl
     ui->viewports[free_idx].host_win_id = host_win_id;
     ui->viewports[free_idx].has_host_win = has_host_win;
     ui->viewport_count++;
-    ui->next_viewport_id = candidate_id + 1ull;
-    if (ui->next_viewport_id == LNV_VIEWPORT_MAIN) ui->next_viewport_id = 1ull;
 
     rn->flags |= (uint16_t)LNV_UI_NODE_FLAG_VIEWPORT_ROOT;
     lnv_ui_mark_node_dirty_(ui, rn, LNV_UI_DIRTY_ALL);
@@ -1850,6 +2001,12 @@ LnvResult lnv_ui_viewport_destroy_(LnvUi *ui, LnvViewportId viewport, bool notif
     was_active = (ui->active_viewport == viewport);
     was_ime = slot->ime_active;
     focus_was_in_vp = (ui->focused_node.id != 0u && lnv_ui_node_viewport_(ui, ui->focused_node) == viewport);
+
+    /* Clear viewport-scoped pointers/hover and close open popups belonging to this viewport (KI-175). */
+    lnv_uiev_on_viewport_destroy_(ui, viewport);
+    lnv_uipop_close_for_viewport_(ui, viewport);
+    slot = lnv_ui_viewport_find_(ui, viewport);
+    if (slot == NULL) return LNV_OK; /* destroyed re-entrantly */
 
     /* Disable IME for this viewport before unregistering it. */
     if (was_ime) {
@@ -1902,7 +2059,7 @@ LnvResult lnv_ui_set_viewport_metrics(LnvUi *ui, LnvViewportId viewport, const L
 {
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL && metrics != NULL);
-    r = lnv_ui_enter_(ui, "lnv_ui_set_viewport_metrics");
+    r = lnv_ui_check_mutable_(ui, "lnv_ui_set_viewport_metrics");
     if (r != LNV_OK) return r;
     if (!lnv_ui_validate_viewport_metrics_(metrics)) {
         return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_set_viewport_metrics: invalid metrics");

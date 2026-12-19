@@ -33,6 +33,7 @@
 #define LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT 0x80u
 #define LNV_UI_NODE_FLAG_INIT_FAILED 0x100u /* widget init failed: reclaim without calling fini */
 #define LNV_UI_NODE_FLAG_VIEWPORT_ROOT 0x200u /* root node of an active secondary viewport (RFC-0023 §2.7.1) */
+#define LNV_UI_NODE_FLAG_TEARDOWN 0x400u      /* node subtree is being torn down by lnv_node_destroy (KI-175) */
 
 #define LNV_HANDLE_TAG_UI_BINDING_ 0x3Bu
 
@@ -312,6 +313,7 @@ typedef struct LnvUiPointerTrack_ {
     bool pressed;
     bool dragging;
     bool long_pressed;
+    LnvViewportId viewport;
     uint64_t pointer_id;
     LnvPointerType pointer_type;
     LnvPointerButton button;
@@ -354,6 +356,7 @@ typedef struct LnvUiZChild_ {
 typedef struct LnvUiPopupEntry_ {
     LnvNode content;
     LnvNode anchor;
+    LnvViewportId viewport;
     LnvPopupPlacement placement;
     LnvVec2 offset;
     uint32_t flags;
@@ -477,11 +480,16 @@ struct LnvUi {
 
     /* Secondary viewports (RFC-0023 §2.7.1) */
     LnvUiViewport_ viewports[LNV_UI_MAX_VIEWPORTS];
+    LnvNode pending_vp_roots[LNV_UI_MAX_VIEWPORTS];
     uint32_t viewport_count;
+    uint32_t pending_vp_count;
     uint64_t next_viewport_id;
     LnvViewportId active_viewport;
     LnvNode main_last_focused;
     bool main_ime_active;
+    bool ui_destroying;
+    LnvViewportId in_event_viewport;
+    bool has_in_event_viewport;
 
     /* Deferred destroys during re-entrant callbacks */
     LnvVec deferred_destroys;    /* LnvNode */
@@ -797,11 +805,13 @@ void lnv_uipop_destroy_(LnvUi *ui);
 LnvNode lnv_uipop_inherit_parent_(const LnvUi *ui, LnvNode popup_root);
 void lnv_uipop_mark_children_dirty_(LnvUi *ui, LnvNode inherit_parent);
 void lnv_uipop_layout_all_(LnvUi *ui);
-LnvNode lnv_uipop_hit_test_(const LnvUi *ui, LnvVec2 pt, bool *out_blocked_below);
+LnvNode lnv_uipop_hit_test_(const LnvUi *ui, LnvViewportId viewport, LnvVec2 pt, bool *out_blocked_below);
 LnvNode lnv_uipop_top_modal_(const LnvUi *ui);
-bool lnv_uipop_on_pointer_down_(LnvUi *ui, LnvVec2 pt);
+bool lnv_uipop_on_pointer_down_(LnvUi *ui, LnvViewportId viewport, LnvVec2 pt);
 bool lnv_uipop_on_escape_(LnvUi *ui);
 void lnv_uipop_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
+void lnv_uipop_close_for_viewport_(LnvUi *ui, LnvViewportId viewport);
+void lnv_uiev_on_viewport_destroy_(LnvUi *ui, LnvViewportId viewport);
 bool lnv_uipop_is_open_(const LnvUi *ui, LnvNode content);
 LnvResult lnv_uipop_open_custom_(LnvUi *ui, const LnvPopupDesc *desc, bool has_point, LnvVec2 point,
                                  bool center_in_viewport);

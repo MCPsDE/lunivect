@@ -74,8 +74,9 @@ static float lnv_uipop_clamp_(float v, float lo, float hi)
 void lnv_uipop_layout_all_(LnvUi *ui)
 {
     size_t i;
-    float vp_w = ui->frame.width;
-    float vp_h = ui->frame.height;
+    LnvViewportId saved_vp = ui->layout_active_viewport;
+    LnvNode saved_root = ui->layout_active_root;
+    float saved_scale = ui->layout_active_scale;
 
     for (i = 0u; i < ui->popups.count; ++i) {
         const LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i);
@@ -86,16 +87,41 @@ void lnv_uipop_layout_all_(LnvUi *ui)
         LnvConstraints c;
         LnvMeasureResult m;
         LnvRect anchor_r;
+        float vp_w = ui->frame.width;
+        float vp_h = ui->frame.height;
+        float vp_scale = (ui->has_frame && ui->frame.content_scale > 0.0f) ? ui->frame.content_scale : 1.0f;
         float pw, ph, x, y;
         LnvPopupPlacement pl = pe->placement;
 
         if (cn == NULL) continue;
+        if (pe->viewport != LNV_VIEWPORT_MAIN) {
+            uint32_t vi;
+            bool found = false;
+            for (vi = 0u; vi < LNV_UI_MAX_VIEWPORTS; ++vi) {
+                if (ui->viewports[vi].active && ui->viewports[vi].id == pe->viewport) {
+                    vp_w = ui->viewports[vi].metrics.width;
+                    vp_h = ui->viewports[vi].metrics.height;
+                    vp_scale = ui->viewports[vi].metrics.content_scale > 0.0f ? ui->viewports[vi].metrics.content_scale
+                                                                              : 1.0f;
+                    ui->layout_active_viewport = pe->viewport;
+                    ui->layout_active_root = ui->viewports[vi].root;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) continue;
+        } else {
+            ui->layout_active_viewport = LNV_VIEWPORT_MAIN;
+            ui->layout_active_root = ui->root;
+        }
+        ui->layout_active_scale = vp_scale;
+
         c.min_width = 0.0f;
         c.min_height = 0.0f;
         c.max_width = vp_w;
         c.max_height = vp_h;
         m = lnv_uilay_measure_node_ext_(ui, cn, c);
-        if (ui->layout_error != LNV_OK) return;
+        if (ui->layout_error != LNV_OK) break;
 
         pw = fminf(m.size.x, vp_w);
         ph = fminf(m.size.y, vp_h);
@@ -166,9 +192,12 @@ void lnv_uipop_layout_all_(LnvUi *ui)
 
         lnv_uilay_arrange_node_ext_(ui, cn, lnv_rect(x, y, pw, ph), lnv_vec2(0.0f, 0.0f));
     }
+    ui->layout_active_viewport = saved_vp;
+    ui->layout_active_root = saved_root;
+    ui->layout_active_scale = saved_scale;
 }
 
-LnvNode lnv_uipop_hit_test_(const LnvUi *ui, LnvVec2 pt, bool *out_blocked_below)
+LnvNode lnv_uipop_hit_test_(const LnvUi *ui, LnvViewportId viewport, LnvVec2 pt, bool *out_blocked_below)
 {
     LnvNode none;
     size_t i;
@@ -177,8 +206,10 @@ LnvNode lnv_uipop_hit_test_(const LnvUi *ui, LnvVec2 pt, bool *out_blocked_below
 
     for (i = ui->popups.count; i > 0u; --i) {
         const LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i - 1u);
-        const LnvUiNode_ *cn = lnv_ui_get_node_(ui, pe->content);
+        const LnvUiNode_ *cn;
         LnvNode hit;
+        if (pe->viewport != viewport) continue;
+        cn = lnv_ui_get_node_(ui, pe->content);
         if (cn == NULL) continue;
         hit = lnv_uiev_hit_test_node_(ui, cn, pt);
         if (hit.id != 0u) return hit;
@@ -245,32 +276,57 @@ static void lnv_uipop_close_idx_(LnvUi *ui, size_t idx, LnvPopupCloseReason reas
     }
 }
 
-bool lnv_uipop_on_pointer_down_(LnvUi *ui, LnvVec2 pt)
+bool lnv_uipop_on_pointer_down_(LnvUi *ui, LnvViewportId viewport, LnvVec2 pt)
 {
     bool consumed = false;
     size_t guard = 0u;
     while (ui->popups.count > 0u && guard++ < 64u) {
-        size_t top = ui->popups.count - 1u;
-        const LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, top);
-        const LnvUiNode_ *cn = lnv_ui_get_node_(ui, pe->content);
-        LnvNode hit = cn != NULL ? lnv_uiev_hit_test_node_(ui, cn, pt) : pe->content;
-        bool was_modal = (pe->flags & LNV_POPUP_MODAL) != 0u;
-        if (hit.id != 0u) break; /* click landed inside topmost popup */
-        if ((pe->flags & LNV_POPUP_LIGHT_DISMISS) != 0u) {
-            lnv_uipop_close_idx_(ui, top, LNV_POPUP_CLOSE_OUTSIDE);
+        size_t i, top = SIZE_MAX;
+        for (i = ui->popups.count; i > 0u; --i) {
+            if (LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i - 1u)->viewport == viewport) {
+                top = i - 1u;
+                break;
+            }
+        }
+        if (top == SIZE_MAX) break;
+        {
+            const LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, top);
+            const LnvUiNode_ *cn = lnv_ui_get_node_(ui, pe->content);
+            LnvNode hit = cn != NULL ? lnv_uiev_hit_test_node_(ui, cn, pt) : pe->content;
+            bool was_modal = (pe->flags & LNV_POPUP_MODAL) != 0u;
+            if (hit.id != 0u) break; /* click landed inside topmost popup of this viewport */
+            if ((pe->flags & LNV_POPUP_LIGHT_DISMISS) != 0u) {
+                lnv_uipop_close_idx_(ui, top, LNV_POPUP_CLOSE_OUTSIDE);
+                if (was_modal) {
+                    consumed = true;
+                    break; /* modal scrim absorbs dismissing click so underlying controls are not triggered */
+                }
+                continue;
+            }
             if (was_modal) {
                 consumed = true;
-                break; /* modal scrim absorbs dismissing click so underlying controls are not triggered */
+                break; /* modal blocks clicks below */
             }
-            continue;
+            break;
         }
-        if (was_modal) {
-            consumed = true;
-            break; /* modal blocks clicks below */
-        }
-        break;
     }
     return consumed;
+}
+
+void lnv_uipop_close_for_viewport_(LnvUi *ui, LnvViewportId viewport)
+{
+    size_t guard = 0u;
+    while (ui->popups.count > 0u && guard++ < 64u) {
+        size_t i, found = SIZE_MAX;
+        for (i = ui->popups.count; i > 0u; --i) {
+            if (LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i - 1u)->viewport == viewport) {
+                found = i - 1u;
+                break;
+            }
+        }
+        if (found == SIZE_MAX) break;
+        lnv_uipop_close_idx_(ui, found, LNV_POPUP_CLOSE_PROGRAM);
+    }
 }
 
 bool lnv_uipop_on_escape_(LnvUi *ui)
@@ -350,6 +406,7 @@ LnvResult lnv_uipop_open_custom_(LnvUi *ui, const LnvPopupDesc *desc, bool has_p
     memset(&pe, 0, sizeof(pe));
     pe.content = desc->content;
     pe.anchor = desc->anchor;
+    pe.viewport = desc->anchor.id != 0u ? lnv_ui_node_viewport_(ui, desc->anchor) : LNV_VIEWPORT_MAIN;
     pe.placement = desc->placement;
     pe.offset = desc->offset;
     pe.flags = desc->flags;

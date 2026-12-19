@@ -652,7 +652,7 @@ LnvSemanticId lnv_ui_semantic_hit_test(const LnvUi *ui, LnvVec2 point_dip)
 
     if (ui == NULL || lnv_context_check_thread(ui->ctx) != LNV_OK) return none;
 
-    hit = lnv_uipop_hit_test_(ui, point_dip, &blocked_below);
+    hit = lnv_uipop_hit_test_(ui, LNV_VIEWPORT_MAIN, point_dip, &blocked_below);
     if (hit.id == 0u && !blocked_below) {
         const LnvUiNode_ *root_n = lnv_ui_get_node_(ui, ui->root);
         if (root_n != NULL) {

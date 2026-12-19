@@ -579,7 +579,8 @@
     * 更新指定视口的逻辑尺寸与 DPI 缩放（在 lnv_ui_update 前调用；各视口可处于不同 DPI 显示器）。
     * @thread owner-thread
     * @ownership Borrows `ui` and `metrics`.
-    * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, or LNV_ERR_WRONG_THREAD.
+    * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_PRECONDITION,
+    *         or LNV_ERR_WRONG_THREAD.
     * @stability experimental
     */
    LNV_API LnvResult lnv_ui_set_viewport_metrics(LnvUi *ui, LnvViewportId viewport,

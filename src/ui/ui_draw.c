@@ -298,10 +298,8 @@ LnvResult lnv_ui_draw_viewport(LnvUi *ui, LnvViewportId viewport, LnvCanvas *can
     for (i = 0u; i < ui->popups.count; ++i) {
         const LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i);
         const LnvUiNode_ *pn = lnv_ui_get_node_(ui, pe->content);
-        LnvViewportId pop_vp;
         if (pn == NULL) continue;
-        pop_vp = pe->anchor.id != 0u ? lnv_ui_node_viewport_(ui, pe->anchor) : LNV_VIEWPORT_MAIN;
-        if (pop_vp != viewport) continue;
+        if (pe->viewport != viewport) continue;
         if ((pe->flags & LNV_POPUP_SCRIM) != 0u && vp_w > 0.0f && vp_h > 0.0f) {
             const LnvTheme *th = lnv_uistyle_effective_theme_ext_(ui, pn);
             LnvColor8 scrim = lnv_color8(0u, 0u, 0u, 89u);

@@ -744,16 +744,20 @@ static void lnv_uiev_update_hover_(LnvUi *ui, LnvNode new_hit, int64_t ts_ns, Ln
     lnv_uiev_update_tooltip_for_hover_(ui, new_hit, ts_ns);
 }
 
-static LnvUiPointerTrack_ *lnv_uiev_find_pointer_(LnvUi *ui, uint64_t pointer_id, bool create)
+static LnvUiPointerTrack_ *lnv_uiev_find_pointer_(LnvUi *ui, LnvViewportId viewport, uint64_t pointer_id, bool create)
 {
     uint32_t i, free_slot = LNV_UI_MAX_ACTIVE_POINTERS;
     for (i = 0u; i < LNV_UI_MAX_ACTIVE_POINTERS; ++i) {
-        if (ui->pointers[i].active && ui->pointers[i].pointer_id == pointer_id) return &ui->pointers[i];
+        if (ui->pointers[i].active && ui->pointers[i].viewport == viewport &&
+            ui->pointers[i].pointer_id == pointer_id) {
+            return &ui->pointers[i];
+        }
         if (!ui->pointers[i].active && free_slot == LNV_UI_MAX_ACTIVE_POINTERS) free_slot = i;
     }
     if (!create || free_slot >= LNV_UI_MAX_ACTIVE_POINTERS) return NULL;
     memset(&ui->pointers[free_slot], 0, sizeof(LnvUiPointerTrack_));
     ui->pointers[free_slot].active = true;
+    ui->pointers[free_slot].viewport = viewport;
     ui->pointers[free_slot].pointer_id = pointer_id;
     ui->pointers[free_slot].long_press_deadline_ns = INT64_MAX;
     return &ui->pointers[free_slot];
@@ -766,6 +770,21 @@ static void lnv_uiev_clear_pointer_(LnvUi *ui, LnvUiPointerTrack_ *pt)
     pt->long_press_deadline_ns = INT64_MAX;
     if (old_pressed.id != 0u) {
         lnv_uiev_clear_pressed_from_(ui, old_pressed);
+    }
+}
+
+void lnv_uiev_on_viewport_destroy_(LnvUi *ui, LnvViewportId viewport)
+{
+    uint32_t i;
+    if (ui == NULL || viewport == LNV_VIEWPORT_MAIN) return;
+    for (i = 0u; i < LNV_UI_MAX_ACTIVE_POINTERS; ++i) {
+        if (ui->pointers[i].active && ui->pointers[i].viewport == viewport) {
+            lnv_uiev_clear_pointer_(ui, &ui->pointers[i]);
+        }
+    }
+    if (ui->hovered_node.id != 0u && lnv_ui_node_viewport_(ui, ui->hovered_node) == viewport) {
+        lnv_uiev_update_hover_(ui, lnv_uiev_null_node_(), ui->has_frame ? ui->frame.time_ns : 0,
+                               lnv_vec2(0.0f, 0.0f), NULL);
     }
 }
 
@@ -1029,9 +1048,16 @@ static void lnv_uiev_try_wheel_scroll_(LnvUi *ui, LnvNode start_h, float wheel_x
 
 static void lnv_uiev_handle_platform_event_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *ev)
 {
+    LnvViewportId saved_ev_vp;
+    bool saved_has_ev_vp;
     if (viewport != LNV_VIEWPORT_MAIN && !lnv_ui_viewport_exists_(ui, viewport)) {
         return;
     }
+    saved_ev_vp = ui->in_event_viewport;
+    saved_has_ev_vp = ui->has_in_event_viewport;
+    ui->in_event_viewport = viewport;
+    ui->has_in_event_viewport = true;
+
     switch (ev->type) {
     case LNV_EVENT_WINDOW_FOCUS_GAINED:
         (void)lnv_ui_set_active_viewport(ui, viewport);
@@ -1039,7 +1065,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, LnvViewportId viewport, c
     case LNV_EVENT_WINDOW_FOCUS_LOST: {
         uint32_t i;
         for (i = 0u; i < LNV_UI_MAX_ACTIVE_POINTERS; ++i) {
-            if (ui->pointers[i].active) {
+            if (ui->pointers[i].active && ui->pointers[i].viewport == viewport) {
                 LnvNode cap = ui->pointers[i].capture_node;
                 bool was_drag = ui->pointers[i].dragging;
                 LnvDragEventArgs da;
@@ -1059,16 +1085,20 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, LnvViewportId viewport, c
                 }
             }
         }
-        lnv_uiev_update_hover_(ui, lnv_uiev_null_node_(), ev->timestamp_ns, lnv_vec2(0.0f, 0.0f), ev);
+        if (ui->hovered_node.id != 0u && lnv_ui_node_viewport_(ui, ui->hovered_node) == viewport) {
+            lnv_uiev_update_hover_(ui, lnv_uiev_null_node_(), ev->timestamp_ns, lnv_vec2(0.0f, 0.0f), ev);
+        }
         break;
     }
     case LNV_EVENT_WINDOW_POINTER_LEAVE:
-        lnv_uiev_update_hover_(ui, lnv_uiev_null_node_(), ev->timestamp_ns, lnv_vec2(0.0f, 0.0f), ev);
+        if (ui->hovered_node.id != 0u && lnv_ui_node_viewport_(ui, ui->hovered_node) == viewport) {
+            lnv_uiev_update_hover_(ui, lnv_uiev_null_node_(), ev->timestamp_ns, lnv_vec2(0.0f, 0.0f), ev);
+        }
         break;
 
     case LNV_EVENT_POINTER_MOVE: {
         LnvVec2 pt = lnv_vec2(ev->u.pointer.x, ev->u.pointer.y);
-        LnvUiPointerTrack_ *tr = lnv_uiev_find_pointer_(ui, ev->u.pointer.pointer_id, false);
+        LnvUiPointerTrack_ *tr = lnv_uiev_find_pointer_(ui, viewport, ev->u.pointer.pointer_id, false);
         LnvNode target = {0u};
         ui->last_pointer_pos = pt;
         ui->has_last_pointer_pos = true;
@@ -1120,13 +1150,13 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, LnvViewportId viewport, c
         ui->last_pointer_pos = pt;
         ui->has_last_pointer_pos = true;
         lnv_uiev_hide_tooltip_(ui);
-        if (viewport == LNV_VIEWPORT_MAIN && lnv_uipop_on_pointer_down_(ui, pt)) {
+        if (lnv_uipop_on_pointer_down_(ui, viewport, pt)) {
             break;
         }
         hit = lnv_uiev_hit_test_viewport_(ui, viewport, pt);
         lnv_uiev_update_hover_(ui, hit, ev->timestamp_ns, pt, ev);
         if (hit.id != 0u) {
-            LnvUiPointerTrack_ *tr = lnv_uiev_find_pointer_(ui, ev->u.pointer.pointer_id, true);
+            LnvUiPointerTrack_ *tr = lnv_uiev_find_pointer_(ui, viewport, ev->u.pointer.pointer_id, true);
             /* Focus nearest focusable ancestor on pointer press (RFC-0011 §7.3, RFC-0023 §2.7.1). */
             {
                 LnvNode fh = hit;
@@ -1187,7 +1217,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, LnvViewportId viewport, c
 
     case LNV_EVENT_POINTER_UP: {
         LnvVec2 pt = lnv_vec2(ev->u.pointer.x, ev->u.pointer.y);
-        LnvUiPointerTrack_ *tr = lnv_uiev_find_pointer_(ui, ev->u.pointer.pointer_id, false);
+        LnvUiPointerTrack_ *tr = lnv_uiev_find_pointer_(ui, viewport, ev->u.pointer.pointer_id, false);
         LnvNode target =
             (tr != NULL && tr->capture_node.id != 0u) ? tr->capture_node : lnv_uiev_hit_test_viewport_(ui, viewport, pt);
         bool was_pressed = tr != NULL && tr->pressed;
@@ -1240,7 +1270,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, LnvViewportId viewport, c
 
     case LNV_EVENT_POINTER_CANCEL: {
         LnvVec2 pt = lnv_vec2(ev->u.pointer.x, ev->u.pointer.y);
-        LnvUiPointerTrack_ *tr = lnv_uiev_find_pointer_(ui, ev->u.pointer.pointer_id, false);
+        LnvUiPointerTrack_ *tr = lnv_uiev_find_pointer_(ui, viewport, ev->u.pointer.pointer_id, false);
         LnvNode target = (tr != NULL && tr->capture_node.id != 0u) ? tr->capture_node : lnv_uiev_null_node_();
         bool was_drag = tr != NULL && tr->dragging;
         LnvDragEventArgs da;
@@ -1323,6 +1353,8 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, LnvViewportId viewport, c
     default:
         break;
     }
+    ui->in_event_viewport = saved_ev_vp;
+    ui->has_in_event_viewport = saved_has_ev_vp;
 }
 
 /* ==== Subsystem Lifecycle & Frame Hooks ====================================================== */
@@ -2016,8 +2048,8 @@ LnvNode lnv_uiev_hit_test_viewport_(const LnvUi *ui, LnvViewportId viewport, Lnv
     bool blocked_below = false;
     if (ui == NULL || !isfinite(point.x) || !isfinite(point.y)) return none;
     if (lnv_context_check_thread(ui->ctx) != LNV_OK) return none;
-    if (viewport == LNV_VIEWPORT_MAIN && ui->popups.count > 0u) {
-        LnvNode phit = lnv_uipop_hit_test_(ui, point, &blocked_below);
+    if (ui->popups.count > 0u) {
+        LnvNode phit = lnv_uipop_hit_test_(ui, viewport, point, &blocked_below);
         if (phit.id != 0u) return phit;
         if (blocked_below) return none;
     }
@@ -2036,13 +2068,15 @@ LnvResult lnv_node_capture_pointer(LnvUi *ui, LnvNode node, uint64_t pointer_id)
 {
     LnvUiNode_ *n;
     LnvUiPointerTrack_ *tr;
+    LnvViewportId vp;
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL);
     r = lnv_ui_enter_(ui, "lnv_node_capture_pointer");
     if (r != LNV_OK) return r;
     n = lnv_ui_get_node_(ui, node);
     if (n == NULL) return LNV_ERR_STALE_HANDLE;
-    tr = lnv_uiev_find_pointer_(ui, pointer_id, true);
+    vp = lnv_ui_node_viewport_(ui, node);
+    tr = lnv_uiev_find_pointer_(ui, vp, pointer_id, true);
     if (tr == NULL) return LNV_ERR_LIMIT_EXCEEDED;
     tr->capture_node = node;
     return LNV_OK;
@@ -2050,17 +2084,34 @@ LnvResult lnv_node_capture_pointer(LnvUi *ui, LnvNode node, uint64_t pointer_id)
 
 void lnv_ui_release_pointer(LnvUi *ui, uint64_t pointer_id)
 {
-    LnvUiPointerTrack_ *tr;
     if (ui == NULL || lnv_context_check_thread(ui->ctx) != LNV_OK) return;
-    tr = lnv_uiev_find_pointer_(ui, pointer_id, false);
-    if (tr != NULL) {
-        bool had_pos = tr->has_last_pos;
-        LnvVec2 last_pt = tr->last_pos;
-        int64_t ts = ui->has_frame ? ui->frame.time_ns : 0;
-        lnv_uiev_clear_pointer_(ui, tr);
-        /* Recompute hover at current pointer position after releasing capture (RFC-0011 §7.2). */
-        if (had_pos) {
-            lnv_uiev_update_hover_(ui, lnv_ui_hit_test(ui, last_pt), ts, last_pt, NULL);
+    if (ui->has_in_event_viewport) {
+        LnvUiPointerTrack_ *tr = lnv_uiev_find_pointer_(ui, ui->in_event_viewport, pointer_id, false);
+        if (tr != NULL) {
+            bool had_pos = tr->has_last_pos;
+            LnvVec2 last_pt = tr->last_pos;
+            LnvViewportId tr_vp = tr->viewport;
+            int64_t ts = ui->has_frame ? ui->frame.time_ns : 0;
+            lnv_uiev_clear_pointer_(ui, tr);
+            if (had_pos) {
+                lnv_uiev_update_hover_(ui, lnv_uiev_hit_test_viewport_(ui, tr_vp, last_pt), ts, last_pt, NULL);
+            }
+        }
+        return;
+    }
+    {
+        uint32_t i;
+        for (i = 0u; i < LNV_UI_MAX_ACTIVE_POINTERS; ++i) {
+            if (ui->pointers[i].active && ui->pointers[i].pointer_id == pointer_id) {
+                bool had_pos = ui->pointers[i].has_last_pos;
+                LnvVec2 last_pt = ui->pointers[i].last_pos;
+                LnvViewportId tr_vp = ui->pointers[i].viewport;
+                int64_t ts = ui->has_frame ? ui->frame.time_ns : 0;
+                lnv_uiev_clear_pointer_(ui, &ui->pointers[i]);
+                if (had_pos) {
+                    lnv_uiev_update_hover_(ui, lnv_uiev_hit_test_viewport_(ui, tr_vp, last_pt), ts, last_pt, NULL);
+                }
+            }
         }
     }
 }

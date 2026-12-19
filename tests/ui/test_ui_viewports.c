@@ -816,6 +816,529 @@ static void test_vp_semantics_and_v2_observer(void)
     lnv_context_destroy(ctx);
 }
 
+/* ==== 7. Re-Entrant Create Unique IDs, Burned-ID Stale Events & Host Pair Check (KI-175) ===== */
+
+typedef struct VpRecHostCtx_ {
+    LnvUi *ui;
+    LnvNode inner_root;
+    LnvViewportId inner_vp;
+    LnvResult inner_res;
+    bool trigger_recursive;
+    bool destroy_root_on_create;
+    LnvNode root_to_destroy;
+    uint32_t create_calls;
+    uint32_t destroy_calls;
+    uint64_t created_ids[8];
+    uint64_t destroyed_ids[8];
+    LnvViewportId seen_vp_ids[8];
+    uint64_t next_win_id;
+} VpRecHostCtx_;
+
+static LnvResult vp_rec_create_cb_(void *user, const char *title, LnvRect hint, LnvViewportId vp_id,
+                                   uint64_t *out_win_id)
+{
+    VpRecHostCtx_ *hc = (VpRecHostCtx_ *)user;
+    uint64_t wid = ++hc->next_win_id;
+    (void)title;
+    (void)hint;
+    if (hc->create_calls < 8u) {
+        hc->created_ids[hc->create_calls] = wid;
+        hc->seen_vp_ids[hc->create_calls] = vp_id;
+    }
+    hc->create_calls++;
+    *out_win_id = wid;
+
+    if (hc->trigger_recursive) {
+        LnvUiViewportMetrics m = lnv_ui_viewport_metrics_default();
+        m.width = 160.0f;
+        m.height = 100.0f;
+        m.content_scale = 1.5f;
+        hc->trigger_recursive = false;
+        hc->inner_res = lnv_ui_viewport_create_(hc->ui, hc->inner_root, "Inner", lnv_rect(0, 0, 160, 100), &m,
+                                                &hc->inner_vp);
+    }
+    if (hc->destroy_root_on_create) {
+        hc->destroy_root_on_create = false;
+        lnv_node_destroy(hc->ui, hc->root_to_destroy);
+    }
+    return LNV_OK;
+}
+
+static void vp_rec_destroy_cb_(void *user, uint64_t host_win_id)
+{
+    VpRecHostCtx_ *hc = (VpRecHostCtx_ *)user;
+    if (hc->destroy_calls < 8u) {
+        hc->destroyed_ids[hc->destroy_calls] = host_win_id;
+    }
+    hc->destroy_calls++;
+}
+
+static void test_vp_reentrant_create_unique_ids_and_pair_validation(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvUiHostServices host;
+    VpRecHostCtx_ hc;
+    LnvNode r1, r2, r3, r4;
+    LnvUiViewportMetrics m = lnv_ui_viewport_metrics_default();
+    LnvViewportId vp_outer = LNV_VIEWPORT_MAIN, vp_rolled = LNV_VIEWPORT_MAIN, vp_after = LNV_VIEWPORT_MAIN;
+    LnvViewportId burned_id;
+    LnvEvent ev;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+
+    /* Unpaired host callbacks (create without destroy) must be rejected at create time. */
+    memset(&host, 0, sizeof(host));
+    host.size = (uint32_t)sizeof(host);
+    host.create_floating_window = vp_rec_create_cb_;
+    host.destroy_floating_window = NULL;
+    ud.host = &host;
+    LNV_CHECK_EQ_INT(lnv_ui_create(ctx, &ud, &ui), LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(ui == NULL);
+
+    /* Paired host callbacks: recursive create of two unrelated roots must produce distinct IDs. */
+    memset(&hc, 0, sizeof(hc));
+    hc.next_win_id = 100ull;
+    host.user = &hc;
+    host.destroy_floating_window = vp_rec_destroy_cb_;
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(
+                    ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO) == LNV_OK);
+    hc.ui = ui;
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &r1) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &r2) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &r3) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &r4) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), r1) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), r2) == LNV_OK);
+
+    m.width = 200.0f;
+    m.height = 120.0f;
+    m.content_scale = 1.0f;
+    hc.inner_root = r2;
+    hc.trigger_recursive = true;
+    LNV_CHECK_OK(lnv_ui_viewport_create_(ui, r1, "Outer", lnv_rect(0, 0, 200, 120), &m, &vp_outer));
+    LNV_CHECK_OK(hc.inner_res);
+    LNV_CHECK(vp_outer != LNV_VIEWPORT_MAIN);
+    LNV_CHECK(hc.inner_vp != LNV_VIEWPORT_MAIN);
+    LNV_CHECK(vp_outer != hc.inner_vp);
+    LNV_CHECK_EQ_U64(hc.create_calls, 2u);
+    LNV_CHECK(hc.seen_vp_ids[0] != hc.seen_vp_ids[1]);
+
+    /* Close each viewport once; each paired host window must be destroyed exactly once. */
+    LNV_CHECK_OK(lnv_ui_viewport_destroy_(ui, vp_outer, true));
+    LNV_CHECK_OK(lnv_ui_viewport_destroy_(ui, hc.inner_vp, true));
+    LNV_CHECK_EQ_U64(hc.destroy_calls, 2u);
+    LNV_CHECK_EQ_U64(hc.destroyed_ids[0], 101ull);
+    LNV_CHECK_EQ_U64(hc.destroyed_ids[1], 102ull);
+    LNV_CHECK_EQ_INT(lnv_ui_viewport_destroy_(ui, vp_outer, true), LNV_ERR_NOT_FOUND);
+    LNV_CHECK_EQ_INT(lnv_ui_viewport_destroy_(ui, hc.inner_vp, true), LNV_ERR_NOT_FOUND);
+
+    /* Rollback on re-entrant root destruction burns the allocated ID; subsequent create must not reuse it. */
+    hc.destroy_root_on_create = true;
+    hc.root_to_destroy = r3;
+    LNV_CHECK_EQ_INT(lnv_ui_viewport_create_(ui, r3, "Rolled", lnv_rect(0, 0, 200, 120), &m, &vp_rolled),
+                     LNV_ERR_STALE_HANDLE);
+    LNV_CHECK_EQ_U64(hc.create_calls, 3u);
+    LNV_CHECK_EQ_U64(hc.destroy_calls, 3u);
+    LNV_CHECK_EQ_U64(hc.destroyed_ids[2], 103ull);
+    burned_id = hc.seen_vp_ids[2];
+
+    LNV_CHECK_OK(lnv_ui_viewport_create_(ui, r4, "AfterRollback", lnv_rect(0, 0, 200, 120), &m, &vp_after));
+    LNV_CHECK(vp_after != burned_id);
+
+    /* Stale event carrying the burned ID must be rejected or dropped safely without affecting vp_after. */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_MOVE;
+    ev.u.pointer.x = 10.0f;
+    ev.u.pointer.y = 10.0f;
+    LNV_CHECK_EQ_INT(lnv_ui_push_event_viewport(ui, burned_id, &ev), LNV_ERR_NOT_FOUND);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(hc.destroy_calls, 4u);
+    LNV_CHECK_EQ_U64(hc.destroyed_ids[3], 104ull);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+/* ==== 8. Teardown Re-Entrancy & Ancestor Reparent Nesting Guards (KI-175) ==================== */
+
+typedef struct VpTeardownHostCtx_ {
+    LnvUi *ui;
+    LnvNode target_node;
+    LnvResult retry_create_res;
+    bool attempt_create_on_destroy;
+    uint32_t create_calls;
+    uint32_t destroy_calls;
+    uint64_t next_win_id;
+} VpTeardownHostCtx_;
+
+static LnvResult vp_td_create_cb_(void *user, const char *title, LnvRect hint, LnvViewportId vp_id,
+                                  uint64_t *out_win_id)
+{
+    VpTeardownHostCtx_ *tc = (VpTeardownHostCtx_ *)user;
+    (void)title;
+    (void)hint;
+    (void)vp_id;
+    tc->create_calls++;
+    *out_win_id = ++tc->next_win_id;
+    return LNV_OK;
+}
+
+static void vp_td_destroy_cb_(void *user, uint64_t host_win_id)
+{
+    VpTeardownHostCtx_ *tc = (VpTeardownHostCtx_ *)user;
+    (void)host_win_id;
+    tc->destroy_calls++;
+    if (tc->attempt_create_on_destroy) {
+        LnvUiViewportMetrics m = lnv_ui_viewport_metrics_default();
+        LnvViewportId dummy = LNV_VIEWPORT_MAIN;
+        m.width = 120.0f;
+        m.height = 80.0f;
+        m.content_scale = 1.0f;
+        tc->attempt_create_on_destroy = false;
+        tc->retry_create_res =
+            lnv_ui_viewport_create_(tc->ui, tc->target_node, "ReReg", lnv_rect(0, 0, 120, 80), &m, &dummy);
+    }
+}
+
+static void test_vp_teardown_reentrancy_and_ancestor_nesting(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvUiHostServices host;
+    VpTeardownHostCtx_ tc;
+    LnvNode holder, vp1_root, sibling_in_holder, vp2_root, unrelated;
+    LnvUiViewportMetrics m = lnv_ui_viewport_metrics_default();
+    LnvViewportId vp1 = LNV_VIEWPORT_MAIN, vp2 = LNV_VIEWPORT_MAIN;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    memset(&tc, 0, sizeof(tc));
+    memset(&host, 0, sizeof(host));
+    host.size = (uint32_t)sizeof(host);
+    host.user = &tc;
+    host.create_floating_window = vp_td_create_cb_;
+    host.destroy_floating_window = vp_td_destroy_cb_;
+    ud.host = &host;
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(
+                    ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO) == LNV_OK);
+    tc.ui = ui;
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &holder) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &vp1_root) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &sibling_in_holder) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &vp2_root) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &unrelated) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), holder) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, holder, vp1_root) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, holder, sibling_in_holder) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), vp2_root) == LNV_OK);
+
+    m.width = 200.0f;
+    m.height = 120.0f;
+    m.content_scale = 1.0f;
+    LNV_CHECK_OK(lnv_ui_viewport_create_(ui, vp1_root, "VP1", lnv_rect(0, 0, 200, 120), &m, &vp1));
+    LNV_CHECK_OK(lnv_ui_viewport_create_(ui, vp2_root, "VP2", lnv_rect(0, 0, 200, 120), &m, &vp2));
+
+    /* Moving a plain ancestor (`holder`) that contains an active viewport root (`vp1_root`) under another
+       active viewport (`vp2_root`) must be rejected by BOTH public reparent and internal attach. */
+    LNV_CHECK_EQ_INT(lnv_node_append(ui, vp2_root, holder), LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_INT(lnv_uitree_attach_internal_(ui, vp2_root, holder), LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_INT(lnv_uitree_attach_internal_(ui, vp2_root, vp1_root), LNV_ERR_PRECONDITION);
+
+    /* Destroying `holder`: destroy_floating_window trying to create a viewport on a node inside the
+       destroying subtree (`sibling_in_holder`) must be rejected with LNV_ERR_PRECONDITION. */
+    tc.target_node = sibling_in_holder;
+    tc.attempt_create_on_destroy = true;
+    tc.retry_create_res = LNV_OK;
+    lnv_node_destroy(ui, holder);
+    LNV_CHECK_EQ_INT(tc.retry_create_res, LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_U64(tc.create_calls, 2u);
+    LNV_CHECK_EQ_U64(tc.destroy_calls, 1u);
+
+    /* Destroying the UI: destroy_floating_window trying to create a viewport on an unrelated node must
+       be rejected so teardown terminates cleanly and every host window is released 1-to-1. */
+    tc.target_node = unrelated;
+    tc.attempt_create_on_destroy = true;
+    tc.retry_create_res = LNV_OK;
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_INT(tc.retry_create_res, LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_U64(tc.create_calls, 2u);
+    LNV_CHECK_EQ_U64(tc.destroy_calls, 2u);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+/* ==== 9. Cross-Viewport Pointer Capture & Popup Isolation (KI-175) =========================== */
+
+typedef struct VpPtrLog_ {
+    uint32_t moves;
+    uint32_t cancels;
+    uint32_t ups;
+    float last_x;
+    float last_y;
+} VpPtrLog_;
+
+static void vp_ptr_ev_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    VpPtrLog_ *pl = (VpPtrLog_ *)user;
+    (void)ui;
+    if (ev->type == LNV_UI_EVENT_POINTER_MOVE) {
+        pl->moves++;
+        pl->last_x = ev->position.x;
+        pl->last_y = ev->position.y;
+    } else if (ev->type == LNV_UI_EVENT_POINTER_CANCEL) {
+        pl->cancels++;
+    } else if (ev->type == LNV_UI_EVENT_POINTER_UP) {
+        pl->ups++;
+    }
+}
+
+static void test_vp_pointer_capture_and_popup_isolation(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvNode main_btn, vp2_root, vp2_btn, vp3_root, vp3_btn, pop_box;
+    LnvUiViewportMetrics m2 = lnv_ui_viewport_metrics_default();
+    LnvViewportId vp2 = LNV_VIEWPORT_MAIN, vp3 = LNV_VIEWPORT_MAIN;
+    VpPtrLog_ main_log, vp2_log, vp3_log;
+    LnvEvent ev;
+    LnvPopupDesc pd;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(
+                    ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO) == LNV_OK);
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &main_btn) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, main_btn, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, main_btn, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), main_btn) == LNV_OK);
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &vp2_root) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &vp2_btn) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, vp2_btn, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, vp2_btn, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+    LNV_REQUIRE(lnv_node_append(ui, vp2_root, vp2_btn) == LNV_OK);
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &vp3_root) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &vp3_btn) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, vp3_btn, LNV_PROP_WIDTH, lnv_length_dp(100.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, vp3_btn, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+    LNV_REQUIRE(lnv_node_append(ui, vp3_root, vp3_btn) == LNV_OK);
+
+    memset(&main_log, 0, sizeof(main_log));
+    memset(&vp2_log, 0, sizeof(vp2_log));
+    memset(&vp3_log, 0, sizeof(vp3_log));
+    LNV_CHECK_OK(lnv_node_on(ui, main_btn, LNV_UI_EVENT_POINTER_MOVE, LNV_PHASE_BUBBLE, vp_ptr_ev_cb_, &main_log, NULL));
+    LNV_CHECK_OK(lnv_node_on(ui, main_btn, LNV_UI_EVENT_POINTER_CANCEL, LNV_PHASE_BUBBLE, vp_ptr_ev_cb_, &main_log, NULL));
+    LNV_CHECK_OK(lnv_node_on(ui, main_btn, LNV_UI_EVENT_POINTER_UP, LNV_PHASE_BUBBLE, vp_ptr_ev_cb_, &main_log, NULL));
+    LNV_CHECK_OK(lnv_node_on(ui, vp2_btn, LNV_UI_EVENT_POINTER_MOVE, LNV_PHASE_BUBBLE, vp_ptr_ev_cb_, &vp2_log, NULL));
+    LNV_CHECK_OK(lnv_node_on(ui, vp2_btn, LNV_UI_EVENT_POINTER_CANCEL, LNV_PHASE_BUBBLE, vp_ptr_ev_cb_, &vp2_log, NULL));
+    LNV_CHECK_OK(lnv_node_on(ui, vp3_btn, LNV_UI_EVENT_POINTER_MOVE, LNV_PHASE_BUBBLE, vp_ptr_ev_cb_, &vp3_log, NULL));
+
+    m2.width = 200.0f;
+    m2.height = 160.0f;
+    m2.content_scale = 2.0f;
+    LNV_CHECK_OK(lnv_ui_viewport_create_(ui, vp2_root, "VP2", lnv_rect(0, 0, 200, 160), &m2, &vp2));
+    vp_step_frame_(ui, 300.0f, 200.0f, 1.0f, 16 * LNV_NS_PER_MS);
+
+    /* Press & capture pointer_id=1 on main_btn in LNV_VIEWPORT_MAIN (1.0x). */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_DOWN;
+    ev.u.pointer.pointer_id = 1u;
+    ev.u.pointer.button = LNV_BUTTON_LEFT;
+    ev.u.pointer.x = 20.0f;
+    ev.u.pointer.y = 15.0f;
+    LNV_CHECK_OK(lnv_ui_push_event_viewport(ui, LNV_VIEWPORT_MAIN, &ev));
+    vp_step_frame_(ui, 300.0f, 200.0f, 1.0f, 32 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_node_capture_pointer(ui, main_btn, 1u));
+
+    /* Same pointer_id=1 moves in vp2 (2.0x DIP): must NOT feed vp2 DIP into main_btn! */
+    ev.type = LNV_EVENT_POINTER_MOVE;
+    ev.u.pointer.x = 55.0f;
+    ev.u.pointer.y = 25.0f;
+    LNV_CHECK_OK(lnv_ui_push_event_viewport(ui, vp2, &ev));
+    vp_step_frame_(ui, 300.0f, 200.0f, 1.0f, 48 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(main_log.moves, 0u);
+    LNV_CHECK_EQ_U64(vp2_log.moves, 1u);
+
+    /* Late WINDOW_FOCUS_LOST on vp2 must NOT cancel main_btn's capture in MAIN! */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_WINDOW_FOCUS_LOST;
+    LNV_CHECK_OK(lnv_ui_push_event_viewport(ui, vp2, &ev));
+    vp_step_frame_(ui, 300.0f, 200.0f, 1.0f, 64 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(main_log.cancels, 0u);
+
+    /* Subsequent move on MAIN still delivers to main_btn capture (outside button rect!). */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_MOVE;
+    ev.u.pointer.pointer_id = 1u;
+    ev.u.pointer.x = 250.0f;
+    ev.u.pointer.y = 180.0f;
+    LNV_CHECK_OK(lnv_ui_push_event_viewport(ui, LNV_VIEWPORT_MAIN, &ev));
+    vp_step_frame_(ui, 300.0f, 200.0f, 1.0f, 80 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(main_log.moves, 1u);
+    LNV_CHECK_NEAR(main_log.last_x, 250.0f, 0.5f);
+
+    /* Capture pointer_id=1 in vp2, then destroy vp2 and reuse pointer_id=1 in vp3: no stale leak. */
+    LNV_CHECK_OK(lnv_node_capture_pointer(ui, vp2_btn, 1u));
+    LNV_CHECK_OK(lnv_ui_viewport_destroy_(ui, vp2, false));
+    LNV_CHECK_OK(lnv_ui_viewport_create_(ui, vp3_root, "VP3", lnv_rect(0, 0, 200, 160), &m2, &vp3));
+    vp_step_frame_(ui, 300.0f, 200.0f, 1.0f, 96 * LNV_NS_PER_MS);
+    ev.type = LNV_EVENT_POINTER_MOVE;
+    ev.u.pointer.pointer_id = 1u;
+    ev.u.pointer.x = 25.0f;
+    ev.u.pointer.y = 15.0f;
+    LNV_CHECK_OK(lnv_ui_push_event_viewport(ui, vp3, &ev));
+    vp_step_frame_(ui, 300.0f, 200.0f, 1.0f, 112 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_U64(vp2_log.moves, 1u); /* dead vp2 did not receive vp3 move */
+    LNV_CHECK_EQ_U64(vp3_log.moves, 1u);
+
+    /* Popup anchored inside vp3: hit-test must belong to vp3 (matching draw), NOT LNV_VIEWPORT_MAIN. */
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &pop_box) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, pop_box, LNV_PROP_WIDTH, lnv_length_dp(80.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, pop_box, LNV_PROP_HEIGHT, lnv_length_dp(40.0f)));
+    pd = lnv_popup_desc_default();
+    pd.content = pop_box;
+    pd.anchor = vp3_btn;
+    pd.placement = LNV_POPUP_BELOW;
+    pd.flags = LNV_POPUP_LIGHT_DISMISS | LNV_POPUP_NO_FOCUS;
+    LNV_CHECK_OK(lnv_ui_open_popup(ui, &pd));
+    vp_step_frame_(ui, 300.0f, 200.0f, 1.0f, 128 * LNV_NS_PER_MS);
+
+    /* Popup opens below vp3_btn (y in [40, 80], x in [0, 80]): vp3 hits pop_box, MAIN does not! */
+    LNV_CHECK_EQ_U64(lnv_uiev_hit_test_viewport_(ui, vp3, lnv_vec2(20.0f, 55.0f)).id, pop_box.id);
+    LNV_CHECK(lnv_uiev_hit_test_viewport_(ui, LNV_VIEWPORT_MAIN, lnv_vec2(20.0f, 55.0f)).id != pop_box.id);
+
+    /* Destroying vp3 closes popups belonging to vp3. */
+    LNV_CHECK_OK(lnv_ui_viewport_destroy_(ui, vp3, false));
+    LNV_CHECK(!lnv_uipop_is_open_(ui, pop_box));
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
+/* ==== 10. set_viewport_metrics Immutability During Layout/Draw (KI-175) ====================== */
+
+typedef struct VpImmutProbe_ {
+    LnvViewportId target_vp;
+    LnvResult measure_res;
+    LnvResult arrange_res;
+    uint32_t measure_calls;
+    uint32_t arrange_calls;
+} VpImmutProbe_;
+
+static LnvMeasureResult vp_immut_measure_(const LnvWidgetSelf *self, LnvConstraints c)
+{
+    VpImmutProbe_ *p = (VpImmutProbe_ *)lnv_node_user(self->ui, self->node);
+    (void)c;
+    if (p != NULL) {
+        LnvUiViewportMetrics m = lnv_ui_viewport_metrics_default();
+        m.width = 400.0f;
+        m.height = 300.0f;
+        m.content_scale = 2.0f;
+        p->measure_calls++;
+        p->measure_res = lnv_ui_set_viewport_metrics(self->ui, p->target_vp, &m);
+    }
+    {
+        LnvMeasureResult mr;
+        mr.size = lnv_vec2(60.0f, 30.0f);
+        mr.baseline = 0.0f;
+        return mr;
+    }
+}
+
+static void vp_immut_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
+{
+    VpImmutProbe_ *p = (VpImmutProbe_ *)lnv_node_user(self->ui, self->node);
+    (void)content_rect;
+    if (p != NULL) {
+        LnvUiViewportMetrics m = lnv_ui_viewport_metrics_default();
+        m.width = 400.0f;
+        m.height = 300.0f;
+        m.content_scale = 2.0f;
+        p->arrange_calls++;
+        p->arrange_res = lnv_ui_set_viewport_metrics(self->ui, p->target_vp, &m);
+    }
+}
+
+static void test_vp_set_metrics_immutable_during_layout(void)
+{
+    LnvWidgetCallbacks cbs;
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvWidgetClassDesc cd;
+    LnvWidgetClassId probe_cls = 0u;
+    LnvNode vp_root, probe, px_box;
+    LnvUiViewportMetrics m = lnv_ui_viewport_metrics_default();
+    LnvViewportId vp2 = LNV_VIEWPORT_MAIN;
+    VpImmutProbe_ st;
+    LnvRect r;
+
+    memset(&cbs, 0, sizeof(cbs));
+    cbs.size = (uint32_t)sizeof(cbs);
+    cbs.measure = vp_immut_measure_;
+    cbs.arrange = vp_immut_arrange_;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, NULL, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(
+                    ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_EXTENDED | LNV_WIDGETS_PRO) == LNV_OK);
+
+    memset(&cd, 0, sizeof(cd));
+    cd.size = (uint32_t)sizeof(cd);
+    cd.name = "VpImmutProbe";
+    cd.base = "Node";
+    cd.callbacks = &cbs;
+    LNV_REQUIRE(lnv_ui_register_widget(ui, &cd, &probe_cls) == LNV_OK);
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_COLUMN, &vp_root) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, probe_cls, &probe) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &px_box) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, px_box, LNV_PROP_WIDTH, lnv_length(30.0f, LNV_UNIT_PX)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, px_box, LNV_PROP_HEIGHT, lnv_length(30.0f, LNV_UNIT_PX)));
+    LNV_REQUIRE(lnv_node_append(ui, vp_root, probe) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, vp_root, px_box) == LNV_OK);
+
+    m.width = 200.0f;
+    m.height = 120.0f;
+    m.content_scale = 1.0f;
+    LNV_CHECK_OK(lnv_ui_viewport_create_(ui, vp_root, "ImmutVP", lnv_rect(0, 0, 200, 120), &m, &vp2));
+
+    memset(&st, 0, sizeof(st));
+    st.target_vp = vp2;
+    st.measure_res = LNV_OK;
+    st.arrange_res = LNV_OK;
+    lnv_node_set_user(ui, probe, &st);
+
+    vp_step_frame_(ui, 300.0f, 200.0f, 1.0f, 16 * LNV_NS_PER_MS);
+    LNV_CHECK(st.measure_calls >= 1u);
+    LNV_CHECK(st.arrange_calls >= 1u);
+    LNV_CHECK_EQ_INT(st.measure_res, LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_INT(st.arrange_res, LNV_ERR_PRECONDITION);
+
+    /* px_box must still have been laid out consistently at 1.0x (30px = 30dp), not mixed with 2.0x! */
+    r = lnv_node_window_bounds(ui, px_box);
+    LNV_CHECK_NEAR(r.w, 30.0f, 0.5f);
+
+    /* Calling set_viewport_metrics outside layout succeeds and takes effect on the next frame (30px @ 2.0x = 15dp). */
+    m.content_scale = 2.0f;
+    LNV_CHECK_OK(lnv_ui_set_viewport_metrics(ui, vp2, &m));
+    vp_step_frame_(ui, 300.0f, 200.0f, 1.0f, 32 * LNV_NS_PER_MS);
+    r = lnv_node_window_bounds(ui, px_box);
+    LNV_CHECK_NEAR(r.w, 15.0f, 0.5f);
+
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_viewports) = {
     {"ui.viewports.lifecycle_cap_and_node_destroy", test_vp_lifecycle_cap_and_node_destroy},
     {"ui.viewports.mixed_dpi_layout_and_exclusion", test_vp_mixed_dpi_layout_and_exclusion},
@@ -823,5 +1346,9 @@ LNV_TEST_SUITE(ui_viewports) = {
     {"ui.viewports.host_failure_rollback_and_reentrancy", test_vp_host_failure_rollback_and_reentrancy},
     {"ui.viewports.ime_routing_and_legacy_host_compat", test_vp_ime_routing_and_legacy_host_compat},
     {"ui.viewports.semantics_and_v2_observer", test_vp_semantics_and_v2_observer},
+    {"ui.viewports.reentrant_create_unique_ids_and_pair_validation", test_vp_reentrant_create_unique_ids_and_pair_validation},
+    {"ui.viewports.teardown_reentrancy_and_ancestor_nesting", test_vp_teardown_reentrancy_and_ancestor_nesting},
+    {"ui.viewports.pointer_capture_and_popup_isolation", test_vp_pointer_capture_and_popup_isolation},
+    {"ui.viewports.set_metrics_immutable_during_layout", test_vp_set_metrics_immutable_during_layout},
 };
 LNV_TEST_SUITE_COUNT(ui_viewports);
