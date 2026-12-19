@@ -32,6 +32,73 @@ static LnvResult lnv_platform_enter_(const LnvPlatform *p, const char *fn)
     return LNV_OK;
 }
 
+static LnvResult lnv_platform_check_window_live_(const LnvPlatformWindow *w, const char *fn)
+{
+    if (w->native_lost) {
+        return lnv_platform_fail_(w->platform, LNV_ERR_IO,
+                                  "%s: window %u lost its native window after parent destruction",
+                                  fn, (unsigned)w->id);
+    }
+    return LNV_OK;
+}
+
+static void lnv_platform_drop_window_events_(LnvPlatform *p, uint32_t window_id)
+{
+    size_t i;
+    for (i = p->head; i < p->queue.count; ++i) {
+        LnvQueuedEvent_ *q = LNV_VEC_AT(&p->queue, LnvQueuedEvent_, i);
+        if (q->event.window_id == window_id) q->event.type = LNV_EVENT_NONE;
+    }
+}
+
+/* Detach surviving children of `parent`; if detaching a child fails (e.g. modal clear or
+ * SDL_SetWindowParent fails), mark that child `native_lost` and attempt to detach or lose its
+ * own descendants before the parent's native window is recursively destroyed (KI-180). */
+static void lnv_platform_detach_or_lose_children_(LnvPlatform *p, LnvPlatformWindow *parent, uint32_t depth)
+{
+    LnvPlatformWindow *c;
+    if (depth >= 64u) return;
+    for (c = p->windows; c != NULL; c = c->next) {
+        if (c == parent || c->parent != parent) continue;
+        if (c->native_lost) {
+            c->parent = NULL;
+            c->modal = false;
+            continue;
+        }
+        LNV_LOG_WARNF(p->ctx, "platform",
+                      "lnv_platform_window_destroy: detaching surviving child window %u from destroyed parent %u",
+                      (unsigned)c->id, (unsigned)parent->id);
+        {
+            bool detached = true;
+            if (c->modal) {
+                if (p->be->window_set_modal == NULL || p->be->window_set_modal(p, c, false) != LNV_OK) {
+                    detached = false;
+                } else {
+                    c->modal = false;
+                }
+            }
+            if (detached) {
+                if (p->be->window_set_parent == NULL || p->be->window_set_parent(p, c, NULL) != LNV_OK) {
+                    detached = false;
+                }
+            }
+            if (detached) {
+                c->parent = NULL;
+            } else {
+                LNV_LOG_ERRORF(p->ctx, "platform",
+                               "lnv_platform_window_destroy: failed to detach child window %u from destroyed parent %u; marking child native_lost",
+                               (unsigned)c->id, (unsigned)parent->id);
+                lnv_platform_detach_or_lose_children_(p, c, depth + 1u);
+                c->native_lost = true;
+                c->parent = NULL;
+                c->modal = false;
+                memset(&c->surface, 0, sizeof(c->surface));
+                lnv_platform_drop_window_events_(p, c->id);
+            }
+        }
+    }
+}
+
 static void lnv_platform_copy_cstr_(char *dst, size_t cap, const char *src)
 {
     size_t n = 0;
@@ -512,6 +579,10 @@ LnvResult lnv_platform_window_create(LnvPlatform *platform, const LnvPlatformWin
     if (d.parent != NULL && d.parent->platform != platform) {
         return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: parent window belongs to another platform", fn);
     }
+    if (d.parent != NULL && d.parent->native_lost) {
+        return lnv_platform_fail_(platform, LNV_ERR_IO, "%s: parent window %u lost its native window", fn,
+                                  (unsigned)d.parent->id);
+    }
     if ((d.flags & LNV_PLATFORM_WINDOW_MODAL) != 0u && d.parent == NULL) {
         return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: LNV_PLATFORM_WINDOW_MODAL requires non-NULL parent", fn);
     }
@@ -558,26 +629,12 @@ void lnv_platform_window_destroy(LnvPlatformWindow *window)
 {
     LnvPlatform *p;
     LnvPlatformWindow **link;
-    LnvPlatformWindow *c;
-    size_t i;
     if (window == NULL) return;
     p = window->platform;
     if (lnv_platform_enter_(p, "lnv_platform_window_destroy") != LNV_OK) return;
-    /* Detach any surviving children before destroying the parent (RFC-0026 §2.1). */
-    for (c = p->windows; c != NULL; c = c->next) {
-        if (c != window && c->parent == window) {
-            LNV_LOG_WARNF(p->ctx, "platform",
-                          "lnv_platform_window_destroy: detaching surviving child window %u from destroyed parent %u",
-                          (unsigned)c->id, (unsigned)window->id);
-            if (c->modal) {
-                if (p->be->window_set_modal != NULL) (void)p->be->window_set_modal(p, c, false);
-                c->modal = false;
-            }
-            if (p->be->window_set_parent != NULL) (void)p->be->window_set_parent(p, c, NULL);
-            c->parent = NULL;
-        }
-    }
-    if (window->modal) {
+    /* Detach any surviving children before destroying the parent (RFC-0026 §2.1, KI-180). */
+    lnv_platform_detach_or_lose_children_(p, window, 0u);
+    if (!window->native_lost && window->modal) {
         if (p->be->window_set_modal != NULL) (void)p->be->window_set_modal(p, window, false);
         window->modal = false;
     }
@@ -588,10 +645,7 @@ void lnv_platform_window_destroy(LnvPlatformWindow *window)
             break;
         }
     }
-    for (i = p->head; i < p->queue.count; ++i) {   /* drop its queued events */
-        LnvQueuedEvent_ *q = LNV_VEC_AT(&p->queue, LnvQueuedEvent_, i);
-        if (q->event.window_id == window->id) q->event.type = LNV_EVENT_NONE;
-    }
+    lnv_platform_drop_window_events_(p, window->id);
     p->be->window_destroy(p, window);
     lnv_free(p->allocator, window, sizeof(LnvPlatformWindow), LNV_ALIGNOF(LnvPlatformWindow));
 }
@@ -629,6 +683,10 @@ float lnv_platform_window_content_scale(const LnvPlatformWindow *window)
 LnvResult lnv_platform_window_native_surface(const LnvPlatformWindow *window, LnvNativeSurface *out_surface)
 {
     LNV_VERIFY_ARG(window != NULL && out_surface != NULL);
+    if (window->native_lost) {
+        memset(out_surface, 0, sizeof(*out_surface));
+        return lnv_platform_check_window_live_(window, "lnv_platform_window_native_surface");
+    }
     *out_surface = window->surface;
     if (!lnv_native_surface_is_valid(out_surface)) {
         memset(out_surface, 0, sizeof(*out_surface));
@@ -639,12 +697,14 @@ LnvResult lnv_platform_window_native_surface(const LnvPlatformWindow *window, Ln
     return LNV_OK;
 }
 
-/* Shared entry for window operations: thread check, then the backend function or UNSUPPORTED. */
+/* Shared entry for window operations: thread check, native-live check, then the backend function or UNSUPPORTED. */
 #define LNV_PLATFORM_WINDOW_OP_(window, fn_name, member, ...)                                                        \
     do {                                                                                                          \
         LnvResult r_;                                                                                             \
         LNV_VERIFY_ARG((window) != NULL);                                                                         \
         r_ = lnv_platform_enter_((window)->platform, fn_name);                                                    \
+        if (r_ != LNV_OK) return r_;                                                                              \
+        r_ = lnv_platform_check_window_live_((window), fn_name);                                                  \
         if (r_ != LNV_OK) return r_;                                                                              \
         if ((window)->platform->be->member == NULL) {                                                             \
             return lnv_platform_fail_((window)->platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend", \
@@ -657,8 +717,10 @@ LnvResult lnv_platform_window_set_title(LnvPlatformWindow *window, const char *t
 {
     LnvResult r;
     LNV_VERIFY_ARG(window != NULL && title != NULL);
-    /* Check the thread before touching the window: a call from another thread must change nothing. */
+    /* Check thread and native liveness before touching the window. */
     r = lnv_platform_enter_(window->platform, "lnv_platform_window_set_title");
+    if (r != LNV_OK) return r;
+    r = lnv_platform_check_window_live_(window, "lnv_platform_window_set_title");
     if (r != LNV_OK) return r;
     lnv_platform_copy_cstr_(window->title, sizeof(window->title), title);
     LNV_PLATFORM_WINDOW_OP_(window, "lnv_platform_window_set_title", window_set_title, title);
@@ -691,6 +753,8 @@ static LnvResult lnv_platform_window_op0_(LnvPlatformWindow *window, const char 
     LNV_VERIFY_ARG(window != NULL);
     r = lnv_platform_enter_(window->platform, fn_name);
     if (r != LNV_OK) return r;
+    r = lnv_platform_check_window_live_(window, fn_name);
+    if (r != LNV_OK) return r;
     if (fn == NULL) {
         return lnv_platform_fail_(window->platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend",
                                   fn_name, window->platform->be->name);
@@ -720,6 +784,7 @@ bool lnv_platform_window_is_maximized(const LnvPlatformWindow *window)
 {
     LNV_VERIFY_ARG_RET(window != NULL, false);
     if (lnv_platform_enter_(window->platform, "lnv_platform_window_is_maximized") != LNV_OK) return false;
+    if (window->native_lost) return false;
     if (window->platform->be->window_is_maximized == NULL) return false;
     return window->platform->be->window_is_maximized(window->platform, window);
 }
@@ -775,6 +840,8 @@ LnvResult lnv_platform_window_get_position(const LnvPlatformWindow *window, int3
     LNV_VERIFY_ARG(window != NULL && (out_x != NULL || out_y != NULL));
     r = lnv_platform_enter_(window->platform, fn);
     if (r != LNV_OK) return r;
+    r = lnv_platform_check_window_live_(window, fn);
+    if (r != LNV_OK) return r;
     if (window->platform->be->window_get_position == NULL) {
         return lnv_platform_fail_(window->platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend",
                                   fn, window->platform->be->name);
@@ -797,6 +864,8 @@ LnvResult lnv_platform_window_set_min_size(LnvPlatformWindow *window, int32_t mi
     LnvResult r;
     LNV_VERIFY_ARG(window != NULL);
     r = lnv_platform_enter_(window->platform, fn);
+    if (r != LNV_OK) return r;
+    r = lnv_platform_check_window_live_(window, fn);
     if (r != LNV_OK) return r;
     if (min_w_dip < 0 || min_h_dip < 0 || min_w_dip > 65536 || min_h_dip > 65536) {
         return lnv_platform_fail_(window->platform, LNV_ERR_INVALID_ARGUMENT, "%s: min size %dx%d must be in 0..65536",
@@ -824,6 +893,8 @@ LnvResult lnv_platform_window_set_max_size(LnvPlatformWindow *window, int32_t ma
     LnvResult r;
     LNV_VERIFY_ARG(window != NULL);
     r = lnv_platform_enter_(window->platform, fn);
+    if (r != LNV_OK) return r;
+    r = lnv_platform_check_window_live_(window, fn);
     if (r != LNV_OK) return r;
     if (max_w_dip < 0 || max_h_dip < 0 || max_w_dip > 65536 || max_h_dip > 65536) {
         return lnv_platform_fail_(window->platform, LNV_ERR_INVALID_ARGUMENT, "%s: max size %dx%d must be in 0..65536",
@@ -853,6 +924,8 @@ LnvResult lnv_platform_window_set_icon(LnvPlatformWindow *window, const LnvPlatf
     uint32_t i;
     LNV_VERIFY_ARG(window != NULL);
     r = lnv_platform_enter_(window->platform, fn);
+    if (r != LNV_OK) return r;
+    r = lnv_platform_check_window_live_(window, fn);
     if (r != LNV_OK) return r;
     if (count == 0u) {
         if (icons != NULL) {
@@ -907,6 +980,8 @@ LnvResult lnv_platform_window_set_always_on_top(LnvPlatformWindow *window, bool 
     LNV_VERIFY_ARG(window != NULL);
     r = lnv_platform_enter_(window->platform, fn);
     if (r != LNV_OK) return r;
+    r = lnv_platform_check_window_live_(window, fn);
+    if (r != LNV_OK) return r;
     if (window->platform->be->window_set_always_on_top == NULL) {
         return lnv_platform_fail_(window->platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend",
                                   fn, window->platform->be->name);
@@ -920,6 +995,7 @@ bool lnv_platform_window_is_always_on_top(const LnvPlatformWindow *window)
 {
     LNV_VERIFY_ARG_RET(window != NULL, false);
     if (lnv_platform_enter_(window->platform, "lnv_platform_window_is_always_on_top") != LNV_OK) return false;
+    if (window->native_lost) return false;
     if (window->platform->be->window_is_always_on_top == NULL) return false;
     return window->platform->be->window_is_always_on_top(window->platform, window);
 }
@@ -928,9 +1004,12 @@ LnvResult lnv_platform_window_set_parent(LnvPlatformWindow *window, LnvPlatformW
 {
     static const char fn[] = "lnv_platform_window_set_parent";
     const LnvPlatformWindow *cur;
+    bool cleared_modal = false;
     LnvResult r;
     LNV_VERIFY_ARG(window != NULL);
     r = lnv_platform_enter_(window->platform, fn);
+    if (r != LNV_OK) return r;
+    r = lnv_platform_check_window_live_(window, fn);
     if (r != LNV_OK) return r;
     if (parent == window) {
         return lnv_platform_fail_(window->platform, LNV_ERR_INVALID_ARGUMENT, "%s: window cannot be its own parent", fn);
@@ -940,6 +1019,8 @@ LnvResult lnv_platform_window_set_parent(LnvPlatformWindow *window, LnvPlatformW
             return lnv_platform_fail_(window->platform, LNV_ERR_INVALID_ARGUMENT,
                                       "%s: parent window belongs to another platform", fn);
         }
+        r = lnv_platform_check_window_live_(parent, fn);
+        if (r != LNV_OK) return r;
         for (cur = parent; cur != NULL; cur = cur->parent) {
             if (cur == window) {
                 return lnv_platform_fail_(window->platform, LNV_ERR_INVALID_ARGUMENT,
@@ -952,14 +1033,26 @@ LnvResult lnv_platform_window_set_parent(LnvPlatformWindow *window, LnvPlatformW
                                   fn, window->platform->be->name);
     }
     if (parent == NULL && window->modal) {
-        if (window->platform->be->window_set_modal != NULL) {
-            r = window->platform->be->window_set_modal(window->platform, window, false);
-            if (r != LNV_OK) return r;
+        if (window->platform->be->window_set_modal == NULL) {
+            return lnv_platform_fail_(window->platform, LNV_ERR_UNSUPPORTED,
+                                      "%s: cannot clear modal state before detaching parent", fn);
         }
+        r = window->platform->be->window_set_modal(window->platform, window, false);
+        if (r != LNV_OK) return r;
         window->modal = false;
+        cleared_modal = true;
     }
     r = window->platform->be->window_set_parent(window->platform, window, parent);
-    if (r == LNV_OK) window->parent = parent;
+    if (r == LNV_OK) {
+        window->parent = parent;
+        return LNV_OK;
+    }
+    if (cleared_modal) {
+        /* Roll back modal state on parent-detach failure so local and native states stay aligned. */
+        if (window->platform->be->window_set_modal(window->platform, window, true) == LNV_OK) {
+            window->modal = true;
+        }
+    }
     return r;
 }
 
@@ -969,6 +1062,8 @@ LnvResult lnv_platform_window_set_modal(LnvPlatformWindow *window, bool modal)
     LnvResult r;
     LNV_VERIFY_ARG(window != NULL);
     r = lnv_platform_enter_(window->platform, fn);
+    if (r != LNV_OK) return r;
+    r = lnv_platform_check_window_live_(window, fn);
     if (r != LNV_OK) return r;
     if (modal && window->parent == NULL) {
         return lnv_platform_fail_(window->platform, LNV_ERR_PRECONDITION,
@@ -987,6 +1082,7 @@ uint32_t lnv_platform_window_display_id(const LnvPlatformWindow *window)
 {
     LNV_VERIFY_ARG_RET(window != NULL, 0u);
     if (lnv_platform_enter_(window->platform, "lnv_platform_window_display_id") != LNV_OK) return 0u;
+    if (window->native_lost) return 0u;
     if (window->platform->be->window_display_id == NULL) return 0u;
     return window->platform->be->window_display_id(window->platform, window);
 }
@@ -1002,6 +1098,8 @@ LnvResult lnv_platform_window_client_to_desktop(const LnvPlatformWindow *window,
     LnvResult r;
     LNV_VERIFY_ARG(window != NULL && (out_desktop_x != NULL || out_desktop_y != NULL));
     r = lnv_platform_enter_(window->platform, fn);
+    if (r != LNV_OK) return r;
+    r = lnv_platform_check_window_live_(window, fn);
     if (r != LNV_OK) return r;
     if (!isfinite(local_x_dip) || !isfinite(local_y_dip)) {
         return lnv_platform_fail_(window->platform, LNV_ERR_INVALID_ARGUMENT,
@@ -1043,6 +1141,8 @@ LnvResult lnv_platform_window_desktop_to_client(const LnvPlatformWindow *window,
     LnvResult r;
     LNV_VERIFY_ARG(window != NULL && (out_local_x_dip != NULL || out_local_y_dip != NULL));
     r = lnv_platform_enter_(window->platform, fn);
+    if (r != LNV_OK) return r;
+    r = lnv_platform_check_window_live_(window, fn);
     if (r != LNV_OK) return r;
     if (window->platform->be->window_coord_frame == NULL) {
         return lnv_platform_fail_(window->platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend",
@@ -1112,6 +1212,10 @@ LnvResult lnv_platform_show_file_dialog(LnvPlatform *platform, const LnvFileDial
     }
     if (desc->parent != NULL && desc->parent->platform != platform) {
         return lnv_platform_fail_(platform, LNV_ERR_INVALID_ARGUMENT, "%s: the parent window belongs to another platform", fn);
+    }
+    if (desc->parent != NULL && desc->parent->native_lost) {
+        return lnv_platform_fail_(platform, LNV_ERR_IO, "%s: parent window %u lost its native window", fn,
+                                  (unsigned)desc->parent->id);
     }
     if (platform->be->show_file_dialog == NULL) {
         return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend", fn, platform->be->name);

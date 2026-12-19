@@ -29,6 +29,7 @@
 #include <SDL3/SDL.h>
 
 #include <limits.h>
+#include <math.h>
 #include <string.h>
 
 /* One SDL platform per process: SDL keeps process-wide state. */
@@ -43,8 +44,11 @@ typedef struct LnvSdlWindow_ {
     bool nc_tracking;
 #endif
     bool custom_chrome;
+    bool applying_size_limits;         /* re-entrancy guard while re-applying DIP min/max limits */
     int32_t last_w, last_h, last_pw, last_ph;   /* last size reported in a RESIZED event */
     float last_scale;
+    float last_coords_per_dip;
+    float scale_override_for_test;     /* > 0 only in conformance tests simulating mixed-DPI transitions */
 } LnvSdlWindow_;
 
 typedef struct LnvSdl_ {
@@ -53,6 +57,7 @@ typedef struct LnvSdl_ {
     int64_t clock_offset;              /* lnv_time_now_ns - SDL_GetTicksNS */
     SDL_Cursor *cursors[LNV_CURSOR_COUNT];
     float pen_pressure;
+    uint32_t detach_fail_mask_for_test;
 } LnvSdl_;
 
 /* A dialog request; filters must stay valid until SDL calls back. Allocated with SDL_malloc. */
@@ -89,6 +94,97 @@ static float lnv_sdl_coords_per_dip_(SDL_Window *win)
     if (!(scale > 0.0f)) scale = 1.0f;
     if (!(density > 0.0f)) density = 1.0f;
     return scale / density;
+}
+
+static float lnv_sdl_window_coords_per_dip_(const LnvSdlWindow_ *sw)
+{
+    if (sw != NULL && sw->scale_override_for_test > 0.0f) return sw->scale_override_for_test;
+    return (sw != NULL && sw->win != NULL) ? lnv_sdl_coords_per_dip_(sw->win) : 1.0f;
+}
+
+static LnvResult lnv_sdl_fail_op_(const LnvPlatform *p, const char *op);
+
+static int lnv_sdl_scale_limit_px_(int32_t dip, float f)
+{
+    double v;
+    if (dip <= 0) return 0;
+    v = floor((double)dip * (double)f + 0.5);
+    if (v < 1.0) return 1;
+    if (v > (double)INT_MAX) return INT_MAX;
+    return (int)v;
+}
+
+/* Apply DIP min/max size constraints at `f` window coordinates per DIP (KI-180).
+ * Orders relaxation before setting new limits so non-overlapping transitions (e.g. 1.0x -> 1.5x
+ * where new_min > old_max, or 1.5x -> 1.0x where new_max < old_min) succeed atomically, rolls back
+ * on SDL failure, and guards against re-entrant resize loops. */
+static LnvResult lnv_sdl_apply_size_limits_(LnvPlatform *p, LnvPlatformWindow *w,
+                                            int32_t min_w_dip, int32_t min_h_dip,
+                                            int32_t max_w_dip, int32_t max_h_dip,
+                                            float f)
+{
+    LnvSdlWindow_ *sw = lnv_sdl_win_(w);
+    int cur_min_w = 0, cur_min_h = 0, cur_max_w = 0, cur_max_h = 0;
+    int active_max_w, active_max_h;
+    int new_min_w, new_min_h, new_max_w, new_max_h;
+    if (sw == NULL || sw->win == NULL) {
+        return lnv_platform_fail_(p, LNV_ERR_IO, "SDL3: window has no native handle");
+    }
+    if (sw->applying_size_limits) return LNV_OK;
+
+    new_min_w = lnv_sdl_scale_limit_px_(min_w_dip, f);
+    new_min_h = lnv_sdl_scale_limit_px_(min_h_dip, f);
+    new_max_w = lnv_sdl_scale_limit_px_(max_w_dip, f);
+    new_max_h = lnv_sdl_scale_limit_px_(max_h_dip, f);
+    if (new_min_w > 0 && new_max_w > 0 && new_min_w > new_max_w) new_max_w = new_min_w;
+    if (new_min_h > 0 && new_max_h > 0 && new_min_h > new_max_h) new_max_h = new_min_h;
+
+    (void)SDL_GetWindowMinimumSize(sw->win, &cur_min_w, &cur_min_h);
+    (void)SDL_GetWindowMaximumSize(sw->win, &cur_max_w, &cur_max_h);
+    active_max_w = cur_max_w;
+    active_max_h = cur_max_h;
+
+    sw->applying_size_limits = true;
+
+    /* Step 1: if new_min exceeds current max on any axis, relax that max axis to 0 first. */
+    if ((cur_max_w > 0 && new_min_w > cur_max_w) || (cur_max_h > 0 && new_min_h > cur_max_h)) {
+        int relax_w = (cur_max_w > 0 && new_min_w > cur_max_w) ? 0 : cur_max_w;
+        int relax_h = (cur_max_h > 0 && new_min_h > cur_max_h) ? 0 : cur_max_h;
+        if (!SDL_SetWindowMaximumSize(sw->win, relax_w, relax_h)) {
+            sw->applying_size_limits = false;
+            return lnv_sdl_fail_op_(p, "SDL_SetWindowMaximumSize");
+        }
+        active_max_w = relax_w;
+        active_max_h = relax_h;
+    }
+
+    /* Step 2: apply new minimum size (guaranteed <= active_max on all constrained axes). */
+    if (new_min_w != cur_min_w || new_min_h != cur_min_h) {
+        if (!SDL_SetWindowMinimumSize(sw->win, new_min_w, new_min_h)) {
+            if (active_max_w != cur_max_w || active_max_h != cur_max_h) {
+                (void)SDL_SetWindowMaximumSize(sw->win, cur_max_w, cur_max_h);
+            }
+            sw->applying_size_limits = false;
+            return lnv_sdl_fail_op_(p, "SDL_SetWindowMinimumSize");
+        }
+    }
+
+    /* Step 3: apply new maximum size (guaranteed >= new_min on all constrained axes). */
+    if (new_max_w != active_max_w || new_max_h != active_max_h) {
+        if (!SDL_SetWindowMaximumSize(sw->win, new_max_w, new_max_h)) {
+            if ((active_max_w > 0 && cur_min_w > active_max_w) || (active_max_h > 0 && cur_min_h > active_max_h)) {
+                (void)SDL_SetWindowMaximumSize(sw->win, 0, 0);
+            }
+            (void)SDL_SetWindowMinimumSize(sw->win, cur_min_w, cur_min_h);
+            (void)SDL_SetWindowMaximumSize(sw->win, cur_max_w, cur_max_h);
+            sw->applying_size_limits = false;
+            return lnv_sdl_fail_op_(p, "SDL_SetWindowMaximumSize");
+        }
+    }
+
+    sw->last_coords_per_dip = f;
+    sw->applying_size_limits = false;
+    return LNV_OK;
 }
 
 static int64_t lnv_sdl_time_(LnvPlatform *p, Uint64 sdl_ns)
@@ -137,10 +233,24 @@ static void lnv_sdl_report_size_(LnvPlatform *p, LnvPlatformWindow *w, Uint64 sd
 {
     LnvSdlWindow_ *sw = lnv_sdl_win_(w);
     int cw = 0, ch = 0, pw = 0, ph = 0;
-    float f = lnv_sdl_coords_per_dip_(sw->win);
-    float scale = SDL_GetWindowDisplayScale(sw->win);
+    float f;
+    float scale;
     LnvEvent ev;
     int32_t dw, dh;
+    if (sw == NULL || sw->win == NULL) return;
+    f = lnv_sdl_window_coords_per_dip_(sw);
+    if (!sw->applying_size_limits && fabsf(f - sw->last_coords_per_dip) > 1e-4f) {
+        sw->last_coords_per_dip = f;
+        if (w->min_width > 0 || w->min_height > 0 || w->max_width > 0 || w->max_height > 0) {
+            if (lnv_sdl_apply_size_limits_(p, w, w->min_width, w->min_height, w->max_width, w->max_height, f) != LNV_OK) {
+                LNV_LOG_WARNF(p->ctx, "platform",
+                              "window %u: failed to reapply DIP size limits after coords_per_dip changed to %.3f",
+                              (unsigned)w->id, (double)f);
+            }
+            f = lnv_sdl_window_coords_per_dip_(sw);
+        }
+    }
+    scale = SDL_GetWindowDisplayScale(sw->win);
     (void)SDL_GetWindowSize(sw->win, &cw, &ch);
     (void)SDL_GetWindowSizeInPixels(sw->win, &pw, &ph);
     if (!(scale > 0.0f)) scale = 1.0f;
@@ -742,15 +852,26 @@ static SDL_HitTestResult SDLCALL lnv_sdl_hit_test_(SDL_Window *win, const SDL_Po
 #endif
 
 static void lnv_sdl_window_destroy(LnvPlatform *p, LnvPlatformWindow *w);
+static void lnv_sdl_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out);
 
 static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, const LnvPlatformWindowDesc *desc)
 {
     SDL_WindowFlags flags = SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    LnvPlatformCapsEx cx = lnv_platform_caps_ex_default();
     LnvSdlWindow_ *sw;
     SDL_PropertiesID props = 0;
     float f;
     int pw = 0, ph = 0;
     bool want_custom_chrome = (desc->flags & LNV_PLATFORM_WINDOW_CUSTOM_CHROME) != 0;
+    lnv_sdl_caps_ex(p, &cx);
+    if ((desc->flags & LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP) != 0u && !cx.window_always_on_top) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_window_create: LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP is unsupported on this SDL3 video driver");
+    }
+    if ((desc->parent != NULL || (desc->flags & LNV_PLATFORM_WINDOW_MODAL) != 0u) && !cx.window_parent_modal) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_window_create: parent/modal windows are unsupported on this SDL3 video driver");
+    }
     if (desc->flags & LNV_PLATFORM_WINDOW_RESIZABLE) flags |= SDL_WINDOW_RESIZABLE;
     if (desc->flags & LNV_PLATFORM_WINDOW_BORDERLESS) flags |= SDL_WINDOW_BORDERLESS;
     if (desc->flags & LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP) flags |= SDL_WINDOW_ALWAYS_ON_TOP;
@@ -770,7 +891,13 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
         return lnv_sdl_fail_(p, LNV_ERR_UNSUPPORTED, "SDL_CreateWindow");
     }
     w->backend = sw;
-    f = lnv_sdl_coords_per_dip_(sw->win);
+    if ((desc->flags & LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP) != 0u &&
+        (SDL_GetWindowFlags(sw->win) & SDL_WINDOW_ALWAYS_ON_TOP) == 0u) {
+        lnv_sdl_window_destroy(p, w);
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_window_create: SDL3 driver did not honor LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP");
+    }
+    f = lnv_sdl_window_coords_per_dip_(sw);
 #if defined(_WIN32)
     props = SDL_GetWindowProperties(sw->win);
     w->surface.kind = LNV_NATIVE_SURFACE_WIN32;
@@ -842,22 +969,12 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
             return out_r;
         }
     }
-    if (desc->min_width > 0 || desc->min_height > 0) {
-        int mw = desc->min_width > 0 ? (int)((float)desc->min_width * f + 0.5f) : 0;
-        int mh = desc->min_height > 0 ? (int)((float)desc->min_height * f + 0.5f) : 0;
-        if (!SDL_SetWindowMinimumSize(sw->win, mw, mh)) {
-            LnvResult out_r = lnv_sdl_fail_(p, LNV_ERR_IO, "SDL_SetWindowMinimumSize");
+    if (desc->min_width > 0 || desc->min_height > 0 || desc->max_width > 0 || desc->max_height > 0) {
+        LnvResult lr = lnv_sdl_apply_size_limits_(p, w, desc->min_width, desc->min_height,
+                                                  desc->max_width, desc->max_height, f);
+        if (lr != LNV_OK) {
             lnv_sdl_window_destroy(p, w);
-            return out_r;
-        }
-    }
-    if (desc->max_width > 0 || desc->max_height > 0) {
-        int mw = desc->max_width > 0 ? (int)((float)desc->max_width * f + 0.5f) : 0;
-        int mh = desc->max_height > 0 ? (int)((float)desc->max_height * f + 0.5f) : 0;
-        if (!SDL_SetWindowMaximumSize(sw->win, mw, mh)) {
-            LnvResult out_r = lnv_sdl_fail_(p, LNV_ERR_IO, "SDL_SetWindowMaximumSize");
-            lnv_sdl_window_destroy(p, w);
-            return out_r;
+            return lr;
         }
     }
     if (desc->flags & LNV_PLATFORM_WINDOW_FULLSCREEN) (void)SDL_SetWindowFullscreen(sw->win, true);
@@ -867,7 +984,7 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
         int cw = 0, ch = 0;
         (void)SDL_GetWindowSize(sw->win, &cw, &ch);
         (void)SDL_GetWindowSizeInPixels(sw->win, &pw, &ph);
-        f = lnv_sdl_coords_per_dip_(sw->win);
+        f = lnv_sdl_window_coords_per_dip_(sw);
         w->width = (int32_t)((float)cw / f + 0.5f);
         w->height = (int32_t)((float)ch / f + 0.5f);
         w->pixel_width = pw;
@@ -879,24 +996,70 @@ static LnvResult lnv_sdl_window_create(LnvPlatform *p, LnvPlatformWindow *w, con
         sw->last_pw = pw;
         sw->last_ph = ph;
         sw->last_scale = w->scale;
+        sw->last_coords_per_dip = f;
     }
     return LNV_OK;
+}
+
+static bool lnv_sdl_is_descendant_(SDL_Window *candidate, SDL_Window *ancestor)
+{
+    SDL_Window *cur = candidate != NULL ? SDL_GetWindowParent(candidate) : NULL;
+    int guard = 0;
+    while (cur != NULL && guard < 256) {
+        if (cur == ancestor) return true;
+        cur = SDL_GetWindowParent(cur);
+        ++guard;
+    }
+    return false;
+}
+
+static void lnv_sdl_teardown_native_hooks_(LnvSdlWindow_ *sw)
+{
+    LNV_UNUSED(sw);
+#if defined(_WIN32)
+    if (sw->win32_subclass && sw->hwnd != NULL) {
+        (void)RemoveWindowSubclass(sw->hwnd, lnv_sdl_win32_subclass_proc_, 1u);
+        sw->win32_subclass = false;
+    }
+    sw->hwnd = NULL;
+#endif
+#if defined(__APPLE__)
+    if (sw->metal_view != NULL) {
+        SDL_Metal_DestroyView(sw->metal_view);
+        sw->metal_view = NULL;
+    }
+#endif
 }
 
 static void lnv_sdl_window_destroy(LnvPlatform *p, LnvPlatformWindow *w)
 {
     LnvSdlWindow_ *sw = lnv_sdl_win_(w);
     if (sw == NULL) return;
-#if defined(_WIN32)
-    if (sw->win32_subclass && sw->hwnd != NULL) {
-        (void)RemoveWindowSubclass(sw->hwnd, lnv_sdl_win32_subclass_proc_, 1u);
-        sw->win32_subclass = false;
+    if (sw->win != NULL) {
+        LnvPlatformWindow *c;
+        /* SDL_DestroyWindow recursively destroys every still-attached child SDL_Window*
+         * (SDL_video.c:4518-4522). Before destroying `sw->win`, invalidate any live Lunivect
+         * descendant whose native SDL window is still attached to `sw->win` so later ops or
+         * lnv_platform_window_destroy(child) never dereference or double-destroy it (KI-180). */
+        for (c = p->windows; c != NULL; c = c->next) {
+            LnvSdlWindow_ *c_sw;
+            if (c == w) continue;
+            c_sw = lnv_sdl_win_(c);
+            if (c_sw != NULL && c_sw->win != NULL && lnv_sdl_is_descendant_(c_sw->win, sw->win)) {
+                lnv_sdl_teardown_native_hooks_(c_sw);
+                c_sw->win = NULL;
+                c->native_lost = true;
+                c->parent = NULL;
+                c->modal = false;
+                memset(&c->surface, 0, sizeof(c->surface));
+            }
+        }
+        lnv_sdl_teardown_native_hooks_(sw);
+        SDL_DestroyWindow(sw->win);
+        sw->win = NULL;
+    } else {
+        lnv_sdl_teardown_native_hooks_(sw);
     }
-#endif
-#if defined(__APPLE__)
-    if (sw->metal_view != NULL) SDL_Metal_DestroyView(sw->metal_view);
-#endif
-    SDL_DestroyWindow(sw->win);
     lnv_free(p->allocator, sw, sizeof(LnvSdlWindow_), LNV_ALIGNOF(LnvSdlWindow_));
     w->backend = NULL;
 }
@@ -1229,6 +1392,17 @@ static bool lnv_sdl_is_headless_(void)
     return drv != NULL && (strcmp(drv, "dummy") == 0 || strcmp(drv, "offscreen") == 0);
 }
 
+/* Only Windows and X11 expose genuine per-window icons in SDL3 (KI-180):
+ * - Cocoa_SetWindowIcon (SDL_cocoawindow.m:2629) mutates [NSApp setApplicationIconImage:], overwriting
+ *   the global application Dock icon when called on a floating/tool window.
+ * - Wayland_SetWindowIcon (SDL_waylandwindow.c:3060) relies on the optional xdg_toplevel_icon_v1
+ *   compositor protocol which SDL3 does not expose for upfront capability probing. */
+static bool lnv_sdl_supports_window_icon_(void)
+{
+    const char *drv = SDL_GetCurrentVideoDriver();
+    return drv != NULL && (strcmp(drv, "windows") == 0 || strcmp(drv, "x11") == 0);
+}
+
 static LnvResult lnv_sdl_fail_op_(const LnvPlatform *p, const char *op)
 {
     const char *err = SDL_GetError();
@@ -1242,7 +1416,7 @@ static void lnv_sdl_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
     bool is_headless = lnv_sdl_is_headless_();
     LNV_UNUSED(p);
     out->window_position = !is_wayland && !is_headless;
-    out->window_icon = !is_headless;
+    out->window_icon = lnv_sdl_supports_window_icon_();
     out->window_always_on_top = !is_wayland && !is_headless;
     out->window_parent_modal = !is_headless;
 }
@@ -1251,9 +1425,9 @@ static LnvResult lnv_sdl_window_get_position(const LnvPlatform *p, const LnvPlat
                                              int32_t *out_x, int32_t *out_y)
 {
     int x = 0, y = 0;
-    if (lnv_sdl_is_wayland_()) {
+    if (lnv_sdl_is_wayland_() || lnv_sdl_is_headless_()) {
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
-                                  "lnv_platform_window_get_position: global window position is unsupported on Wayland");
+                                  "lnv_platform_window_get_position: global window position is unsupported on this SDL3 video driver");
     }
     if (!SDL_GetWindowPosition(lnv_sdl_win_(w)->win, &x, &y)) {
         return lnv_sdl_fail_op_(p, "SDL_GetWindowPosition");
@@ -1265,9 +1439,9 @@ static LnvResult lnv_sdl_window_get_position(const LnvPlatform *p, const LnvPlat
 
 static LnvResult lnv_sdl_window_set_position(LnvPlatform *p, LnvPlatformWindow *w, int32_t x, int32_t y)
 {
-    if (lnv_sdl_is_wayland_()) {
+    if (lnv_sdl_is_wayland_() || lnv_sdl_is_headless_()) {
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
-                                  "lnv_platform_window_set_position: global window position is unsupported on Wayland");
+                                  "lnv_platform_window_set_position: global window position is unsupported on this SDL3 video driver");
     }
     if (!SDL_SetWindowPosition(lnv_sdl_win_(w)->win, (int)x, (int)y)) {
         return lnv_sdl_fail_op_(p, "SDL_SetWindowPosition");
@@ -1278,27 +1452,17 @@ static LnvResult lnv_sdl_window_set_position(LnvPlatform *p, LnvPlatformWindow *
 static LnvResult lnv_sdl_window_set_min_size(LnvPlatform *p, LnvPlatformWindow *w,
                                              int32_t min_w_dip, int32_t min_h_dip)
 {
-    SDL_Window *win = lnv_sdl_win_(w)->win;
-    float f = lnv_sdl_coords_per_dip_(win);
-    int mw = min_w_dip > 0 ? (int)((float)min_w_dip * f + 0.5f) : 0;
-    int mh = min_h_dip > 0 ? (int)((float)min_h_dip * f + 0.5f) : 0;
-    if (!SDL_SetWindowMinimumSize(win, mw, mh)) {
-        return lnv_sdl_fail_op_(p, "SDL_SetWindowMinimumSize");
-    }
-    return LNV_OK;
+    LnvSdlWindow_ *sw = lnv_sdl_win_(w);
+    float f = lnv_sdl_window_coords_per_dip_(sw);
+    return lnv_sdl_apply_size_limits_(p, w, min_w_dip, min_h_dip, w->max_width, w->max_height, f);
 }
 
 static LnvResult lnv_sdl_window_set_max_size(LnvPlatform *p, LnvPlatformWindow *w,
                                              int32_t max_w_dip, int32_t max_h_dip)
 {
-    SDL_Window *win = lnv_sdl_win_(w)->win;
-    float f = lnv_sdl_coords_per_dip_(win);
-    int mw = max_w_dip > 0 ? (int)((float)max_w_dip * f + 0.5f) : 0;
-    int mh = max_h_dip > 0 ? (int)((float)max_h_dip * f + 0.5f) : 0;
-    if (!SDL_SetWindowMaximumSize(win, mw, mh)) {
-        return lnv_sdl_fail_op_(p, "SDL_SetWindowMaximumSize");
-    }
-    return LNV_OK;
+    LnvSdlWindow_ *sw = lnv_sdl_win_(w);
+    float f = lnv_sdl_window_coords_per_dip_(sw);
+    return lnv_sdl_apply_size_limits_(p, w, w->min_width, w->min_height, max_w_dip, max_h_dip, f);
 }
 
 static SDL_Surface *lnv_sdl_icon_surface_(const LnvPlatformIcon *icon)
@@ -1322,6 +1486,10 @@ static LnvResult lnv_sdl_window_set_icon(LnvPlatform *p, LnvPlatformWindow *w,
     SDL_Surface *primary = NULL;
     uint32_t i;
     bool ok;
+    if (!lnv_sdl_supports_window_icon_()) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_window_set_icon: per-window icon is unsupported on this SDL3 video driver");
+    }
     if (count == 0u) {
 #if defined(_WIN32)
         if (sw->hwnd != NULL) {
@@ -1358,9 +1526,9 @@ static LnvResult lnv_sdl_window_set_icon(LnvPlatform *p, LnvPlatformWindow *w,
 
 static LnvResult lnv_sdl_window_set_always_on_top(LnvPlatform *p, LnvPlatformWindow *w, bool on_top)
 {
-    if (lnv_sdl_is_wayland_()) {
+    if (lnv_sdl_is_wayland_() || lnv_sdl_is_headless_()) {
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
-                                  "lnv_platform_window_set_always_on_top: unsupported on Wayland");
+                                  "lnv_platform_window_set_always_on_top: unsupported on this SDL3 video driver");
     }
     if (!SDL_SetWindowAlwaysOnTop(lnv_sdl_win_(w)->win, on_top)) {
         return lnv_sdl_fail_op_(p, "SDL_SetWindowAlwaysOnTop");
@@ -1371,13 +1539,20 @@ static LnvResult lnv_sdl_window_set_always_on_top(LnvPlatform *p, LnvPlatformWin
 static bool lnv_sdl_window_is_always_on_top(const LnvPlatform *p, const LnvPlatformWindow *w)
 {
     LNV_UNUSED(p);
-    if (lnv_sdl_is_wayland_()) return false;
+    if (lnv_sdl_is_wayland_() || lnv_sdl_is_headless_()) return false;
     return (SDL_GetWindowFlags(lnv_sdl_win_(w)->win) & SDL_WINDOW_ALWAYS_ON_TOP) != 0u;
 }
 
 static LnvResult lnv_sdl_window_set_parent(LnvPlatform *p, LnvPlatformWindow *w, LnvPlatformWindow *parent)
 {
     SDL_Window *pw = parent != NULL ? lnv_sdl_win_(parent)->win : NULL;
+    if (lnv_sdl_is_headless_()) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_window_set_parent: unsupported on headless SDL3 video driver");
+    }
+    if (parent == NULL && (lnv_sdl_(p)->detach_fail_mask_for_test & 2u) != 0u) {
+        return lnv_platform_fail_(p, LNV_ERR_IO, "SDL3: injected window_set_parent(NULL) failure");
+    }
     if (!SDL_SetWindowParent(lnv_sdl_win_(w)->win, pw)) {
         return lnv_sdl_fail_op_(p, "SDL_SetWindowParent");
     }
@@ -1386,6 +1561,13 @@ static LnvResult lnv_sdl_window_set_parent(LnvPlatform *p, LnvPlatformWindow *w,
 
 static LnvResult lnv_sdl_window_set_modal(LnvPlatform *p, LnvPlatformWindow *w, bool modal)
 {
+    if (lnv_sdl_is_headless_()) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_window_set_modal: unsupported on headless SDL3 video driver");
+    }
+    if (!modal && (lnv_sdl_(p)->detach_fail_mask_for_test & 1u) != 0u) {
+        return lnv_platform_fail_(p, LNV_ERR_IO, "SDL3: injected window_set_modal(false) failure");
+    }
     if (!SDL_SetWindowModal(lnv_sdl_win_(w)->win, modal)) {
         return lnv_sdl_fail_op_(p, "SDL_SetWindowModal");
     }
@@ -1403,16 +1585,16 @@ static LnvResult lnv_sdl_window_coord_frame(const LnvPlatform *p, const LnvPlatf
 {
     SDL_Window *win = lnv_sdl_win_(w)->win;
     int x = 0, y = 0;
-    if (lnv_sdl_is_wayland_()) {
+    if (lnv_sdl_is_wayland_() || lnv_sdl_is_headless_()) {
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
-                                  "lnv_platform_window_coord_frame: global window position is unsupported on Wayland");
+                                  "lnv_platform_window_coord_frame: global window position is unsupported on this SDL3 video driver");
     }
     if (!SDL_GetWindowPosition(win, &x, &y)) {
         return lnv_sdl_fail_op_(p, "SDL_GetWindowPosition");
     }
     *out_origin_x = (int32_t)x;
     *out_origin_y = (int32_t)y;
-    *out_coord_scale = lnv_sdl_coords_per_dip_(win);
+    *out_coord_scale = lnv_sdl_window_coords_per_dip_(lnv_sdl_win_(w));
     return LNV_OK;
 }
 
@@ -1553,4 +1735,22 @@ LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)
         return r;
     }
     return LNV_OK;
+}
+
+void lnv_sdl_set_scale_override_for_test_(LnvPlatformWindow *w, float coords_per_dip)
+{
+    LnvSdlWindow_ *sw = (w != NULL) ? lnv_sdl_win_(w) : NULL;
+    if (sw != NULL) sw->scale_override_for_test = coords_per_dip;
+}
+
+void lnv_sdl_set_detach_fail_for_test_(LnvPlatform *p, uint32_t mask)
+{
+    LnvSdl_ *s = (p != NULL && p->kind == LNV_PLATFORM_BACKEND_SDL3) ? lnv_sdl_(p) : NULL;
+    if (s != NULL) s->detach_fail_mask_for_test = mask;
+}
+
+void *lnv_sdl_window_handle_for_test_(const LnvPlatformWindow *w)
+{
+    LnvSdlWindow_ *sw = (w != NULL) ? lnv_sdl_win_(w) : NULL;
+    return sw != NULL ? (void *)sw->win : NULL;
 }

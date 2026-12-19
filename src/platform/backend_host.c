@@ -39,6 +39,18 @@ static LnvResult lnv_host_window_create(LnvPlatform *p, LnvPlatformWindow *w, co
         return lnv_platform_fail_(p, LNV_ERR_INVALID_ARGUMENT,
                                   "lnv_platform_window_create: the host backend wraps the host's window: set host_surface");
     }
+    if ((desc->flags & LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP) != 0u) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_window_create: LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP is unsupported on the host backend");
+    }
+    if (desc->parent != NULL || (desc->flags & LNV_PLATFORM_WINDOW_MODAL) != 0u) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_window_create: parent/modal window ownership is unsupported on the host backend");
+    }
+    if (desc->min_width > 0 || desc->min_height > 0 || desc->max_width > 0 || desc->max_height > 0) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_window_create: min/max window size constraints are unsupported on the host backend");
+    }
     w->surface = desc->host_surface;
     w->scale = desc->host_scale > 0.0f ? desc->host_scale : 1.0f;
     w->pixel_width = (int32_t)((float)w->width * w->scale + 0.5f);

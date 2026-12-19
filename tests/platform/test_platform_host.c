@@ -7,6 +7,7 @@
 #include "lnv_test.h"
 #include "lunivect/core.h"
 #include "lunivect/platform.h"
+#include "platform_internal.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -1004,6 +1005,42 @@ static void test_host_caps_ex_and_window_metadata(void)
         LNV_CHECK_EQ_INT(lnv_platform_window_create(f.p, &d, &bad), LNV_ERR_INVALID_ARGUMENT);
     }
 
+    /* 3b. Creation vs caps_ex consistency on host backend (KI-180): unsupported metadata requests
+     * must return LNV_ERR_UNSUPPORTED rather than silently succeeding while caps_ex reports false. */
+    {
+        LnvPlatformWindowDesc d = lnv_platform_window_desc_default();
+        LnvPlatformWindow *bad = NULL;
+        d.host_surface.kind = LNV_NATIVE_SURFACE_WIN32;
+        d.host_surface.window = (void *)(uintptr_t)0x9003u;
+
+        d.flags = LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP;
+        LNV_CHECK_EQ_INT(lnv_platform_window_create(f.p, &d, &bad), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK(bad == NULL);
+
+        d = lnv_platform_window_desc_default();
+        d.host_surface.kind = LNV_NATIVE_SURFACE_WIN32;
+        d.host_surface.window = (void *)(uintptr_t)0x9003u;
+        d.parent = w;
+        LNV_CHECK_EQ_INT(lnv_platform_window_create(f.p, &d, &bad), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK(bad == NULL);
+
+        d.flags = LNV_PLATFORM_WINDOW_MODAL;
+        LNV_CHECK_EQ_INT(lnv_platform_window_create(f.p, &d, &bad), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK(bad == NULL);
+
+        d = lnv_platform_window_desc_default();
+        d.host_surface.kind = LNV_NATIVE_SURFACE_WIN32;
+        d.host_surface.window = (void *)(uintptr_t)0x9003u;
+        d.min_width = 200;
+        LNV_CHECK_EQ_INT(lnv_platform_window_create(f.p, &d, &bad), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK(bad == NULL);
+
+        d.min_width = 0;
+        d.max_height = 500;
+        LNV_CHECK_EQ_INT(lnv_platform_window_create(f.p, &d, &bad), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK(bad == NULL);
+    }
+
     /* 4. Window metadata validation & host UNSUPPORTED / fallback guarantees. */
     LNV_CHECK_EQ_INT(lnv_platform_window_get_position(NULL, &x, &y), LNV_ERR_INVALID_ARGUMENT);
     LNV_CHECK_EQ_INT(lnv_platform_window_get_position(w, NULL, NULL), LNV_ERR_INVALID_ARGUMENT);
@@ -1100,6 +1137,286 @@ static void test_host_caps_ex_and_window_metadata(void)
     hfx_destroy(&f);
 }
 
+/* ==== KI-180: Parent-destroy detachment failure safety (RFC-0026 §2.1) ========================= */
+
+typedef struct FakeNativeWin_ {
+    uint32_t id;
+    bool alive;
+    uint32_t native_parent_id;
+    bool native_modal;
+    int destroy_count;
+} FakeNativeWin_;
+
+typedef struct DetachMockState_ {
+    const LnvPlatformBackendIface *orig_be;
+    FakeNativeWin_ wins[16];
+    uint32_t win_count;
+    bool fail_clear_modal;
+    bool fail_clear_parent;
+    int dead_op_calls;
+    int double_destroy_calls;
+} DetachMockState_;
+
+static DetachMockState_ *g_detach_mock_ = NULL;
+
+static FakeNativeWin_ *dm_find_(uint32_t id)
+{
+    uint32_t i;
+    for (i = 0u; i < g_detach_mock_->win_count; ++i) {
+        if (g_detach_mock_->wins[i].id == id) return &g_detach_mock_->wins[i];
+    }
+    return NULL;
+}
+
+static void dm_destroy_native_recursive_(uint32_t id)
+{
+    uint32_t i;
+    FakeNativeWin_ *s = dm_find_(id);
+    if (s == NULL) return;
+    if (!s->alive) {
+        g_detach_mock_->double_destroy_calls++;
+        return;
+    }
+    for (i = 0u; i < g_detach_mock_->win_count; ++i) {
+        if (g_detach_mock_->wins[i].alive && g_detach_mock_->wins[i].native_parent_id == id) {
+            dm_destroy_native_recursive_(g_detach_mock_->wins[i].id);
+        }
+    }
+    s->alive = false;
+    s->native_parent_id = 0u;
+    s->native_modal = false;
+    s->destroy_count++;
+}
+
+static void dm_caps_ex_(const LnvPlatform *p, LnvPlatformCapsEx *out)
+{
+    LNV_UNUSED(p);
+    out->window_parent_modal = true;
+}
+
+static LnvResult dm_window_create_(LnvPlatform *p, LnvPlatformWindow *w, const LnvPlatformWindowDesc *desc)
+{
+    FakeNativeWin_ *s;
+    if (!lnv_native_surface_is_valid(&desc->host_surface)) {
+        return lnv_platform_fail_(p, LNV_ERR_INVALID_ARGUMENT, "dm: need host_surface");
+    }
+    if (g_detach_mock_->win_count >= 16u) return LNV_ERR_OUT_OF_MEMORY;
+    w->surface = desc->host_surface;
+    w->scale = desc->host_scale > 0.0f ? desc->host_scale : 1.0f;
+    w->pixel_width = (int32_t)((float)w->width * w->scale + 0.5f);
+    w->pixel_height = (int32_t)((float)w->height * w->scale + 0.5f);
+    s = &g_detach_mock_->wins[g_detach_mock_->win_count++];
+    memset(s, 0, sizeof(*s));
+    s->id = w->id;
+    s->alive = true;
+    s->native_parent_id = desc->parent != NULL ? desc->parent->id : 0u;
+    s->native_modal = (desc->flags & LNV_PLATFORM_WINDOW_MODAL) != 0u;
+    return LNV_OK;
+}
+
+static void dm_window_destroy_(LnvPlatform *p, LnvPlatformWindow *w)
+{
+    FakeNativeWin_ *s = dm_find_(w->id);
+    LNV_UNUSED(p);
+    if (s == NULL) return;
+    if (w->native_lost) {
+        /* Native window was already recursively destroyed when its parent failed to detach it. */
+        return;
+    }
+    dm_destroy_native_recursive_(w->id);
+}
+
+static LnvResult dm_set_title_(LnvPlatform *p, LnvPlatformWindow *w, const char *title)
+{
+    FakeNativeWin_ *s = dm_find_(w->id);
+    LNV_UNUSED(title);
+    if (s == NULL || !s->alive) {
+        g_detach_mock_->dead_op_calls++;
+        return lnv_platform_fail_(p, LNV_ERR_IO, "dm: dead native window in set_title");
+    }
+    return LNV_OK;
+}
+
+static LnvResult dm_set_min_size_(LnvPlatform *p, LnvPlatformWindow *w, int32_t min_w, int32_t min_h)
+{
+    FakeNativeWin_ *s = dm_find_(w->id);
+    LNV_UNUSED(min_w);
+    LNV_UNUSED(min_h);
+    if (s == NULL || !s->alive) {
+        g_detach_mock_->dead_op_calls++;
+        return lnv_platform_fail_(p, LNV_ERR_IO, "dm: dead native window in set_min_size");
+    }
+    return LNV_OK;
+}
+
+static LnvResult dm_set_parent_(LnvPlatform *p, LnvPlatformWindow *w, LnvPlatformWindow *parent)
+{
+    FakeNativeWin_ *s = dm_find_(w->id);
+    if (s == NULL || !s->alive) {
+        g_detach_mock_->dead_op_calls++;
+        return lnv_platform_fail_(p, LNV_ERR_IO, "dm: dead native window in set_parent");
+    }
+    /* Mirror SDL3 SDL_video.c:3846: modal windows cannot change parent while modal. */
+    if (s->native_modal) {
+        return lnv_platform_fail_(p, LNV_ERR_IO, "dm: modal window cannot change parent");
+    }
+    if (g_detach_mock_->fail_clear_parent && parent == NULL) {
+        return lnv_platform_fail_(p, LNV_ERR_IO, "dm: injected set_parent(NULL) failure");
+    }
+    s->native_parent_id = parent != NULL ? parent->id : 0u;
+    return LNV_OK;
+}
+
+static LnvResult dm_set_modal_(LnvPlatform *p, LnvPlatformWindow *w, bool modal)
+{
+    FakeNativeWin_ *s = dm_find_(w->id);
+    if (s == NULL || !s->alive) {
+        g_detach_mock_->dead_op_calls++;
+        return lnv_platform_fail_(p, LNV_ERR_IO, "dm: dead native window in set_modal");
+    }
+    if (g_detach_mock_->fail_clear_modal && !modal) {
+        return lnv_platform_fail_(p, LNV_ERR_IO, "dm: injected set_modal(false) failure");
+    }
+    s->native_modal = modal;
+    return LNV_OK;
+}
+
+static LnvPlatformWindow *dm_create_win_(LnvPlatform *p, const char *title, LnvPlatformWindow *parent,
+                                         LnvPlatformWindowFlags flags)
+{
+    LnvPlatformWindowDesc d = lnv_platform_window_desc_default();
+    LnvPlatformWindow *w = NULL;
+    d.title = title;
+    d.width = 240;
+    d.height = 160;
+    d.flags = flags;
+    d.parent = parent;
+    d.host_surface.kind = LNV_NATIVE_SURFACE_WIN32;
+    d.host_surface.window = (void *)(uintptr_t)0xA100u;
+    d.host_scale = 1.0f;
+    if (lnv_platform_window_create(p, &d, &w) != LNV_OK) return NULL;
+    return w;
+}
+
+static void test_host_parent_destroy_detach_failure_safety(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatform *p = NULL;
+    LnvPlatformBackendIface mock_be;
+    DetachMockState_ st;
+    LnvPlatformWindow *parent = NULL, *child = NULL, *grand = NULL, *sub = NULL;
+    LnvNativeSurface surf;
+
+    lnv_tracking_allocator_init(&tr, lnv_default_allocator());
+    cd.allocator = &tr.iface;
+    cd.flags = LNV_CONTEXT_CHECK_THREAD;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+
+    memset(&st, 0, sizeof(st));
+    st.orig_be = p->be;
+    mock_be = *p->be;
+    mock_be.caps_ex = dm_caps_ex_;
+    mock_be.window_create = dm_window_create_;
+    mock_be.window_destroy = dm_window_destroy_;
+    mock_be.window_set_title = dm_set_title_;
+    mock_be.window_set_min_size = dm_set_min_size_;
+    mock_be.window_set_parent = dm_set_parent_;
+    mock_be.window_set_modal = dm_set_modal_;
+    p->be = &mock_be;
+    g_detach_mock_ = &st;
+
+    /* Case A: Normal detach succeeds -> surviving child stays live and usable. */
+    parent = dm_create_win_(p, "parent-ok", NULL, LNV_PLATFORM_WINDOW_RESIZABLE);
+    LNV_REQUIRE(parent != NULL);
+    child = dm_create_win_(p, "child-ok", parent, LNV_PLATFORM_WINDOW_MODAL);
+    LNV_REQUIRE(child != NULL);
+    lnv_platform_window_destroy(parent);
+    LNV_CHECK(!child->native_lost);
+    LNV_CHECK(child->parent == NULL && !child->modal);
+    LNV_CHECK_OK(lnv_platform_window_set_title(child, "still-live"));
+    LNV_CHECK_OK(lnv_platform_window_set_min_size(child, 100, 80));
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_modal(child, true), LNV_ERR_PRECONDITION);
+    lnv_platform_window_destroy(child);
+    LNV_CHECK_EQ_INT(st.dead_op_calls, 0);
+    LNV_CHECK_EQ_INT(st.double_destroy_calls, 0);
+
+    /* Case B: window_set_modal(false) fails on parent destroy -> child enters native_lost safely. */
+    parent = dm_create_win_(p, "parent-fail-modal", NULL, LNV_PLATFORM_WINDOW_RESIZABLE);
+    LNV_REQUIRE(parent != NULL);
+    child = dm_create_win_(p, "child-fail-modal", parent, LNV_PLATFORM_WINDOW_MODAL);
+    LNV_REQUIRE(child != NULL);
+    st.fail_clear_modal = true;
+    lnv_platform_window_destroy(parent);
+    st.fail_clear_modal = false;
+    LNV_CHECK(child->native_lost);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_title(child, "after-lost"), LNV_ERR_IO);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_min_size(child, 120, 90), LNV_ERR_IO);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_parent(child, NULL), LNV_ERR_IO);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_modal(child, false), LNV_ERR_IO);
+    LNV_CHECK_EQ_INT(lnv_platform_window_native_surface(child, &surf), LNV_ERR_IO);
+    {
+        LnvPlatformWindowDesc sd = lnv_platform_window_desc_default();
+        sd.parent = child;
+        sd.host_surface.kind = LNV_NATIVE_SURFACE_WIN32;
+        sd.host_surface.window = (void *)(uintptr_t)0xA101u;
+        LNV_CHECK_EQ_INT(lnv_platform_window_create(p, &sd, &sub), LNV_ERR_IO);
+        LNV_CHECK(sub == NULL);
+    }
+    LNV_CHECK_EQ_INT(st.dead_op_calls, 0);
+    lnv_platform_window_destroy(child);
+    LNV_CHECK_EQ_INT(st.double_destroy_calls, 0);
+
+    /* Case C: set_modal(false) succeeds, set_parent(NULL) fails on parent destroy -> child + stuck grandchild native_lost. */
+    parent = dm_create_win_(p, "parent-fail-detach", NULL, LNV_PLATFORM_WINDOW_RESIZABLE);
+    LNV_REQUIRE(parent != NULL);
+    child = dm_create_win_(p, "child-fail-detach", parent, LNV_PLATFORM_WINDOW_MODAL);
+    LNV_REQUIRE(child != NULL);
+    grand = dm_create_win_(p, "grand-fail-detach", child, LNV_PLATFORM_WINDOW_RESIZABLE);
+    LNV_REQUIRE(grand != NULL);
+    st.fail_clear_parent = true;
+    lnv_platform_window_destroy(parent);
+    st.fail_clear_parent = false;
+    LNV_CHECK(child->native_lost);
+    LNV_CHECK(grand->native_lost);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_title(child, "dead-c"), LNV_ERR_IO);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_title(grand, "dead-g"), LNV_ERR_IO);
+    LNV_CHECK_EQ_INT(st.dead_op_calls, 0);
+    lnv_platform_window_destroy(grand);
+    lnv_platform_window_destroy(child);
+    LNV_CHECK_EQ_INT(st.double_destroy_calls, 0);
+
+    /* Case D: lnv_platform_window_set_parent(child, NULL) failure rolls back modal state atomically. */
+    parent = dm_create_win_(p, "parent-atomic", NULL, LNV_PLATFORM_WINDOW_RESIZABLE);
+    LNV_REQUIRE(parent != NULL);
+    child = dm_create_win_(p, "child-atomic", parent, LNV_PLATFORM_WINDOW_MODAL);
+    LNV_REQUIRE(child != NULL);
+    st.fail_clear_parent = true;
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_parent(child, NULL), LNV_ERR_IO);
+    st.fail_clear_parent = false;
+    LNV_CHECK(child->parent == parent);
+    LNV_CHECK(child->modal);
+    lnv_platform_window_destroy(child);
+    lnv_platform_window_destroy(parent);
+    LNV_CHECK_EQ_INT(st.dead_op_calls, 0);
+    LNV_CHECK_EQ_INT(st.double_destroy_calls, 0);
+
+    p->be = st.orig_be;
+    g_detach_mock_ = NULL;
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    {
+        LnvAllocStats sf;
+        lnv_tracking_allocator_stats(&tr, &sf);
+        LNV_CHECK_EQ_U64(sf.live_bytes, 0u);
+    }
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 LNV_TEST_SUITE(platform_host) = {
     {"platform.host.basics", test_host_basics},
     {"platform.host.events", test_host_events},
@@ -1113,5 +1430,6 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.raw_input", test_host_raw_input},
     {"platform.host.rfc0021_services_versioning", test_rfc0021_services_versioning},
     {"platform.host.caps_ex_and_window_metadata", test_host_caps_ex_and_window_metadata},
+    {"platform.host.parent_destroy_detach_failure_safety", test_host_parent_destroy_detach_failure_safety},
 };
 LNV_TEST_SUITE_COUNT(platform_host);

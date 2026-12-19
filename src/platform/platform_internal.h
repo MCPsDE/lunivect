@@ -77,6 +77,7 @@ struct LnvPlatformWindow {
     float scale;                       /* pixels per DIP */
     bool always_on_top;
     bool modal;
+    bool native_lost;                  /* parent destroy could not detach native child; handle is dead */
     LnvNativeSurface surface;
     LnvSystemCursor cursor;
     LnvPlatformHitTestFn hit_test_fn;
@@ -173,8 +174,13 @@ void lnv_platform_raw_input_win32_stop_(LnvPlatform *p);
 
 /* ---- Backends ---------------------------------------------------------------------------------- */
 LnvResult lnv_platform_host_init_(LnvPlatform *p);
-#if defined(LNV_PLATFORM_HAS_SDL3)
+#if defined(LNV_PLATFORM_HAS_SDL3) || defined(LNV_TEST_PLATFORM_SDL3)
 LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc);
+/* Internal test hooks (not LNV_API; used only by tests/conformance/platform/test_platform_sdl3.c). */
+void lnv_sdl_set_scale_override_for_test_(LnvPlatformWindow *w, float coords_per_dip);
+/* bit 0 (1u): fail window_set_modal(false); bit 1 (2u): fail window_set_parent(NULL). */
+void lnv_sdl_set_detach_fail_for_test_(LnvPlatform *p, uint32_t mask);
+void *lnv_sdl_window_handle_for_test_(const LnvPlatformWindow *w);
 #endif
 
 #endif /* LUNIVECT_SRC_PLATFORM_INTERNAL_H */
