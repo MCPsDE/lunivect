@@ -19,6 +19,13 @@ static void lnv_host_caps(const LnvPlatform *p, LnvPlatformCaps *out)
     out->text_input = p->host.set_text_input != NULL;
 }
 
+static void lnv_host_caps_ex(const LnvPlatform *p, LnvPlatformCapsEx *out)
+{
+    LNV_UNUSED(p);
+    LNV_UNUSED(out);
+    /* Host backend owns native windows externally: OS window position/icon/topmost/modal are false. */
+}
+
 static void lnv_host_pump(LnvPlatform *p, int64_t timeout_ns)
 {
     if (lnv_platform_queue_empty_(p)) lnv_platform_wait_wake_(p, timeout_ns);
@@ -31,6 +38,18 @@ static LnvResult lnv_host_window_create(LnvPlatform *p, LnvPlatformWindow *w, co
     if (!lnv_native_surface_is_valid(&desc->host_surface)) {
         return lnv_platform_fail_(p, LNV_ERR_INVALID_ARGUMENT,
                                   "lnv_platform_window_create: the host backend wraps the host's window: set host_surface");
+    }
+    if ((desc->flags & LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP) != 0u) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_window_create: LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP is unsupported on the host backend");
+    }
+    if (desc->parent != NULL || (desc->flags & LNV_PLATFORM_WINDOW_MODAL) != 0u) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_window_create: parent/modal window ownership is unsupported on the host backend");
+    }
+    if (desc->min_width > 0 || desc->min_height > 0 || desc->max_width > 0 || desc->max_height > 0) {
+        return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
+                                  "lnv_platform_window_create: min/max window size constraints are unsupported on the host backend");
     }
     w->surface = desc->host_surface;
     w->scale = desc->host_scale > 0.0f ? desc->host_scale : 1.0f;
@@ -113,6 +132,19 @@ static const LnvPlatformBackendIface lnv_host_iface_ = {
     NULL,   /* window_restore */
     NULL,   /* window_is_maximized */
     NULL,   /* window_set_a11y_get_object */
+    lnv_host_caps_ex,
+    NULL,   /* window_get_position */
+    NULL,   /* window_set_position */
+    NULL,   /* window_set_min_size */
+    NULL,   /* window_set_max_size */
+    NULL,   /* window_set_icon */
+    NULL,   /* window_set_always_on_top */
+    NULL,   /* window_is_always_on_top */
+    NULL,   /* window_set_parent */
+    NULL,   /* window_set_modal */
+    NULL,   /* window_display_id */
+    NULL,   /* window_coord_frame */
+    NULL,   /* display_info_ex */
 };
 
 LnvResult lnv_platform_host_init_(LnvPlatform *p)

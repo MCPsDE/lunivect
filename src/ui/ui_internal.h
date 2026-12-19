@@ -878,4 +878,8 @@ static inline int64_t lnv_ui_deadline_add_(int64_t base, int64_t delta)
     return base + delta;
 }
 
+/* Test-only PropertyGrid hover tooltip inspection helper (KI-179). */
+bool lnv_wpg_hover_tip_for_test_(LnvUi *ui, LnvNode pg, int32_t *out_hovered_row,
+                                 bool *out_name_truncated, bool *out_tip_truncated, uint32_t *out_tip_lines);
+
 #endif /* LUNIVECT_SRC_UI_INTERNAL_H */

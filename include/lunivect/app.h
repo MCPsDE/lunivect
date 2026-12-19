@@ -212,6 +212,12 @@ typedef struct LnvWindowDesc {
     LnvGpuFormat format;                /* swapchain format; 0 = BGRA8_UNORM */
     void *user;                         /* LnvAppFrame::window_user */
     bool ui;                            /* App creates an LnvUi for this window (RFC-0011 §15.1) */
+    /* Tail extensions (RFC-0026 §2.1, read via LNV_DESC_HAS; @stability experimental). */
+    LnvWindow *parent;                  /* default NULL */
+    int32_t min_width;                  /* default 0 (DIP) */
+    int32_t min_height;                 /* default 0 (DIP) */
+    int32_t max_width;                  /* default 0 (DIP) */
+    int32_t max_height;                 /* default 0 (DIP) */
 } LnvWindowDesc;
 
 LNV_INLINE LnvWindowDesc lnv_window_desc_default(void)
@@ -227,6 +233,11 @@ LNV_INLINE LnvWindowDesc lnv_window_desc_default(void)
     d.format = LNV_GPU_FORMAT_UNDEFINED;
     d.user = NULL;
     d.ui = false;
+    d.parent = NULL;
+    d.min_width = 0;
+    d.min_height = 0;
+    d.max_width = 0;
+    d.max_height = 0;
     return d;
 }
 

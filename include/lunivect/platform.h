@@ -117,6 +117,55 @@ LNV_API LnvResult lnv_platform_create(LnvContext *ctx, const LnvPlatformDesc *de
 LNV_API void lnv_platform_destroy(LnvPlatform *platform);
 LNV_API void lnv_platform_caps(const LnvPlatform *platform, LnvPlatformCaps *out_caps);
 
+/**
+ * Extended desktop platform capabilities (RFC-0026 §2.1).
+ * @stability experimental
+ */
+typedef struct LnvPlatformCapsEx {
+    uint32_t size;                    /* = sizeof(LnvPlatformCapsEx) */
+    bool window_position;             /* get/set_position and client<->desktop transforms (false on Wayland) */
+    bool window_icon;                 /* set_icon supported */
+    bool window_always_on_top;        /* set_always_on_top supported */
+    bool window_parent_modal;         /* parent / modal ownership supported */
+    bool clipboard_mime;              /* multi-format MIME clipboard supported */
+    bool outgoing_dnd;                /* outgoing OS drag-and-drop supported */
+    bool tray;                        /* system tray supported */
+    bool app_menu;                    /* native global application menu bar supported */
+    bool system_prefs;                /* high-contrast / accent color / reduced-motion query supported */
+    bool system_locale;               /* system locale query supported */
+} LnvPlatformCapsEx;
+
+/**
+ * Return default-initialized LnvPlatformCapsEx (`size = sizeof(LnvPlatformCapsEx)`, all flags false).
+ * @stability experimental
+ */
+LNV_INLINE LnvPlatformCapsEx lnv_platform_caps_ex_default(void)
+{
+    LnvPlatformCapsEx c;
+    c.size = (uint32_t)sizeof(LnvPlatformCapsEx);
+    c.window_position = false;
+    c.window_icon = false;
+    c.window_always_on_top = false;
+    c.window_parent_modal = false;
+    c.clipboard_mime = false;
+    c.outgoing_dnd = false;
+    c.tray = false;
+    c.app_menu = false;
+    c.system_prefs = false;
+    c.system_locale = false;
+    return c;
+}
+
+/**
+ * Query extended platform capabilities into `*out_caps` (caller sets `out_caps->size`; RFC-0026 §2.1).
+ * @thread platform-thread
+ * @ownership Borrows `platform` and writes `*out_caps` (only fields within `out_caps->size`).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL or size < sizeof(uint32_t)), or LNV_ERR_WRONG_THREAD.
+ *         On error `*out_caps` is untouched.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_caps_ex(const LnvPlatform *platform, LnvPlatformCapsEx *out_caps);
+
 /* ==== Events ================================================================================== */
 
 /**
@@ -170,6 +219,12 @@ typedef uint32_t LnvPlatformWindowFlags;
 #define LNV_PLATFORM_WINDOW_CUSTOM_CHROME 0x10u
 /** Disable automatic OS accessibility bridge attachment for this window (RFC-0017 §4.1). @stability stable */
 #define LNV_PLATFORM_WINDOW_NO_A11Y 0x20u
+/** Keep window above regular windows (RFC-0026 §2.1). @stability experimental */
+#define LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP 0x40u
+/** Application-modal window; requires non-NULL `parent` at creation (RFC-0026 §2.1). @stability experimental */
+#define LNV_PLATFORM_WINDOW_MODAL 0x80u
+/** Utility / floating tool window hint (RFC-0026 §2.1). @stability experimental */
+#define LNV_PLATFORM_WINDOW_UTILITY 0x100u
 
 typedef struct LnvPlatformWindowDesc {
     uint32_t size;                    /* = sizeof(LnvPlatformWindowDesc) */
@@ -179,7 +234,39 @@ typedef struct LnvPlatformWindowDesc {
     /* Host backend: the host's window. Required there, ignored by SDL3. */
     LnvNativeSurface host_surface;
     float host_scale;                 /* host backend: pixels per DIP; 0 = 1 */
+    /* Tail extensions (RFC-0026 §2.1, read via LNV_DESC_HAS; @stability experimental). */
+    LnvPlatformWindow *parent;        /* default NULL; non-owning parent window (required for MODAL) */
+    int32_t min_width;                /* default 0 (DIP; 0 = unlimited) */
+    int32_t min_height;               /* default 0 (DIP; 0 = unlimited) */
+    int32_t max_width;                /* default 0 (DIP; 0 = unlimited) */
+    int32_t max_height;               /* default 0 (DIP; 0 = unlimited) */
 } LnvPlatformWindowDesc;
+
+/**
+ * Return default-initialized LnvPlatformWindowDesc (RFC-0026 §2.1).
+ * @stability experimental
+ */
+LNV_INLINE LnvPlatformWindowDesc lnv_platform_window_desc_default(void)
+{
+    LnvPlatformWindowDesc d;
+    d.size = (uint32_t)sizeof(LnvPlatformWindowDesc);
+    d.title = "Lunivect";
+    d.width = 800;
+    d.height = 600;
+    d.flags = LNV_PLATFORM_WINDOW_RESIZABLE;
+    d.host_surface.kind = LNV_NATIVE_SURFACE_NONE;
+    d.host_surface.display = NULL;
+    d.host_surface.window = NULL;
+    d.host_surface.window_id = 0u;
+    d.host_surface.layer = NULL;
+    d.host_scale = 0.0f;
+    d.parent = NULL;
+    d.min_width = 0;
+    d.min_height = 0;
+    d.max_width = 0;
+    d.max_height = 0;
+    return d;
+}
 
 /**
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_UNSUPPORTED, LNV_ERR_WRONG_THREAD.
@@ -294,6 +381,156 @@ typedef intptr_t (*LnvPlatformA11yGetObjectFn)(void *user, uint32_t window_id,
 LNV_API LnvResult lnv_platform_window_set_a11y_get_object(LnvPlatformWindow *window,
                                                           LnvPlatformA11yGetObjectFn fn, void *user);
 
+/* ==== Extended Window Metadata & Mixed-DPI Coordinates (RFC-0026 §2.1-2.2, @stability experimental) ==== */
+
+/**
+ * Window icon image entry (tightly packed straight-alpha RGBA8; RFC-0026 §2.1).
+ * Array element struct without `size` (RFC-0021 §3).
+ * @stability experimental
+ */
+typedef struct LnvPlatformIcon {
+    uint32_t width;                   /* pixels, 1..LNV_PLATFORM_MAX_ICON_DIM */
+    uint32_t height;                  /* pixels, 1..LNV_PLATFORM_MAX_ICON_DIM */
+    const uint8_t *rgba8;             /* width * height * 4 bytes, straight alpha */
+} LnvPlatformIcon;
+
+/** @stability experimental */
+#define LNV_PLATFORM_MAX_ICON_IMAGES 8u
+/** @stability experimental */
+#define LNV_PLATFORM_MAX_ICON_DIM    1024u
+/** @stability experimental */
+#define LNV_PLATFORM_MAX_ICON_BYTES  (16u * 1024u * 1024u)
+
+/**
+ * Query window position in virtual desktop coordinates (RFC-0026 §2.1-2.2).
+ * @thread platform-thread
+ * @ownership Borrows `window`; writes optional `*out_x` / `*out_y` (at least one non-NULL).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED (Wayland / host),
+ *         or LNV_ERR_IO. On error outputs are untouched.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_window_get_position(const LnvPlatformWindow *window,
+                                                   int32_t *out_x, int32_t *out_y);
+
+/**
+ * Move window to `(x, y)` in virtual desktop coordinates (RFC-0026 §2.1-2.2).
+ * @thread platform-thread
+ * @ownership Borrows `window`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED (Wayland / host), or LNV_ERR_IO.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_window_set_position(LnvPlatformWindow *window, int32_t x, int32_t y);
+
+/**
+ * Set minimum client-area size in DIP (`0` clears that axis). Rejects negative values or `min > max` (RFC-0026 §2.1).
+ * @thread platform-thread
+ * @ownership Borrows `window`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (state unchanged), LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_window_set_min_size(LnvPlatformWindow *window,
+                                                   int32_t min_w_dip, int32_t min_h_dip);
+
+/**
+ * Set maximum client-area size in DIP (`0` clears that axis). Rejects negative values or `max < min` (RFC-0026 §2.1).
+ * @thread platform-thread
+ * @ownership Borrows `window`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (state unchanged), LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_window_set_max_size(LnvPlatformWindow *window,
+                                                   int32_t max_w_dip, int32_t max_h_dip);
+
+/**
+ * Set multi-resolution window icons (`icons == NULL && count == 0` restores default icon; RFC-0026 §2.1).
+ * Validates all images (count <= 8, each 1..1024, overflow-checked total bytes <= 16 MiB) before mutating.
+ * @thread platform-thread
+ * @ownership Borrows `window` and `icons`; pixels are deep-copied before return.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OVERFLOW,
+ *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_window_set_icon(LnvPlatformWindow *window,
+                                               const LnvPlatformIcon *icons, uint32_t count);
+
+/**
+ * Toggle always-on-top state on `window` (RFC-0026 §2.1).
+ * @thread platform-thread
+ * @ownership Borrows `window`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_window_set_always_on_top(LnvPlatformWindow *window, bool on_top);
+
+/**
+ * Return whether `window` is currently always-on-top (RFC-0026 §2.1).
+ * @thread platform-thread
+ * @ownership Borrows `window`.
+ * @return true if always-on-top; false on NULL, wrong thread, or unsupported backend.
+ * @stability experimental
+ */
+LNV_API bool lnv_platform_window_is_always_on_top(const LnvPlatformWindow *window);
+
+/**
+ * Set or clear (`parent == NULL`) parent ownership. Rejects self-parenting, cross-platform parents,
+ * and ancestor cycles. Clearing `parent` automatically clears modal state first (RFC-0026 §2.1).
+ * Destroying a parent window detaches surviving children (clearing their parent and modal state).
+ * @thread platform-thread
+ * @ownership Borrows `window` and `parent` (non-owning ownership link).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_window_set_parent(LnvPlatformWindow *window,
+                                                 LnvPlatformWindow *parent);
+
+/**
+ * Enable or disable application-modal behavior relative to `window`'s parent (RFC-0026 §2.1).
+ * Enabling modal when `window` has no parent returns LNV_ERR_PRECONDITION.
+ * @thread platform-thread
+ * @ownership Borrows `window`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_WRONG_THREAD,
+ *         LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_window_set_modal(LnvPlatformWindow *window, bool modal);
+
+/**
+ * Return the current display ID containing `window`'s center (matches LnvDisplayInfoEx::id; RFC-0026 §2.1).
+ * @thread platform-thread
+ * @ownership Borrows `window`.
+ * @return Non-zero display ID, or `0u` on NULL, wrong thread, or unsupported/headless backend.
+ * @stability experimental
+ */
+LNV_API uint32_t lnv_platform_window_display_id(const LnvPlatformWindow *window);
+
+/**
+ * Convert window-local DIP coordinates to integer virtual desktop coordinates (RFC-0026 §2.2).
+ * Uses symmetric round-half-away-from-zero in double precision for positive and negative coordinates.
+ * @thread platform-thread
+ * @ownership Borrows `window`; writes optional `*out_desktop_x` / `*out_desktop_y` (at least one non-NULL).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL or non-finite local_x_dip/local_y_dip),
+ *         LNV_ERR_OVERFLOW (converted coordinate outside [INT32_MIN, INT32_MAX]),
+ *         LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED (Wayland / host without position), or LNV_ERR_IO.
+ *         On error outputs are untouched.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_window_client_to_desktop(const LnvPlatformWindow *window,
+                                                        float local_x_dip, float local_y_dip,
+                                                        int32_t *out_desktop_x, int32_t *out_desktop_y);
+
+/**
+ * Convert integer virtual desktop coordinates to window-local DIP coordinates (RFC-0026 §2.2).
+ * @thread platform-thread
+ * @ownership Borrows `window`; writes optional `*out_local_x_dip` / `*out_local_y_dip` (at least one non-NULL).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD,
+ *         LNV_ERR_UNSUPPORTED (Wayland / host without position), or LNV_ERR_IO.
+ *         On error outputs are untouched.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_window_desktop_to_client(const LnvPlatformWindow *window,
+                                                        int32_t desktop_x, int32_t desktop_y,
+                                                        float *out_local_x_dip, float *out_local_y_dip);
+
 /* ==== Clipboard =============================================================================== */
 
 LNV_API LnvResult lnv_platform_clipboard_set_text(LnvPlatform *platform, const char *utf8);
@@ -344,6 +581,65 @@ typedef struct LnvDisplayInfo {
 LNV_API uint32_t lnv_platform_display_count(LnvPlatform *platform);
 /** @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (index out of range), LNV_ERR_UNSUPPORTED. */
 LNV_API LnvResult lnv_platform_display_info(LnvPlatform *platform, uint32_t index, LnvDisplayInfo *out_info);
+
+/**
+ * Extended display geometry and mixed-DPI scaling metadata (RFC-0026 §2.2).
+ * Preserves non-overlapping virtual desktop topology across heterogeneous DPI monitors.
+ * @stability experimental
+ */
+typedef struct LnvDisplayInfoEx {
+    uint32_t size;                    /* = sizeof(LnvDisplayInfoEx) */
+    uint32_t id;
+    char name[64];
+    int32_t desktop_x, desktop_y;     /* virtual desktop origin (may be negative; adjacent displays do not overlap) */
+    int32_t desktop_w, desktop_h;     /* virtual desktop extent in the same coordinate space */
+    int32_t usable_x, usable_y;       /* usable work-area origin excluding taskbar / dock */
+    int32_t usable_w, usable_h;
+    int32_t pixel_w, pixel_h;         /* physical resolution in pixels */
+    float content_scale;              /* pixels per DIP (1.0, 1.25, 1.5, 2.0, ...) */
+    float coord_scale;                /* desktop coord units per DIP (Win/X11 = content_scale; macOS = 1.0) */
+    float refresh_rate;               /* Hz; 0 = unknown */
+    bool primary;                     /* true for the primary display */
+} LnvDisplayInfoEx;
+
+/**
+ * Return default-initialized LnvDisplayInfoEx (`content_scale = 1.0f`, `coord_scale = 1.0f`; RFC-0026 §2.2).
+ * @stability experimental
+ */
+LNV_INLINE LnvDisplayInfoEx lnv_display_info_ex_default(void)
+{
+    LnvDisplayInfoEx d;
+    size_t i;
+    d.size = (uint32_t)sizeof(LnvDisplayInfoEx);
+    d.id = 0u;
+    for (i = 0u; i < sizeof(d.name); ++i) d.name[i] = '\0';
+    d.desktop_x = 0;
+    d.desktop_y = 0;
+    d.desktop_w = 0;
+    d.desktop_h = 0;
+    d.usable_x = 0;
+    d.usable_y = 0;
+    d.usable_w = 0;
+    d.usable_h = 0;
+    d.pixel_w = 0;
+    d.pixel_h = 0;
+    d.content_scale = 1.0f;
+    d.coord_scale = 1.0f;
+    d.refresh_rate = 0.0f;
+    d.primary = false;
+    return d;
+}
+
+/**
+ * Query extended display geometry and mixed-DPI scaling metadata (RFC-0026 §2.2).
+ * @thread platform-thread
+ * @ownership Borrows `platform`; writes `*out_info` within `out_info->size`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL, size < sizeof(uint32_t), or index >= display_count),
+ *         LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO. On error `*out_info` is untouched.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_display_info_ex(LnvPlatform *platform, uint32_t index,
+                                               LnvDisplayInfoEx *out_info);
 
 typedef uint32_t LnvSystemTheme;
 #define LNV_THEME_UNKNOWN 0u

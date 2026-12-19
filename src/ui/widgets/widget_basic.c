@@ -285,7 +285,7 @@ static LnvMeasureResult lnv_wb_button_measure_(const LnvWidgetSelf *self, LnvCon
             tp.text_len = v.u.str.len;
             tp.max_width = constraints.max_width;
             tp.max_lines = 1u;
-            tp.align = 1u; /* center */
+            tp.align = (n->layout_cache.direction == 2u) ? 2u : 0u; /* line.x = 0; draw centers within cr */
             tp.wrap = 0u;  /* none */
             tp.overflow = 1u; /* ellipsis */
             m = lnv_w_text_cache_measure_(self->ui, n, &st->label_cache, &tp);
