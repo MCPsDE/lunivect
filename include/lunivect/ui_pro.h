@@ -803,8 +803,8 @@ LNV_INLINE LnvDockPanelDesc lnv_dock_panel_desc_default(void)
  *            takes ownership of `desc->content` ONLY when returning `LNV_OK`; on failure `desc->content`
  *            remains caller-owned and workspace state is unchanged.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_ALREADY_EXISTS,
- *         LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY,
- *         or LNV_ERR_WRONG_THREAD.
+ *         LNV_ERR_NOT_FOUND, LNV_ERR_PRECONDITION, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_dock_space_add_panel(LnvUi *ui, LnvNode dock, const LnvDockPanelDesc *desc,
@@ -813,30 +813,34 @@ LNV_API LnvResult lnv_dock_space_add_panel(LnvUi *ui, LnvNode dock, const LnvDoc
 
 /**
  * Remove the panel identified by `panel_id` from `dock`, collapsing empty groups/splits and
- * destroying its owned content subtree. Safe to call reentrantly from DockSpace event callbacks.
+ * destroying its owned content subtree. Safe to call reentrantly from DockSpace event callbacks;
+ * returns `LNV_ERR_PRECONDITION` without mutating state if called during layout or draw.
  * @thread ui-thread
  * @ownership Borrows `ui` and `panel_id`; destroys the panel's owned content subtree.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_PRECONDITION,
+ *         LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_dock_space_remove_panel(LnvUi *ui, LnvNode dock, const char *panel_id);
 
 /**
  * Make `panel_id` the active tab in its group and the active panel of `dock`.
+ * Returns `LNV_ERR_PRECONDITION` without mutating state if called during layout or draw.
  * @thread ui-thread
  * @ownership Borrows `ui` and `panel_id`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_PRECONDITION,
+ *         LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_dock_space_activate_panel(LnvUi *ui, LnvNode dock, const char *panel_id);
 
 /**
  * Re-dock an existing panel `panel_id` relative to `anchor_panel_id` (`NULL` targets the default
- * center group). Preserves existing layout atomically on any validation or allocation failure.
+ * center group). Preserves existing layout atomically on any validation, precondition, or allocation failure.
  * @thread ui-thread
  * @ownership Borrows `ui`, `panel_id`, and `anchor_panel_id`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED,
- *         LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_PRECONDITION,
+ *         LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_dock_space_dock_panel(LnvUi *ui, LnvNode dock, const char *panel_id,
