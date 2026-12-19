@@ -458,10 +458,8 @@ static bool lnv_wds_sync_visibility_(LnvUi *ui, LnvUiDockSpaceState_ *st)
     return need_refocus;
 }
 
-/* Determine the target panel for keyboard commands: if focus currently resides inside a visible
- * panel's content subtree, target that panel (so split-screen Ctrl+W / Ctrl+Tab / dock commands
- * act on the focused pane rather than a stale active_panel_slot); otherwise fall back to active_panel_slot. */
-static int32_t lnv_wds_target_panel_slot_(const LnvUi *ui, const LnvUiDockSpaceState_ *st)
+/* Return the panel slot whose visible content subtree currently owns keyboard focus, or -1. */
+static int32_t lnv_wds_focused_panel_slot_(const LnvUi *ui, const LnvUiDockSpaceState_ *st)
 {
     if (ui != NULL && st != NULL && ui->focused_node.id != 0u) {
         uint32_t i;
@@ -480,12 +478,87 @@ static int32_t lnv_wds_target_panel_slot_(const LnvUi *ui, const LnvUiDockSpaceS
             }
         }
     }
+    return -1;
+}
+
+/* Determine the target panel for keyboard commands: if focus currently resides inside a visible
+ * panel's content subtree, target that panel (so split-screen Ctrl+W / Ctrl+Tab / dock commands
+ * act on the focused pane rather than a stale active_panel_slot); otherwise fall back to active_panel_slot. */
+static int32_t lnv_wds_target_panel_slot_(const LnvUi *ui, const LnvUiDockSpaceState_ *st)
+{
+    int32_t focused_slot = lnv_wds_focused_panel_slot_(ui, st);
+    if (focused_slot >= 0) return focused_slot;
     if (st != NULL && st->active_panel_slot >= 0 && (uint32_t)st->active_panel_slot < st->panels_cap &&
         st->panels[st->active_panel_slot].occupied) {
         return st->active_panel_slot;
     }
     return -1;
 }
+
+/* Iterative pre-order search (bounded by LNV_UI_MAX_DEPTH, zero heap allocation) for the first
+ * focusable node inside `content`; falls back to `dock` when the panel has no focusable descendant. */
+static LnvNode lnv_wds_find_focus_target_in_panel_(const LnvUi *ui, LnvNode dock, LnvNode content)
+{
+    LnvNode next_sib[LNV_UI_MAX_DEPTH + 1u];
+    uint32_t depth = 0u;
+    LnvNode cur = content;
+
+    while (cur.id != 0u) {
+        const LnvUiNode_ *cn = lnv_ui_get_node_(ui, cur);
+        if (cn != NULL && (cn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) == 0u &&
+            (cn->states & LNV_STATE_DISABLED) == 0u) {
+            if (lnv_uiev_node_is_focusable_ext_(ui, cur)) {
+                return cur;
+            }
+            if (cn->first_child.id != 0u && depth < LNV_UI_MAX_DEPTH) {
+                LnvNode resume = {0u};
+                if (depth > 0u) resume = cn->next_sibling;
+                next_sib[depth] = resume;
+                depth++;
+                cur = cn->first_child;
+                continue;
+            }
+        }
+        if (depth == 0u) break;
+        if (cn != NULL && cn->next_sibling.id != 0u) {
+            cur = cn->next_sibling;
+            continue;
+        }
+        cur.id = 0u;
+        while (depth > 0u) {
+            cur = next_sib[--depth];
+            if (cur.id != 0u) break;
+        }
+    }
+    return dock;
+}
+
+/* Move keyboard focus safely across reentrant FOCUS_LOST / FOCUS_GAINED callbacks, falling back to
+ * `dock` (or clearing focus) only if `dock` is still alive and `state_gen == expected_gen`. */
+static void lnv_wds_move_focus_safely_(LnvUi *ui, LnvNode dock, LnvNode preferred,
+                                       LnvFocusReason reason, uint64_t expected_gen)
+{
+    LnvUiDockSpaceState_ *st = NULL;
+    LnvResult fr = lnv_node_focus(ui, preferred, reason);
+    if (fr == LNV_OK) return;
+
+    if (preferred.id != dock.id) {
+        if (lnv_wds_resolve_(ui, dock, &st, NULL) != LNV_OK || st == NULL || st->state_gen != expected_gen) {
+            return;
+        }
+        fr = lnv_node_focus(ui, dock, reason);
+        if (fr == LNV_OK) return;
+    }
+
+    if (lnv_wds_resolve_(ui, dock, &st, NULL) == LNV_OK && st != NULL && st->state_gen == expected_gen &&
+        lnv_wds_focused_panel_slot_(ui, st) >= 0) {
+        LnvNode none = {0u};
+        (void)lnv_node_focus(ui, none, reason);
+    }
+}
+
+static LnvResult lnv_wds_activate_panel_internal_(LnvUi *ui, LnvNode dock, const char *panel_id,
+                                                  bool transfer_focus, LnvFocusReason focus_reason);
 
 /* Remove panel slot `p_slot` from its owning TABS group, collapsing empty TABS + parent SPLIT. */
 static void lnv_wds_unlink_panel_from_tree_(LnvUi *ui, LnvUiDockSpaceState_ *st, uint32_t p_slot)
@@ -1045,7 +1118,7 @@ static bool lnv_wds_on_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
                 const LnvDockPanel_ *np = &st->panels[ordered[next_pos]];
                 memcpy(next_id, np->panel_id, np->panel_id_len + 1u);
             }
-            (void)lnv_dock_space_activate_panel(ui, self->node, next_id);
+            (void)lnv_wds_activate_panel_internal_(ui, self->node, next_id, true, LNV_FOCUS_TAB);
             return true;
         }
 
@@ -1833,16 +1906,20 @@ LnvResult lnv_dock_space_remove_panel(LnvUi *ui, LnvNode dock, const char *panel
     return LNV_OK;
 }
 
-LnvResult lnv_dock_space_activate_panel(LnvUi *ui, LnvNode dock, const char *panel_id)
+static LnvResult lnv_wds_activate_panel_internal_(LnvUi *ui, LnvNode dock, const char *panel_id,
+                                                  bool transfer_focus, LnvFocusReason focus_reason)
 {
     LnvUiDockSpaceState_ *st = NULL;
     const LnvUiNode_ *n = NULL;
     LnvResult r;
     size_t id_len = 0u;
-    int32_t p_slot, g_idx;
+    int32_t p_slot, g_idx, focused_slot;
     bool changed = false;
     bool need_refocus = false;
+    bool need_focus_move = false;
     uint64_t expected_gen = 0ull;
+    LnvNode target_content = {0u};
+    LnvNode focus_target = {0u};
     char id_snap[LNV_DOCK_MAX_PANEL_ID_BYTES + 1u];
 
     r = lnv_wds_resolve_mutable_(ui, dock, "lnv_dock_space_activate_panel", &st, &n);
@@ -1854,6 +1931,7 @@ LnvResult lnv_dock_space_activate_panel(LnvUi *ui, LnvNode dock, const char *pan
     p_slot = lnv_wds_find_panel_(st, panel_id, id_len);
     if (p_slot < 0) return LNV_ERR_NOT_FOUND;
 
+    focused_slot = lnv_wds_focused_panel_slot_(ui, st);
     g_idx = st->panels[p_slot].tab_group_idx;
     if (g_idx >= 0 && (uint32_t)g_idx < st->nodes_cap && st->nodes[g_idx].kind == LNV_DOCK_NODE_TABS_) {
         LnvDockTreeNode_ *g = &st->nodes[g_idx];
@@ -1873,7 +1951,19 @@ LnvResult lnv_dock_space_activate_panel(LnvUi *ui, LnvNode dock, const char *pan
         changed = true;
     }
 
-    if (!changed) return LNV_OK;
+    target_content = st->panels[p_slot].content;
+    need_focus_move = (focused_slot >= 0 && focused_slot != p_slot) ||
+                      (transfer_focus && ui->focused_node.id == dock.id);
+
+    if (!changed) {
+        if (need_focus_move) {
+            st->focused_splitter_node = -1;
+            expected_gen = st->state_gen;
+            focus_target = lnv_wds_find_focus_target_in_panel_(ui, dock, target_content);
+            lnv_wds_move_focus_safely_(ui, dock, focus_target, focus_reason, expected_gen);
+        }
+        return LNV_OK;
+    }
 
     st->focused_splitter_node = -1;
     st->state_gen++;
@@ -1885,15 +1975,22 @@ LnvResult lnv_dock_space_activate_panel(LnvUi *ui, LnvNode dock, const char *pan
                             LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
     lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(dock));
 
-    /* Safe boundary: move focus out of newly hidden tab subtree, then re-resolve & verify state_gen. */
-    if (need_refocus) {
-        (void)lnv_node_focus(ui, dock, LNV_FOCUS_PROGRAM);
+    /* Safe boundary: move focus out of newly hidden OR still-visible old split panel into the
+     * target panel (or dock fallback), then re-resolve & verify state_gen before emitting event. */
+    if (need_refocus || need_focus_move) {
+        focus_target = lnv_wds_find_focus_target_in_panel_(ui, dock, target_content);
+        lnv_wds_move_focus_safely_(ui, dock, focus_target, focus_reason, expected_gen);
     }
     if (lnv_wds_resolve_(ui, dock, &st, NULL) != LNV_OK || st == NULL || st->state_gen != expected_gen) {
         return LNV_OK;
     }
     lnv_wds_emit_event_(ui, dock, LNV_UI_EVENT_ACTIVE_PANEL_CHANGE, id_snap, id_len);
     return LNV_OK;
+}
+
+LnvResult lnv_dock_space_activate_panel(LnvUi *ui, LnvNode dock, const char *panel_id)
+{
+    return lnv_wds_activate_panel_internal_(ui, dock, panel_id, false, LNV_FOCUS_PROGRAM);
 }
 
 LnvResult lnv_dock_space_dock_panel(LnvUi *ui, LnvNode dock, const char *panel_id,
