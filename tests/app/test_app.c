@@ -1894,6 +1894,128 @@ static void test_dock_space_floating_owner_close_hide_restore(void)
     fx_destroy_tracked_(&f, &tr);
 }
 
+typedef struct DirectAppReentCtx_ {
+    LnvApp *app;
+    LnvWindow *owner;
+    bool armed;
+    bool destroy_owner_only;
+    LnvResult poll_res;
+    LnvResult run_res;
+    bool destroy_rejected;
+    int fired;
+} DirectAppReentCtx_;
+
+static void dock_direct_app_reent_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    DirectAppReentCtx_ *c = (DirectAppReentCtx_ *)user;
+    bool q = false;
+    const char *err = NULL;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    if (c == NULL || !c->armed) return;
+    c->armed = false;
+    c->fired++;
+    if (c->destroy_owner_only) {
+        if (c->owner != NULL) {
+            lnv_window_destroy(c->owner);
+            c->owner = NULL;
+        }
+        return;
+    }
+    /* Direct non-App UI callback (app->depth == 0, ui->callback_depth > 0):
+     * poll, run, and destroy MUST all fail with LNV_ERR_PRECONDITION without side effects. */
+    c->poll_res = lnv_app_poll(c->app, &q);
+    c->run_res = lnv_app_run(c->app);
+    lnv_context_clear_error(lnv_app_context(c->app));
+    lnv_app_destroy(c->app);
+    err = lnv_context_last_error(lnv_app_context(c->app));
+    c->destroy_rejected = (err != NULL && strstr(err, "lnv_app_destroy") != NULL);
+}
+
+/* Regression for PR #315 review round 2 (KI-181):
+ * 1. Direct non-App UI callback calling lnv_app_poll / lnv_app_run / lnv_app_destroy must be
+ *    rejected with LNV_ERR_PRECONDITION without corrupting or forcing teardown while UI is busy.
+ * 2. After the last owner window is deferred-destroyed inside a direct UI callback, lnv_app_run
+ *    must reap it and return immediately (never sleeping with timeout=-1), while manual
+ *    zero-window lnv_app_poll continues to work (RFC-0026). */
+static void test_dock_space_direct_ui_cb_reentrancy_and_run_exit(void)
+{
+    LnvTrackingAllocator tr;
+    AppFx f;
+    LnvWindowDesc wd = lnv_window_desc_default();
+    LnvWindow *w = NULL;
+    LnvUi *ui = NULL;
+    LnvNode dock = {0u}, p1 = {0u}, p2 = {0u};
+    LnvDockPanelDesc pd;
+    DirectAppReentCtx_ rctx;
+    int64_t t0, elapsed;
+    bool quit = false;
+
+    if (!fx_init_tracked_(&f, &tr, "conformance.app.dock_space_direct_ui_cb_reentrancy_and_run_exit")) return;
+
+    /* 1. Direct UI callback re-entering poll / run / destroy. */
+    wd_step_("part 1: direct UI cb reentrancy guard for poll/run/destroy");
+    wd.title = "Lunivect Direct App Reent";
+    wd.width = 360;
+    wd.height = 240;
+    wd.frame_mode = LNV_FRAME_ON_DEMAND;
+    wd.ui = true;
+    LNV_REQUIRE(lnv_window_create(f.app, &wd, &w) == LNV_OK && w != NULL);
+    ui = lnv_window_ui(w);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(
+        ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_PRO) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_DOCK_SPACE, &dock) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), dock) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &p1) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &p2) == LNV_OK);
+    pd = lnv_dock_panel_desc_default();
+    pd.panel_id = "editor"; pd.content = p1;
+    LNV_CHECK_OK(lnv_dock_space_add_panel(ui, dock, &pd, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+    pd = lnv_dock_panel_desc_default();
+    pd.panel_id = "inspector"; pd.content = p2;
+    LNV_CHECK_OK(lnv_dock_space_add_panel(ui, dock, &pd, "editor", LNV_DOCK_DROP_RIGHT, 0.4f));
+    LNV_CHECK_OK(lnv_dock_space_activate_panel(ui, dock, "editor"));
+    poll_n(&f, 1);
+
+    memset(&rctx, 0, sizeof(rctx));
+    rctx.app = f.app;
+    rctx.owner = w;
+    rctx.armed = true;
+    rctx.destroy_owner_only = false;
+    LNV_CHECK_OK(lnv_node_on(ui, dock, LNV_UI_EVENT_ACTIVE_PANEL_CHANGE, 0u,
+                             dock_direct_app_reent_cb_, &rctx, NULL));
+
+    LNV_CHECK_OK(lnv_dock_space_float_panel(ui, dock, "inspector", lnv_rect(40.0f, 40.0f, 260.0f, 180.0f)));
+    LNV_CHECK_EQ_INT(rctx.fired, 1);
+    LNV_CHECK_EQ_INT(rctx.poll_res, LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_INT(rctx.run_res, LNV_ERR_PRECONDITION);
+    LNV_CHECK(rctx.destroy_rejected);
+    /* App and window remain intact after rejected re-entrant destroy/run/poll. */
+    poll_n(&f, 2);
+    LNV_CHECK_OK(lnv_dock_space_dock_panel(ui, dock, "inspector", "editor", LNV_DOCK_DROP_RIGHT, 0.4f));
+    LNV_CHECK_OK(lnv_dock_space_activate_panel(ui, dock, "editor"));
+    poll_n(&f, 1);
+
+    /* 2. Defer-destroy the last owner window in a direct UI callback, then call lnv_app_run
+     *    with NO external wake/quit: run must reap and return immediately (no -1 sleep). */
+    wd_step_("part 2: deferred last-owner destroy then lnv_app_run exits without sleeping");
+    rctx.destroy_owner_only = true;
+    rctx.armed = true;
+    rctx.fired = 0;
+    LNV_CHECK_OK(lnv_dock_space_float_panel(ui, dock, "inspector", lnv_rect(60.0f, 60.0f, 260.0f, 180.0f)));
+    LNV_CHECK_EQ_INT(rctx.fired, 1);
+    t0 = lnv_time_now_ns();
+    LNV_CHECK_OK(lnv_app_run(f.app));
+    elapsed = lnv_time_now_ns() - t0;
+    LNV_CHECK(elapsed < 2 * LNV_NS_PER_SEC);
+    /* Zero-window manual lnv_app_poll remains non-blocking and succeeds (RFC-0026). */
+    LNV_CHECK_OK(lnv_app_poll(f.app, &quit));
+    LNV_CHECK(!quit);
+
+    wd_step_("fx_destroy_tracked");
+    fx_destroy_tracked_(&f, &tr);
+}
+
 LNV_TEST_SUITE(app) = {
     {"app.args", test_app_args},
     {"app.oom.create_theme", test_app_create_oom_theme},
@@ -1915,5 +2037,6 @@ LNV_TEST_SUITE(app) = {
     {"conformance.app.dock_space_floating_window_lifecycle", test_dock_space_floating_window_lifecycle},
     {"conformance.app.dock_space_floating_direct_ui_callback_destroy_owner", test_dock_space_floating_direct_ui_callback_destroy_owner},
     {"conformance.app.dock_space_floating_owner_close_hide_restore", test_dock_space_floating_owner_close_hide_restore},
+    {"conformance.app.dock_space_direct_ui_cb_reentrancy_and_run_exit", test_dock_space_direct_ui_cb_reentrancy_and_run_exit},
 };
 LNV_TEST_SUITE_COUNT(app);

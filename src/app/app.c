@@ -1047,6 +1047,21 @@ static void lnv_window_free_(LnvWindow *w)
     lnv_context_object_destroyed(app->ctx);
 }
 
+static bool lnv_app_any_ui_busy_(const LnvApp *app)
+{
+    const LnvWindow *w;
+    if (app == NULL) return false;
+    for (w = app->windows; w != NULL; w = w->next) {
+        if (w->ui != NULL && lnv_ui_is_in_callback_for_app_(w->ui)) return true;
+    }
+    return false;
+}
+
+static bool lnv_app_busy_(const LnvApp *app)
+{
+    return app != NULL && (app->depth != 0 || lnv_app_any_ui_busy_(app));
+}
+
 static bool lnv_app_window_busy_(const LnvApp *app, const LnvWindow *w)
 {
     if (app != NULL && app->depth != 0) return true;
@@ -1132,7 +1147,7 @@ static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
         }
     }
     t_wait_end = lnv_time_now_ns();
-    if (!want && may_sleep && !lnv_app_quitting_(app) && app->fatal == LNV_OK) {
+    if (!want && may_sleep && app->windows != NULL && !lnv_app_quitting_(app) && app->fatal == LNV_OK) {
         int64_t timeout = -1;
         int64_t ui_dl = lnv_app_earliest_ui_deadline_(app);
         if (ui_dl < INT64_MAX) {
@@ -1189,8 +1204,9 @@ LnvResult lnv_app_run(LnvApp *app)
     LNV_VERIFY_ARG(app != NULL);
     r = lnv_app_enter_(app, "lnv_app_run");
     if (r != LNV_OK) return r;
-    if (app->depth != 0) return lnv_context_fail(app->ctx, LNV_ERR_PRECONDITION, "lnv_app_run: called from inside a callback");
+    if (lnv_app_busy_(app)) return lnv_context_fail(app->ctx, LNV_ERR_PRECONDITION, "lnv_app_run: called from inside a callback");
     if (app->fatal != LNV_OK) return app->fatal;
+    lnv_app_reap_(app);
     while (app->windows != NULL && !lnv_app_quitting_(app)) {
         r = lnv_app_iterate_(app, true);
         if (r != LNV_OK) return r;
@@ -1206,7 +1222,7 @@ LnvResult lnv_app_poll(LnvApp *app, bool *out_quit)
     LNV_VERIFY_ARG(app != NULL);
     r = lnv_app_enter_(app, "lnv_app_poll");
     if (r != LNV_OK) return r;
-    if (app->depth != 0) return lnv_context_fail(app->ctx, LNV_ERR_PRECONDITION, "lnv_app_poll: called from inside a callback");
+    if (lnv_app_busy_(app)) return lnv_context_fail(app->ctx, LNV_ERR_PRECONDITION, "lnv_app_poll: called from inside a callback");
     r = app->fatal != LNV_OK ? app->fatal : lnv_app_iterate_(app, false);
     if (out_quit != NULL) *out_quit = lnv_app_quitting_(app);
     return r;
@@ -1342,7 +1358,7 @@ void lnv_app_destroy(LnvApp *app)
         (void)lnv_context_fail(ctx, LNV_ERR_WRONG_THREAD, "lnv_app_destroy: called from a thread that does not own the app");
         return;
     }
-    if (app->depth != 0) {
+    if (lnv_app_busy_(app)) {
         (void)lnv_context_fail(ctx, LNV_ERR_PRECONDITION, "lnv_app_destroy: called from inside a callback");
         return;
     }
