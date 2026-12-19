@@ -752,7 +752,7 @@ static void lnv_wtf_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     LnvCornerRadii radii;
     size_t tlen = 0u;
     const char *txt;
-    bool focused, disabled, pwd;
+    bool focused, disabled, pwd, read_only;
 
     if (st == NULL || n == NULL || bounds.w <= 0.0f || bounds.h <= 0.0f) return;
     cr = lnv_w_content_rect_(n, bounds);
@@ -761,6 +761,21 @@ static void lnv_wtf_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     focused = (n->states & LNV_STATE_FOCUSED) != 0u;
     disabled = lnv_wtf_is_disabled_(n);
     pwd = lnv_wtf_bool_(self->ui, n, LNV_PROP_PASSWORD);
+    read_only = lnv_wtf_bool_(self->ui, n, LNV_PROP_READ_ONLY);
+
+    /* Subtle recessed surface cue for read-only fields (visually distinct from editable & disabled). */
+    if (read_only && !disabled && !lnv_w_has_local_or_binding_(n, LNV_PROP_BACKGROUND) &&
+        bounds.w > 2.0f && bounds.h > 2.0f) {
+        LnvColor8 ro_bg = lnv_w_theme_color_(self->ui, n, "color.surfaceSubtle", lnv_color8(238u, 241u, 246u, 255u));
+        LnvPaint ro_p = lnv_paint_solid(lnv_w_color_with_alpha_(ro_bg, 0.72f));
+        LnvRect ir = lnv_rect(bounds.x + 1.0f, bounds.y + 1.0f, bounds.w - 2.0f, bounds.h - 2.0f);
+        LnvCornerRadii irad;
+        irad.top_left = fmaxf(0.0f, radii.top_left - 1.0f);
+        irad.top_right = fmaxf(0.0f, radii.top_right - 1.0f);
+        irad.bottom_right = fmaxf(0.0f, radii.bottom_right - 1.0f);
+        irad.bottom_left = fmaxf(0.0f, radii.bottom_left - 1.0f);
+        lnv_canvas_fill_rounded_rect(canvas, ir, irad, &ro_p);
+    }
 
     if (cr.w > 0.0f && cr.h > 0.0f) {
         lnv_wtf_ensure_caret_visible_(self->ui, n, st);

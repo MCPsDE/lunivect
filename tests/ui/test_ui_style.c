@@ -1073,6 +1073,69 @@ static void test_compile_theme_oom_sweep(void)
     LNV_CHECK(done);
 }
 
+static double style_srgb_lin_(uint8_t c)
+{
+    double u = (double)c / 255.0;
+    return (u <= 0.03928) ? (u / 12.92) : pow((u + 0.055) / 1.055, 2.4);
+}
+
+static double style_contrast_ratio_(LnvColor8 a, LnvColor8 b)
+{
+    double la = 0.2126 * style_srgb_lin_(a.r) + 0.7152 * style_srgb_lin_(a.g) + 0.0722 * style_srgb_lin_(a.b);
+    double lb = 0.2126 * style_srgb_lin_(b.r) + 0.7152 * style_srgb_lin_(b.g) + 0.0722 * style_srgb_lin_(b.b);
+    double hi = (la > lb) ? la : lb;
+    double lo = (la > lb) ? lb : la;
+    return (hi + 0.05) / (lo + 0.05);
+}
+
+/* T5-UI-08 Part 2: Built-in Dark/Light/HighContrast themes satisfy WCAG AA text/accent contrast
+ * and distinct 3-tier surface hierarchy (window.background != color.surface != color.surfaceSubtle). */
+static void test_builtin_theme_wcag_and_hierarchy(void)
+{
+    LnvContextDesc cdesc = lnv_context_desc_default();
+    LnvContext *ctx = NULL;
+    static const LnvBuiltinTheme themes[3] = {
+        LNV_BUILTIN_THEME_DARK, LNV_BUILTIN_THEME_LIGHT, LNV_BUILTIN_THEME_HIGH_CONTRAST
+    };
+    size_t i;
+
+    LNV_REQUIRE(lnv_context_create(&cdesc, &ctx) == LNV_OK);
+    for (i = 0u; i < 3u; ++i) {
+        LnvTheme *th = NULL;
+        LnvValue bg, surf, sub, txt, muted, acc, acc_txt, dng, ring, sel;
+        LNV_REQUIRE(lnv_theme_create_builtin(ctx, themes[i], NULL, &th) == LNV_OK);
+        LNV_CHECK_OK(lnv_theme_token(th, "window.background", &bg));
+        LNV_CHECK_OK(lnv_theme_token(th, "color.surface", &surf));
+        LNV_CHECK_OK(lnv_theme_token(th, "color.surfaceSubtle", &sub));
+        LNV_CHECK_OK(lnv_theme_token(th, "color.text", &txt));
+        LNV_CHECK_OK(lnv_theme_token(th, "color.textMuted", &muted));
+        LNV_CHECK_OK(lnv_theme_token(th, "color.accent", &acc));
+        LNV_CHECK_OK(lnv_theme_token(th, "color.accentText", &acc_txt));
+        LNV_CHECK_OK(lnv_theme_token(th, "color.danger", &dng));
+        LNV_CHECK_OK(lnv_theme_token(th, "color.focusRing", &ring));
+        LNV_CHECK_OK(lnv_theme_token(th, "color.list.selected", &sel));
+
+        /* WCAG AA/AAA text, accent, danger & focus ring contrast floors. */
+        LNV_CHECK(style_contrast_ratio_(txt.u.color, bg.u.color) >= 7.0);
+        LNV_CHECK(style_contrast_ratio_(txt.u.color, surf.u.color) >= 7.0);
+        LNV_CHECK(style_contrast_ratio_(txt.u.color, sub.u.color) >= 7.0);
+        LNV_CHECK(style_contrast_ratio_(muted.u.color, surf.u.color) >= 4.5);
+        LNV_CHECK(style_contrast_ratio_(muted.u.color, sub.u.color) >= 4.5);
+        LNV_CHECK(style_contrast_ratio_(txt.u.color, sel.u.color) >= 4.5);
+        LNV_CHECK(style_contrast_ratio_(acc_txt.u.color, acc.u.color) >= 4.5);
+        LNV_CHECK(style_contrast_ratio_(acc_txt.u.color, dng.u.color) >= 4.5);
+        LNV_CHECK(style_contrast_ratio_(ring.u.color, surf.u.color) >= 3.0);
+
+        /* Dark & Light must maintain distinct canvas -> surface -> surfaceSubtle elevation steps. */
+        if (themes[i] != LNV_BUILTIN_THEME_HIGH_CONTRAST) {
+            LNV_CHECK(bg.u.color.r != surf.u.color.r || bg.u.color.g != surf.u.color.g || bg.u.color.b != surf.u.color.b);
+            LNV_CHECK(surf.u.color.r != sub.u.color.r || surf.u.color.g != sub.u.color.g || surf.u.color.b != sub.u.color.b);
+        }
+        lnv_theme_release(th);
+    }
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_style) = {
     {"ui.style.builtin_themes_and_threads", test_builtin_themes_and_threads},
     {"ui.style.selector_precedence_and_scopes", test_selector_precedence_and_scopes},
@@ -1082,5 +1145,6 @@ LNV_TEST_SUITE(ui_style) = {
     {"ui.style.themed_10k_node_memory_budget", test_themed_10k_node_memory_budget},
     {"ui.style.cache_gc_themes_registry_and_zero_alloc", test_cache_gc_themes_registry_and_zero_alloc},
     {"ui.style.compile_theme_oom_sweep", test_compile_theme_oom_sweep},
+    {"ui.style.builtin_theme_wcag_and_hierarchy", test_builtin_theme_wcag_and_hierarchy},
 };
 LNV_TEST_SUITE_COUNT(ui_style);

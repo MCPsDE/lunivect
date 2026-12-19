@@ -771,7 +771,7 @@ static void lnv_wc_sw_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRec
         LnvStroke bs;
         lnv_canvas_fill_rounded_rect(canvas, tr, pill_r, &fp);
         memset(&bs, 0, sizeof(bs));
-        bs.width = 1.5f;
+        bs.width = 1.25f;
         bs.align = LNV_STROKE_INSIDE;
         lnv_canvas_stroke_rounded_rect(canvas, tr, pill_r, &bs, &bp);
     }
@@ -873,10 +873,10 @@ static void lnv_wc_pb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRec
     rtl = lnv_wc_is_rtl_(n);
 
     {
-        LnvColor8 track = lnv_w_theme_color_(self->ui, n, "color.surfaceSubtle", lnv_color8(0xEFu, 0xF2u, 0xF6u, 0xFFu));
-        LnvColor8 br = lnv_w_theme_color_(self->ui, n, "color.border", lnv_color8(0xCBu, 0xD2u, 0xDCu, 0xFFu));
+        LnvColor8 track = lnv_w_theme_color_(self->ui, n, "color.surfaceSubtle", lnv_color8(0xEEu, 0xF1u, 0xF6u, 0xFFu));
+        LnvColor8 br = lnv_w_theme_color_(self->ui, n, "color.border", lnv_color8(0xD8u, 0xDEu, 0xE8u, 0xFFu));
         LnvPaint tp = lnv_paint_solid(track);
-        LnvPaint bp = lnv_paint_solid(br);
+        LnvPaint bp = lnv_paint_solid(lnv_w_color_with_alpha_(br, 0.7f));
         LnvStroke bs;
         lnv_canvas_fill_rounded_rect(canvas, tr, rr, &tp);
         memset(&bs, 0, sizeof(bs));
@@ -1104,32 +1104,33 @@ static void lnv_wc_sl_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRec
                      : lnv_rect(cr.x + r, cy - th * 0.5f, fmaxf(0.0f, cx - (cr.x + r)), th);
     }
 
-    track_c = lnv_w_theme_color_(self->ui, n, "color.surfaceSubtle", lnv_color8(0xEFu, 0xF2u, 0xF6u, 0xFFu));
-    border_c = lnv_w_theme_color_(self->ui, n, "color.border", lnv_color8(0xCBu, 0xD2u, 0xDCu, 0xFFu));
+    track_c = lnv_w_theme_color_(self->ui, n, "color.borderStrong", lnv_color8(0xB4u, 0xBFu, 0xCEu, 0xFFu));
+    border_c = lnv_w_theme_color_(self->ui, n, "color.border", lnv_color8(0xD8u, 0xDEu, 0xE8u, 0xFFu));
     accent_c = lnv_w_theme_color_(self->ui, n,
                                   pressed ? "color.accentPressed" : (hover ? "color.accentHover" : "color.accent"),
                                   lnv_color8(0x25u, 0x63u, 0xEBu, 0xFFu));
     surf_c = lnv_w_theme_color_(self->ui, n, "color.surface", lnv_color8(0xFFu, 0xFFu, 0xFFu, 0xFFu));
     if (disabled) accent_c = lnv_w_color_with_alpha_(accent_c, 0.45f);
 
-    tp = lnv_paint_solid(track_c);
+    tp = lnv_paint_solid(lnv_w_color_with_alpha_(track_c, 0.55f));
     bp = lnv_paint_solid(border_c);
     ap = lnv_paint_solid(accent_c);
     sp = lnv_paint_solid(surf_c);
 
     lnv_canvas_fill_rounded_rect(canvas, track_r, lnv_corner_radii(2.0f), &tp);
-    memset(&bs, 0, sizeof(bs));
-    bs.width = 1.0f;
-    bs.align = LNV_STROKE_INSIDE;
-    lnv_canvas_stroke_rounded_rect(canvas, track_r, lnv_corner_radii(2.0f), &bs, &bp);
 
     if (fill_r.w > 0.5f && fill_r.h > 0.5f) {
         lnv_canvas_fill_rounded_rect(canvas, fill_r, lnv_corner_radii(2.0f), &ap);
     }
 
     thumb_r = lnv_rect(cx - r, cy - r, 2.0f * r, 2.0f * r);
-    if (pressed && !disabled) {
-        LnvPaint halo = lnv_paint_solid(lnv_w_color_with_alpha_(accent_c, 0.22f));
+    if (!disabled) {
+        LnvPaint sh = lnv_paint_solid(lnv_color8(0u, 0u, 0u, 28u));
+        LnvRect sr = lnv_rect(cx - r, cy - r + 1.0f, 2.0f * r, 2.0f * r);
+        lnv_canvas_fill_rounded_rect(canvas, sr, lnv_corner_radii(r), &sh);
+    }
+    if ((pressed || hover) && !disabled) {
+        LnvPaint halo = lnv_paint_solid(lnv_w_color_with_alpha_(accent_c, pressed ? 0.24f : 0.12f));
         LnvRect hr = lnv_rect(cx - r - 3.0f, cy - r - 3.0f, 2.0f * (r + 3.0f), 2.0f * (r + 3.0f));
         lnv_canvas_fill_rounded_rect(canvas, hr, lnv_corner_radii(r + 3.0f), &halo);
     }
@@ -1138,6 +1139,7 @@ static void lnv_wc_sl_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRec
     ts.width = 2.0f;
     ts.align = LNV_STROKE_INSIDE;
     lnv_canvas_stroke_rounded_rect(canvas, thumb_r, lnv_corner_radii(r), &ts, disabled ? &bp : &ap);
+    (void)bs;
 
     lnv_w_draw_focus_ring_(self->ui, n, canvas, thumb_r, lnv_corner_radii(r));
 }

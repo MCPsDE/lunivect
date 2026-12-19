@@ -246,6 +246,14 @@
     },
     {
       "widget": "TextField",
+      "states": ["disabled"],
+      "setters": [
+        { "property": "borderBrush", "token": "color.textDisabled" },
+        { "property": "foreground", "token": "color.textDisabled" }
+      ]
+    },
+    {
+      "widget": "TextField",
       "states": ["invalid"],
       "setters": [
         { "property": "borderBrush", "token": "color.danger" }

@@ -993,9 +993,9 @@ Key verification targets shipped in Phase 3:
 
 | Theme | Enum | Tokens | Rules |
 |---|---|---|---|
-| Default Dark | `LNV_BUILTIN_THEME_DARK` | 33 | 32 |
-| High Contrast | `LNV_BUILTIN_THEME_HIGH_CONTRAST` | 33 | 32 |
-| Default Light | `LNV_BUILTIN_THEME_LIGHT` | 33 | 32 |
+| Default Dark | `LNV_BUILTIN_THEME_DARK` | 33 | 34 |
+| High Contrast | `LNV_BUILTIN_THEME_HIGH_CONTRAST` | 33 | 33 |
+| Default Light | `LNV_BUILTIN_THEME_LIGHT` | 33 | 34 |
 
 ## 11. Public C API Module Index (Generated)
 

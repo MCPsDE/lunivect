@@ -529,39 +529,39 @@ Source: `include/lunivect/core/base.h`
 ## Built-in Themes & Tokens
 
 ### Default Dark (`dark`)
-- `window.background` (`Color`): `"#12151AFF"`
-- `color.surface` (`Color`): `"#1B2028FF"`
-- `color.surfaceSubtle` (`Color`): `"#222833FF"`
-- `color.surfaceHover` (`Color`): `"#2B3340FF"`
-- `color.surfacePressed` (`Color`): `"#343E4EFF"`
-- `color.border` (`Color`): `"#343D4BFF"`
-- `color.borderStrong` (`Color`): `"#4E5A6EFF"`
-- `color.text` (`Color`): `"#ECEFF4FF"`
-- `color.textMuted` (`Color`): `"#9AA4B2FF"`
-- `color.textDisabled` (`Color`): `"#636D7EFF"`
-- `color.accent` (`Color`): `"#3B82F6FF"`
-- `color.accentHover` (`Color`): `"#60A5FAFF"`
-- `color.accentPressed` (`Color`): `"#2563EBFF"`
+- `window.background` (`Color`): `"#111419FF"`
+- `color.surface` (`Color`): `"#181C24FF"`
+- `color.surfaceSubtle` (`Color`): `"#202632FF"`
+- `color.surfaceHover` (`Color`): `"#2A3242FF"`
+- `color.surfacePressed` (`Color`): `"#343E52FF"`
+- `color.border` (`Color`): `"#2C3442FF"`
+- `color.borderStrong` (`Color`): `"#455166FF"`
+- `color.text` (`Color`): `"#F0F3F8FF"`
+- `color.textMuted` (`Color`): `"#9AA6BAFF"`
+- `color.textDisabled` (`Color`): `"#707D92FF"`
+- `color.accent` (`Color`): `"#2F6FEBFF"`
+- `color.accentHover` (`Color`): `"#4380F5FF"`
+- `color.accentPressed` (`Color`): `"#2158C7FF"`
 - `color.accentText` (`Color`): `"#FFFFFFFF"`
-- `color.danger` (`Color`): `"#EF4444FF"`
-- `color.dangerHover` (`Color`): `"#F87171FF"`
-- `color.dangerPressed` (`Color`): `"#DC2626FF"`
+- `color.danger` (`Color`): `"#D9383AFF"`
+- `color.dangerHover` (`Color`): `"#E64B4DFF"`
+- `color.dangerPressed` (`Color`): `"#BC282AFF"`
 - `color.focusRing` (`Color`): `"#60A5FAFF"`
-- `color.scrim` (`Color`): `"#0000008C"`
-- `color.splitter` (`Color`): `"#343D4BFF"`
+- `color.scrim` (`Color`): `"#00000099"`
+- `color.splitter` (`Color`): `"#2C3442FF"`
 - `color.splitter.hover` (`Color`): `"#60A5FAFF"`
-- `color.list.selected` (`Color`): `"#1E3A5FFF"`
-- `color.list.hover` (`Color`): `"#262E3BFF"`
-- `color.surface.menu` (`Color`): `"#202630FF"`
-- `color.surface.dialog` (`Color`): `"#1E242EFF"`
-- `color.tab.active` (`Color`): `"#1B2028FF"`
-- `color.tab.inactive` (`Color`): `"#14181FFF"`
+- `color.list.selected` (`Color`): `"#1E3A63FF"`
+- `color.list.hover` (`Color`): `"#242C3BFF"`
+- `color.surface.menu` (`Color`): `"#1E2430FF"`
+- `color.surface.dialog` (`Color`): `"#1C222CFF"`
+- `color.tab.active` (`Color`): `"#181C24FF"`
+- `color.tab.inactive` (`Color`): `"#13171DFF"`
 - `font.size` (`Float`): `14.0`
-- `radius.sm` (`CornerRadii`): `4`
-- `radius.md` (`CornerRadii`): `6`
+- `radius.sm` (`CornerRadii`): `5`
+- `radius.md` (`CornerRadii`): `8`
 - `border.thin` (`Thickness`): `1`
 - `control.height` (`Length`): `"28dp"`
-- `control.padding` (`Thickness`): `[10, 4, 10, 4]`
+- `control.padding` (`Thickness`): `[12, 4, 12, 4]`
 
 ### High Contrast (`highContrast`)
 - `window.background` (`Color`): `"#000000FF"`
@@ -599,39 +599,39 @@ Source: `include/lunivect/core/base.h`
 - `control.padding` (`Thickness`): `[10, 4, 10, 4]`
 
 ### Default Light (`light`)
-- `window.background` (`Color`): `"#F6F7F9FF"`
+- `window.background` (`Color`): `"#F2F4F8FF"`
 - `color.surface` (`Color`): `"#FFFFFFFF"`
-- `color.surfaceSubtle` (`Color`): `"#EFF2F6FF"`
-- `color.surfaceHover` (`Color`): `"#E6EAF0FF"`
-- `color.surfacePressed` (`Color`): `"#D8DEE8FF"`
-- `color.border` (`Color`): `"#CBD2DCFF"`
-- `color.borderStrong` (`Color`): `"#94A0B0FF"`
-- `color.text` (`Color`): `"#1A1D21FF"`
-- `color.textMuted` (`Color`): `"#596370FF"`
-- `color.textDisabled` (`Color`): `"#9AA4B2FF"`
+- `color.surfaceSubtle` (`Color`): `"#EEF1F6FF"`
+- `color.surfaceHover` (`Color`): `"#E4E9F2FF"`
+- `color.surfacePressed` (`Color`): `"#D5DDEAFF"`
+- `color.border` (`Color`): `"#D8DEE8FF"`
+- `color.borderStrong` (`Color`): `"#B4BFCEFF"`
+- `color.text` (`Color`): `"#14181FFF"`
+- `color.textMuted` (`Color`): `"#525D6EFF"`
+- `color.textDisabled` (`Color`): `"#7A8699FF"`
 - `color.accent` (`Color`): `"#2563EBFF"`
 - `color.accentHover` (`Color`): `"#1D4ED8FF"`
 - `color.accentPressed` (`Color`): `"#1E40AFFF"`
 - `color.accentText` (`Color`): `"#FFFFFFFF"`
-- `color.danger` (`Color`): `"#DC2626FF"`
-- `color.dangerHover` (`Color`): `"#B91C1CFF"`
-- `color.dangerPressed` (`Color`): `"#991B1BFF"`
+- `color.danger` (`Color`): `"#D92D20FF"`
+- `color.dangerHover` (`Color`): `"#B42318FF"`
+- `color.dangerPressed` (`Color`): `"#912018FF"`
 - `color.focusRing` (`Color`): `"#2563EBFF"`
-- `color.scrim` (`Color`): `"#00000059"`
-- `color.splitter` (`Color`): `"#CBD2DCFF"`
+- `color.scrim` (`Color`): `"#0F172A59"`
+- `color.splitter` (`Color`): `"#D8DEE8FF"`
 - `color.splitter.hover` (`Color`): `"#2563EBFF"`
-- `color.list.selected` (`Color`): `"#DBEAFEFF"`
-- `color.list.hover` (`Color`): `"#EFF2F6FF"`
+- `color.list.selected` (`Color`): `"#DCEBFEFF"`
+- `color.list.hover` (`Color`): `"#EEF2F8FF"`
 - `color.surface.menu` (`Color`): `"#FFFFFFFF"`
 - `color.surface.dialog` (`Color`): `"#FFFFFFFF"`
 - `color.tab.active` (`Color`): `"#FFFFFFFF"`
-- `color.tab.inactive` (`Color`): `"#EFF2F6FF"`
+- `color.tab.inactive` (`Color`): `"#ECEFF5FF"`
 - `font.size` (`Float`): `14.0`
-- `radius.sm` (`CornerRadii`): `4`
-- `radius.md` (`CornerRadii`): `6`
+- `radius.sm` (`CornerRadii`): `5`
+- `radius.md` (`CornerRadii`): `8`
 - `border.thin` (`Thickness`): `1`
 - `control.height` (`Length`): `"28dp"`
-- `control.padding` (`Thickness`): `[10, 4, 10, 4]`
+- `control.padding` (`Thickness`): `[12, 4, 12, 4]`
 
 ## Public C API Signatures
 
