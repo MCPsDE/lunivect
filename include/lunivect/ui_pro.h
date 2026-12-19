@@ -870,9 +870,10 @@ LNV_API LnvResult lnv_dock_space_active_panel(const LnvUi *ui, LnvNode dock,
                                               char *out_buf, size_t buf_cap, size_t *out_len);
 
 /**
- * Serialize the current DockSpace layout tree to a versioned UTF-8 JSON document (`version: 1`)
- * into `out_json` (replacing its contents atomically on `LNV_OK`; leaving `out_json` unchanged
- * on failure). Safe to call during layout/draw (read-only).
+ * Serialize the current DockSpace layout tree to a versioned UTF-8 JSON document (`version: 1`,
+ * including `"active"`, optional `"default_center"`, `"root"`, and `"floating":[]`) into `out_json`
+ * (replacing its contents atomically on `LNV_OK`; leaving `out_json` unchanged on failure).
+ * Safe to call during layout/draw (read-only).
  * Current scope (T5-UI-07 Step 2): emits `"floating":[]`; floating-window serialization and
  * secondary viewports are deferred to Step 3.
  * @thread ui-thread
@@ -885,13 +886,16 @@ LNV_API LnvResult lnv_dock_space_save_layout(const LnvUi *ui, LnvNode dock, LnvS
 
 /**
  * Parse and apply a versioned UTF-8 JSON layout document (`version: 1`) to `dock` atomically.
- * Enforces strict hard limits (`len <= LNV_DOCK_MAX_JSON_BYTES`, nesting depth <= `LNV_DOCK_MAX_DEPTH`,
- * layout nodes <= `LNV_DOCK_MAX_NODES`, panels <= `LNV_DOCK_MAX_PANELS`, `panel_id` <= `LNV_DOCK_MAX_PANEL_ID_BYTES`),
- * rejects malformed JSON, unknown versions, NaN/Inf or out-of-range split ratios (`[0.05, 0.95]`),
- * duplicate object keys (including Unicode-escaped keys), and duplicate `panel_id` entries.
+ * Enforces strict hard limits (`len <= LNV_DOCK_MAX_JSON_BYTES`, semantic layout-node depth
+ * <= `LNV_DOCK_MAX_DEPTH` (32) with fixed JSON wrapper containers counted separately — +2 main tree,
+ * +4 floating tree, independent JSON DOM depth cap 36 — layout nodes <= `LNV_DOCK_MAX_NODES`,
+ * panels <= `LNV_DOCK_MAX_PANELS`, `panel_id` <= `LNV_DOCK_MAX_PANEL_ID_BYTES`), rejects malformed
+ * JSON, unknown versions, NaN/Inf or out-of-range split ratios (`[0.05, 0.95]`), duplicate object
+ * keys (including Unicode-escaped keys), and duplicate `panel_id` entries.
  * On any validation, precondition, limit, or allocation failure, existing workspace state is left
  * completely unchanged. Unknown panel IDs in JSON are ignored; registered panels absent from JSON
- * fall back into the default center group (never losing or leaking content nodes).
+ * fall back into the preserved `"default_center"` group (or deterministically the first leaf when
+ * omitted/missing, never losing or leaking content nodes).
  * Current scope (T5-UI-07 Step 2): optional `"floating"` array entries are schema-validated and
  * counted against limits, while any registered panels referenced there fall back into the default
  * center group until Step 3 multi-viewport floating windows land.

@@ -15,11 +15,18 @@
 
 #define LNV_WDS_MIN_RATIO         0.05f
 #define LNV_WDS_MAX_RATIO         0.95f
-#define LNV_WDS_JSON_MIN_RATIO_   0.05
-#define LNV_WDS_JSON_MAX_RATIO_   0.95
-#define LNV_WDS_JSON_MAX_DOM_     16384u
-#define LNV_WDS_JSON_MAX_ARENA_   (2u * 1024u * 1024u)
-#define LNV_WDS_MAX_FLOATING_JSON_ 32u
+#define LNV_WDS_JSON_MIN_RATIO_        0.05
+#define LNV_WDS_JSON_MAX_RATIO_        0.95
+#define LNV_WDS_JSON_MAX_DOM_          16384u
+#define LNV_WDS_JSON_MAX_ARENA_        (2u * 1024u * 1024u)
+#define LNV_WDS_MAX_FLOATING_JSON_     32u
+/* Fixed JSON wrapper nesting around layout nodes:
+ *   main tree:     +2 (outer doc '{' + leaf tabs 'panels' '[')
+ *   floating tree: +4 (outer doc '{' + 'floating' '[' + item '{' + leaf tabs 'panels' '[')
+ * Semantic layout node depth stays strictly capped at LNV_DOCK_MAX_DEPTH (32). */
+#define LNV_WDS_JSON_WRAPPER_MAIN_     2u
+#define LNV_WDS_JSON_WRAPPER_FLOATING_ 4u
+#define LNV_WDS_JSON_MAX_DOM_DEPTH_    (LNV_DOCK_MAX_DEPTH + LNV_WDS_JSON_WRAPPER_FLOATING_)
 #define LNV_WDS_CLOSE_SZ          14.0f
 #define LNV_WDS_TAB_PAD_X         10.0f
 #define LNV_WDS_MIN_TAB_W         56.0f
@@ -2168,7 +2175,7 @@ static LnvResult lnv_wds_save_node_rec_(const LnvUiDockSpaceState_ *st, int32_t 
 {
     const LnvDockTreeNode_ *tn;
     LnvResult r;
-    if (depth > LNV_DOCK_MAX_DEPTH + 2u) return LNV_ERR_LIMIT_EXCEEDED;
+    if (depth > LNV_DOCK_MAX_DEPTH) return LNV_ERR_LIMIT_EXCEEDED;
     if (sb->len > LNV_DOCK_MAX_JSON_BYTES) return LNV_ERR_LIMIT_EXCEEDED;
     if (idx < 0 || (uint32_t)idx >= st->nodes_cap) return LNV_ERR_INVALID_DATA;
     tn = &st->nodes[idx];
@@ -2240,6 +2247,25 @@ LnvResult lnv_dock_space_save_layout(const LnvUi *ui, LnvNode dock, LnvStrBuf *o
             st->panels[st->active_panel_slot].occupied) {
             const LnvDockPanel_ *ap = &st->panels[st->active_panel_slot];
             r = lnv_json_write_str(&tmp, ap->panel_id, ap->panel_id_len);
+        } else {
+            r = lnv_strbuf_append_cstr(&tmp, "null");
+        }
+    }
+    if (r == LNV_OK) r = lnv_strbuf_append_cstr(&tmp, ",\"default_center\":");
+    if (r == LNV_OK) {
+        const LnvDockPanel_ *dcp = NULL;
+        if (st->default_center_node >= 0 && (uint32_t)st->default_center_node < st->nodes_cap) {
+            const LnvDockTreeNode_ *dc = &st->nodes[st->default_center_node];
+            if (dc->kind == LNV_DOCK_NODE_TABS_ && dc->panel_count > 0u) {
+                uint32_t ti = (dc->active_tab < dc->panel_count) ? dc->active_tab : 0u;
+                uint32_t slot = dc->panel_slots[ti];
+                if (slot < st->panels_cap && st->panels[slot].occupied) {
+                    dcp = &st->panels[slot];
+                }
+            }
+        }
+        if (dcp != NULL) {
+            r = lnv_json_write_str(&tmp, dcp->panel_id, dcp->panel_id_len);
         } else {
             r = lnv_strbuf_append_cstr(&tmp, "null");
         }
@@ -2580,6 +2606,7 @@ LnvResult lnv_dock_space_load_layout(LnvUi *ui, LnvNode dock, const char *json, 
     const LnvJsonVal *v_ver = NULL;
     const LnvJsonVal *v_root = NULL;
     const LnvJsonVal *v_active = NULL;
+    const LnvJsonVal *v_def_center = NULL;
     const LnvJsonVal *v_floating = NULL;
     int64_t version = 0;
     int32_t cand_root = -1;
@@ -2593,9 +2620,11 @@ LnvResult lnv_dock_space_load_layout(LnvUi *ui, LnvNode dock, const char *json, 
     if (len == 0u) return LNV_ERR_INVALID_DATA;
     if (len > LNV_DOCK_MAX_JSON_BYTES) return LNV_ERR_LIMIT_EXCEEDED;
 
-    /* Fixed caller-enforced parser budgets (never read limits from untrusted input). */
+    /* Fixed caller-enforced parser budgets (never read limits from untrusted input).
+     * JSON DOM depth accounts for fixed wrapper containers (+2 main, +4 floating) while
+     * semantic layout-node recursion remains strictly capped at LNV_DOCK_MAX_DEPTH (32). */
     lim.max_bytes = LNV_DOCK_MAX_JSON_BYTES;
-    lim.max_depth = LNV_DOCK_MAX_DEPTH;
+    lim.max_depth = LNV_WDS_JSON_MAX_DOM_DEPTH_;
     lim.max_nodes = LNV_WDS_JSON_MAX_DOM_;
     lim.max_arena = LNV_WDS_JSON_MAX_ARENA_;
 
@@ -2610,13 +2639,14 @@ LnvResult lnv_dock_space_load_layout(LnvUi *ui, LnvNode dock, const char *json, 
     b.st = st;
     b.panels_cap = st->panels_cap;
 
-    /* Validate top-level object width BEFORE duplicate-key scan. */
-    r = lnv_wds_json_check_obj_(doc.root, 4u);
+    /* Validate top-level object width (<= 5 keys) BEFORE duplicate-key scan. */
+    r = lnv_wds_json_check_obj_(doc.root, 5u);
     if (r != LNV_OK) goto fail;
     for (i = 0u; i < doc.root->u.obj.count; ++i) {
         const LnvJsonMember *m = &doc.root->u.obj.members[i];
         if (!lnv_wds_json_key_eq_(m, "version") && !lnv_wds_json_key_eq_(m, "active") &&
-            !lnv_wds_json_key_eq_(m, "root") && !lnv_wds_json_key_eq_(m, "floating")) {
+            !lnv_wds_json_key_eq_(m, "default_center") && !lnv_wds_json_key_eq_(m, "root") &&
+            !lnv_wds_json_key_eq_(m, "floating")) {
             r = LNV_ERR_INVALID_DATA;
             goto fail;
         }
@@ -2637,6 +2667,12 @@ LnvResult lnv_dock_space_load_layout(LnvUi *ui, LnvNode dock, const char *json, 
     v_active = lnv_json_obj_get(doc.root, "active");
     if (v_active != NULL && v_active->kind != LNV_JSON_NULL) {
         r = lnv_wds_json_check_clean_panel_id_(v_active);
+        if (r != LNV_OK) goto fail;
+    }
+
+    v_def_center = lnv_json_obj_get(doc.root, "default_center");
+    if (v_def_center != NULL && v_def_center->kind != LNV_JSON_NULL) {
+        r = lnv_wds_json_check_clean_panel_id_(v_def_center);
         if (r != LNV_OK) goto fail;
     }
 
@@ -2720,8 +2756,21 @@ LnvResult lnv_dock_space_load_layout(LnvUi *ui, LnvNode dock, const char *json, 
         }
     }
 
+    /* Restore preserved default_center group if its panel_id was placed in the main tree;
+     * otherwise deterministically fall back to the first TABS leaf. */
+    cand_default_center = -1;
+    if (v_def_center != NULL && v_def_center->kind == LNV_JSON_STRING) {
+        int32_t dc_slot = lnv_wds_find_panel_(st, v_def_center->u.str.data, v_def_center->u.str.len);
+        if (dc_slot >= 0 && b.panel_placed != NULL && b.panel_placed[dc_slot] &&
+            b.panel_group != NULL && b.panel_group[dc_slot] >= 0) {
+            cand_default_center = b.panel_group[dc_slot];
+        }
+    }
+    if (cand_default_center < 0) {
+        cand_default_center = lnv_wds_builder_first_tabs_rec_(&b, cand_root, 0u);
+    }
+
     /* Fallback: place any currently registered panels omitted from JSON into default center group. */
-    cand_default_center = lnv_wds_builder_first_tabs_rec_(&b, cand_root, 0u);
     for (i = 0u; i < st->panels_cap; ++i) {
         if (!st->panels[i].occupied || b.panel_placed[i]) continue;
         if (cand_default_center < 0) {
