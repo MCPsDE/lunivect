@@ -517,8 +517,10 @@ LnvResult (*get_preferred_locales)(void *user, LnvStrBuf *out_nul_separated, uin
 /* Host starts/cancels an outgoing drag with platform-assigned `drag_id`; completes by pushing LNV_EVENT_DRAG_OUT_COMPLETE. */
 LnvResult (*start_drag)(void *user, uint32_t window_id, const LnvDragDesc *desc, uint64_t drag_id);
 LnvResult (*cancel_drag)(void *user, uint64_t drag_id);
-/* Optional native global app menu hooks (host backend; default NULL -> LNV_ERR_UNSUPPORTED). */
-LnvResult (*set_app_menu)(void *user, const LnvAppMenuItem *top_menus, uint32_t count);
+/* Optional native global app menu hooks (host backend; default NULL -> LNV_ERR_UNSUPPORTED).
+ * Platform passes the authoritative candidate `menu_epoch` (= current + 1) to `set_app_menu`;
+ * host binds that epoch to its menu items and stamps it on pushed LNV_EVENT_APP_MENU_ACTIVATED. */
+LnvResult (*set_app_menu)(void *user, const LnvAppMenuItem *top_menus, uint32_t count, uint64_t menu_epoch);
 LnvResult (*set_app_menu_item_state)(void *user, uint32_t item_id, bool enabled, bool checked);
 ```
 
@@ -875,25 +877,32 @@ typedef uint32_t LnvAppPrefsFlags;
 
 ### 7.1 职责边界、命令路由、无窗口行为与 IME 优先级
 
-1. **应用级菜单与焦点窗口命令的关系（单次分派不变量）**：
-   - macOS 全局菜单栏归属于**应用/平台级（`LnvPlatform`）**，跨进程内全部窗口共享；触发事件 `LNV_EVENT_APP_MENU_ACTIVATED` 为**平台级事件（`ev.window_id == 0u`）**，与任意单窗口销毁解耦（即使焦点窗口在点击/触发后销毁，已入队的菜单动作也不会被 `platform.c:514` 误清）。
+1. **应用级菜单与焦点窗口命令的关系（单次分派与触发时刻目标绑定不变量）**：
+   - macOS 全局菜单栏归属于**应用/平台级（`LnvPlatform`）**，跨进程内全部窗口共享；触发事件 `LNV_EVENT_APP_MENU_ACTIVATED` 为**平台级事件（`ev.window_id == 0u`）**，与任意单窗口销毁解耦（即使焦点窗口在触发后销毁，已入队的“新建窗口/退出”等应用级菜单动作也不会被 `platform.c:514` 误清）。
+   - **触发时刻的命令目标绑定（防滞留编辑/关窗命令误投新目标）**：菜单动作触发时，平台层同时捕获此刻拥有焦点的窗口 ID 写入 `ev.u.app_menu.target_window_id`（无焦点窗口时为 `0u`）。当事件稍后出队交付给 `LnvApp` 时，凡**窗口/焦点作用域角色**（`UNDO`/`REDO`/`CUT`/`COPY`/`PASTE`/`SELECT_ALL`/`CLOSE_WINDOW`），若 `target_window_id == 0u`、窗口 `target_window_id` 已被销毁、或当前焦点窗口已切换为其他窗口（不再等于 `target_window_id`），`LnvApp` 的默认路由**绝不得将该滞留编辑/关窗命令转投给新焦点窗口或新文档**，必须直接安全丢弃（应用自定义编辑/文档命令处理器亦须核对 `target_window_id` 与活动文档版本后再执行）；应用级全局角色（`ABOUT`/`SETTINGS`/`QUIT`/自定义 `ROLE_NONE`）仍正常按 `ev.window_id == 0u` 交付。
    - 应用在焦点窗口切换或 `DockSpace` 面板焦点切换时，通过 `lnv_platform_app_menu_set_item_state`（轻量增量更新 `enabled`/`checked`，不重建整棵 `NSMenu`）或 `lnv_platform_set_app_menu` 同步上下文命令状态。
-   - **命令严格单次分派（绝不双重触发）**：在 macOS 上，凡菜单项绑定了快捷键且处于启用态（`enabled == true`），AppKit 的 `performKeyEquivalent:` 会消费该按键事件并仅触发菜单动作（入队一次 `LNV_EVENT_APP_MENU_ACTIVATED`），SDL3 **不会**同时再向焦点窗口投递一条重复的 `LNV_EVENT_KEY_DOWN`；当该菜单项处于禁用态（`enabled == false`）时，AppKit 不触发菜单动作，且平台层不将其当作有效菜单命令派发。
-2. **无窗口（0 窗口）时的默认行为**：
-   - macOS 允许应用在关闭或隐藏全部窗口后继续驻留 Dock；全局 `NSMenu` 在 0 窗口状态下始终存活且可交互，`lnv_platform_set_app_menu` 在创建首个窗口前或销毁最后一个窗口后均可合法调用。
-   - 应用级命令（`ABOUT`、`SETTINGS`、`QUIT`、自定义“新建窗口/打开文件”等）照常经 `LNV_EVENT_APP_MENU_ACTIVATED`（`window_id == 0u`）或 `LNV_EVENT_QUIT_REQUESTED` 送达；依赖焦点窗口的命令（`CLOSE_WINDOW`/`MINIMIZE`/`ZOOM`/编辑命令）在无焦点窗口时由应用通过 `set_item_state(..., false, false)` 置灰，即便被触发也由 `LnvApp` 默认路由安全忽略（无空指针解引用）。
+   - **命令严格单次分派（平台适配层强制不变量，绝不假定 AppKit 自动消除 SDL `KEY_DOWN`）**：
+     - 仓库内已入库的 SDL3 Cocoa 后端（`third_party/SDL3/src/video/cocoa/SDL_cocoaevents.m:84–103` 与 `SDL_cocoakeyboard.m:566–573`）在调用 `[super sendEvent:theEvent]` 之前先执行 `Cocoa_DispatchEvent(theEvent)`，按下快捷键时 SDL3 **可能已先将一条 `SDL_EVENT_KEY_DOWN` 提交至 SDL 队列**，随后 `[super sendEvent:]` 才由 AppKit 触发 `NSMenuItem` action。因此，**不能依赖 AppKit 自动抑制 `KEY_DOWN`**，单次分派必须作为 macOS 平台适配层的显式不变量实现：
+     - **同一原生按键匹配与精确去重**：当 `NSMenuItem` action 在 `[super sendEvent:]` 期间同步触发时，ObjC action 从 `[NSApp currentEvent]` 捕获本次触发的原生 `NSEvent`（校验类型为 `NSEventTypeKeyDown`、提取经 `Cocoa_GetEventTimestamp([event timestamp])` 对齐后的事件时间戳以及物理键/规范化修饰键），在入队 `LNV_EVENT_APP_MENU_ACTIVATED` 的同时向平台适配层登记一条当次泵周期有效的一次性去重令牌；在同一轮 `lnv_platform_pump` 将 SDL 事件翻译进 `LnvPlatform` 队列时，适配层**仅精准匹配并消费对应的那一条 `LNV_EVENT_KEY_DOWN`**（其余非匹配按键、鼠标事件、以及未被菜单消费的禁用快捷键均原样保留；绝不误删 `TEXT_INPUT`/`TEXT_EDITING` 或活跃 IME 组合输入产生的事件）。
+     - 当菜单项处于禁用态（`enabled == false`）时，AppKit 不触发 action，适配层不登记去重令牌，未被菜单消费的原始 `LNV_EVENT_KEY_DOWN` 照常送达焦点窗口，且不产生 `LNV_EVENT_APP_MENU_ACTIVATED`。
+2. **无窗口（0 窗口）时的事件循环承载与默认行为（对齐 `app.h:109–110`、`app.c:772`）**：
+   - **严格保留既有 `lnv_app_run` 默认退出语义**：`include/lunivect/app.h:109–110` 与 `src/app/app.c:772` 约定无可见窗口时 `lnv_app_run` 立即返回（`while (app->windows != NULL && !lnv_app_quitting_(app))`），本 RFC **不破坏也不改变**该既定 1.0 行为。
+   - **0 窗口菜单存活由调用方事件泵承载**：全局 `NSMenu` 绑定于 `LnvPlatform` 生命周期，在创建首个窗口前或销毁最后一个窗口后均保持存活且可交互，`lnv_platform_set_app_menu` 在 0 窗口状态下均可合法调用；需要 macOS“关掉全部窗口后仍经顶部菜单栏响应新建/打开/退出”的宿主或应用，通过以下两条既有路径之一承载 0 窗口事件泵：
+     1. `Platform` 层宿主/嵌入循环在 0 窗口期间持续调用 `lnv_platform_pump` + `lnv_platform_poll_event`；
+     2. 独立 `LnvApp` 调用方在 `lnv_app_run` 返回后、无窗口期间改为手动循环调用 `lnv_app_poll`（单步驱动 `lnv_app_iterate_(app, false)`，不要求 `app->windows != NULL`），收到应用级菜单动作后再新建窗口重新进入 `lnv_app_run` 或退出。
+   - 0 窗口状态下，应用级命令（`ABOUT`、`SETTINGS`、`QUIT`、自定义“新建窗口/打开文件”等）照常经 `LNV_EVENT_APP_MENU_ACTIVATED`（`window_id == 0u`、`target_window_id == 0u`）或 `LNV_EVENT_QUIT_REQUESTED` 送达；依赖焦点窗口的命令（`CLOSE_WINDOW`/`MINIMIZE`/`ZOOM`/编辑命令）因 `target_window_id == 0u` 由应用置灰并在 `LnvApp` 默认路由中安全忽略（零空指针解引用）。
 3. **编辑 / 退出命令与 IME 快捷键优先级**：
-   - **IME 组合输入最高优先**：当焦点窗口存在活跃 IME 组合串时，未修饰的字符/编辑键及组合控制键（`Return`/`Escape`/`Backspace`/`Space`/方向键）必须优先交由系统输入法处理，**严禁被全局菜单快捷键劫持**。为此菜单快捷键强制受限：非空快捷键（`key != LNV_KEY_UNKNOWN`）**必须**包含 `LNV_MOD_SUPER`、`LNV_MOD_CTRL` 或 `LNV_MOD_ALT` 至少其一，或为功能键 `F1..F12`；否则 `set_app_menu` 返回 `LNV_ERR_INVALID_ARGUMENT`。
-   - **标准编辑角色（`UNDO`/`REDO`/`CUT`/`COPY`/`PASTE`/`SELECT_ALL`）**：触发时一律入队 `LNV_EVENT_APP_MENU_ACTIVATED`（携带 `item_id` 与对应 `role`）；在 `LnvApp` 中先交 `LnvAppCallbacks::event`，若应用未消费（返回 `false`）且存在焦点 UI 窗口，则由 `LnvApp` 将标准编辑角色路由为焦点控件的对应标准编辑动作，保证应用自定义处理与内置控件编辑**二选一且仅分派一次**。
+   - **IME 组合输入最高优先**：当焦点窗口存在活跃 IME 组合串时，未修饰的字符/编辑键及组合控制键（`Return`/`Escape`/`Backspace`/`Space`/方向键）必须优先交由系统输入法处理，**严禁被全局菜单快捷键劫持或被去重逻辑误吞**。为此菜单快捷键强制受限：非空快捷键（`key != LNV_KEY_UNKNOWN`）**必须**包含 `LNV_MOD_SUPER`、`LNV_MOD_CTRL` 或 `LNV_MOD_ALT` 至少其一，或为功能键 `F1..F12`；否则 `set_app_menu` 返回 `LNV_ERR_INVALID_ARGUMENT`。
+   - **标准编辑与关闭窗口角色（`UNDO`/`REDO`/`CUT`/`COPY`/`PASTE`/`SELECT_ALL`/`CLOSE_WINDOW`）**：触发时一律入队 `LNV_EVENT_APP_MENU_ACTIVATED`（携带 `item_id`、`role` 与触发时刻的 `target_window_id`）；在 `LnvApp` 中先交 `LnvAppCallbacks::event`，若应用未消费（返回 `false`）且 `target_window_id != 0u` **且该目标窗口仍存活并仍为当前焦点窗口**，才由 `LnvApp` 执行对应焦点控件标准编辑动作或向 `target_window_id` 发起关窗请求，确保应用自定义处理与内置默认路由**二选一、仅分派一次且绝不误投给已切换的新窗口/新文档**。
    - **系统窗口/应用角色（`HIDE`/`HIDE_OTHERS`/`SHOW_ALL`/`MINIMIZE`/`ZOOM`）**：在 macOS 上直接绑定 AppKit 标准 selector（`hide:`/`hideOtherApplications:`/`unhideAllApplications:`/`performMiniaturize:`/`performZoom:`），由系统直接完成，不产生冗余应用事件（允许 `item_id == 0`）。
    - **退出角色（`LNV_APP_MENU_ROLE_QUIT`，通常 `Cmd+Q`）**：
      - 未调用 `set_app_menu`（或传入 `NULL, 0` 恢复默认菜单）时，保持现有 SDL3 默认应用菜单行为：`Cmd+Q` / Quit 入队一次 `LNV_EVENT_QUIT_REQUESTED`；
      - 自定义菜单包含 `LNV_APP_MENU_ROLE_QUIT` 且 `item_id == 0` 时，同样入队一次 `LNV_EVENT_QUIT_REQUESTED`；
-     - 自定义菜单包含 `LNV_APP_MENU_ROLE_QUIT` 且 `item_id != 0` 时，**仅入队一次 `LNV_EVENT_APP_MENU_ACTIVATED`**（携带该 `item_id` 与 `role == LNV_APP_MENU_ROLE_QUIT`），绝不同时再发 `LNV_EVENT_QUIT_REQUESTED`（允许应用弹出“未保存提示”后再自行决定 `lnv_app_quit`）。
+     - 自定义菜单包含 `LNV_APP_MENU_ROLE_QUIT` 且 `item_id != 0` 时，**仅入队一次 `LNV_EVENT_APP_MENU_ACTIVATED`**（携带该 `item_id` 与 `role == LNV_APP_MENU_ROLE_QUIT`），并由适配层抑制同一次菜单触发产生的冗余 `SDL_EVENT_QUIT` 与 `SDL_EVENT_KEY_DOWN`，绝不同时再发 `LNV_EVENT_QUIT_REQUESTED`（允许应用弹出“未保存提示”后再自行决定 `lnv_app_quit`）。
 4. **非 macOS 平台能力降级**：
    - Windows、Linux（X11/Wayland）、Android、iOS 上 `caps_ex.app_menu == false`；`lnv_platform_set_app_menu` 与 `lnv_platform_app_menu_set_item_state` 均返回 `LNV_ERR_UNSUPPORTED` 且无任何副作用，`lnv_platform_app_menu_epoch` 返回 `0u`。跨平台应用按 `caps_ex.app_menu` 自动决定：macOS 使用原生全局菜单栏，Windows/Linux 继续渲染窗口内 `MenuBar`/`Menu`。
 
-### 7.2 深拷贝、尺寸上限、原子更新、菜单跟踪期与 `menu_epoch` 过期过滤
+### 7.2 深拷贝、尺寸上限、原子更新、菜单跟踪期、`menu_epoch` 与 `host` 代数规则
 
 1. **深拷贝与硬上限**：
    - `top_menus` 顶层数组每项必须为 `LNV_APP_MENU_ITEM_SUBMENU`（macOS 菜单栏顶层条目为下拉菜单；首项对应应用菜单）；
@@ -902,16 +911,21 @@ typedef uint32_t LnvAppPrefsFlags;
    - **唯一性校验**：
      - 全树（含全部嵌套子菜单）中非零 `item_id` 必须**全局唯一**（重复返回 `LNV_ERR_INVALID_ARGUMENT`）；非分隔符且非系统直连角色（`HIDE`/`HIDE_OTHERS`/`SHOW_ALL`/`MINIMIZE`/`ZOOM`/`QUIT` 默认）的条目必须提供非零 `item_id`；
      - 全树中非空快捷键按规范化 `(key, mods)`（字符键统一小写）**禁止重复**（两个条目绑定同一快捷键返回 `LNV_ERR_INVALID_ARGUMENT`，防止 AppKit 歧义分派）。
-2. **原子性更新**：
-   - `lnv_platform_set_app_menu` 必须先完成整棵新树的全量合法性/上限/唯一性校验与新镜像缓冲及新 `NSMenu` 对象树的完整预构建，**全部成功后再一次性替换镜像与 `[NSApp setMainMenu:]` 并递增 `menu_epoch`**；任何校验或 OOM 失败时，旧菜单、旧状态与旧 `menu_epoch` 保持 100% 原样不变；
-   - `top_menus == NULL && count == 0` 原子恢复 SDL3 默认最小 macOS 菜单（`host` 后端清空菜单）并递增 `menu_epoch`。
-3. **菜单跟踪（Menu Tracking）期间的替换与销毁**：
-   - macOS 用户展开下拉菜单期间处于 `NSEventTrackingRunLoopMode`；Platform 通过 `NSMenuDelegate`（`menuWillOpen:` / `menuDidClose:`）追踪 `in_menu_tracking` 计数：
-     - 若在 `in_menu_tracking > 0` 期间调用 `lnv_platform_set_app_menu` 或 `set_item_state`，Platform 先完成校验与深拷贝并立即更新内部镜像与 `menu_epoch`（确保调用方观测到的 `menu_epoch` 立即单调递增且状态一致），但将底层 `[NSApp setMainMenu:]` / `NSMenuItem` 可变操作**延迟到 `menuDidClose:` 同步冲刷**，避免在 AppKit 跟踪循环内销毁正在展示的 `NSMenu`；
+2. **原子性更新与 `host` 后端同一代数规则**：
+   - `LnvPlatform` 持有唯一权威单调计数器 `app_menu_epoch`；**仅 `lnv_platform_set_app_menu` 成功时递增 `app_menu_epoch`（`+1`），`lnv_platform_app_menu_set_item_state` 任何时候都不递增 `app_menu_epoch`**。
+   - `lnv_platform_set_app_menu` 必须先完成整棵新树的全量合法性/上限/唯一性校验、新镜像深拷贝，以及候选目标树构建（macOS 预构建新 `NSMenu` 对象树，每个 `NSMenuItem` 绑定本次候选 `next_epoch`；`host` 后端将 `next_epoch = platform->app_menu_epoch + 1u` 显式传入 `LnvPlatformHostServices::set_app_menu(user, top_menus, count, next_epoch)`），**全部成功后再一次性提交镜像与 `platform->app_menu_epoch = next_epoch` 并替换 `[NSApp setMainMenu:]`**；任何校验、宿主失败或 OOM 时，旧菜单、旧状态与旧 `app_menu_epoch` 保持 100% 原样不变。
+   - **`host` 后端代数一致性**：`host` 回调在收到 `set_app_menu(..., menu_epoch)` 时将 `menu_epoch` 绑定至宿主侧菜单项（亦可随时通过 `lnv_platform_app_menu_epoch(platform)` 读取已提交代数）；当宿主通过 `lnv_platform_host_push_event` 推送 `LNV_EVENT_APP_MENU_ACTIVATED` 时，必须写入该菜单项创建时绑定的 `menu_epoch`（以及触发时刻焦点窗口 `target_window_id`），不得动态读取最新 `platform->app_menu_epoch`，从而与 macOS 原生桥遵守完全一致的过期丢弃语义。
+   - `top_menus == NULL && count == 0` 原子恢复 SDL3 默认最小 macOS 菜单（`host` 后端传 `NULL, 0, next_epoch` 清空菜单）并递增 `app_menu_epoch`。
+3. **菜单跟踪（Menu Tracking）期间的嵌套计数、旧项 epoch 绑定与延迟冲刷**：
+   - macOS 用户展开下拉菜单及多层嵌套子菜单期间处于 `NSEventTrackingRunLoopMode`；Platform 通过 `NSMenuDelegate` 维护**嵌套跟踪计数 `in_menu_tracking`**（每次 `menuWillOpen:` 递增 `1`，每次 `menuDidClose:` 递减 `1`，直至归零）：
+     - 若在 `in_menu_tracking > 0` 期间调用 `lnv_platform_set_app_menu`：Platform 完成全量校验与镜像更新并立即递增 `app_menu_epoch`（标记存在待应用的新树；若跟踪期间多次成功调用，保留**最后一次成功**的新树镜像及后续累加于该树之上的状态），将 `[NSApp setMainMenu:]` 延迟至 `in_menu_tracking` 归零后同步应用；
+     - 若在 `in_menu_tracking > 0` 期间调用 `lnv_platform_app_menu_set_item_state`：仅更新当前镜像对应条目的 `enabled`/`checked` 并标记待冲刷状态，**绝不递增 `app_menu_epoch`**，同样在 `in_menu_tracking` 归零后随最后成功的菜单树一并应用；
+     - **旧 `NSMenuItem` 严格绑定创建时 `epoch`**：正在展示的旧 `NSMenu` 中每个 `NSMenuItem` 仅携带自身创建时绑定的 `item_epoch`，其 ObjC action 回调**严禁动态读取 `platform->app_menu_epoch`**。因此在跟踪期间替换菜单后，若用户在旧菜单关闭前点了旧条目，回调入队的必是旧 `item_epoch`（`< platform->app_menu_epoch`），随后在出队阶段被平台自动识别为过期动作并丢弃；
+     - 当嵌套跟踪计数 `in_menu_tracking` 归零时，Platform 按顺序一次性应用**最后一次成功**的待定菜单树及其最新条目 `enabled`/`checked` 状态；
      - 若在跟踪期间调用 `lnv_platform_destroy`：先调用 `[menu cancelTrackingWithoutAnimation]` 终止跟踪、恢复默认空菜单、将全部 ObjC 委托对象的 `platform` 指针置 `NULL` 并解除目标绑定（防止延迟 autorelease 访问已释放平台）、在 `platform-thread` 释放全部 `platform->allocator` 镜像内存（`live_allocs == 0`），并丢弃队列中尚未交付的 `LNV_EVENT_APP_MENU_ACTIVATED`。
 4. **排队动作的稳定身份与过期处理（`menu_epoch`）**：
-   - 每次点击 `NSMenuItem` 时，ObjC action 回调**绝不重入应用回调**，仅将 `{ menu_epoch, item_id, role, checked }` 作为 `LNV_EVENT_APP_MENU_ACTIVATED`（`ev.window_id = 0u`）推入 `LnvPlatform` 事件队列并调用 `lnv_platform_wake`；
-   - **稳定身份与过期丢弃**：每条动作以 `(menu_epoch, item_id)` 唯一标识；当 `lnv_platform_set_app_menu` 替换整棵菜单（递增 `menu_epoch`）后，平台出队交付 `LNV_EVENT_APP_MENU_ACTIVATED` 时自动校验 `ev.u.app_menu.menu_epoch == platform->app_menu_epoch`，**自动丢弃所有旧 `menu_epoch` 的滞留动作**（彻底杜绝旧菜单点击误触发新菜单中复用的同号 `item_id`）；仅增量调用 `set_item_state` 不递增 `menu_epoch`（不误杀同代菜单的合法排队点击），但若某条目已被 `set_item_state(..., false, ...)` 禁用则在出队前核对当前启用态，已禁用项的迟到点击同样丢弃。
+   - 每次点击 `NSMenuItem` 时，ObjC action 回调**绝不重入应用回调**，仅将 `{ item_epoch, item_id, role, target_window_id, checked }` 作为 `LNV_EVENT_APP_MENU_ACTIVATED`（`ev.window_id = 0u`）推入 `LnvPlatform` 事件队列并调用 `lnv_platform_wake`；
+   - **稳定身份与过期丢弃**：每条动作以 `(menu_epoch, item_id)` 唯一标识；当 `lnv_platform_set_app_menu` 替换整棵菜单（递增 `app_menu_epoch`）后，平台出队交付 `LNV_EVENT_APP_MENU_ACTIVATED` 时自动校验 `ev.u.app_menu.menu_epoch == platform->app_menu_epoch`，**自动丢弃所有旧 `menu_epoch` 的滞留动作**（彻底杜绝旧菜单点击或跟踪期残留点击误触发新菜单中复用的同号 `item_id`）；仅增量调用 `set_item_state` 不递增 `app_menu_epoch`（不误杀同代菜单的合法排队点击），但若某条目已被 `set_item_state(..., false, ...)` 禁用则在出队前核对当前启用态，已禁用项的迟到点击同样丢弃。
 
 ### 7.3 公共 C API 与事件（`core/event.h`、`platform.h`，`@stability experimental`）
 
@@ -928,20 +942,21 @@ typedef uint32_t LnvAppMenuRole;
 #define LNV_APP_MENU_ROLE_HIDE_OTHERS  4u  /* macOS Opt+Cmd+H (OS handled) */
 #define LNV_APP_MENU_ROLE_SHOW_ALL     5u  /* macOS Show All (OS handled) */
 #define LNV_APP_MENU_ROLE_QUIT         6u  /* macOS Cmd+Q (single-dispatch rule §7.1) */
-#define LNV_APP_MENU_ROLE_UNDO         7u
-#define LNV_APP_MENU_ROLE_REDO         8u
-#define LNV_APP_MENU_ROLE_CUT          9u
-#define LNV_APP_MENU_ROLE_COPY         10u
-#define LNV_APP_MENU_ROLE_PASTE        11u
-#define LNV_APP_MENU_ROLE_SELECT_ALL   12u
+#define LNV_APP_MENU_ROLE_UNDO         7u  /* focus-scoped: bound to target_window_id at trigger time */
+#define LNV_APP_MENU_ROLE_REDO         8u  /* focus-scoped: bound to target_window_id at trigger time */
+#define LNV_APP_MENU_ROLE_CUT          9u  /* focus-scoped: bound to target_window_id at trigger time */
+#define LNV_APP_MENU_ROLE_COPY         10u /* focus-scoped: bound to target_window_id at trigger time */
+#define LNV_APP_MENU_ROLE_PASTE        11u /* focus-scoped: bound to target_window_id at trigger time */
+#define LNV_APP_MENU_ROLE_SELECT_ALL   12u /* focus-scoped: bound to target_window_id at trigger time */
 #define LNV_APP_MENU_ROLE_MINIMIZE     13u /* OS handled on macOS */
 #define LNV_APP_MENU_ROLE_ZOOM         14u /* OS handled on macOS */
-#define LNV_APP_MENU_ROLE_CLOSE_WINDOW 15u
+#define LNV_APP_MENU_ROLE_CLOSE_WINDOW 15u /* focus-scoped: bound to target_window_id at trigger time */
 
 typedef struct LnvAppMenuEventData {
-    uint64_t menu_epoch;        /* 触发时所属菜单代数（匹配 lnv_platform_app_menu_epoch） */
+    uint64_t menu_epoch;        /* 菜单项创建时绑定的代数（绝不动态读取最新 epoch） */
     uint32_t item_id;           /* 菜单项唯一 ID */
     LnvAppMenuRole role;        /* 语义角色 */
+    uint32_t target_window_id;  /* 触发时刻焦点窗口 ID（0u 表示无焦点窗口；用于防滞留编辑/关窗误投） */
     bool checked;               /* CHECKBOX 切换后的状态 */
 } LnvAppMenuEventData;
 
@@ -1269,8 +1284,8 @@ LNV_EXTERN_C_END
 3. **系统托盘、macOS 原生全局菜单栏（`NSMenu`）与系统偏好/Locale（`tests/platform/`、`tests/app/`）**：
    - 托盘：验证菜单深度/总数/字节上限、重复 `item_id` 跨子菜单拒绝、**`set_menu`/`set_icon`/`set_tooltip` 失败后旧状态 100% 原子保留**、调用方立即释放入参无 UAF、点击入队 `LNV_EVENT_TRAY_ACTIVATED`；
    - **原生全局菜单栏（CI 自动化与真机交互验收严格分开标注）**：
-     - **跨平台自动化 CI（`host` 后端，Win/Linux/macOS 全跑）**：线程归属检查、`sizeof(LnvEvent)` ABI 锁定、深拷贝与深度/条目/字节上限、重复 `item_id` 与**重复快捷键**拒绝、无修饰键（IME 不安全）快捷键拒绝、失败后旧菜单与 `menu_epoch` 原子保旧、`menu_epoch` 过期动作丢弃、禁用项迟到点击丢弃、0 窗口下菜单动作正常送达、销毁焦点窗口不吞掉 `window_id == 0u` 的已排队菜单事件、以及**命令严格单次分派**（不出现 `KEY_DOWN` + `APP_MENU_ACTIVATED` 或 `QUIT_REQUESTED` + `APP_MENU_ACTIVATED` 双重触发）；
-     - **macOS 无头 CI（`macos-clang-debug`）**：真实 Cocoa `NSMenu` 创建与层级/标题/`keyEquivalent`/启用勾选态探针核对、多次原生菜单切换（含模拟跟踪期延迟冲刷）、`performActionForItemAtIndex:` 入队 `LNV_EVENT_APP_MENU_ACTIVATED` 核对、窗口销毁后 0 窗口菜单仍存活、`lnv_platform_destroy` 恢复默认菜单且 `live_allocs == 0`、以及 `caps_ex.app_menu == true`（Windows/Linux 断言 `false` 且返回 `UNSUPPORTED`）；
+     - **跨平台自动化 CI（`host` 后端，Win/Linux/macOS 全跑）**：线程归属检查、`sizeof(LnvEvent)` ABI 锁定、深拷贝与深度/条目/字节上限、重复 `item_id` 与**重复快捷键**拒绝、无修饰键（IME 不安全）快捷键拒绝、失败后旧菜单与 `menu_epoch` 原子保旧、`host` 传入同一 `menu_epoch` 绑定与过期动作丢弃、`set_item_state` 不递增 `menu_epoch` 但禁用项迟到点击丢弃、0 窗口下由 `Platform` 泵或 `lnv_app_poll` 正常送达应用级菜单动作（同时验证 `lnv_app_run` 保持 0 窗口立即返回）、**焦点目标切换/销毁回归**（窗口 A 触发编辑/关窗菜单动作并入队后，在消费前将焦点切至窗口 B 或销毁窗口 A，断言滞留命令**绝不**投递给窗口 B 且无 UAF）、销毁焦点窗口不吞掉 `window_id == 0u` 的应用级菜单事件、以及**命令严格单次分派**（不出现 `KEY_DOWN` + `APP_MENU_ACTIVATED` 或 `QUIT_REQUESTED` + `APP_MENU_ACTIVATED` 双重触发）；
+     - **macOS 无头 CI（`macos-clang-debug`）**：真实 Cocoa `NSMenu` 创建与层级/标题/`keyEquivalent`/启用勾选态探针核对、**经由真实事件链的按键去重测试**（向 `[NSApp sendEvent:]` 投递真实 `NSEvent` `keyDown` 并经 `lnv_platform_pump` + `poll_event` 消费，而非仅单独调 `performActionForItemAtIndex:`：验证启用快捷键仅交付 1 条 `APP_MENU_ACTIVATED` 且 0 条 `KEY_DOWN`、禁用快捷键 0 条 `APP_MENU_ACTIVATED` 且保留 1 条 `KEY_DOWN`、非菜单按键及 IME 输入完整保留）、嵌套菜单跟踪期（`in_menu_tracking` 多次 `menuWillOpen:`/`menuDidClose:` 计数归零）替换与状态更新延迟冲刷及旧 `NSMenuItem` 绑定旧 `item_epoch` 触发后被过期过滤、0 窗口下 `lnv_platform_pump`/`lnv_app_poll` 存活、`lnv_platform_destroy` 恢复默认菜单且 `live_allocs == 0`、以及 `caps_ex.app_menu == true`（Windows/Linux 断言 `false` 且返回 `UNSUPPORTED`）；
      - **macOS 真机交互验收（单独标注，并入 `TR-VAL-01`，与 CI 状态严格区分）**：真实屏幕顶部菜单栏展开点击跟踪、中文/日文真实 IME 组合期间 `Cmd` 快捷键优先级、多窗口切换实时更新、0 窗口点击 Dock 恢复；若无 Apple Silicon Mac 硬件，在 `feature-matrix.md` 与 Release Notes 中按 `AGENTS.md` §6 诚实标注“已通过 macOS CI Cocoa `NSMenu` 自动化测试，未在 macOS 真机交互验收”；
    - Locale/方向：静态断言 `LNV_LOCALE_DIRECTION_{AUTO,LTR,RTL} == LNV_TEXT_DIRECTION_{AUTO,LTR,RTL}`（`0/1/2`）；**脚本子标签优先测试**覆盖 `ar-Latn`→LTR、`fa-Latn`→LTR、`ug-Latn`→LTR、`sd-Deva`→LTR、`pa-Guru`→LTR、`ku-Latn`→LTR、`ku-Arab`→RTL、`az-Arab`→RTL、`pa-Arab`→RTL、`he-IL`→RTL、`ar`→RTL、畸形/空/`NULL`→LTR；`LnvApp` 通过 `host` 回调测试高对比度/减少动画/强调色/RTL 联动。
 4. **运行时检查器 `Lunivect::Inspect`（`tests/inspect/`、`tests/golden/`）**：
