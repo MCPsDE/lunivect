@@ -2262,6 +2262,74 @@ static uint32_t ui_g_region_diff_px_(const unsigned char *a, const unsigned char
     return diff;
 }
 
+/* Verify directional chevron geometry inside [rx, rx+rw) x [ry, ry+rh):
+ *   dir 0 = UP    (^): top half horizontal spread < bottom half horizontal spread
+ *   dir 1 = DOWN  (v): top half horizontal spread > bottom half horizontal spread
+ *   dir 2 = RIGHT (>): left half vertical spread  > right half vertical spread
+ *   dir 3 = LEFT  (<): left half vertical spread  < right half vertical spread
+ * Rejects inverted chevrons, symmetric fallback squares, and straight divider lines. */
+static bool ui_g_check_chevron_dir_(const unsigned char *rgba, uint32_t img_w, uint32_t rx, uint32_t ry,
+                                    uint32_t rw, uint32_t rh, int dir)
+{
+    const unsigned char *bg = rgba + ((size_t)ry * (size_t)img_w + (size_t)rx) * 4u;
+    double sum_x = 0.0, sum_y = 0.0;
+    uint32_t total = 0u;
+    uint32_t y, x;
+    double cx, cy;
+    double spread_a = 0.0, spread_b = 0.0;
+    uint32_t cnt_a = 0u, cnt_b = 0u;
+
+    for (y = ry; y < ry + rh; ++y) {
+        for (x = rx; x < rx + rw; ++x) {
+            const unsigned char *p = rgba + ((size_t)y * (size_t)img_w + (size_t)x) * 4u;
+            if (abs((int)p[0] - (int)bg[0]) > 16 || abs((int)p[1] - (int)bg[1]) > 16 ||
+                abs((int)p[2] - (int)bg[2]) > 16) {
+                sum_x += (double)x + 0.5;
+                sum_y += (double)y + 0.5;
+                ++total;
+            }
+        }
+    }
+    if (total < 6u) return false;
+    cx = sum_x / (double)total;
+    cy = sum_y / (double)total;
+
+    for (y = ry; y < ry + rh; ++y) {
+        for (x = rx; x < rx + rw; ++x) {
+            const unsigned char *p = rgba + ((size_t)y * (size_t)img_w + (size_t)x) * 4u;
+            if (abs((int)p[0] - (int)bg[0]) > 16 || abs((int)p[1] - (int)bg[1]) > 16 ||
+                abs((int)p[2] - (int)bg[2]) > 16) {
+                double px = (double)x + 0.5;
+                double py = (double)y + 0.5;
+                if (dir == 0 || dir == 1) {
+                    if (py < cy) {
+                        spread_a += fabs(px - cx);
+                        ++cnt_a;
+                    } else if (py > cy) {
+                        spread_b += fabs(px - cx);
+                        ++cnt_b;
+                    }
+                } else {
+                    if (px < cx) {
+                        spread_a += fabs(py - cy);
+                        ++cnt_a;
+                    } else if (px > cx) {
+                        spread_b += fabs(py - cy);
+                        ++cnt_b;
+                    }
+                }
+            }
+        }
+    }
+    if (cnt_a < 2u || cnt_b < 2u) return false;
+    spread_a /= (double)cnt_a;
+    spread_b /= (double)cnt_b;
+    if (dir == 0) return spread_a + 0.25 < spread_b; /* UP: narrow apex on top, wide legs on bottom */
+    if (dir == 1) return spread_a > spread_b + 0.25; /* DOWN: wide legs on top, narrow apex on bottom */
+    if (dir == 2) return spread_a > spread_b + 0.25; /* RIGHT: wide legs on left, narrow apex on right */
+    return spread_a + 0.25 < spread_b;               /* LEFT: narrow apex on left, wide legs on right */
+}
+
 static void gt508_tree_plain_bind_(LnvUi *ui, LnvNode item, const LnvTreeModel *m, uint64_t id,
                                    uint32_t depth, bool expanded, bool has_children, void *user)
 {
@@ -2412,6 +2480,8 @@ static void ui_g_run_t5_08_icons_regression(LnvGpuBackend backend)
             LNV_CHECK(ui_g_region_non_bg_(rgba_a, W, rx_tbl, 6u, 18u, 18u) >= 6u);
             LNV_CHECK(ui_g_region_non_bg_(rgba_b, W, rx_tbl, 6u, 18u, 18u) >= 6u);
             LNV_CHECK(ui_g_region_diff_px_(rgba_a, rgba_b, W, rx_tbl, 6u, 18u, 18u) >= 8u);
+            LNV_CHECK(ui_g_check_chevron_dir_(rgba_a, W, rx_tbl, 6u, 18u, 18u, 0)); /* ASC = UP */
+            LNV_CHECK(ui_g_check_chevron_dir_(rgba_b, W, rx_tbl, 6u, 18u, 18u, 1)); /* DESC = DOWN */
             LNV_CHECK_OK(lnv_table_view_set_model(ui, table, NULL));
             lnv_node_destroy(ui, table);
 
@@ -2435,12 +2505,14 @@ static void ui_g_run_t5_08_icons_regression(LnvGpuBackend backend)
             LNV_CHECK(ui_g_region_non_bg_(rgba_a, W, rx_pg, 5u, 18u, 18u) >= 6u);
             LNV_CHECK(ui_g_region_non_bg_(rgba_b, W, rx_pg, 5u, 18u, 18u) >= 6u);
             LNV_CHECK(ui_g_region_diff_px_(rgba_a, rgba_b, W, rx_pg, 5u, 18u, 18u) >= 8u);
+            LNV_CHECK(ui_g_check_chevron_dir_(rgba_a, W, rx_pg, 5u, 18u, 18u, 1)); /* expanded = DOWN */
+            LNV_CHECK(ui_g_check_chevron_dir_(rgba_b, W, rx_pg, 5u, 18u, 18u, dir_idx == 0 ? 2 : 3)); /* LTR=R, RTL=L */
             LNV_CHECK_OK(lnv_property_grid_set_source(ui, pgrid, NULL));
             lnv_property_source_destroy(psrc);
             lnv_node_destroy(ui, pgrid);
             lnv_node_destroy(ui, target_btn);
 
-            /* 3. TreeView: built-in vector disclosure chevron (without ASCII placeholders in delegate) */
+            /* 3. TreeView: built-in vector disclosure chevron toggled via real pointer click */
             LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TREE_VIEW, &tree) == LNV_OK);
             LNV_REQUIRE(lnv_node_append(ui, abs_box, tree) == LNV_OK);
             LNV_CHECK_OK(lnv_node_set_length(ui, tree, LNV_PROP_WIDTH, lnv_length_dp(180.0f)));
@@ -2452,10 +2524,25 @@ static void ui_g_run_t5_08_icons_regression(LnvGpuBackend backend)
             LNV_CHECK_OK(lnv_tree_view_set_delegate(ui, tree, &tdel));
             LNV_CHECK_OK(lnv_tree_view_set_model(ui, tree, &tmodel.base));
 
-            /* Node 1 collapsed vs expanded; Node 2 (leaf) has empty disclosure gutter */
+            /* Node 1 collapsed vs expanded via real pointer click; Node 2 (leaf) has empty disclosure gutter */
             ui_g_render_offscreen_(dev, r2d, ui, tex, readback, W, H, row_bytes, total_bytes, 80 * LNV_NS_PER_MS,
                                    rgba_a);
-            LNV_CHECK_OK(lnv_tree_view_expand(ui, tree, 1ull));
+            {
+                LnvEvent pev;
+                LnvRect twb = lnv_node_window_bounds(ui, tree);
+                float click_x = (dir_idx == 0) ? (twb.x + 12.0f) : (twb.x + twb.w - 12.0f);
+                float click_y = twb.y + 14.0f;
+                memset(&pev, 0, sizeof(pev));
+                pev.type = LNV_EVENT_POINTER_DOWN;
+                pev.timestamp_ns = 90 * LNV_NS_PER_MS;
+                pev.u.pointer.x = click_x;
+                pev.u.pointer.y = click_y;
+                pev.u.pointer.button = LNV_BUTTON_LEFT;
+                LNV_CHECK_OK(lnv_ui_push_event(ui, &pev));
+                pev.type = LNV_EVENT_POINTER_UP;
+                pev.timestamp_ns = 91 * LNV_NS_PER_MS;
+                LNV_CHECK_OK(lnv_ui_push_event(ui, &pev));
+            }
             ui_g_render_offscreen_(dev, r2d, ui, tex, readback, W, H, row_bytes, total_bytes, 96 * LNV_NS_PER_MS,
                                    rgba_b);
 
@@ -2463,12 +2550,15 @@ static void ui_g_run_t5_08_icons_regression(LnvGpuBackend backend)
             LNV_CHECK(ui_g_region_non_bg_(rgba_a, W, rx_tree, 5u, 18u, 18u) >= 6u);
             LNV_CHECK(ui_g_region_non_bg_(rgba_b, W, rx_tree, 5u, 18u, 18u) >= 6u);
             LNV_CHECK(ui_g_region_diff_px_(rgba_a, rgba_b, W, rx_tree, 5u, 18u, 18u) >= 8u);
+            LNV_CHECK(ui_g_check_chevron_dir_(rgba_a, W, rx_tree, 5u, 18u, 18u, dir_idx == 0 ? 2 : 3)); /* collapsed */
+            LNV_CHECK(ui_g_check_chevron_dir_(rgba_b, W, rx_tree, 5u, 18u, 18u, 1));                    /* expanded */
             /* Row 1 in rgba_a is Node 2 (leaf): disclosure gutter must stay empty */
             LNV_CHECK_EQ_U64(ui_g_region_non_bg_(rgba_a, W, rx_tree, 33u, 18u, 18u), 0u);
             LNV_CHECK_OK(lnv_tree_view_set_model(ui, tree, NULL));
             lnv_node_destroy(ui, tree);
 
-            /* 4. SpinBox: built-in up/down stepper chevrons must be visible and distinct */
+            /* 4. SpinBox: built-in up/down stepper chevrons sampled strictly inside icon interior
+             * (excluding border & separator lines at x=98/22 and y=16) and checked for UP vs DOWN direction */
             LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_SPIN_BOX, &spin) == LNV_OK);
             LNV_REQUIRE(lnv_node_append(ui, abs_box, spin) == LNV_OK);
             LNV_CHECK_OK(lnv_node_set_length(ui, spin, LNV_PROP_WIDTH, lnv_length_dp(120.0f)));
@@ -2476,9 +2566,10 @@ static void ui_g_run_t5_08_icons_regression(LnvGpuBackend backend)
             ui_g_render_offscreen_(dev, r2d, ui, tex, readback, W, H, row_bytes, total_bytes, 112 * LNV_NS_PER_MS,
                                    rgba_a);
             {
-                uint32_t sx = (dir_idx == 0) ? 100u : 2u;
-                LNV_CHECK(ui_g_region_non_bg_(rgba_a, W, sx, 2u, 18u, 14u) >= 4u);
-                LNV_CHECK(ui_g_region_non_bg_(rgba_a, W, sx, 16u, 18u, 14u) >= 4u);
+                uint32_t bx = (dir_idx == 0) ? 98u : 0u;
+                uint32_t sx = bx + 4u; /* 14x12 interior avoids sep_x, mid_y(16), and 1px outer border */
+                LNV_CHECK(ui_g_check_chevron_dir_(rgba_a, W, sx, 2u, 14u, 12u, 0));  /* upper = UP */
+                LNV_CHECK(ui_g_check_chevron_dir_(rgba_a, W, sx, 18u, 14u, 12u, 1)); /* lower = DOWN */
             }
             lnv_node_destroy(ui, spin);
 

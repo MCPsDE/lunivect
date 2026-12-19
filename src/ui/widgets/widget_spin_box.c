@@ -204,6 +204,41 @@ static LnvMeasureResult lnv_wsb_measure_(const LnvWidgetSelf *self, LnvConstrain
     return m;
 }
 
+typedef struct LnvWsbGeom_ {
+    bool is_rtl;
+    bool has_steppers;
+    float btn_w;
+    float sep_x;
+    float mid_y;
+    LnvRect inc_rect;
+    LnvRect dec_rect;
+} LnvWsbGeom_;
+
+static bool lnv_wsb_pt_in_(LnvVec2 p, LnvRect r)
+{
+    return r.w > 0.0f && r.h > 0.0f && p.x >= r.x && p.x < r.x + r.w && p.y >= r.y && p.y < r.y + r.h;
+}
+
+static LnvWsbGeom_ lnv_wsb_compute_geom_(const LnvUiNode_ *n, LnvRect box)
+{
+    LnvWsbGeom_ g;
+    memset(&g, 0, sizeof(g));
+    if (n == NULL) return g;
+    g.is_rtl = (n->layout_cache.direction == 2u);
+    if (box.w >= 16.0f && box.h >= 12.0f) {
+        float bw = (box.w >= 36.0f) ? 22.0f : floorf(box.w * 0.5f);
+        float hh = box.h * 0.5f;
+        float bx = g.is_rtl ? box.x : (box.x + box.w - bw);
+        g.has_steppers = true;
+        g.btn_w = bw;
+        g.sep_x = g.is_rtl ? (box.x + bw) : bx;
+        g.mid_y = box.y + hh;
+        g.inc_rect = lnv_rect(bx, box.y, bw, hh);
+        g.dec_rect = lnv_rect(bx, box.y + hh, bw, box.h - hh);
+    }
+    return g;
+}
+
 static void lnv_wsb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
 {
     LnvUiSpinBoxState_ *st = (LnvUiSpinBoxState_ *)self->state;
@@ -237,20 +272,13 @@ static void lnv_wsb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     txt = st->editing ? st->edit_buf : st->display_buf;
     tlen = st->editing ? st->edit_len : strlen(st->display_buf);
     {
-        bool is_rtl = (n->layout_cache.direction == 2u);
-        const float btn_w = 22.0f;
-        float btn_x = is_rtl ? bounds.x : (bounds.x + bounds.w - btn_w);
-        float sep_x = is_rtl ? (bounds.x + btn_w) : btn_x;
-        float mid_y = bounds.y + bounds.h * 0.5f;
-        LnvColor8 sep_c = lnv_w_theme_color_(self->ui, n, "color.border", lnv_color8(0xCBu, 0xD2u, 0xDCu, 0xFFu));
-        LnvPaint sp = lnv_paint_solid(lnv_w_color_with_alpha_(sep_c, 0.7f));
-        LnvColor8 ic_col = lnv_w_color_with_alpha_(fg, disabled ? 0.45f : 0.8f);
-        float icon_sz = fminf(10.0f, fmaxf(6.0f, bounds.h * 0.34f));
+        LnvWsbGeom_ g = lnv_wsb_compute_geom_(n, bounds);
+        float reserved = g.has_steppers ? g.btn_w : 0.0f;
 
-        if (tlen > 0u && cr.w > btn_w + 6.0f) {
+        if (tlen > 0u && cr.w > reserved + 6.0f) {
             LnvUiTextParams_ tp;
-            float tx = is_rtl ? (cr.x + btn_w + 4.0f) : (cr.x + 6.0f);
-            LnvRect tr = lnv_rect(tx, cr.y + 4.0f, cr.w - btn_w - 8.0f, cr.h - 8.0f);
+            float tx = (g.is_rtl && g.has_steppers) ? (cr.x + reserved + 4.0f) : (cr.x + 6.0f);
+            LnvRect tr = lnv_rect(tx, cr.y + 4.0f, cr.w - reserved - 8.0f, cr.h - 8.0f);
             memset(&tp, 0, sizeof(tp));
             tp.text = txt;
             tp.text_len = tlen;
@@ -262,18 +290,22 @@ static void lnv_wsb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
                 lnv_vec2(tr.x, bounds.y + fmaxf(0.0f, (bounds.h - st->tc.measured_h) * 0.5f)), tr, true, fg);
         }
 
-        if (bounds.w > btn_w + 8.0f && bounds.h >= 16.0f) {
-            lnv_canvas_fill_rect(canvas, lnv_rect(sep_x, bounds.y + 1.0f, 1.0f, fmaxf(0.0f, bounds.h - 2.0f)), &sp);
-            lnv_canvas_fill_rect(canvas, lnv_rect(btn_x + 1.0f, mid_y, btn_w - 2.0f, 1.0f), &sp);
+        if (g.has_steppers) {
+            LnvColor8 sep_c = lnv_w_theme_color_(self->ui, n, "color.border", lnv_color8(0xCBu, 0xD2u, 0xDCu, 0xFFu));
+            LnvPaint sp = lnv_paint_solid(lnv_w_color_with_alpha_(sep_c, 0.7f));
+            LnvColor8 ic_col = lnv_w_color_with_alpha_(fg, disabled ? 0.45f : 0.8f);
+            float icon_sz = fminf(10.0f, fmaxf(6.0f, fminf(g.btn_w - 2.0f, bounds.h * 0.34f)));
+            lnv_canvas_fill_rect(canvas, lnv_rect(g.sep_x, bounds.y + 1.0f, 1.0f, fmaxf(0.0f, bounds.h - 2.0f)), &sp);
+            lnv_canvas_fill_rect(canvas, lnv_rect(g.inc_rect.x + 1.0f, g.mid_y, fmaxf(0.0f, g.btn_w - 2.0f), 1.0f), &sp);
             lnv_w_draw_icon_(
                 canvas, "chevron-up",
-                lnv_rect(btn_x + (btn_w - icon_sz) * 0.5f, bounds.y + (bounds.h * 0.5f - icon_sz) * 0.5f,
-                         icon_sz, icon_sz),
+                lnv_rect(g.inc_rect.x + (g.inc_rect.w - icon_sz) * 0.5f,
+                         g.inc_rect.y + (g.inc_rect.h - icon_sz) * 0.5f, icon_sz, icon_sz),
                 ic_col);
             lnv_w_draw_icon_(
                 canvas, "chevron-down",
-                lnv_rect(btn_x + (btn_w - icon_sz) * 0.5f, mid_y + (bounds.h * 0.5f - icon_sz) * 0.5f,
-                         icon_sz, icon_sz),
+                lnv_rect(g.dec_rect.x + (g.dec_rect.w - icon_sz) * 0.5f,
+                         g.dec_rect.y + (g.dec_rect.h - icon_sz) * 0.5f, icon_sz, icon_sz),
                 ic_col);
         }
     }
@@ -288,16 +320,22 @@ static bool lnv_wsb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
 
     if (event->type == LNV_UI_EVENT_POINTER_DOWN && event->input != NULL &&
         event->input->u.pointer.button == LNV_BUTTON_LEFT) {
-        bool is_rtl = (n->layout_cache.direction == 2u);
-        bool in_stepper = is_rtl ? (event->position.x <= n->layout.bounds.x + 22.0f)
-                                 : (event->position.x >= n->layout.bounds.x + n->layout.bounds.w - 22.0f);
+        LnvWsbGeom_ g = lnv_wsb_compute_geom_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
+        bool hit_inc = g.has_steppers && lnv_wsb_pt_in_(event->position, g.inc_rect);
+        bool hit_dec = g.has_steppers && lnv_wsb_pt_in_(event->position, g.dec_rect);
         (void)lnv_node_focus(self->ui, self->node, LNV_FOCUS_POINTER);
-        if (in_stepper) {
-            float mid_y = n->layout.bounds.y + n->layout.bounds.h * 0.5f;
-            double delta = (event->position.y < mid_y) ? st->step : -st->step;
-            st->editing = false;
-            lnv_wsb_user_apply_(self->ui, self->node, st,
-                                lnv_wsb_round_decimals_(st->value + delta, st->decimals));
+        if (hit_inc || hit_dec) {
+            /* Re-resolve after focus in case focus handler mutated/destroyed the node. */
+            const LnvUiNode_ *n_cur = lnv_ui_get_node_(self->ui, self->node);
+            LnvUiSpinBoxState_ *st_cur = (n_cur != NULL && n_cur->widget_id == LNV_WIDGET_SPIN_BOX)
+                                             ? (LnvUiSpinBoxState_ *)n_cur->widget_state
+                                             : NULL;
+            if (st_cur != NULL && (n_cur->states & LNV_STATE_DISABLED) == 0u) {
+                double delta = hit_inc ? st_cur->step : -st_cur->step;
+                st_cur->editing = false;
+                lnv_wsb_user_apply_(self->ui, self->node, st_cur,
+                                    lnv_wsb_round_decimals_(st_cur->value + delta, st_cur->decimals));
+            }
         }
         return true;
     }
@@ -397,12 +435,11 @@ static void lnv_wsb_semantics_(const LnvWidgetSelf *self, LnvSemantics *out)
 
 static LnvRect lnv_wsb_step_btn_rect_(const LnvUi *ui, LnvNode node, uint32_t sub_id)
 {
-    LnvRect wb = lnv_node_window_bounds(ui, node);
-    float bw = wb.w > 22.0f ? 22.0f : wb.w * 0.5f;
-    float hh = wb.h * 0.5f;
-    float bx = wb.x + wb.w - bw;
-    if (sub_id == 1u) return lnv_rect(bx, wb.y, bw, hh);
-    if (sub_id == 2u) return lnv_rect(bx, wb.y + hh, bw, wb.h - hh);
+    const LnvUiNode_ *n = lnv_ui_get_node_(ui, node);
+    LnvWsbGeom_ g = lnv_wsb_compute_geom_(n, lnv_node_window_bounds(ui, node));
+    if (!g.has_steppers) return lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
+    if (sub_id == 1u) return g.inc_rect;
+    if (sub_id == 2u) return g.dec_rect;
     return lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
 }
 
@@ -491,14 +528,12 @@ static LnvResult lnv_wsb_sem_action_(const LnvWidgetSelf *self, uint32_t sub_id,
 static uint32_t lnv_wsb_sem_hit_test_sub_(const LnvWidgetSelf *self, LnvVec2 local_point)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
-    float w, h, btn_x;
+    LnvWsbGeom_ g;
     if (n == NULL) return 0u;
-    w = n->layout.bounds.w;
-    h = n->layout.bounds.h;
-    btn_x = w - (w > 22.0f ? 22.0f : w * 0.5f);
-    if (local_point.x >= btn_x && local_point.x <= w && local_point.y >= 0.0f && local_point.y <= h) {
-        return (local_point.y < h * 0.5f) ? 1u : 2u;
-    }
+    g = lnv_wsb_compute_geom_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
+    if (!g.has_steppers) return 0u;
+    if (lnv_wsb_pt_in_(local_point, g.inc_rect)) return 1u;
+    if (lnv_wsb_pt_in_(local_point, g.dec_rect)) return 2u;
     return 0u;
 }
 
