@@ -1089,7 +1089,8 @@ static double style_contrast_ratio_(LnvColor8 a, LnvColor8 b)
 }
 
 /* T5-UI-08 Part 2: Built-in Dark/Light/HighContrast themes satisfy WCAG AA text/accent contrast
- * and distinct 3-tier surface hierarchy (window.background != color.surface != color.surfaceSubtle). */
+ * (including interactive hover/pressed states for primary and danger buttons) and distinct 3-tier
+ * surface hierarchy (window.background != color.surface != color.surfaceSubtle). */
 static void test_builtin_theme_wcag_and_hierarchy(void)
 {
     LnvContextDesc cdesc = lnv_context_desc_default();
@@ -1097,12 +1098,17 @@ static void test_builtin_theme_wcag_and_hierarchy(void)
     static const LnvBuiltinTheme themes[3] = {
         LNV_BUILTIN_THEME_DARK, LNV_BUILTIN_THEME_LIGHT, LNV_BUILTIN_THEME_HIGH_CONTRAST
     };
-    size_t i;
+    static const char *const classes[2] = {"primary", "danger"};
+    size_t i, c;
 
     LNV_REQUIRE(lnv_context_create(&cdesc, &ctx) == LNV_OK);
     for (i = 0u; i < 3u; ++i) {
         LnvTheme *th = NULL;
-        LnvValue bg, surf, sub, txt, muted, acc, acc_txt, dng, ring, sel;
+        LnvValue bg, surf, sub, txt, muted, acc, acc_h, acc_p, acc_txt, dng, dng_h, dng_p, ring, sel;
+        LnvUi *ui = NULL;
+        LnvWidgetClassId panel_id = 0u, btn_id = 0u;
+        LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+
         LNV_REQUIRE(lnv_theme_create_builtin(ctx, themes[i], NULL, &th) == LNV_OK);
         LNV_CHECK_OK(lnv_theme_token(th, "window.background", &bg));
         LNV_CHECK_OK(lnv_theme_token(th, "color.surface", &surf));
@@ -1110,12 +1116,16 @@ static void test_builtin_theme_wcag_and_hierarchy(void)
         LNV_CHECK_OK(lnv_theme_token(th, "color.text", &txt));
         LNV_CHECK_OK(lnv_theme_token(th, "color.textMuted", &muted));
         LNV_CHECK_OK(lnv_theme_token(th, "color.accent", &acc));
+        LNV_CHECK_OK(lnv_theme_token(th, "color.accentHover", &acc_h));
+        LNV_CHECK_OK(lnv_theme_token(th, "color.accentPressed", &acc_p));
         LNV_CHECK_OK(lnv_theme_token(th, "color.accentText", &acc_txt));
         LNV_CHECK_OK(lnv_theme_token(th, "color.danger", &dng));
+        LNV_CHECK_OK(lnv_theme_token(th, "color.dangerHover", &dng_h));
+        LNV_CHECK_OK(lnv_theme_token(th, "color.dangerPressed", &dng_p));
         LNV_CHECK_OK(lnv_theme_token(th, "color.focusRing", &ring));
         LNV_CHECK_OK(lnv_theme_token(th, "color.list.selected", &sel));
 
-        /* WCAG AA/AAA text, accent, danger & focus ring contrast floors. */
+        /* WCAG AA/AAA text, accent, danger (default/hover/pressed) & focus ring contrast floors. */
         LNV_CHECK(style_contrast_ratio_(txt.u.color, bg.u.color) >= 7.0);
         LNV_CHECK(style_contrast_ratio_(txt.u.color, surf.u.color) >= 7.0);
         LNV_CHECK(style_contrast_ratio_(txt.u.color, sub.u.color) >= 7.0);
@@ -1123,8 +1133,88 @@ static void test_builtin_theme_wcag_and_hierarchy(void)
         LNV_CHECK(style_contrast_ratio_(muted.u.color, sub.u.color) >= 4.5);
         LNV_CHECK(style_contrast_ratio_(txt.u.color, sel.u.color) >= 4.5);
         LNV_CHECK(style_contrast_ratio_(acc_txt.u.color, acc.u.color) >= 4.5);
+        LNV_CHECK(style_contrast_ratio_(acc_txt.u.color, acc_h.u.color) >= 4.5);
+        LNV_CHECK(style_contrast_ratio_(acc_txt.u.color, acc_p.u.color) >= 4.5);
         LNV_CHECK(style_contrast_ratio_(acc_txt.u.color, dng.u.color) >= 4.5);
+        LNV_CHECK(style_contrast_ratio_(acc_txt.u.color, dng_h.u.color) >= 4.5);
+        LNV_CHECK(style_contrast_ratio_(acc_txt.u.color, dng_p.u.color) >= 4.5);
         LNV_CHECK(style_contrast_ratio_(ring.u.color, surf.u.color) >= 3.0);
+
+        /* Also verify actual resolved Button.primary / Button.danger rules in default, hover, pressed. */
+        {
+            LnvUiDesc ud = lnv_ui_desc_default();
+            ud.theme = th;
+            LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+        }
+        LNV_REQUIRE(register_styled_widgets(ui, &panel_id, &btn_id) == LNV_OK);
+        lnv_anim_driver_set_reduced_motion(lnv_ui_anim_driver(ui), true);
+        fi.width = 200.0f;
+        fi.height = 120.0f;
+        fi.content_scale = 1.0f;
+        fi.time_ns = 1000000000LL;
+        for (c = 0u; c < 2u; ++c) {
+            LnvNode btn = {0u};
+            LnvValue fg_v, bg_v;
+            LnvEvent ev;
+            LNV_REQUIRE(lnv_node_create(ui, btn_id, &btn) == LNV_OK);
+            LNV_CHECK_OK(lnv_node_add_class(ui, btn, classes[c]));
+            LNV_CHECK_OK(lnv_node_set_length(ui, btn, LNV_PROP_WIDTH, lnv_length_dp(120.0f)));
+            LNV_CHECK_OK(lnv_node_set_length(ui, btn, LNV_PROP_HEIGHT, lnv_length_dp(32.0f)));
+            LNV_CHECK_OK(lnv_node_append(ui, lnv_ui_root(ui), btn));
+
+            /* Default state */
+            fi.time_ns += 16000000LL;
+            LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+            LNV_CHECK_OK(lnv_ui_update(ui));
+            LNV_CHECK_OK(lnv_node_get(ui, btn, LNV_PROP_FOREGROUND, &fg_v));
+            LNV_CHECK_OK(lnv_node_get(ui, btn, LNV_PROP_BACKGROUND, &bg_v));
+            LNV_CHECK(fg_v.type == LNV_VALUE_COLOR);
+            LNV_CHECK(bg_v.type == LNV_VALUE_BRUSH && bg_v.u.brush.kind == LNV_PAINT_SOLID);
+            LNV_CHECK(style_contrast_ratio_(fg_v.u.color, bg_v.u.brush.color) >= 4.5);
+
+            /* Hover state */
+            memset(&ev, 0, sizeof(ev));
+            ev.type = LNV_EVENT_POINTER_MOVE;
+            ev.u.pointer.x = 20.0f;
+            ev.u.pointer.y = 16.0f;
+            LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+            fi.time_ns += 16000000LL;
+            LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+            LNV_CHECK_OK(lnv_ui_update(ui));
+            LNV_CHECK((lnv_node_states(ui, btn) & LNV_STATE_HOVER) != 0u);
+            LNV_CHECK_OK(lnv_node_get(ui, btn, LNV_PROP_FOREGROUND, &fg_v));
+            LNV_CHECK_OK(lnv_node_get(ui, btn, LNV_PROP_BACKGROUND, &bg_v));
+            LNV_CHECK(fg_v.type == LNV_VALUE_COLOR);
+            LNV_CHECK(bg_v.type == LNV_VALUE_BRUSH && bg_v.u.brush.kind == LNV_PAINT_SOLID);
+            LNV_CHECK(style_contrast_ratio_(fg_v.u.color, bg_v.u.brush.color) >= 4.5);
+
+            /* Pressed state */
+            memset(&ev, 0, sizeof(ev));
+            ev.type = LNV_EVENT_POINTER_DOWN;
+            ev.u.pointer.x = 20.0f;
+            ev.u.pointer.y = 16.0f;
+            ev.u.pointer.button = LNV_BUTTON_LEFT;
+            LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+            fi.time_ns += 16000000LL;
+            LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+            LNV_CHECK_OK(lnv_ui_update(ui));
+            LNV_CHECK((lnv_node_states(ui, btn) & LNV_STATE_PRESSED) != 0u);
+            LNV_CHECK_OK(lnv_node_get(ui, btn, LNV_PROP_FOREGROUND, &fg_v));
+            LNV_CHECK_OK(lnv_node_get(ui, btn, LNV_PROP_BACKGROUND, &bg_v));
+            LNV_CHECK(fg_v.type == LNV_VALUE_COLOR);
+            LNV_CHECK(bg_v.type == LNV_VALUE_BRUSH && bg_v.u.brush.kind == LNV_PAINT_SOLID);
+            LNV_CHECK(style_contrast_ratio_(fg_v.u.color, bg_v.u.brush.color) >= 4.5);
+
+            /* Release & clean up pointer state before next button class */
+            memset(&ev, 0, sizeof(ev));
+            ev.type = LNV_EVENT_POINTER_UP;
+            ev.u.pointer.x = 20.0f;
+            ev.u.pointer.y = 16.0f;
+            ev.u.pointer.button = LNV_BUTTON_LEFT;
+            LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+            lnv_node_destroy(ui, btn);
+        }
+        lnv_ui_destroy(ui);
 
         /* Dark & Light must maintain distinct canvas -> surface -> surfaceSubtle elevation steps. */
         if (themes[i] != LNV_BUILTIN_THEME_HIGH_CONTRAST) {

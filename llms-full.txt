@@ -540,12 +540,12 @@ Source: `include/lunivect/core/base.h`
 - `color.textMuted` (`Color`): `"#9AA6BAFF"`
 - `color.textDisabled` (`Color`): `"#707D92FF"`
 - `color.accent` (`Color`): `"#2F6FEBFF"`
-- `color.accentHover` (`Color`): `"#4380F5FF"`
-- `color.accentPressed` (`Color`): `"#2158C7FF"`
+- `color.accentHover` (`Color`): `"#255FD1FF"`
+- `color.accentPressed` (`Color`): `"#1B49A8FF"`
 - `color.accentText` (`Color`): `"#FFFFFFFF"`
 - `color.danger` (`Color`): `"#D9383AFF"`
-- `color.dangerHover` (`Color`): `"#E64B4DFF"`
-- `color.dangerPressed` (`Color`): `"#BC282AFF"`
+- `color.dangerHover` (`Color`): `"#C22C2EFF"`
+- `color.dangerPressed` (`Color`): `"#A52022FF"`
 - `color.focusRing` (`Color`): `"#60A5FAFF"`
 - `color.scrim` (`Color`): `"#00000099"`
 - `color.splitter` (`Color`): `"#2C3442FF"`
