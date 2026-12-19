@@ -62,6 +62,9 @@ typedef struct LnvPlatformBackendIface {
     LnvResult (*window_coord_frame)(const LnvPlatform *p, const LnvPlatformWindow *w,
                                     int32_t *out_origin_x, int32_t *out_origin_y, float *out_coord_scale);
     LnvResult (*display_info_ex)(LnvPlatform *p, uint32_t index, LnvDisplayInfoEx *out);
+    /* Optional additions (RFC-0026 §2.3): cross-window IME area refresh & backend-aligned clock. */
+    LnvResult (*window_update_text_input_area)(LnvPlatform *p, LnvPlatformWindow *w, LnvRect caret);
+    int64_t (*now_ns)(const LnvPlatform *p);
 } LnvPlatformBackendIface;
 
 struct LnvPlatformWindow {
@@ -79,6 +82,11 @@ struct LnvPlatformWindow {
     bool modal;
     bool native_lost;                  /* parent destroy could not detach native child; handle is dead */
     bool detach_losing;                /* transient iterative mark during lnv_platform_window_destroy */
+    /* Cross-window IME session state (RFC-0026 §2.3) */
+    bool text_input_active;
+    uint64_t text_input_epoch;
+    int64_t text_input_started_ns;
+    LnvRect last_caret_dip;
     LnvNativeSurface surface;
     LnvSystemCursor cursor;
     LnvPlatformHitTestFn hit_test_fn;
@@ -94,6 +102,8 @@ typedef struct LnvQueuedEvent_ {
     LnvEvent event;
     size_t str_offset;
     uint32_t str_count;                /* 1 for text/editing/drop with text, path_count for dialogs */
+    uint64_t ime_epoch;                /* RFC-0026 §2.3: snapshot of target window's text_input_epoch */
+    bool has_ime_epoch;                /* true for TEXT_INPUT / TEXT_EDITING queued events */
 } LnvQueuedEvent_;
 
 typedef struct LnvRawInputState_ {
@@ -130,6 +140,9 @@ struct LnvPlatform {
     bool has_host;
     LnvPlatformWindow *windows;
     uint32_t next_window_id;
+    /* Cross-window IME coordinator (RFC-0026 §2.3): single active window & monotonic session epoch */
+    uint32_t active_text_input_window_id;
+    uint64_t next_text_input_epoch;
     /* event queue */
     LnvVec queue;                      /* LnvQueuedEvent_ */
     size_t head;
@@ -156,6 +169,10 @@ LnvResult lnv_platform_queue_event_(LnvPlatform *p, const LnvEvent *ev, const ch
 bool lnv_platform_queue_empty_(const LnvPlatform *p);
 LnvPlatformWindow *lnv_platform_find_window_(const LnvPlatform *p, uint32_t id);
 void lnv_platform_drop_window_events_(LnvPlatform *p, uint32_t window_id);
+/* Cross-window IME helpers (RFC-0026 §2.3). */
+void lnv_platform_close_window_ime_(LnvPlatform *p, LnvPlatformWindow *w, bool notify_backend);
+bool lnv_platform_ime_accept_backend_event_(LnvPlatform *p, LnvPlatformWindow *w, int64_t event_ts_ns,
+                                            bool *out_should_stop_stale);
 /* The wait used by backends without their own: sleeps until lnv_platform_wake or the timeout. */
 void lnv_platform_wait_wake_(LnvPlatform *p, int64_t timeout_ns);
 void lnv_platform_signal_wake_(LnvPlatform *p);

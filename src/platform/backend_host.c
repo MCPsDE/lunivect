@@ -80,6 +80,12 @@ static LnvResult lnv_host_set_text_input(LnvPlatform *p, LnvPlatformWindow *w, b
     return p->host.set_text_input(p->host.user, w->id, enabled, caret);
 }
 
+static LnvResult lnv_host_update_text_input_area(LnvPlatform *p, LnvPlatformWindow *w, LnvRect caret)
+{
+    if (p->host.set_text_input == NULL) return LNV_ERR_UNSUPPORTED;
+    return p->host.set_text_input(p->host.user, w->id, true, caret);
+}
+
 static LnvResult lnv_host_set_cursor(LnvPlatform *p, LnvPlatformWindow *w, LnvSystemCursor cursor)
 {
     if (p->host.set_cursor == NULL) {
@@ -145,6 +151,8 @@ static const LnvPlatformBackendIface lnv_host_iface_ = {
     NULL,   /* window_display_id */
     NULL,   /* window_coord_frame */
     NULL,   /* display_info_ex */
+    lnv_host_update_text_input_area,
+    NULL,   /* now_ns: host uses lnv_time_now_ns() */
 };
 
 LnvResult lnv_platform_host_init_(LnvPlatform *p)

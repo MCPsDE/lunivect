@@ -78,6 +78,7 @@ typedef struct LnvSdlDialogResult_ {
 } LnvSdlDialogResult_;
 
 static LnvSdl_ *lnv_sdl_(LnvPlatform *p) { return (LnvSdl_ *)p->be_state; }
+static const LnvSdl_ *lnv_sdl_const_(const LnvPlatform *p) { return (const LnvSdl_ *)p->be_state; }
 static LnvSdlWindow_ *lnv_sdl_win_(const LnvPlatformWindow *w) { return (LnvSdlWindow_ *)w->backend; }
 
 static LnvResult lnv_sdl_fail_(const LnvPlatform *p, LnvResult r, const char *what)
@@ -192,6 +193,41 @@ static int64_t lnv_sdl_time_(LnvPlatform *p, Uint64 sdl_ns)
     return sdl_ns != 0 ? (int64_t)sdl_ns + lnv_sdl_(p)->clock_offset : lnv_time_now_ns();
 }
 
+static int64_t lnv_sdl_now_ns_(const LnvPlatform *p)
+{
+    return (int64_t)SDL_GetTicksNS() + lnv_sdl_const_(p)->clock_offset;
+}
+
+static int lnv_sdl_clamp_coord_i32_(double v)
+{
+    if (!(v == v)) return 0;
+    if (v > 1000000.0) return 1000000;
+    if (v < -1000000.0) return -1000000;
+    return (int)llround(v);
+}
+
+static SDL_Rect lnv_sdl_caret_to_rect_(LnvSdlWindow_ *sw, LnvRect caret)
+{
+    float f = lnv_sdl_window_coords_per_dip_(sw);
+    SDL_Rect r;
+    r.x = lnv_sdl_clamp_coord_i32_((double)caret.x * (double)f);
+    r.y = lnv_sdl_clamp_coord_i32_((double)caret.y * (double)f);
+    r.w = lnv_sdl_clamp_coord_i32_((double)caret.w * (double)f);
+    r.h = lnv_sdl_clamp_coord_i32_((double)caret.h * (double)f);
+    if (r.w < 0) r.w = 0;
+    if (r.h < 0) r.h = 0;
+    return r;
+}
+
+static LnvResult lnv_sdl_update_text_input_area(LnvPlatform *p, LnvPlatformWindow *w, LnvRect caret)
+{
+    LnvSdlWindow_ *sw = lnv_sdl_win_(w);
+    SDL_Rect r;
+    if (sw == NULL || sw->win == NULL) return LNV_ERR_IO;
+    r = lnv_sdl_caret_to_rect_(sw, caret);
+    return SDL_SetTextInputArea(sw->win, &r, 0) ? LNV_OK : lnv_sdl_fail_(p, LNV_ERR_IO, "SDL_SetTextInputArea");
+}
+
 static LnvPlatformWindow *lnv_sdl_window_by_sdl_id_(LnvPlatform *p, SDL_WindowID id)
 {
     SDL_Window *win = SDL_GetWindowFromID(id);
@@ -249,6 +285,10 @@ static void lnv_sdl_report_size_(LnvPlatform *p, LnvPlatformWindow *w, Uint64 sd
             }
             f = lnv_sdl_window_coords_per_dip_(sw);
         }
+        /* RFC-0026 §2.3 #6: refresh IME candidate area when coords_per_dip changes without pumping. */
+        if (w->text_input_active) {
+            (void)lnv_sdl_update_text_input_area(p, w, w->last_caret_dip);
+        }
     }
     scale = SDL_GetWindowDisplayScale(sw->win);
     (void)SDL_GetWindowSize(sw->win, &cw, &ch);
@@ -264,6 +304,9 @@ static void lnv_sdl_report_size_(LnvPlatform *p, LnvPlatformWindow *w, Uint64 sd
         ev.u.window.scale = scale;
         (void)lnv_platform_queue_event_(p, &ev, NULL, 0);
         sw->last_scale = scale;
+        if (w->text_input_active) {
+            (void)lnv_sdl_update_text_input_area(p, w, w->last_caret_dip);
+        }
     }
     if (dw != sw->last_w || dh != sw->last_h || pw != sw->last_pw || ph != sw->last_ph) {
         ev.type = LNV_EVENT_WINDOW_RESIZED;
@@ -363,10 +406,14 @@ static void lnv_sdl_translate_(LnvPlatform *p, const SDL_Event *e)
             ev.type = LNV_EVENT_WINDOW_EXPOSED;
             break;
         case SDL_EVENT_WINDOW_MOVED: {
-            float f = lnv_sdl_coords_per_dip_(lnv_sdl_win_(w)->win);
+            LnvSdlWindow_ *sw = lnv_sdl_win_(w);
+            float f = lnv_sdl_window_coords_per_dip_(sw);
             ev.type = LNV_EVENT_WINDOW_MOVED;
             ev.u.window.x = (int32_t)((float)e->window.data1 / f);
             ev.u.window.y = (int32_t)((float)e->window.data2 / f);
+            if (w->text_input_active) {
+                (void)lnv_sdl_update_text_input_area(p, w, w->last_caret_dip);
+            }
             break;
         }
         case SDL_EVENT_WINDOW_RESIZED:
@@ -417,13 +464,36 @@ static void lnv_sdl_translate_(LnvPlatform *p, const SDL_Event *e)
         ev.u.key.mods = lnv_sdl_mods_(e->key.mod);
         ev.u.key.repeat = e->key.repeat;
         break;
-    case SDL_EVENT_TEXT_INPUT:
+    case SDL_EVENT_TEXT_INPUT: {
+        bool should_stop_stale = false;
         w = lnv_sdl_window_by_sdl_id_(p, e->text.windowID);
+        if (w == NULL) return;
+        if (!lnv_platform_ime_accept_backend_event_(p, w, ev.timestamp_ns, &should_stop_stale)) {
+            if (should_stop_stale) {
+                LnvSdlWindow_ *sw = lnv_sdl_win_(w);
+                if (sw != NULL && sw->win != NULL && SDL_TextInputActive(sw->win)) {
+                    (void)SDL_StopTextInput(sw->win);
+                }
+            }
+            return;
+        }
         ev.type = LNV_EVENT_TEXT_INPUT;
         str = e->text.text;
         break;
-    case SDL_EVENT_TEXT_EDITING:
+    }
+    case SDL_EVENT_TEXT_EDITING: {
+        bool should_stop_stale = false;
         w = lnv_sdl_window_by_sdl_id_(p, e->edit.windowID);
+        if (w == NULL) return;
+        if (!lnv_platform_ime_accept_backend_event_(p, w, ev.timestamp_ns, &should_stop_stale)) {
+            if (should_stop_stale) {
+                LnvSdlWindow_ *sw = lnv_sdl_win_(w);
+                if (sw != NULL && sw->win != NULL && SDL_TextInputActive(sw->win)) {
+                    (void)SDL_StopTextInput(sw->win);
+                }
+            }
+            return;
+        }
         ev.type = LNV_EVENT_TEXT_EDITING;
         str = e->edit.text;
         ev.u.editing.cursor = lnv_sdl_utf8_offset_(e->edit.text, e->edit.start);
@@ -432,6 +502,7 @@ static void lnv_sdl_translate_(LnvPlatform *p, const SDL_Event *e)
                 lnv_sdl_utf8_offset_(e->edit.text + ev.u.editing.cursor, e->edit.length);
         }
         break;
+    }
     case SDL_EVENT_MOUSE_MOTION:
         if (e->motion.which == SDL_TOUCH_MOUSEID || e->motion.which == SDL_PEN_MOUSEID) return;   /* see FINGER/PEN */
         w = lnv_sdl_window_by_sdl_id_(p, e->motion.windowID);
@@ -1115,21 +1186,20 @@ static LnvResult lnv_sdl_set_fullscreen(LnvPlatform *p, LnvPlatformWindow *w, bo
 
 static LnvResult lnv_sdl_set_text_input(LnvPlatform *p, LnvPlatformWindow *w, bool enabled, LnvRect caret)
 {
-    SDL_Window *win = lnv_sdl_win_(w)->win;
+    LnvSdlWindow_ *sw = lnv_sdl_win_(w);
+    SDL_Window *win = sw->win;
     if (enabled) {
-        float f = lnv_sdl_coords_per_dip_(win);
-        SDL_Rect r;
-        r.x = (int)(caret.x * f);
-        r.y = (int)(caret.y * f);
-        r.w = (int)(caret.w * f + 0.5f);
-        r.h = (int)(caret.h * f + 0.5f);
+        SDL_Rect r = lnv_sdl_caret_to_rect_(sw, caret);
         /*
          * `caret` is the caret rectangle itself (full line height), not a wider text-box rect.
          * Passing cursor=0 anchors the OS candidate window at r.x (caret.x) and uses r as the
          * exclusion area so the candidate window sits below the line without covering composition.
          */
         if (!SDL_SetTextInputArea(win, &r, 0)) return lnv_sdl_fail_(p, LNV_ERR_IO, "SDL_SetTextInputArea");
-        if (!SDL_StartTextInput(win)) return lnv_sdl_fail_(p, LNV_ERR_IO, "SDL_StartTextInput");
+        if (!w->text_input_active || !SDL_TextInputActive(win)) {
+            if (!SDL_StartTextInput(win)) return lnv_sdl_fail_(p, LNV_ERR_IO, "SDL_StartTextInput");
+        }
+        sw->last_coords_per_dip = lnv_sdl_window_coords_per_dip_(sw);
         return LNV_OK;
     }
     return SDL_StopTextInput(win) ? LNV_OK : lnv_sdl_fail_(p, LNV_ERR_IO, "SDL_StopTextInput");
@@ -1694,6 +1764,8 @@ static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     lnv_sdl_window_display_id,
     lnv_sdl_window_coord_frame,
     lnv_sdl_display_info_ex,
+    lnv_sdl_update_text_input_area,
+    lnv_sdl_now_ns_,
 };
 
 LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)
