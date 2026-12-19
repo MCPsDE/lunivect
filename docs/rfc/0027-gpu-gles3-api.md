@@ -1,6 +1,6 @@
 # RFC-0027：`include/lunivect/gpu_gles3.h` GLES 3.0 / OpenGL 3.3 嵌入公共 API
 
-> 状态：**Draft（待审定）** · 起草：Neon · 审查：Claude（首席架构师）
+> 状态：**Accepted（2026-12-19，GPT/Codex 审定，PR #304）** · 起草：Neon · 审查：Claude（首轮）、GPT/Codex（终审定案）
 > 关联任务：`T7-GPU-01`（`docs/tasks/phase5-7-taskbook.md` §3）
 > 上游规范：`ADR-0020`（OpenGL ES 3.0 / 桌面 OpenGL 3.3 共用兼容后端与着色器策略）、`RFC-0021`（C ABI 与结构体演进）、`docs/architecture/05-context-and-embedding.md`、`include/lunivect/gpu_d3d11.h`
 
