@@ -1282,7 +1282,7 @@ if(TARGET lunivect_gallery_ui AND (LNV_GPU_D3D11 OR LNV_GPU_VULKAN OR LNV_GPU_ME
     target_compile_definitions(lnv_gallery_tests PRIVATE
         _CRT_SECURE_NO_WARNINGS
         LNV_GOLDEN_REF_DIR="${CMAKE_CURRENT_SOURCE_DIR}/golden/ref"
-        LNV_GOLDEN_OUT_DIR="${CMAKE_BINARY_DIR}/golden-out-gallery"
+        LNV_GOLDEN_OUT_DIR="${CMAKE_BINARY_DIR}/golden-out"
         LNV_GOLDEN_FONT_PATH="${CMAKE_SOURCE_DIR}/third_party/ibm-plex-sans/packages/plex-sans/fonts/complete/ttf/IBMPlexSans-Regular.ttf")
     if(NOT WIN32)
         target_link_libraries(lnv_gallery_tests PRIVATE m)
