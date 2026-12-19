@@ -668,7 +668,8 @@ bool lnv_json_str_is_clean_id(const LnvJsonVal *v, size_t max_bytes)
     if (v->u.str.len == 0u || (size_t)v->u.str.len > max_bytes || v->u.str.data == NULL) return false;
     if (strlen(v->u.str.data) != (size_t)v->u.str.len) return false; /* reject embedded NUL */
     for (i = 0u; i < (size_t)v->u.str.len; ++i) {
-        if ((unsigned char)v->u.str.data[i] < 0x20u) return false;
+        unsigned char c = (unsigned char)v->u.str.data[i];
+        if (c < 0x20u || c == 0x7Fu) return false;
     }
     return true;
 }
@@ -768,7 +769,7 @@ LnvResult lnv_json_write_f64(LnvStrBuf *buf, double v)
     size_t len = 0u;
     LnvResult r;
     if (buf == NULL || !isfinite(v)) return LNV_ERR_INVALID_ARGUMENT;
-    r = lnv_format_f64(v, 9, tmp, sizeof(tmp), &len);
+    r = lnv_format_f64(v, 17, tmp, sizeof(tmp), &len);
     if (r != LNV_OK) return r;
     return lnv_strbuf_append(buf, lnv_str_make(tmp, len));
 }
