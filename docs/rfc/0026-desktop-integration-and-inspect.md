@@ -1,6 +1,6 @@
 # RFC-0026：桌面平台集成补齐与运行时检查器（`Lunivect::Inspect`）公共 API
 
-- **状态**：Draft（待审定；本 PR 不修改任何公共头文件，不提前锁定未定案符号）
+- **状态**：Draft（待终审与负责人裁定 OQ-1；`OQ-2`/`OQ-3`/`OQ-4` 审查者已原则同意方案 A；本 PR 不修改任何公共头文件，不提前锁定未定案符号）
 - **作者**：Neon
 - **审查者**：GPT/Codex（代理首席架构师） / Claude
 - **日期**：2026-12-19
@@ -17,13 +17,13 @@
 
 1. **桌面平台集成补齐（`T5-PLAT-01`）**：
    - 多窗口管理元数据（位置读写、最小/最大尺寸约束、窗口图标、置顶、父子/模态/工具窗所有权）、**多显示器混合 DPI 坐标契约**与**跨窗口 IME 协调**；
-   - 多格式 MIME 剪贴板（任意 MIME 字节读写、格式查询与列表、图片便捷封装、宿主后端扩展与不可信输入上限）；
-   - 对外 OS 级拖放（文件、文本与自定义 MIME 载荷，明确跨同步/异步原生拖拽循环的 **MIME 数据与回调生命周期**，并与 `RFC-0023` §2.7.1 `DockSpace` 进程内拖放严格划界）；
-   - 可选系统托盘（封装已入库 SDL3 `SDL_CreateTray` 与声明式托盘菜单）；
-   - 系统偏好自动跟随（高对比度、强调色、减少动画）、系统 BCP-47 Locale 与默认文字方向（LTR/RTL）查询及 `LnvApp` 联动；
-   - **macOS 原生全局 `NSMenu` 是否提前至 1.0 的方案分析与定案点**（§7 / OQ-1）。
+   - 多格式 MIME 剪贴板（任意 MIME 字节读写、格式查询与列表、BMP 图片便捷封装、宿主后端扩展与不可信输入上限）；
+   - 对外 OS 级拖放（文件、文本与自定义 MIME 载荷，明确跨同步/异步原生拖拽循环的 **MIME 载荷与释放线程生命周期**，并与 `RFC-0023` §2.7.1 `DockSpace` 进程内拖放严格划界）；
+   - 可选系统托盘（封装已入库 SDL3 `SDL_CreateTray` 与声明式原子更新菜单）；
+   - 系统偏好自动跟随（高对比度、强调色、减少动画）、系统 BCP-47 Locale 与默认文字方向（LTR/RTL，严格对齐 `text.h` 常量值与脚本子标签优先）及 `LnvApp` 联动；
+   - **macOS 原生全局 `NSMenu` 是否提前至 1.0 的方案分析与开放问题（OQ-1，保留负责人最终裁定）**。
 2. **运行时 UI 检查器与调试叠加层（`T5-DEV-01`，`Lunivect::Inspect`）**：
-   - 可在编译期完全裁剪（`LNV_ENABLE_INSPECT`）的独立诊断模块 `Lunivect::Inspect`，支持布局盒模型/裁剪/脏区/焦点链/语义高亮叠加层、帧性能与渲染/内存 HUD、只读控件树 JSON 快照导出与自动布局/无障碍 lint，并严格遵守 `docs/security/01-threat-model.md` T12 安全边界。
+   - 可在编译期完全裁剪（`LNV_ENABLE_INSPECT`）的独立诊断模块 `Lunivect::Inspect`，支持布局盒模型/裁剪/脏区/焦点链/语义高亮叠加层、帧性能与渲染/内存 HUD、只读控件树 JSON 快照导出与自动布局/无障碍 lint，并严格落实密码字段脱敏与 `docs/security/01-threat-model.md` T12 安全边界。
 
 ### 1.2 明确非目标（留 1.x 或其他 RFC）
 
@@ -32,13 +32,13 @@
 - **IME 重新转换（Reconversion）**：依赖各 OS 私有输入法协议，按 `17-gaps.md` #13 留 1.x；
 - **移动端平台能力**（安全区、软键盘高度/输入类型提示、触觉、屏幕方向、移动无障碍）：归 `T7-RFC-01`（`RFC-0025`）；
 - **完整 `.ftl`/`.po` 翻译引擎与本地化日期/数字格式化**：沿用 `RFC-0015` OQ-4 与 `17-gaps.md` #14/#15 留 1.x；
-- **统一脚手架 CLI（`lunivect new/doctor/inspect`）**：留 1.x（`17-gaps.md` #17），1.0 先交付进程内 C API、叠加层与快照导出（见 OQ-4）。
+- **统一脚手架 CLI（`lunivect new/doctor/inspect`）与本地 IPC 服务**：留 1.x（`17-gaps.md` #17，OQ-4 原则同意方案 A）。
 
 ### 1.3 模块边界与依赖（对齐 `tools/checks/modules.json`）
 
 | 模块 / CMake 目标 | `modules.json` 键 | CMake 开关 | 公共头文件 | 严格依赖边 |
 |---|---|---|---|---|
-| `Lunivect::Platform` | `platform` | 始终启用 | `include/lunivect/platform.h` | `core`（**不新增** `image` 或其他依赖边） |
+| `Lunivect::Platform` | `platform` | 始终启用 | `include/lunivect/platform.h` | `core`（**不新增** `image` 或 `text` 依赖边） |
 | `Lunivect::App` | `app` | 始终启用 | `include/lunivect/app.h` | `platform`, `ui`；可选 `layout` |
 | `Lunivect::Inspect` | `inspect`（已在 `modules.json` 登记） | `LNV_ENABLE_INSPECT`（Debug 默认 `ON`，**Release 默认 `OFF`**） | `include/lunivect/inspect.h`（新增） | `ui`（传递 `render2d`/`text`/`animation`/`gpu`/`core`；**绝不依赖 `app` 或 `platform`**） |
 
@@ -47,34 +47,57 @@
 
 ### 1.4 `RFC-0021` ABI 兼容约束（零破坏）
 
-1. **禁止向无 `size` 的稳定结构体追加字段**：
+1. **禁止修改无 `size` 稳定结构体或既有稳定函数/事件语义**：
    - 既有 `LnvPlatformCaps`（`platform.h:93`）与 `LnvDisplayInfo`（`platform.h:335`）均为 `@stability stable` 且**不含 `uint32_t size` 字段**；本 RFC **严禁修改两者布局**，改为新增带 `uint32_t size` 首字段的 `LnvPlatformCapsEx` 与 `LnvDisplayInfoEx` 及对应 `*_ex` 查询函数。
+   - 既有 `LNV_EVENT_WINDOW_MOVED`（`include/lunivect/core/event.h:31`、`src/platform/backend_sdl3.c:257-258`）保持 **DIP 坐标语义完全不变**，绝不改为虚拟桌面坐标。
+   - 既有 `void lnv_platform_destroy(LnvPlatform *platform)`（`platform.h:117`）签名与返回类型保持 `void` 不变。
 2. **仅对带 `size` 结构体尾部追加并保持 `*_SIZE_1_0` 冻结**：
-   - `LnvPlatformWindowDesc`、`LnvWindowDesc`、`LnvAppDesc`、`LnvPlatformHostServices` 均以 `uint32_t size` 开头；实现必须通过 `LNV_DESC_HAS` 读取新尾字段，缺省时保持 1.0 原有行为；`LNV_PLATFORM_HOST_SERVICES_SIZE_1_0`（`platform.h:55`）**保持冻结不变**。
+   - `LnvPlatformWindowDesc`、`LnvWindowDesc`、`LnvAppDesc`、`LnvPlatformHostServices` 均以 `uint32_t size` 开头；实现必须通过 `LNV_DESC_HAS` 读取新尾字段，缺省时按下列明确默认值回退；`LNV_PLATFORM_HOST_SERVICES_SIZE_1_0`（`platform.h:55`）**保持冻结不变**。
 3. **数组元素结构体约定（`RFC-0021` §3 第 ③ 类）**：
-   - `LnvPlatformIcon`、`LnvClipboardItem`、`LnvTrayMenuItem`、`LnvInspectLintIssue` 均作为数组元素传递，按 `RFC-0021` §3 第 ③ 类**不带 `size` 字段**；`experimental` 期间可修订，在 `TR-ADR-01` 转 `stable` 时冻结布局。所有带 `size` 的描述符/查询结构体均配 `LNV_INLINE *_default()` 辅助函数。
-4. **`LnvEvent` 联合体尺寸不变**：
-   - 既有 `LnvEvent`（`include/lunivect/core/event.h:205`）受 `LnvPointerEventData`（64 位下 56 字节、对齐 8）决定尺寸；本 RFC 新增的 `LnvDragOutEventData`（24 字节、对齐 8）与 `LnvTrayEventData`（12 字节、对齐 4）均严格小于等于 56 字节且对齐不超过 8，`sizeof(LnvEvent)` 与 `alignof(LnvEvent)` 保持完全不变（由 `test_abi_layout.c` 锁定）。
+   - `LnvPlatformIcon`、`LnvClipboardItem`、`LnvTrayMenuItem`、`LnvInspectLintIssue` 均作为数组元素传递，按 `RFC-0021` §3 第 ③ 类**不带 `size` 字段**；`experimental` 期间可修订，在 `TR-ADR-01` 转 `stable` 时冻结布局。所有带 `size` 的描述符/查询结构体均配 `LNV_INLINE *_default()` 辅助函数，并在下文显式写明各字段默认值。
+4. **`LnvEvent` 联合体尺寸不变与新增字段名**：
+   - 既有 `LnvEvent`（`include/lunivect/core/event.h:205`）受 `LnvPointerEventData`（64 位下 56 字节、对齐 8）决定尺寸；本 RFC 在 `LnvEvent::u` 中仅新增两个命名成员：
+     - `LnvDragOutEventData drag_out;`（24 字节、对齐 8，对应 `LNV_EVENT_DRAG_OUT_COMPLETE = 0x505u`）；
+     - `LnvTrayEventData tray;`（12 字节、对齐 4，对应 `LNV_EVENT_TRAY_ACTIVATED = 0x603u`）。
+   - `LNV_EVENT_SYSTEM_PREFS_CHANGED = 0x103u` 与 `LNV_EVENT_LOCALE_CHANGED = 0x104u` 不增加联合体成员。`sizeof(LnvEvent)` 与 `alignof(LnvEvent)` 保持完全不变（由 `test_abi_layout.c` 锁定）。
+5. **非 `LnvResult` 查询函数契约**：
+   - 所有返回 `bool` 或 `uint32_t` 的查询函数（`is_always_on_top`、`has_format`、`window_display_id`、`tray_id`、`default_text_direction`、`locale_text_direction`、`inspect_flags`、`inspect_selected_node`）**绝不承诺返回 `LNV_ERR_UNSUPPORTED`**，而是在对应函数注释中明确给出 `NULL`/错线程/不支持时的确定性回退值（与既有 `lnv_platform_window_is_maximized` 对齐）。
 
 ---
 
 ## 2. 多窗口元数据、多显示器混合 DPI 与跨窗口 IME（`T5-PLAT-01`）
 
-### 2.1 扩展能力查询与窗口元数据 API（`include/lunivect/platform.h`）
+### 2.1 扩展能力查询、描述符尾字段与窗口元数据 API（`include/lunivect/platform.h`、`app.h`）
+
+#### 描述符尾部扩展与精确默认值
+
+1. **`LnvPlatformWindowDesc`（`platform.h:174`，通过 `LNV_DESC_HAS` 读取）尾部新增字段**：
+   ```c
+   LnvPlatformWindow *parent;  /* 默认 NULL：无父窗；借用，供 MODAL / UTILITY 窗口使用 */
+   int32_t min_width;          /* 默认 0：最小客户区宽（DIP，0 = 不限） */
+   int32_t min_height;         /* 默认 0：最小客户区高（DIP，0 = 不限） */
+   int32_t max_width;          /* 默认 0：最大客户区宽（DIP，0 = 不限） */
+   int32_t max_height;         /* 默认 0：最大客户区高（DIP，0 = 不限） */
+   ```
+   - 同步新增内联默认初始化器 `LNV_INLINE LnvPlatformWindowDesc lnv_platform_window_desc_default(void)`（`size = sizeof(LnvPlatformWindowDesc)`、`title = "Lunivect"`、`width = 800`、`height = 600`、`flags = LNV_PLATFORM_WINDOW_RESIZABLE`、其余字段全零/`NULL`）。
+2. **`LnvWindowDesc`（`app.h:204`，通过 `LNV_DESC_HAS` 读取）尾部新增同语义字段**（`lnv_window_desc_default()` 全部置零/`NULL`）：
+   ```c
+   LnvWindow *parent;          /* 默认 NULL */
+   int32_t min_width;          /* 默认 0（DIP） */
+   int32_t min_height;         /* 默认 0（DIP） */
+   int32_t max_width;          /* 默认 0（DIP） */
+   int32_t max_height;         /* 默认 0（DIP） */
+   ```
+3. **增量窗口标志位（`platform.h`）**：
+   ```c
+   #define LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP 0x40u  /* 窗口置顶 */
+   #define LNV_PLATFORM_WINDOW_MODAL         0x80u  /* 应用模态窗；无 parent 时 create 返回 INVALID_ARGUMENT */
+   #define LNV_PLATFORM_WINDOW_UTILITY       0x100u /* 工具/浮动面板提示（供 DockSpace 浮动窗隐藏任务栏按钮） */
+   ```
+
+#### 扩展能力与窗口元数据函数（`@stability experimental`）
 
 ```c
-/* 增量窗口标志位（不改变既有 0x01u..0x20u 值） */
-#define LNV_PLATFORM_WINDOW_ALWAYS_ON_TOP 0x40u /* 窗口置顶 */
-#define LNV_PLATFORM_WINDOW_MODAL         0x80u /* 相对 parent 的应用模态窗；无 parent 返回 INVALID_ARGUMENT */
-#define LNV_PLATFORM_WINDOW_UTILITY       0x100u /* 工具/浮动面板提示（供 DockSpace 浮动窗隐藏任务栏按钮） */
-
-/* LnvPlatformWindowDesc 尾部增量字段（通过 LNV_DESC_HAS 读取，0/NULL 表示未设置） */
-/*   LnvPlatformWindow *parent;            // 借用；所属父窗，供模态/工具窗使用 */
-/*   int32_t min_width, min_height;        // 客户区最小尺寸（DIP，0 = 不限） */
-/*   int32_t max_width, max_height;        // 客户区最大尺寸（DIP，0 = 不限） */
-
-/* LnvWindowDesc（app.h）同步在尾部追加同语义字段：LnvWindow *parent; min/max_width/height。 */
-
 typedef struct LnvPlatformCapsEx {
     uint32_t size;              /* = sizeof(LnvPlatformCapsEx) */
     bool window_position;       /* get/set_position 与 client<->desktop 坐标转换可用（Wayland 为 false） */
@@ -88,7 +111,17 @@ typedef struct LnvPlatformCapsEx {
     bool system_locale;         /* 系统 Locale 查询可用 */
 } LnvPlatformCapsEx;
 
+/* 默认值：size = sizeof(LnvPlatformCapsEx)，所有 bool 字段均为 false。 */
 LNV_INLINE LnvPlatformCapsEx lnv_platform_caps_ex_default(void);
+
+/**
+ * Query extended platform capabilities into `*out_caps` (caller sets `out_caps->size`).
+ * @thread platform-thread
+ * @ownership Borrows `platform` and writes `*out_caps` (only fields within `out_caps->size`).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL or size < sizeof(uint32_t)), or LNV_ERR_WRONG_THREAD.
+ *         On error `*out_caps` is untouched.
+ * @stability experimental
+ */
 LNV_API LnvResult lnv_platform_caps_ex(const LnvPlatform *platform, LnvPlatformCapsEx *out_caps);
 
 typedef struct LnvPlatformIcon {
@@ -101,52 +134,127 @@ typedef struct LnvPlatformIcon {
 #define LNV_PLATFORM_MAX_ICON_DIM    1024u
 #define LNV_PLATFORM_MAX_ICON_BYTES  (16u * 1024u * 1024u)
 
+/**
+ * Query window position in virtual desktop coordinates (§2.2).
+ * @thread platform-thread
+ * @ownership Borrows `window`; writes optional `*out_x` / `*out_y` (at least one non-NULL).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED (Wayland / host),
+ *         or LNV_ERR_IO. On error outputs are untouched.
+ * @stability experimental
+ */
 LNV_API LnvResult lnv_platform_window_get_position(const LnvPlatformWindow *window,
                                                    int32_t *out_x, int32_t *out_y);
-LNV_API LnvResult lnv_platform_window_set_position(LnvPlatformWindow *window,
-                                                   int32_t x, int32_t y);
+
+/**
+ * Move window to `(x, y)` in virtual desktop coordinates (§2.2).
+ * @thread platform-thread
+ * @ownership Borrows `window`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED (Wayland / host), or LNV_ERR_IO.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_platform_window_set_position(LnvPlatformWindow *window, int32_t x, int32_t y);
+
+/**
+ * Set minimum client-area size in DIP (`0` clears that axis). Rejects negative values or `min > max`.
+ * @thread platform-thread
+ * @ownership Borrows `window`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (state unchanged), LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
+ * @stability experimental
+ */
 LNV_API LnvResult lnv_platform_window_set_min_size(LnvPlatformWindow *window,
                                                    int32_t min_w_dip, int32_t min_h_dip);
+
+/**
+ * Set maximum client-area size in DIP (`0` clears that axis). Rejects negative values or `max < min`.
+ * @thread platform-thread
+ * @ownership Borrows `window`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (state unchanged), LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
+ * @stability experimental
+ */
 LNV_API LnvResult lnv_platform_window_set_max_size(LnvPlatformWindow *window,
                                                    int32_t max_w_dip, int32_t max_h_dip);
+
+/**
+ * Set multi-resolution window icons (`icons == NULL && count == 0` restores default icon).
+ * Validates all images (count <= 8, each 1..1024, overflow-checked total bytes <= 16 MiB) before mutating.
+ * @thread platform-thread
+ * @ownership Borrows `window` and `icons`; pixels are deep-copied before return.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OVERFLOW,
+ *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
+ * @stability experimental
+ */
 LNV_API LnvResult lnv_platform_window_set_icon(LnvPlatformWindow *window,
                                                const LnvPlatformIcon *icons, uint32_t count);
+
+/**
+ * Toggle always-on-top state on `window`.
+ * @thread platform-thread
+ * @ownership Borrows `window`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
+ * @stability experimental
+ */
 LNV_API LnvResult lnv_platform_window_set_always_on_top(LnvPlatformWindow *window, bool on_top);
+
+/**
+ * Return whether `window` is currently always-on-top.
+ * @thread platform-thread
+ * @ownership Borrows `window`.
+ * @return true if always-on-top; false on NULL, wrong thread, or unsupported backend.
+ * @stability experimental
+ */
 LNV_API bool      lnv_platform_window_is_always_on_top(const LnvPlatformWindow *window);
+
+/**
+ * Set or clear (`parent == NULL`) parent ownership. Rejects self-parenting, cross-platform parents,
+ * and ancestor cycles. Clearing `parent` automatically clears modal state first.
+ * Destroying a parent window detaches surviving children (clearing their parent & modal state, warning in Debug).
+ * @thread platform-thread
+ * @ownership Borrows `window` and `parent` (non-owning ownership link).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
+ * @stability experimental
+ */
 LNV_API LnvResult lnv_platform_window_set_parent(LnvPlatformWindow *window,
                                                  LnvPlatformWindow *parent);
+
+/**
+ * Enable or disable application-modal behavior relative to `window`'s parent.
+ * Enabling modal when `window` has no parent returns LNV_ERR_PRECONDITION.
+ * @thread platform-thread
+ * @ownership Borrows `window`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_PRECONDITION, LNV_ERR_WRONG_THREAD,
+ *         LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
+ * @stability experimental
+ */
 LNV_API LnvResult lnv_platform_window_set_modal(LnvPlatformWindow *window, bool modal);
+
+/**
+ * Return the current display ID containing `window`'s center (matches LnvDisplayInfoEx::id).
+ * @thread platform-thread
+ * @ownership Borrows `window`.
+ * @return Non-zero display ID, or `0u` on NULL, wrong thread, or unsupported/headless backend.
+ * @stability experimental
+ */
 LNV_API uint32_t  lnv_platform_window_display_id(const LnvPlatformWindow *window);
 ```
 
-**核心语义与错误规则**：
-- **线程与所有权**：全部为 `@thread platform-thread`（`LnvApp` 侧透传或直接使用 `lnv_window_platform(w)`）；所有入参均为借用，图标像素缓冲在调用期间深拷贝。
-- **父子/模态生命周期与防环**：
-  - `parent == window` 或设置后形成祖先环 → 返回 `LNV_ERR_INVALID_ARGUMENT`；
-  - `set_modal(w, true)` 时若 `w` 没有 `parent` → 返回 `LNV_ERR_PRECONDITION`；取消 `parent`（`set_parent(w, NULL)`）前自动解除模态（遵循 `SDL_SetWindowModal(false)` 后再 `SDL_SetWindowParent(NULL)` 的 SDL3 要求）；
-  - 若宿主先销毁父窗而仍有子窗存活：`lnv_platform_window_destroy` 在销毁父窗前遍历清理所有子窗的 `parent` 指针与模态状态，避免悬空指针（Debug 下记录警告日志）。
-- **尺寸约束校验**：`min_w_dip < 0` 或 `min_h_dip < 0` 返回 `LNV_ERR_INVALID_ARGUMENT`；`0` 表示解除该轴约束；若同时设置了非零 `min` 与 `max` 且 `min > max`，返回 `LNV_ERR_INVALID_ARGUMENT` 且不改变旧约束。
-- **窗口图标上限**：`count == 0` 且 `icons == NULL` 清除自定义图标恢复默认；否则校验 `count <= 8`，每张图 `1..1024`，用 `lnv_mul_overflow_size` 计算字节数且总字节数 `<= 16 MiB`；在 SDL3 后端以首张图建 `SDL_Surface` 并用 `SDL_AddSurfaceAlternateImage` 挂接多分辨率变体（HiDPI 任务栏/标题栏自动挑选）；macOS/Wayland 不支持逐窗图标时按 SDL3 行为降级或返回 `LNV_ERR_UNSUPPORTED`（并在 `caps_ex.window_icon` 诚实报告）。
-- **Wayland 位置降级**：Wayland 协议禁止客户端读写全局窗口坐标；`get_position` / `set_position` 均明确返回 `LNV_ERR_UNSUPPORTED` 且 `caps_ex.window_position == false`，`DockSpace` 浮动窗与测试必须按 `caps_ex.window_position` 优雅降级，绝不静默返回 `(0, 0)` 伪造成功。
+### 2.2 多显示器混合 DPI 坐标契约（保留既有 `WINDOW_MOVED` DIP 语义）
 
-### 2.2 多显示器混合 DPI 坐标契约
+现有 `src/platform/backend_sdl3.c:1084` 在非 macOS 平台上直接将 `SDL_GetDisplayBounds` 的原点 `b.x / scale`、`b.y / scale` 除以各自显示器的 `scale`。在**混合 DPI 多屏**配置下（例如主屏 1920×1080 @ 100% 位于 `[0, 1920)`，副屏 3840×2160 @ 200% 位于 `[1920, 5760)`），把副屏原点 `1920` 除以副屏自身 `scale = 2.0` 会得出 `960`，导致两个显示器逻辑矩形在虚拟桌面上**重叠**。
 
-现有 `src/platform/backend_sdl3.c:1084` 在非 macOS 平台上直接将 `SDL_GetDisplayBounds` 的原点 `b.x / scale`、`b.y / scale` 除以各自显示器的 `scale`。在**混合 DPI 多屏**配置下（例如主屏 1920×1080 @ 100% 位于 `[0, 1920)`，副屏 3840×2160 @ 200% 位于 `[1920, 5760)`），把副屏原点 `1920` 除以副屏自身 `scale = 2.0` 会得出 `960`，导致两个显示器逻辑矩形在虚拟桌面上**重叠**，进而破坏跨屏浮动窗口定位与跨视口命中测试。
-
-为在不破坏 `LnvDisplayInfo` 既有 ABI 的前提下彻底消除混合 DPI 漂移，本 RFC 明确定义**三套坐标空间**与新查询接口：
+为在不破坏 `LnvDisplayInfo` 与 `LNV_EVENT_WINDOW_MOVED` 既有 `stable` ABI/语义的前提下彻底消除混合 DPI 漂移，本 RFC 明确定义**三套坐标空间**：
 
 | 坐标空间 | 适用接口 | 单位与语义 |
 |---|---|---|
-| **1. 窗口局部 DIP** | `window_size`、`min/max_size`、指针事件 `x/y`、IME `caret`、`LnvUiViewportMetrics` | 相对**该窗口自身**客户区左上角，按**该窗口独立 `content_scale`** 换算物理像素（`px = round(dip * content_scale)`）。多窗口绝不共享单一全局缩放比。 |
-| **2. 物理像素** | `window_pixel_size`、`LnvAppFrame::width/height`、交换链尺寸 | 该窗口后端缓冲的实际光栅像素。 |
-| **3. 虚拟桌面坐标（Desktop Coords）** | `window_get/set_position`、`LNV_EVENT_WINDOW_MOVED`、`LnvDisplayInfoEx::desktop_bounds`、`client_to_desktop` / `desktop_to_client` | 操作系统/SDL3 统一虚拟桌面坐标空间（Windows/X11 为虚拟桌面物理像素，macOS 为 Cocoa 全局逻辑点，Wayland 为 `UNSUPPORTED`），**保持各显示器拓扑邻接不重叠**。 |
+| **1. 窗口局部 DIP** | `window_size`、`min/max_size`、指针事件 `x/y`、IME `caret`、`LnvUiViewportMetrics`、**既有 `LNV_EVENT_WINDOW_MOVED`（`event.h:31`、`backend_sdl3.c:257-258`，保持 DIP 语义不变）** | 相对**该窗口自身**客户区左上角（`WINDOW_MOVED` 维持既有按该窗 `coords_per_dip` 换算的 DIP 坐标），按**该窗口独立 `content_scale`** 换算物理像素。多窗口绝不共享单一全局缩放比。 |
+| **2. 物理像素** | `window_pixel_size`、`LnvAppFrame::width/height`、交换链尺寸、`LnvDisplayInfoEx::pixel_w/h` | 该窗口后端缓冲或显示器的实际光栅像素。 |
+| **3. 虚拟桌面坐标（Desktop Coords）** | **新增** `window_get/set_position`、`LnvDisplayInfoEx::desktop_x/y/w/h`、`client_to_desktop` / `desktop_to_client` | OS/SDL3 统一虚拟桌面整数坐标空间（Windows/X11 为虚拟桌面像素，macOS 为 Cocoa 全局点，Wayland 为 `UNSUPPORTED`），**保持各显示器拓扑邻接不重叠**；允许负坐标（如副屏位于主屏左侧或上方）。 |
 
 ```c
 typedef struct LnvDisplayInfoEx {
     uint32_t size;                    /* = sizeof(LnvDisplayInfoEx) */
     uint32_t id;
     char name[64];
-    int32_t desktop_x, desktop_y;     /* 虚拟桌面原点（OS 屏幕坐标，邻接显示器不重叠） */
+    int32_t desktop_x, desktop_y;     /* 虚拟桌面原点（OS 屏幕坐标，可为负，邻接显示器不重叠） */
     int32_t desktop_w, desktop_h;     /* 虚拟桌面宽高（同坐标空间） */
     int32_t usable_x, usable_y;       /* 排除任务栏/Dock 的可用区域原点 */
     int32_t usable_w, usable_h;
@@ -157,81 +265,135 @@ typedef struct LnvDisplayInfoEx {
     bool primary;                     /* 是否主显示器 */
 } LnvDisplayInfoEx;
 
+/* 默认值：size = sizeof(LnvDisplayInfoEx)，content_scale = 1.0f，coord_scale = 1.0f，其余为 0 / false / ""。 */
 LNV_INLINE LnvDisplayInfoEx lnv_display_info_ex_default(void);
+
+/**
+ * Query extended display geometry and mixed-DPI scaling metadata.
+ * @thread platform-thread
+ * @ownership Borrows `platform`; writes `*out_info` within `out_info->size`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL, size too small, or index >= display_count),
+ *         LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO. On error `*out_info` is untouched.
+ * @stability experimental
+ */
 LNV_API LnvResult lnv_platform_display_info_ex(LnvPlatform *platform, uint32_t index,
                                                LnvDisplayInfoEx *out_info);
 
-/* 窗口局部 DIP <-> 虚拟桌面坐标的显式转换（消除跨混合 DPI 屏的手动乘除误算；Wayland 返回 UNSUPPORTED） */
+/**
+ * Convert window-local DIP coordinates to integer virtual desktop coordinates.
+ * @thread platform-thread
+ * @ownership Borrows `window`; writes optional `*out_desktop_x` / `*out_desktop_y` (at least one non-NULL).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL or non-finite local_x_dip/local_y_dip),
+ *         LNV_ERR_OVERFLOW (converted coordinate outside [INT32_MIN, INT32_MAX]),
+ *         LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED (Wayland / host without position), or LNV_ERR_IO.
+ *         On error outputs are untouched.
+ * @stability experimental
+ */
 LNV_API LnvResult lnv_platform_window_client_to_desktop(const LnvPlatformWindow *window,
                                                         float local_x_dip, float local_y_dip,
                                                         int32_t *out_desktop_x, int32_t *out_desktop_y);
+
+/**
+ * Convert integer virtual desktop coordinates to window-local DIP coordinates.
+ * @thread platform-thread
+ * @ownership Borrows `window`; writes optional `*out_local_x_dip` / `*out_local_y_dip` (at least one non-NULL).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD,
+ *         LNV_ERR_UNSUPPORTED (Wayland / host without position), or LNV_ERR_IO.
+ *         On error outputs are untouched.
+ * @stability experimental
+ */
 LNV_API LnvResult lnv_platform_window_desktop_to_client(const LnvPlatformWindow *window,
                                                         int32_t desktop_x, int32_t desktop_y,
                                                         float *out_local_x_dip, float *out_local_y_dip);
 ```
 
-**跨混合 DPI 屏拖拽窗口时的状态机（100% ↔ 150% ↔ 200%）**：
-1. 窗口跨越显示器边界导致 OS 变更 DPI 时，Platform 按序投递 `LNV_EVENT_WINDOW_SCALE_CHANGED`（含新 `scale`）与 `LNV_EVENT_WINDOW_RESIZED`（含新 `width/height` DIP 与 `pixel_width/pixel_height`）；
-2. `LnvApp` 收到后仅针对**该窗口**：
-   - 更新其 `LnvUiViewportMetrics::content_scale`（无论是主视口还是 `DockSpace` 次级视口）；
-   - 按新物理像素尺寸重建该窗口的 GPU 交换链（不影响其他窗口交换链）；
-   - 在下次绘制该窗口时以该窗口的 `content_scale` 光栅化字形与矢量路径（`Render2D` / `Text` 字形图集按 `(face, size_px, scale_bucket)` 独立缓存，支持同时在 100% 主屏与 200% 副屏清晰渲染）；
-   - 若该窗口当前开启了 IME 输入，按新 `coords_per_dip = scale / density` 重新提交 `SDL_SetTextInputArea`（见 §2.3）。
-3. `DockSpace` 跨视口拖拽（`RFC-0023` §2.7.1）使用 `client_to_desktop` / `desktop_to_client` 在主窗与不同 DPI 的浮动窗之间转换指针坐标，避免跨屏时停靠引导框偏移。
+**舍入、有限值、溢出与往返误差契约**：
+1. **有限值与溢出**：`client_to_desktop` 拒绝 `NaN`/`Inf`（`LNV_ERR_INVALID_ARGUMENT`）；内部在 `double` 精度计算 `v = (double)win_desktop_origin + (double)local_dip * (double)coord_scale`，若 `v < (double)INT32_MIN || v > (double)INT32_MAX` 返回 `LNV_ERR_OVERFLOW` 且不改写输出。
+2. **负坐标对称舍入**：对正数与负数统一采用 **向远离零四舍五入（round half away from zero：`v >= 0.0 ? floor(v + 0.5) : ceil(v - 0.5)`，等价 C99/C17 `llround`）**，避免 `(int32_t)` 向零截断导致左置负坐标副屏出现 1 像素方向偏移。
+3. **允许误差（非精确往返）**：分数缩放（如 125% / 150%）下浮点 DIP 与整数桌面坐标不可能逐比特精确往返；契约保证 `client_to_desktop` → `desktop_to_client` 的单次往返误差不超过 **`0.5f / coord_scale + 1e-4f` DIP**（即至多 0.5 个整数桌面坐标单位）；反向 `desktop_to_client` → `client_to_desktop` 误差不超过 **1 个桌面坐标单位**。
+4. **跨混合 DPI 屏拖拽状态机（100% ↔ 150% ↔ 200%）**：收到 `LNV_EVENT_WINDOW_SCALE_CHANGED` 与 `LNV_EVENT_WINDOW_RESIZED` 后，`LnvApp` 仅更新该窗口对应的 `LnvUiViewportMetrics::content_scale`、重建该窗交换链、按独立 `(face, size_px, scale_bucket)` 光栅化字形，并按 §2.3 同步该窗 IME 候选框坐标。
 
 ### 2.3 跨窗口 IME 协调（衔接 `RFC-0023` §2.7.1）
 
-多窗口（含 `LnvApp` 多独立 `LnvWindow` 与 `DockSpace` 单 `LnvUi` 多视口浮动窗）下的系统输入法必须满足以下 5 条不变量：
+多窗口（含 `LnvApp` 多独立 `LnvWindow` 与 `DockSpace` 单 `LnvUi` 多视口浮动窗）下的输入法必须满足以下 6 条契约，且**全过程禁止在事件处理/焦点回调内重入泵取 OS 事件**：
 
-1. **进程内单活跃输入法窗口不变量**：同一时刻全进程至多只有一个 `LnvPlatformWindow` 处于 OS `text_input_enabled == true` 状态。`LnvPlatform` 内部记录 `active_text_input_window_id`；当调用 `lnv_platform_window_set_text_input(win_B, true, caret)` 且已有另一窗口 `win_A` 处于开启状态时，Platform 自动先对 `win_A` 调用 `SDL_StopTextInput(win_A)` 再开启 `win_B`，杜绝两个原生窗口同时滞留系统候选框。
-2. **跨窗口焦点切换时的组合串收口**：
-   - 当 OS 焦点离开窗口 A（`LNV_EVENT_WINDOW_FOCUS_LOST`）或 `LnvUi` 活动视口从 A 切到 B（`lnv_ui_set_active_viewport`）时：
-     - 先让 OS 交付已入队的最终 `LNV_EVENT_TEXT_INPUT` 提交（不抢先清空事件队列）；
-     - 随后若旧焦点控件仍有未提交组合串，`LnvUi` 取消/清理旧控件组合态，并通过 `LnvUiHostServices::set_text_input_viewport(user, vp_A, false, {0})` 关闭窗口 A 的系统输入法；
-     - 仅当窗口 B 的新焦点控件为可编辑控件（`TextField` / `TextArea` / `SpinBox` 编辑态 / `CodeEditor`）时，再调用 `set_text_input_viewport(user, vp_B, true, caret_dip_B)` 开启窗口 B 的输入法。
-3. **每窗口独立 DPI 的候选框定位**：
-   - `caret` 始终以**目标窗口局部 DIP**传入；`backend_sdl3` 按目标窗口自身的 `coords_per_dip = SDL_GetWindowDisplayScale(win) / SDL_GetWindowPixelDensity(win)` 换算为 SDL 窗口坐标后调用 `SDL_SetTextInputArea(win, &rect, 0)`；
-   - 若目标窗口在组合输入期间触发 `LNV_EVENT_WINDOW_SCALE_CHANGED` 或 `LNV_EVENT_WINDOW_MOVED`，`LnvPlatform` / `LnvApp` 使用该窗口最近一次缓存的 `last_caret_dip` 按新 `coords_per_dip` 重新调用 `SDL_SetTextInputArea`，防止跨屏拖动窗口后候选框停留在旧屏或错误缩放处。
-4. **组合输入路由归属**：
-   - `LNV_EVENT_TEXT_INPUT` 与 `LNV_EVENT_TEXT_EDITING` 均携带 `window_id`；`LnvApp` 将其路由至对应 `LnvWindow` / `LnvViewportId`；在 `DockSpace` 多视口下按 `RFC-0023` §2.7.1 第 3 条送达当前全局 `focused_node`。
-   - 收到非当前激活窗口的迟到 `TEXT_EDITING`（窗口切换竞态）时，若长度为空则静默忽略，非空且不匹配当前活跃窗口则丢弃并关闭该旧窗口的输入法，避免幽灵组合串污染错误文本框。
-5. **Embedded `host` 后端一致**：既有 `LnvPlatformHostServices::set_text_input(user, window_id, enabled, caret)` 已带 `window_id`，零破坏兼容多窗口宿主。
+1. **进程内单活跃输入法窗口与会话代数（`text_input_epoch`）**：
+   - `LnvPlatform` 维护全局 `uint32_t active_text_input_window_id` 与单调递增的 `uint64_t next_text_input_epoch`；每个 `LnvPlatformWindow` 保存 `bool text_input_active`、`uint64_t text_input_epoch` 与 `LnvRect last_caret_dip`。
+   - 调用 `lnv_platform_window_set_text_input(win_B, true, caret)` 时，若已有另一窗口 `win_A` 处于活跃态，Platform 先对 `win_A` 调用 `SDL_StopTextInput(win_A)`、清零 `win_A->text_input_active` 并推进 `win_A->text_input_epoch`，再为 `win_B` 分配新的 `text_input_epoch` 并启用 `SDL_StartTextInput(win_B)`。
+   - **队列级会话标签（不改公共 `LnvEvent`）**：在 `src/platform/platform_internal.h` 的内部结构 `LnvQueuedEvent_` 中记录 `uint64_t ime_epoch`（仅对 `LNV_EVENT_TEXT_INPUT` / `LNV_EVENT_TEXT_EDITING` 有效，入队时快照目标窗口当前的 `text_input_epoch`）。
+2. **焦点离开与提交截止点（Commit Cutoff）**：
+   - 严禁在 `WINDOW_FOCUS_LOST` 处理器内重入调用 `SDL_PumpEvents` / `lnv_platform_poll_event` 强行拉取系统事件。
+   - **截止点前**：已在事件队列中排在 `LNV_EVENT_WINDOW_FOCUS_LOST(A)` 之前的 `LNV_EVENT_TEXT_INPUT(A)` 按 FIFO 顺序正常交付给窗口 A。
+   - **截止点**：当 `LNV_EVENT_WINDOW_FOCUS_LOST(A)` 被交付（或 `LNV_EVENT_WINDOW_FOCUS_GAINED(B)` / `lnv_ui_set_active_viewport(..., vp_B)` / `set_text_input(A, false)` 被执行）时，窗口 A 的 IME 会话立即关闭（`A->text_input_active = false`，推进 `A->text_input_epoch`），`LnvUi` 取消/清空窗口 A 焦点控件的未提交组合串，并经 `LnvUiHostServices::set_text_input_viewport(user, vp_A, false, {0})` 关闭 A 的 OS 输入法。
+3. **迟到 `TEXT_INPUT` 与迟到 `TEXT_EDITING` 一律按归属丢弃（绝不串入窗口 B）**：
+   - `LnvPlatform` 交付事件前以及 `LnvApp` 路由事件时，同时校验 `LNV_EVENT_TEXT_INPUT` 与 `LNV_EVENT_TEXT_EDITING`：
+     - 若目标窗口不存在、`ev.window_id != active_text_input_window_id`、目标窗口 `text_input_active == false`，**或内部 `queued.ime_epoch != win->text_input_epoch`**，则**BOTH 迟到 `TEXT_INPUT` 与迟到 `TEXT_EDITING` 均静默丢弃**，绝不送入窗口 B 或当前聚焦的其他控件；若对应旧窗口仍存活且 OS 仍发送非空 `TEXT_EDITING`，额外调用一次 `SDL_StopTextInput(old_win)`（不泵事件）。
+4. **快速 `A → B → A` 切换归属**：
+   - `A` 首次获焦时拥有 `epoch = 1`；切至 `B` 后 `A` 关闭并推进为 `epoch = 2`（`B` 得 `epoch = 3`）；用户快速切回 `A` 时，若 `A` 的可编辑控件重新开启 IME，`A` 获得全新的 `epoch = 4`。
+   - 任何在 `A` 首次会话期间产生但迟到的 `TEXT_INPUT` / `TEXT_EDITING`（携带 `ime_epoch == 1`）因 `1 != 4` 被精确丢弃，不会错误注入到第二次回到 `A` 后的新编辑上下文中。
+5. **组合期间销毁窗口（`lnv_platform_window_destroy`）**：
+   - 若被销毁窗口是当前 `active_text_input_window_id`，先调用 `SDL_StopTextInput(win)` 并清零 `active_text_input_window_id`；`lnv_platform_window_destroy` 既有逻辑随后清掉队列中全部属于该 `window_id` 的待交付事件（含 `TEXT_INPUT`/`TEXT_EDITING`），杜绝悬空路由。
+6. **组合期间 DPI 变化与窗口移动**：
+   - 收到 `LNV_EVENT_WINDOW_SCALE_CHANGED` 或 `LNV_EVENT_WINDOW_MOVED` 时，若该窗口 `text_input_active == true`，Platform 直接按该窗口更新后的 `coords_per_dip = SDL_GetWindowDisplayScale(win) / SDL_GetWindowPixelDensity(win)` 与缓存的 `last_caret_dip` 重算 `SDL_Rect` 并调用 `SDL_SetTextInputArea(win, &r, 0)`（不泵事件、不中断正在进行的组合串）。
+   - Embedded `host` 后端既有 `LnvPlatformHostServices::set_text_input(user, window_id, enabled, caret)` 同样纳入上述单活跃窗与 `ime_epoch` 校验逻辑。
 
 ---
 
 ## 3. 多格式 MIME 剪贴板（`T5-PLAT-01`，`17-gaps.md` #5）
 
-### 3.1 设计原则与安全上限（威胁模型 T13）
+### 3.1 语法、去重与安全上限（威胁模型 T13）
 
-- 保留既有 `lnv_platform_clipboard_set_text` / `lnv_platform_clipboard_get_text`（`@stability stable`）语义与行为完全不变。
-- 底层基于已入库 SDL3 的 `SDL_SetClipboardData` / `SDL_GetClipboardData` / `SDL_HasClipboardData` / `SDL_GetClipboardMimeTypes` / `SDL_ClearClipboardData`（`third_party/SDL3/include/SDL3/SDL_clipboard.h`）。
-- **硬性不可信输入上限**：
-  - `#define LNV_CLIPBOARD_MAX_MIME_TYPES 64u`（单次写入最多提供 64 种 MIME 格式）；
-  - `#define LNV_CLIPBOARD_MAX_MIME_LEN 128u`（每个 MIME 字符串须为合法 ASCII `type/subtype` 令牌，不含控制字符与空白）；
-  - `#define LNV_CLIPBOARD_MAX_BYTES (64u * 1024u * 1024u)`（单次读/写总载荷上限 64 MiB，超限返回 `LNV_ERR_LIMIT_EXCEEDED`）。
-- **写路径采用深拷贝快照（无悬空回调风险）**：调用 `lnv_platform_clipboard_set_data` 时，Platform 深拷贝全部 MIME 名称与字节缓冲至自身持有的不可变快照，并通过内部 `SDL_ClipboardDataCallback` 与 `SDL_ClipboardCleanupCallback` 服务 OS；调用返回后宿主可立即释放入参缓冲；若后续重新写入剪贴板或调用 `lnv_platform_destroy`，旧快照由清理回调确定性释放（避免 `SDL_Quit` 或应用退出时悬空回调 UAF）。
-- **读路径原子返回（防 TOCTOU）**：避免"先查长度再读数据"两步之间外部程序覆盖剪贴板的竞态；`lnv_platform_clipboard_get_data` 单次原子读取，使用 `LnvContext` 分配器分配结果缓冲（带安全上限校验），由 `lnv_platform_clipboard_free` 释放。
+- 保留既有 `lnv_platform_clipboard_set_text` / `lnv_platform_clipboard_get_text`（`@stability stable`）语义不变。
+- **MIME 令牌与参数语法**（对齐 RFC 6838 / RFC 9110，兼容带参数的 `text/plain;charset=utf-8`）：
+  - 合法格式：`<type>/<subtype>` 后可接零个或多个 `;<key>=<value>` 参数（如 `"text/plain;charset=utf-8"`、`"image/bmp"`、`"image/png"`、`"application/x-lunivect-nodes"`）；
+  - 字符约束：总长度 `1..LNV_CLIPBOARD_MAX_MIME_LEN`（128 字节）；`<type>`、`<subtype>`、参数 `<key>` 必须为非空 ASCII `tchar`；参数 `<value>` 允许可见 ASCII（`0x21..0x7E`，禁止 CR/LF/NUL/控制字符）；仅允许 `;` 后紧跟可选单个空格 `0x20`；非法语法一律返回 `LNV_ERR_INVALID_ARGUMENT`。
+- **去重规则**：
+  - `set_data` 时对入参 `items[0..count-1]` 做规范化比较（`type/subtype` 与参数键按 ASCII 大小写不敏感、去掉 `;` 后可选单空格）；若存在重复 MIME，返回 `LNV_ERR_INVALID_ARGUMENT`（原子拒绝，不静默覆盖）；
+  - `list_formats` 返回前对 OS 上报的 MIME 列表做同样规范化去重。
+- **硬性上限与实际生效边界（诚实标注 SDL3 限制）**：
+  - `#define LNV_CLIPBOARD_MAX_MIME_TYPES   64u`（单次写入最多 64 种格式）；
+  - `#define LNV_CLIPBOARD_MAX_MIME_LEN     128u`（单条 MIME 名称上限）；
+  - `#define LNV_CLIPBOARD_MAX_BYTES        (64u * 1024u * 1024u)`（64 MiB 载荷上限）；
+  - `#define LNV_CLIPBOARD_MAX_LIST_FORMATS 256u`、`#define LNV_CLIPBOARD_MAX_LIST_BYTES (32u * 1024u)`（`list_formats` 最多收录 256 条且总输出 ≤ 32 KiB；超出的条目与超长非法条目静默跳过，防止恶意外部进程宣告海量格式导致 OOM）。
+  - **64 MiB 限额在不同层的真实边界**：
+    - **写路径（`set_data`）**：在 Lunivect 分配任何快照内存或调用 SDL 之前严格校验总字节数 `<= 64 MiB`（超限直接返回 `LNV_ERR_LIMIT_EXCEEDED`）；
+    - **读路径（`get_data`）**：
+      - `host` 后端：将 `max_bytes = LNV_CLIPBOARD_MAX_BYTES` 显式传入宿主回调，宿主在分配前拦截超限；
+      - `sdl3` 后端：**`SDL_GetClipboardData(mime_type, &size)` 的 `size` 是输出参数**，SDL3 会先在其内部以 `SDL_malloc` 读取 OS 剪贴板数据后才返回 `size`。因此 64 MiB 上限在 **Lunivect 收到 `SDL_GetClipboardData` 返回后立即生效**：若 `sdl_size > LNV_CLIPBOARD_MAX_BYTES`，Lunivect 立即 `SDL_free(raw)` 并返回 `LNV_ERR_LIMIT_EXCEEDED`，不向 `LnvContext` 分配器拷贝、不把超大数据交给调用方或图片解码器；**不宣称该限额能阻止 SDL3 内部临时预分配**。
+- **写快照与原子读**：`set_data` 深拷贝全部载荷至平台快照供 `SDL_ClipboardDataCallback` 使用（OQ-3 原则同意方案 A）；`get_data` 单次原子读取并拷贝至 `LnvContext` 分配器，由 `lnv_platform_clipboard_free` 释放。
 
-### 3.2 图片剪贴板与模块依赖隔离（遵守 `modules.json` 与威胁模型 T5）
+### 3.2 图片剪贴板（BMP 文件头 vs 裸 DIB、行序/步长/Alpha 与平台降级，OQ-2 原则同意方案 A）
 
-`tools/checks/modules.json` 规定 `platform` 仅依赖 `core`，**不依赖 `image`**；同时威胁模型 T5 规定 PNG/JPEG 等复杂图片解码必须隔离在 `Lunivect::Image` 中（带 `fuzz_image_png`），不得在 `Platform` 内复制一套 PNG 解码器。因此采用分层职责：
+严格遵守 `tools/checks/modules.json`（`platform` 仅依赖 `core`，**不新增 `platform -> image` 边**）与威胁模型 T5（PNG/JPEG 复杂解码隔离在 `Lunivect::Image`）：
 
-1. **`Lunivect::Platform` 提供通用 MIME 读写 + 无压缩 BMP/DIB（`image/bmp`）轻量 RGBA8 便捷封装**：
-   - 通用 MIME 支持任意 `image/png`、`image/bmp`、`text/html`、`text/uri-list`、`application/x-*` 原始字节；
-   - `lnv_platform_clipboard_set_image_rgba8` / `lnv_platform_clipboard_get_image_rgba8` 以 `image/bmp`（32 位 BGRA DIB，固定头部、零第三方依赖、严格 `lnv_mul_overflow_size` 边界校验并配 **`fuzz_clipboard_bmp`**）实现跨 Windows/Linux/macOS（SDL3 原生支持 `image/bmp` 与系统位图互转）无压缩位图互通；
-   - 若剪贴板仅含 `image/png` 而无 `image/bmp`，`get_image_rgba8` 返回 `LNV_ERR_UNSUPPORTED`（或调用方直接 `get_data("image/png")` 交给 `Lunivect::Image` 的 `lnv_image_decode` 解码）；`Lunivect::App`（或调用方同时链接 `Image` 时）可提供优先 `image/png`、回退 `image/bmp` 的组合路径，**不引入 `platform -> image` 新依赖边**（见 OQ-2）。
+1. **BMP 文件头 vs 裸 DIB 的区分（已核对 `third_party/SDL3/src/video/windows/SDL_windowsclipboard.c:187-190,372-395`）**：
+   - MIME `image/bmp` 载荷为**完整 BMP 文件格式**（14 字节 `BITMAPFILEHEADER` 魔数 `"BM"` + DIB 信息头 + 像素数组），**不是**缺少 14 字节文件头的裸 Win32 `CF_DIB`/`CF_DIBV5` 内存块；
+   - 在 Windows 上，SDL3 的 `WIN_ConvertBMPtoDIB` / `WIN_ConvertDIBtoBMP` 在 `image/bmp` 与系统 `CF_DIB`/`CF_DIBV5` 之间自动剥离/补回 14 字节 `BITMAPFILEHEADER`。
+   - `lnv_platform_clipboard_set_image_rgba8` 写出标准 14 字节 `BITMAPFILEHEADER` + 124 字节 `BITMAPV5HEADER`（`BI_BITFIELDS`、32bpp BGRA 掩码、自底向上 `biHeight > 0` 以获最广第三方兼容、4 字节对齐步长 `width * 4`），并通过 `image/bmp` 提交至 SDL3；
+   - `lnv_platform_clipboard_get_image_rgba8` 读取 `image/bmp`：
+     - **支持**：14 字节 `BITMAPFILEHEADER` + `BITMAPINFOHEADER`(40B) / `BITMAPV4HEADER`(108B) / `BITMAPV5HEADER`(124B)，未压缩 `BI_RGB`（24bpp / 32bpp）与 `BI_BITFIELDS`（32bpp）；
+     - **拒绝**：裸无文件头 DIB、RLE/JPEG/PNG 压缩、调色板/1/4/8/16bpp、畸形偏移返回 `LNV_ERR_INVALID_DATA` 或 `LNV_ERR_UNSUPPORTED`；
+     - **行方向与 `INT32_MIN` 防护**：同时支持自底向上（`biHeight > 0`）与自顶向下（`biHeight < 0`），取绝对值前拦截 `biHeight == INT32_MIN`；
+     - **步长与溢出校验**：行步长 `stride = ((width * bpp + 31u) / 32u) * 4u`，全部乘法与 `bfOffBits + stride * height` 均用 `lnv_mul_overflow_size` / `lnv_add_overflow_size` 校验；宽高限于 `1..16384`，解码后 RGBA8 总字节数 `<= LNV_CLIPBOARD_MAX_BYTES`；
+     - **Alpha 语义**：24bpp 统一置 `A = 255`；`BI_BITFIELDS` 32bpp 当 `bV5AlphaMask != 0` 时保留 straight alpha，为 0 时置 `A = 255`；`BI_RGB` 32bpp 若所有像素 `A == 0`（旧 Win32 GDI 不透明位图）自动提升为 `A = 255`，否则保留原 straight alpha；
+     - **Fuzz 强制要求**：BMP 解析器配独立 libFuzzer 目标 **`fuzz_clipboard_bmp`**（纳入 `ci.yml` 60 s 冒烟与 `run_campaign.py`）。
+2. **各桌面平台降级边界**：
+   - Windows：外部应用复制图片通常提供 `CF_DIB`/`CF_DIBV5`，SDL3 自动映射为 `image/bmp`，`get_image_rgba8` 可直接互通；
+   - Linux（X11/Wayland）与 macOS：部分外部应用（如 macOS 截图/Preview）仅提供 `image/png` 或 `public.tiff` 而非 `image/bmp`（`SDL_cocoaclipboard.m` 按 UTType 映射，`com.microsoft.bmp` ↔ `image/bmp`、`public.png` ↔ `image/png`）。当剪贴板无 `image/bmp` 时：若剪贴板存在其他图片 MIME（如 `image/png`）返回 `LNV_ERR_UNSUPPORTED`，否则返回 `LNV_ERR_NOT_FOUND`。需要 PNG 互通的应用调用 `lnv_platform_clipboard_get_data(p, "image/png", ...)` 后交给 `Lunivect::Image` 解码。
 
-### 3.3 公共 C API（`include/lunivect/platform.h`，`@stability experimental`）
+### 3.3 公共 C API 与 `LnvPlatformHostServices` 精确签名（`include/lunivect/platform.h`，`@stability experimental`）
 
 ```c
-#define LNV_CLIPBOARD_MAX_MIME_TYPES 64u
-#define LNV_CLIPBOARD_MAX_MIME_LEN   128u
-#define LNV_CLIPBOARD_MAX_BYTES      (64u * 1024u * 1024u)
+#define LNV_CLIPBOARD_MAX_MIME_TYPES   64u
+#define LNV_CLIPBOARD_MAX_MIME_LEN     128u
+#define LNV_CLIPBOARD_MAX_BYTES        (64u * 1024u * 1024u)
+#define LNV_CLIPBOARD_MAX_LIST_FORMATS 256u
+#define LNV_CLIPBOARD_MAX_LIST_BYTES   (32u * 1024u)
 
 typedef struct LnvClipboardItem {
-    const char *mime_type;      /* UTF-8/ASCII, e.g. "text/plain;charset=utf-8", "image/png" */
+    const char *mime_type;      /* ASCII MIME（允许参数，如 "text/plain;charset=utf-8"） */
     const uint8_t *data;        /* 载荷字节；size == 0 时可为 NULL */
-    size_t size;                /* <= LNV_CLIPBOARD_MAX_BYTES */
+    size_t size;                /* 单项与总计均 <= LNV_CLIPBOARD_MAX_BYTES */
 } LnvClipboardItem;
 
 typedef struct LnvClipboardImage {
@@ -240,27 +402,116 @@ typedef struct LnvClipboardImage {
     uint8_t *rgba8;             /* straight-alpha RGBA8；get 返回时由 lnv_platform_clipboard_free 释放 */
 } LnvClipboardImage;
 
+/**
+ * Offer one or more MIME formats to the system clipboard (eager deep-copy snapshot).
+ * @thread platform-thread
+ * @ownership Borrows `platform` and `items`; all names and payloads are deep-copied before return.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL, count == 0, invalid/duplicate MIME),
+ *         LNV_ERR_LIMIT_EXCEEDED (> 64 formats or total > 64 MiB), LNV_ERR_OVERFLOW,
+ *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
+ * @stability experimental
+ */
 LNV_API LnvResult lnv_platform_clipboard_set_data(LnvPlatform *platform,
                                                   const LnvClipboardItem *items, uint32_t count);
+
+/**
+ * Atomically read clipboard bytes for `mime_type` into memory allocated by `platform`'s allocator.
+ * @thread platform-thread
+ * @ownership Borrows `platform` and `mime_type`. On LNV_OK, caller owns `*out_data` (NULL when
+ *            `*out_size == 0`) and MUST release it via `lnv_platform_clipboard_free(platform, *out_data)`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND (format absent),
+ *         LNV_ERR_LIMIT_EXCEEDED (payload > 64 MiB), LNV_ERR_OUT_OF_MEMORY,
+ *         LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
+ *         On error sets `*out_data = NULL` and `*out_size = 0` (when non-NULL).
+ * @stability experimental
+ */
 LNV_API LnvResult lnv_platform_clipboard_get_data(LnvPlatform *platform, const char *mime_type,
                                                   uint8_t **out_data, size_t *out_size);
+
+/**
+ * Release a buffer returned by `lnv_platform_clipboard_get_data` or `get_image_rgba8`. Accepts NULL.
+ * @thread platform-thread
+ * @ownership Consumes `ptr` (must have been allocated by `platform`).
+ * @stability experimental
+ */
 LNV_API void      lnv_platform_clipboard_free(LnvPlatform *platform, void *ptr);
+
+/**
+ * Query whether `mime_type` is currently offered on the clipboard.
+ * @thread platform-thread
+ * @ownership Borrows `platform` and `mime_type`.
+ * @return true if present; false if absent, NULL, invalid MIME, wrong thread, or unsupported backend.
+ * @stability experimental
+ */
 LNV_API bool      lnv_platform_clipboard_has_format(LnvPlatform *platform, const char *mime_type);
-/* 将当前剪贴板全部 MIME 名称以 NUL 分隔追加至 `out_nul_separated`，条目数写入 `*out_count`。 */
+
+/**
+ * Append deduplicated MIME names (NUL-separated, capped at 256 formats / 32 KiB) to `out_nul_separated`.
+ * @thread platform-thread
+ * @ownership Borrows `platform`; appends to `out_nul_separated` and writes optional `*out_count`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD,
+ *         LNV_ERR_UNSUPPORTED, or LNV_ERR_IO. On error `out_nul_separated` is rolled back to its original length.
+ * @stability experimental
+ */
 LNV_API LnvResult lnv_platform_clipboard_list_formats(LnvPlatform *platform,
                                                       LnvStrBuf *out_nul_separated,
                                                       uint32_t *out_count);
+
+/**
+ * Clear all data from the clipboard (and release any owned snapshot).
+ * @thread platform-thread
+ * @ownership Borrows `platform`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
+ * @stability experimental
+ */
 LNV_API LnvResult lnv_platform_clipboard_clear(LnvPlatform *platform);
 
-/* 轻量 BMP/DIB RGBA8 图片便捷封装（不依赖 Lunivect::Image；PNG 读写请配合 get_data("image/png") + Image） */
+/**
+ * Encode straight-alpha RGBA8 pixels as BMP (`image/bmp`) and place onto the clipboard.
+ * @thread platform-thread
+ * @ownership Borrows `platform` and `rgba8`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OVERFLOW,
+ *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
+ * @stability experimental
+ */
 LNV_API LnvResult lnv_platform_clipboard_set_image_rgba8(LnvPlatform *platform,
                                                          uint32_t width, uint32_t height,
                                                          const uint8_t *rgba8);
+
+/**
+ * Read `image/bmp` from the clipboard and decode to straight-alpha RGBA8.
+ * @thread platform-thread
+ * @ownership Borrows `platform`. On LNV_OK, caller owns `out_image->rgba8` and frees it via
+ *            `lnv_platform_clipboard_free(platform, out_image->rgba8)`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_INVALID_DATA,
+ *         LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OVERFLOW, LNV_ERR_OUT_OF_MEMORY,
+ *         LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
+ *         On error zeroes `*out_image` (when non-NULL).
+ * @stability experimental
+ */
 LNV_API LnvResult lnv_platform_clipboard_get_image_rgba8(LnvPlatform *platform,
                                                          LnvClipboardImage *out_image);
 ```
 
-- **Embedded `host` 后端扩展**：在 `LnvPlatformHostServices` 尾部（`set_text_input` 之后，`LNV_PLATFORM_HOST_SERVICES_SIZE_1_0` 保持不变）追加可选回调 `set_clipboard_data`、`get_clipboard_data`、`has_clipboard_format`、`list_clipboard_formats`、`clear_clipboard`，通过 `LNV_DESC_HAS` 读取；缺省时返回 `LNV_ERR_UNSUPPORTED`。
+#### `LnvPlatformHostServices` 尾部精确扩展签名（`platform.h`，`LNV_PLATFORM_HOST_SERVICES_SIZE_1_0` 保持冻结）
+
+以下可选回调按顺序追加在既有 `set_text_input` 之后（`lnv_platform_host_services_init()` 全部置 `NULL`；`host` 后端通过 `LNV_DESC_HAS` 读取，缺省或 `NULL` 时对应 `LnvResult` 接口返回 `LNV_ERR_UNSUPPORTED`，`bool` 接口返回 `false`）：
+
+```c
+/* Tail additions to LnvPlatformHostServices (all called on platform-thread, all default NULL): */
+LnvResult (*set_clipboard_data)(void *user, const LnvClipboardItem *items, uint32_t count);
+/* Host allocates `*out_data` via `allocator` (must enforce `size <= max_bytes`, else LNV_ERR_LIMIT_EXCEEDED). */
+LnvResult (*get_clipboard_data)(void *user, const char *mime_type, const LnvAllocator *allocator,
+                                size_t max_bytes, uint8_t **out_data, size_t *out_size);
+bool      (*has_clipboard_format)(void *user, const char *mime_type);
+LnvResult (*list_clipboard_formats)(void *user, LnvStrBuf *out_nul_separated, uint32_t *out_count);
+LnvResult (*clear_clipboard)(void *user);
+LnvResult (*get_system_prefs)(void *user, LnvSystemPrefs *out_prefs);
+LnvResult (*get_preferred_locales)(void *user, LnvStrBuf *out_nul_separated, uint32_t *out_count);
+/* Host starts/cancels an outgoing drag with platform-assigned `drag_id`; completes by pushing LNV_EVENT_DRAG_OUT_COMPLETE. */
+LnvResult (*start_drag)(void *user, uint32_t window_id, const LnvDragDesc *desc, uint64_t drag_id);
+LnvResult (*cancel_drag)(void *user, uint64_t drag_id);
+```
 
 ---
 
@@ -276,36 +527,33 @@ LNV_API LnvResult lnv_platform_clipboard_get_image_rgba8(LnvPlatform *platform,
 
 两者**互斥**：同一指针手势不得同时启动 `DockSpace` 进程内停靠与 OS 对外拖放。
 
-### 4.2 平台机制差异与统一生命周期模型（核心设计）
+### 4.2 同步/异步平台模型与严格资源生命周期（OQ-3 原则同意方案 A）
 
-SDL3 3.4.22 仅支持**拖入**（`SDL_EVENT_DROP_*`），不提供**拖出** API。各桌面 OS 的拖出原语存在根本模型差异：
-- **Windows（OLE `DoDragDrop`）**：**同步嵌套模态循环**，函数直到用户松开或按 Esc 取消才返回；要求调用线程为 COM STA（与 `src/app/a11y_win32.cpp` 的 STA 契约一致；若调用线程为 MTA 则返回 `LNV_ERR_PRECONDITION`）；
-- **macOS（`[NSView beginDraggingSessionWithItems:event:source:]`）**：**异步会话**，发起调用立即返回，目标进程可能在拖拽悬停期间甚至松手后异步读取 `NSPasteboardItem` 数据；
-- **Linux Wayland（`wl_data_device.start_drag` + `wl_data_source`）**：**异步会话**，必须携带触发此次拖拽的最近指针/触控按下 `serial`；目标进程通过 `wl_data_source.send(mime, fd)` 异步拉取字节流，结束后收到 `dnd_finished` 或 `cancelled`；
-- **Linux X11（XDND v5）**：事件驱动异步会话，拖拽期间通过 `SelectionRequest` 提供数据，`XdndFinished` 结束。
+SDL3 3.4.22 仅支持拖入（`SDL_EVENT_DROP_*`），不提供拖出 API。`T5-PLAT-01` 在 `src/platform/` 内封装薄原生桥：Windows（OLE `DoDragDrop`，同步嵌套模态循环，要求调用线程为 COM STA，MTA 返回 `LNV_ERR_PRECONDITION`）、macOS（`[NSView beginDraggingSessionWithItems:event:source:]`，异步）、Linux Wayland（`wl_data_device.start_drag`，异步，需有效触发 serial）、Linux X11（XDND v5，异步）。
 
-**为消除同步/异步模型分裂与悬空指针/UAF 风险，本 RFC 强制规定如下 MIME 载荷与会话生命周期契约**：
+**资源寿命、释放线程、模态重入与完成事件竞态契约**：
 
 1. **发起即深拷贝（Eager Immutable Snapshot）**：
-   - `lnv_platform_start_drag` 在进入任何 OS 拖拽 API 之前，将 `desc` 中所有文件路径（`files`）、UTF-8 文本（`text`）、自定义 `mime_items`（`LnvClipboardItem[]`）与可选拖拽预览图标（`preview_icon`，上限 256×256 RGBA8）**全部校验并深拷贝**到一个平台拥有的引用计数不可变对象 `LnvDragSession_` 中。
-   - **调用方载荷生命周期**：`lnv_platform_start_drag` 返回（或进入内部模态循环）前即已完成拷贝，调用方在返回后可立即释放 `desc` 及所有入参指针，无需等待拖拽结束，**从根源杜绝异步 `send`/`provideDataForType` 读到已释放栈/堆内存**。
-   - **可选延迟提供回调（Lazy Provider）？**：**1.0 默认不提供外部延迟字节提供回调**（全量走深拷贝快照 + 64 MiB 上限），避免在 Win32 OLE 模态循环或 macOS/Wayland 异步粘贴板线程上回调应用代码造成重入 UAF（见 OQ-3）。
-2. **会话引用计数与异步保活**：
-   - `LnvDragSession_` 由 `LnvPlatform` 持有，同时被 OS 原生拖拽源对象（Win32 `IDataObject` COM 引用 / macOS `NSDraggingSource` / Wayland `wl_data_source` listener）持有引用；
-   - 仅当 OS 拖拽会话彻底终止（`DoDragDrop` 返回 / `draggingSession:endedAtPoint:operation:` / `wl_data_source.dnd_finished` 或 `cancelled` / `XdndFinished`）且相关原生对象释放引用后，才释放载荷缓冲。
-3. **重入与中途销毁规则**：
-   - **单活跃会话**：同一 `LnvPlatform` 同一时刻最多一个活跃对外拖拽；已有拖拽进行中再次调用 `start_drag` 返回 `LNV_ERR_BUSY`。
-   - **Windows 模态循环重入守卫**：进入 `DoDragDrop` 前置位 `platform->in_drag_modal = true`（与 `in_live` 对称）；模态循环期间禁止重入 `start_drag`（`LNV_ERR_BUSY`）与 `lnv_platform_destroy`（`LNV_ERR_PRECONDITION`）；退出后清零。
-   - **拖拽中途销毁源窗口（`lnv_platform_window_destroy`）**：先向活跃会话发起尽力取消（`cancel_drag`）并把会话内的 `source_window` 弱引用置空；若 OS 异步读取仍在进行，载荷快照独立存活至 OS 结束，不触碰已销毁窗口。
-   - **销毁平台（`lnv_platform_destroy`）**：取消并解绑原生拖拽源回调，等待/排空当前线程上的原生释放后再销毁分配器与上下文（遵循 `07-memory-and-lifetime.md` §2 第 7 条）。
-4. **统一的完成事件（跨平台一致状态机）**：
-   - 无论底层是同步（Windows）还是异步（macOS/X11/Wayland），拖拽结束时 Platform 一律向事件队列投递 `LNV_EVENT_DRAG_OUT_COMPLETE`（携带 `drag_id`、最终协商动作 `action`、`accepted` 与 `result`）。
-   - 触发前置条件：须在指针按键/触控按下期间调用（Wayland 无有效触发 serial 时返回 `LNV_ERR_PRECONDITION`）。
+   - `lnv_platform_start_drag` 在进入任何 OS API 前完成全部校验与深拷贝（`text_utf8`、`file_paths_utf8`、`mime_items`、`preview_icon`），使用 `platform->allocator` 分配不可变载荷 `LnvDragPayload_`；调用返回后宿主可立即释放全部入参指针。1.0 不暴露外部延迟提供回调（OQ-3 原则同意方案 A）。
+2. **原生外壳与 `platform->allocator` 解耦（保证 100% 在平台线程释放且不越过 `LnvContext` 寿命）**：
+   - Windows COM `IDataObject` 或 macOS `NSPasteboardItemDataProvider` 外壳可能被外部进程/OS 在后台 RPC 线程或 `lnv_platform_destroy` 之后才执行最后一次 `Release`/`dealloc`。
+   - **硬性隔离设计**：OS 原生外壳对象（`IDataObject` / ObjC 委托 / `wl_data_source` listener）通过各自 OS 运行时管理自身极小外壳内存，仅持有一个受内部互斥锁 `LnvMutex` 保护的 `LnvDragPayload_ *payload` 指针（**不持有 `LnvPlatform *` 或 `LnvAllocator *`**）：
+     - 正常会话结束时，在 **platform-thread** 上加锁置 `shell->payload = NULL` 并立即使用 `platform->allocator` 释放 `LnvDragPayload_`；
+     - `lnv_platform_destroy` 时，先尽力取消/撤销活跃 OS 拖拽源，随后在 **platform-thread** 上加锁置 `shell->payload = NULL` 并立即使用 `platform->allocator` 释放全部 `LnvDragPayload_`；此后即使 OS 在任意线程延迟访问或释放 `shell`，`shell` 加锁见 `payload == NULL` 直接返回无数据并在末次引用归零时仅销毁自身极小外壳，**绝不在非平台线程调用 `LnvAllocator`，也绝不在 `lnv_context_destroy` 后访问已释放分配器**。
+3. **Windows 模态循环重入守卫与 `void lnv_platform_destroy` 规则（不改既有签名）**：
+   - 进入 Win32 `DoDragDrop` 前置位 `platform->in_drag_modal = true`（与既有 `in_live` 对称），退出后清零：
+     - `in_drag_modal == true` 期间，重入调用 `lnv_platform_start_drag` 返回 `LNV_ERR_BUSY`；`lnv_platform_poll_event` / `wait_event` 按 `in_live` 语义不重入泵 OS 事件；
+     - 既有 `void lnv_platform_destroy(LnvPlatform *platform)`（`platform.h:117`）**保持 `void` 签名不变**。在 `in_drag_modal == true` 期间调用 `lnv_platform_destroy` 属于违反前置条件的非法重入：Debug/开启检查时记录错误并触发 `LNV_PANIC`；Release 下记录错误、尽力取消拖拽并直接返回（不释放活动栈帧正在使用的 `platform`；应用不得在模态拖拽回调栈内销毁 `platform`）。
+4. **拖拽中途销毁源窗口（`lnv_platform_window_destroy`）**：
+   - 先对绑定该窗口的活跃拖拽发起尽力取消并将 `session->source_window` 置空；载荷快照在会话真正终止前保持有效（不触碰已销毁窗口）。
+5. **取消与自然完成竞态（单次交付）及平台退出例外**：
+   - 每个拖拽会话维护 `bool complete_emitted`；无论由正常放置、用户取消、调用 `lnv_platform_cancel_drag` 还是销毁源窗口终结，仅首个终结路径置位 `complete_emitted = true` 并入队一次 `LNV_EVENT_DRAG_OUT_COMPLETE`（写入 `ev.u.drag_out`），后续重复终结或竞态回调一律忽略，保证**至多交付一次**（正常存活期恰好一次）。
+   - **退出例外**：若由 `lnv_platform_destroy` 强制终止未完成拖拽，因平台与事件队列同步销毁，**不再交付 `LNV_EVENT_DRAG_OUT_COMPLETE`**（与 `lnv_platform_window_destroy` 丢弃已排队事件一致）。
 
-### 4.3 公共 C API 与事件（`platform.h` + `core/event.h`，`@stability experimental`）
+### 4.3 公共 C API 与事件（`core/event.h`、`platform.h`，`@stability experimental`）
 
 ```c
-/* core/event.h 增量事件类型与载荷（24 字节，align 8，不增大 sizeof(LnvEvent)） */
+/* core/event.h 增量事件类型与 LnvEvent::u.drag_out（24 字节，align 8，不增大 sizeof(LnvEvent)） */
 #define LNV_EVENT_DRAG_OUT_COMPLETE 0x505u
 
 typedef uint32_t LnvDragAction;
@@ -317,52 +565,57 @@ typedef uint32_t LnvDragAction;
 typedef struct LnvDragOutEventData {
     uint64_t drag_id;
     LnvDragAction action;       /* 目标接受的动作，未接受时为 LNV_DRAG_ACTION_NONE */
-    LnvResult result;           /* LNV_OK（含用户取消）或平台错误 */
+    LnvResult result;           /* LNV_OK（含用户/应用取消）或平台错误 */
     bool accepted;
 } LnvDragOutEventData;
 
 /* platform.h */
-#define LNV_DRAG_MAX_FILES        4096u
-#define LNV_DRAG_MAX_MIME_ITEMS   32u
-#define LNV_DRAG_MAX_TOTAL_BYTES  (64u * 1024u * 1024u)
-#define LNV_DRAG_MAX_PREVIEW_DIM  256u
+#define LNV_DRAG_MAX_FILES         4096u
+#define LNV_DRAG_MAX_PATH_BYTES    4096u
+#define LNV_DRAG_MAX_MIME_ITEMS    32u
+#define LNV_DRAG_MAX_TOTAL_BYTES   (64u * 1024u * 1024u)
+#define LNV_DRAG_MAX_PREVIEW_DIM   256u
 
 typedef struct LnvDragDesc {
     uint32_t size;                        /* = sizeof(LnvDragDesc) */
-    LnvDragAction allowed_actions;        /* 非 0，LNV_DRAG_ACTION_* 位掩码 */
-    const char *text_utf8;                /* 可选 UTF-8 文本 */
-    const char *const *file_paths_utf8;   /* 可选绝对文件路径数组（需合法 UTF-8，无控制字符） */
-    uint32_t file_count;                  /* <= LNV_DRAG_MAX_FILES */
-    const LnvClipboardItem *mime_items;   /* 可选自定义 MIME 列表 */
-    uint32_t mime_count;                  /* <= LNV_DRAG_MAX_MIME_ITEMS */
-    const LnvPlatformIcon *preview_icon;  /* 可选拖拽预览图（<= 256x256） */
-    int32_t preview_hotspot_x_dip;
-    int32_t preview_hotspot_y_dip;
+    LnvDragAction allowed_actions;        /* 默认 LNV_DRAG_ACTION_COPY；须为非零合法掩码 */
+    const char *text_utf8;                /* 默认 NULL；可选 UTF-8 文本 */
+    const char *const *file_paths_utf8;   /* 默认 NULL；可选绝对文件路径数组（合法 UTF-8，无控制字符） */
+    uint32_t file_count;                  /* 默认 0；<= LNV_DRAG_MAX_FILES */
+    const LnvClipboardItem *mime_items;   /* 默认 NULL；可选自定义 MIME 列表（遵循 §3.1 语法与去重） */
+    uint32_t mime_count;                  /* 默认 0；<= LNV_DRAG_MAX_MIME_ITEMS */
+    const LnvPlatformIcon *preview_icon;  /* 默认 NULL；可选拖拽预览图（<= 256x256） */
+    int32_t preview_hotspot_x_dip;        /* 默认 0 */
+    int32_t preview_hotspot_y_dip;        /* 默认 0 */
 } LnvDragDesc;
 
+/* 默认值：size = sizeof(LnvDragDesc)，allowed_actions = LNV_DRAG_ACTION_COPY，其余全 0 / NULL。 */
 LNV_INLINE LnvDragDesc lnv_drag_desc_default(void);
+
 /**
  * Start an external OS drag-and-drop session with eager-copied payloads.
  * @thread platform-thread (must be called during an active pointer/touch press)
  * @ownership Borrows `platform`, `source_window`, and `desc` (all payloads deep-copied before return).
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_PRECONDITION
- *         (no active input serial / Win32 thread is MTA), LNV_ERR_BUSY (drag already active),
- *         LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ *            Writes optional non-zero `*out_drag_id` (0 on error when non-NULL).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL, empty payload, invalid MIME/UTF-8/actions),
+ *         LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OVERFLOW, LNV_ERR_PRECONDITION (no active input serial / Win32 MTA),
+ *         LNV_ERR_BUSY (another drag active), LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY,
+ *         LNV_ERR_IO, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_platform_start_drag(LnvPlatform *platform, LnvPlatformWindow *source_window,
                                           const LnvDragDesc *desc, uint64_t *out_drag_id);
+
 /**
  * Request best-effort cancellation of an active outgoing drag session.
  * @thread platform-thread
  * @ownership Borrows `platform`.
- * @return LNV_OK, LNV_ERR_NOT_FOUND, LNV_ERR_UNSUPPORTED, or LNV_ERR_WRONG_THREAD.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL or drag_id == 0), LNV_ERR_NOT_FOUND (no matching active drag),
+ *         LNV_ERR_UNSUPPORTED, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_platform_cancel_drag(LnvPlatform *platform, uint64_t drag_id);
 ```
-
-- **安全校验**：`text_utf8`、`file_count`、`mime_count` 全空返回 `LNV_ERR_INVALID_ARGUMENT`；文件路径须为有效 UTF-8、无 NUL/控制字符且单条 ≤ 4096 字节；全部载荷合计字节数（文本 + 路径 + MIME + 预览图）用 `lnv_add_overflow_size` 累加并不得超过 `LNV_DRAG_MAX_TOTAL_BYTES`（64 MiB）。
 
 ---
 
@@ -370,14 +623,19 @@ LNV_API LnvResult lnv_platform_cancel_drag(LnvPlatform *platform, uint64_t drag_
 
 直接封装已入库 SDL3 `SDL_tray.h`（`SDL_CreateTray` / `SDL_SetTrayIcon` / `SDL_SetTrayTooltip` / `SDL_CreateTrayMenu` / `SDL_InsertTrayEntryAt` / `SDL_SetTrayEntryCallback` / `SDL_DestroyTray`）。
 
-- **声明式菜单 + 事件队列投递（消除悬空菜单项指针与异步回调重入）**：
-  - 托盘菜单通过 `LnvTrayMenuItem` 描述符树一次性声明与更新（最大嵌套深度 `LNV_TRAY_MAX_DEPTH = 8u`，总条目上限 `LNV_TRAY_MAX_ITEMS = 256u`），不向调用方暴露裸 `SDL_TrayEntry *`；
-  - 用户点击托盘菜单项时，内部 SDL 回调仅将 `LNV_EVENT_TRAY_ACTIVATED`（`tray_id`、`item_id`、`checked`）推入 `LnvPlatform` 事件队列并调用 `lnv_platform_wake`，应用在常规主循环事件处理中响应，绝不在 OS 菜单回调栈内重入 UI/渲染。
-- **降级规则**：在 `host` 后端、无 StatusNotifier/AppIndicator 的 Linux 无头环境或移动端，`lnv_platform_tray_create` 返回 `LNV_ERR_UNSUPPORTED`，`caps_ex.tray == false`。
-- **生命周期**：调用方须在 `lnv_platform_destroy` 之前调用 `lnv_platform_tray_destroy`；若有残留托盘，`lnv_platform_destroy` 自动销毁并在 Debug 下报告泄漏（与 `LnvPlatformWindow` 规则一致）。
+- **字符串/图标拷贝期限与硬上限**：
+  - `tooltip_utf8`（`<= LNV_TRAY_MAX_TOOLTIP_BYTES = 256u`）、`icon`（`1..256` RGBA8，总字节 `<= 256 KiB`）及整棵 `LnvTrayMenuItem` 菜单树中全部 `label_utf8`（`<= LNV_TRAY_MAX_LABEL_BYTES = 256u`）均在 API 返回前完成校验并深拷贝，调用方返回后可立即释放全部指针；
+  - 菜单深度上限 `LNV_TRAY_MAX_DEPTH = 8u`、整棵树条目总数上限 `LNV_TRAY_MAX_ITEMS = 256u`；
+  - **非法与重复 ID 校验**：非分隔符条目的 `item_id` 必须非零且在整棵菜单树（含全部子菜单）内**唯一**（重复返回 `LNV_ERR_INVALID_ARGUMENT`）；非分隔符 `label_utf8` 必须为非空合法 UTF-8 且无控制字符；`SUBMENU` 须提供非空子项或合法空子菜单，`BUTTON`/`CHECKBOX` 不得带非零 `submenu_count`。
+- **更新失败原子性**：
+  - `lnv_platform_tray_set_menu` 必须先完成整棵新菜单树的全量校验（深度、总数、UTF-8/字节上限、类型规则、全局重复 `item_id` 集合）及内部镜像内存预分配，**全部通过后再重建底层 `SDL_TrayMenu`**；任何校验或 OOM 失败时旧菜单保持 100% 原样不变。`items == NULL && count == 0` 清空菜单；
+  - `lnv_platform_tray_set_icon` / `set_tooltip` 校验或分配失败时保持旧图标/旧提示文本不变；传 `NULL` 分别清除图标或提示文本。
+- **事件队列投递（无回调重入）与生命周期**：
+  - 点击托盘项时内部 SDL 回调仅将 `LNV_EVENT_TRAY_ACTIVATED`（`ev.u.tray`：`tray_id`、`item_id`、`checked`）推入事件队列并调用 `lnv_platform_wake`；
+  - 调用方须在 `lnv_platform_destroy` 之前调用 `lnv_platform_tray_destroy`；销毁托盘同时移除队列中尚未交付的该 `tray_id` 事件；若 `lnv_platform_destroy` 时仍有残留托盘，自动销毁并在 Debug 下报告泄漏（同 `LnvPlatformWindow`）。
 
 ```c
-/* core/event.h 增量事件（12 字节，align 4） */
+/* core/event.h 增量事件类型与 LnvEvent::u.tray（12 字节，align 4） */
 #define LNV_EVENT_TRAY_ACTIVATED 0x603u
 
 typedef struct LnvTrayEventData {
@@ -395,13 +653,16 @@ typedef uint32_t LnvTrayItemKind;
 #define LNV_TRAY_ITEM_SUBMENU   2u
 #define LNV_TRAY_ITEM_SEPARATOR 3u
 
-#define LNV_TRAY_MAX_DEPTH 8u
-#define LNV_TRAY_MAX_ITEMS 256u
+#define LNV_TRAY_MAX_DEPTH         8u
+#define LNV_TRAY_MAX_ITEMS         256u
+#define LNV_TRAY_MAX_LABEL_BYTES   256u
+#define LNV_TRAY_MAX_TOOLTIP_BYTES 256u
+#define LNV_TRAY_MAX_ICON_DIM      256u
 
 typedef struct LnvTrayMenuItem {
-    uint32_t item_id;           /* 非 0（SEPARATOR 忽略） */
+    uint32_t item_id;           /* 非 0 且全树唯一（SEPARATOR 忽略） */
     LnvTrayItemKind kind;
-    const char *label_utf8;     /* SEPARATOR 为 NULL */
+    const char *label_utf8;     /* SEPARATOR 为 NULL；其余为非空合法 UTF-8，<= 256 字节 */
     bool enabled;
     bool checked;               /* 仅 CHECKBOX 有效 */
     const struct LnvTrayMenuItem *submenu_items;
@@ -410,25 +671,72 @@ typedef struct LnvTrayMenuItem {
 
 typedef struct LnvTrayDesc {
     uint32_t size;              /* = sizeof(LnvTrayDesc) */
-    const LnvPlatformIcon *icon;/* 可选（<= 256x256） */
-    const char *tooltip_utf8;   /* 可选，最多 256 字节 */
+    const LnvPlatformIcon *icon;/* 默认 NULL；可选（1..256） */
+    const char *tooltip_utf8;   /* 默认 NULL；可选，<= 256 字节 */
 } LnvTrayDesc;
 
+/* 默认值：size = sizeof(LnvTrayDesc)，icon = NULL，tooltip_utf8 = NULL。 */
 LNV_INLINE LnvTrayDesc lnv_tray_desc_default(void);
+
 /**
  * Create a system tray icon (wraps SDL3 SDL_CreateTray).
  * @thread platform-thread
- * @ownership Caller owns `*out_tray`; destroy with lnv_platform_tray_destroy before `platform`.
- * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_UNSUPPORTED,
- *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, or LNV_ERR_WRONG_THREAD.
+ * @ownership Caller owns `*out_tray` (NULL on error); destroy with lnv_platform_tray_destroy before `platform`.
+ *            `desc`, `icon`, and `tooltip_utf8` are deep-copied before return.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OVERFLOW,
+ *         LNV_ERR_UNSUPPORTED, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_IO, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_platform_tray_create(LnvPlatform *platform, const LnvTrayDesc *desc,
                                            LnvPlatformTray **out_tray);
+
+/**
+ * Destroy a tray icon and drop queued events for its tray_id. Accepts NULL.
+ * @thread platform-thread
+ * @ownership Consumes `tray`.
+ * @stability experimental
+ */
 LNV_API void      lnv_platform_tray_destroy(LnvPlatformTray *tray);
+
+/**
+ * Return the non-zero unique ID of `tray` (matches LnvTrayEventData::tray_id).
+ * @thread platform-thread
+ * @ownership Borrows `tray`.
+ * @return Non-zero tray_id, or `0u` on NULL or wrong thread.
+ * @stability experimental
+ */
 LNV_API uint32_t  lnv_platform_tray_id(const LnvPlatformTray *tray);
+
+/**
+ * Update or clear (`icon == NULL`) the tray icon. Preserves previous icon on error.
+ * @thread platform-thread
+ * @ownership Borrows `tray` and `icon` (deep-copied before return).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OVERFLOW,
+ *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_UNSUPPORTED, LNV_ERR_IO, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
 LNV_API LnvResult lnv_platform_tray_set_icon(LnvPlatformTray *tray, const LnvPlatformIcon *icon);
+
+/**
+ * Update or clear (`tooltip_utf8 == NULL`) the tray tooltip. Preserves previous tooltip on error.
+ * @thread platform-thread
+ * @ownership Borrows `tray` and `tooltip_utf8` (deep-copied before return).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED,
+ *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_UNSUPPORTED, LNV_ERR_IO, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
 LNV_API LnvResult lnv_platform_tray_set_tooltip(LnvPlatformTray *tray, const char *tooltip_utf8);
+
+/**
+ * Atomically replace (`items != NULL`) or clear (`items == NULL && count == 0`) the tray menu.
+ * Validates entire tree (depth <= 8, items <= 256, unique item_id, valid UTF-8 <= 256B) before mutating;
+ * previous menu remains intact on any failure.
+ * @thread platform-thread
+ * @ownership Borrows `tray` and `items` (deep-copied before return).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED,
+ *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_UNSUPPORTED, LNV_ERR_IO, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
 LNV_API LnvResult lnv_platform_tray_set_menu(LnvPlatformTray *tray,
                                              const LnvTrayMenuItem *items, uint32_t count);
 ```
@@ -437,14 +745,21 @@ LNV_API LnvResult lnv_platform_tray_set_menu(LnvPlatformTray *tray,
 
 ## 6. 系统偏好跟随、Locale 与默认文字方向（`T5-PLAT-01`，`17-gaps.md` #12 / #14 / #16）
 
-### 6.1 Platform 查询与事件 API
+### 6.1 Platform 查询、对齐 `text.h` 的方向常量与脚本子标签优先判定
+
+为避免 `platform.h` 引入 `text.h` 违反 `modules.json`，`platform.h` 定义与 `include/lunivect/text.h:220-222`（`LNV_TEXT_DIRECTION_AUTO = 0u`、`LNV_TEXT_DIRECTION_LTR = 1u`、`LNV_TEXT_DIRECTION_RTL = 2u`）**数值完全一致**的常量，并在 `tests/app/` 中用静态断言锁定等价：
 
 ```c
 /* core/event.h 增量事件（无额外载荷，收到后调用对应查询 API 获取快照） */
 #define LNV_EVENT_SYSTEM_PREFS_CHANGED 0x103u
 #define LNV_EVENT_LOCALE_CHANGED       0x104u
 
-/* platform.h */
+/* platform.h：与 text.h LNV_TEXT_DIRECTION_AUTO(0) / LTR(1) / RTL(2) 数值严格一致 */
+typedef uint32_t LnvLocaleTextDirection;
+#define LNV_LOCALE_DIRECTION_AUTO 0u
+#define LNV_LOCALE_DIRECTION_LTR  1u
+#define LNV_LOCALE_DIRECTION_RTL  2u
+
 typedef uint32_t LnvSystemPrefsFlags;
 #define LNV_SYS_PREF_HIGH_CONTRAST_KNOWN  0x1u
 #define LNV_SYS_PREF_REDUCED_MOTION_KNOWN 0x2u
@@ -452,39 +767,78 @@ typedef uint32_t LnvSystemPrefsFlags;
 
 typedef struct LnvSystemPrefs {
     uint32_t size;                    /* = sizeof(LnvSystemPrefs) */
-    LnvSystemTheme theme;             /* LNV_THEME_UNKNOWN / LIGHT / DARK */
-    LnvSystemPrefsFlags known_mask;   /* 指示哪些系统偏好项在本平台可靠获取 */
-    bool high_contrast;
-    bool reduced_motion;
-    LnvColor8 accent_color;           /* sRGB straight-alpha，alpha=255 */
+    LnvSystemTheme theme;             /* 默认 LNV_THEME_UNKNOWN */
+    LnvSystemPrefsFlags known_mask;   /* 默认 0；指示哪些系统偏好项在本平台可靠获取 */
+    bool high_contrast;               /* 默认 false */
+    bool reduced_motion;              /* 默认 false */
+    LnvColor8 accent_color;           /* 默认 {0,0,0,0}；KNOWN 时为 sRGB straight-alpha (a=255) */
 } LnvSystemPrefs;
 
+/* 默认值：size = sizeof(LnvSystemPrefs)，theme = LNV_THEME_UNKNOWN，其余全 0 / false。 */
 LNV_INLINE LnvSystemPrefs lnv_system_prefs_default(void);
-/** @thread platform-thread  @ownership Borrows `platform`, writes `*out_prefs`.  @stability experimental */
+
+/**
+ * Query system accessibility & appearance preferences snapshot.
+ * @thread platform-thread
+ * @ownership Borrows `platform`; writes `*out_prefs` within `out_prefs->size`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL or size < sizeof(uint32_t)),
+ *         LNV_ERR_WRONG_THREAD, or LNV_ERR_UNSUPPORTED. On error `*out_prefs` is untouched.
+ * @stability experimental
+ */
 LNV_API LnvResult lnv_platform_system_prefs(LnvPlatform *platform, LnvSystemPrefs *out_prefs);
 
-/* 返回按用户偏好排序的规范化 BCP-47 Locale 列表（如 "zh-CN\0en-US\0"），基于 SDL_GetPreferredLocales。 */
+/**
+ * Append user-preferred normalized BCP-47 locale tags (NUL-separated, e.g. "zh-CN\0en-US\0")
+ * to `out_nul_separated` (wraps SDL_GetPreferredLocales; capped at 64 tags / 4 KiB).
+ * @thread platform-thread
+ * @ownership Borrows `platform`; appends to `out_nul_separated` and writes optional `*out_count`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD,
+ *         or LNV_ERR_UNSUPPORTED. On error `out_nul_separated` is rolled back to its original length.
+ * @stability experimental
+ */
 LNV_API LnvResult lnv_platform_preferred_locales(LnvPlatform *platform,
                                                  LnvStrBuf *out_nul_separated,
                                                  uint32_t *out_count);
 
-/* 根据首选 BCP-47 Locale 推导系统默认书写方向（返回 LNV_TEXT_DIR_LTR 或 LNV_TEXT_DIR_RTL）。 */
-LNV_API uint32_t  lnv_platform_default_text_direction(LnvPlatform *platform);
-/* 纯函数辅助（可离线单测）：解析 BCP-47 标签判断默认方向（ar/he/fa/ur/ps/sd/ug/yi/dv/ckb/syr/nqo 等 -> RTL）。 */
-LNV_API uint32_t  lnv_locale_text_direction(const char *bcp47);
+/**
+ * Derive default writing direction from the platform's primary preferred locale.
+ * @thread platform-thread
+ * @ownership Borrows `platform`.
+ * @return LNV_LOCALE_DIRECTION_RTL (2u) or LNV_LOCALE_DIRECTION_LTR (1u);
+ *         returns LNV_LOCALE_DIRECTION_LTR (1u) on NULL, wrong thread, or unsupported/unavailable locale.
+ * @stability experimental
+ */
+LNV_API LnvLocaleTextDirection lnv_platform_default_text_direction(LnvPlatform *platform);
+
+/**
+ * Pure helper: derive writing direction from a BCP-47 locale tag with script-subtag precedence.
+ * @thread any-thread
+ * @ownership Borrows `bcp47`.
+ * @return LNV_LOCALE_DIRECTION_RTL (2u) or LNV_LOCALE_DIRECTION_LTR (1u);
+ *         returns LNV_LOCALE_DIRECTION_LTR (1u) on NULL, empty, malformed, or unknown tag.
+ * @stability experimental
+ */
+LNV_API LnvLocaleTextDirection lnv_locale_text_direction(const char *bcp47);
 ```
 
-*(注：`LnvTextDirection` 定义在 `include/lunivect/text.h` 中，为避免 `platform.h` 依赖 `text.h` 违反 `modules.json`，`platform.h` 定义等价常量 `LNV_LOCALE_DIR_LTR = 0u` / `LNV_LOCALE_DIR_RTL = 1u` 与 `LNV_TEXT_DIR_LTR` / `LNV_TEXT_DIR_RTL` 数值一致，并在测试中静态断言对齐。)*
+**BCP-47 脚本子标签优先判定规则（RFC 5646 / UTS #35）**：
+1. 按 `-` 或 `_` 拆分子标签（忽略大小写，遇单字母扩展子标签如 `-u-` / `-x-` 停止）；
+2. **若存在 4 字母 ISO 15924 脚本子标签（如 `ar-Latn`、`ku-Arab`、`pa-Arab`、`pa-Guru`、`ug-Latn`、`sd-Deva`），脚本子标签严格优先于语言默认方向**：
+   - 已知 RTL 脚本集合（`Arab`、`Hebr`、`Syrc`、`Thaa`、`Nkoo`、`Adlm`、`Mand`、`Samr`、`Mend`、`Rohg`、`Yezi`、`Chrs`、`Sogd`、`Elym`、`Hatr`、`Armi`、`Phnx`、`Lydi`、`Avst`、`Khar`、`Orkh`、`Hung`）→ 返回 `LNV_LOCALE_DIRECTION_RTL (2u)`；
+   - 其余合法 4 字母脚本（如 `Latn`、`Cyrl`、`Deva`、`Guru`、`Hans`、`Hant`）→ 返回 `LNV_LOCALE_DIRECTION_LTR (1u)`（例如 `ar-Latn`、`fa-Latn`、`ug-Latn` 必返 LTR！）；
+3. **仅当未显式给出 4 字母脚本子标签时，按主语言子标签默认方向判定**：
+   - `ar`、`he`、`iw`、`fa`、`ur`、`ps`、`sd`、`ug`、`yi`、`ji`、`dv`、`ckb`、`syr`、`nqo`、`arc`、`ks` → 返回 `LNV_LOCALE_DIRECTION_RTL (2u)`；
+   - 其余语言（含无脚本的 `ku`、`en`、`zh`、`ja`）或畸形/空串/`NULL` → 返回 `LNV_LOCALE_DIRECTION_LTR (1u)`。
 
 **各桌面平台原生查询来源**：
-- **Windows**：高对比度 `SystemParametersInfoW(SPI_GETHIGHCONTRAST)`；减少动画 `SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION)`（取反）；强调色 `RegGetValueW(HKCU\Software\Microsoft\Windows\DWM, ColorizationColor / AccentColor)`（ABGR→RGBA）或 `DwmGetColorizationColor`；变更监听复用窗口 `WM_SETTINGCHANGE` / `WM_DWMCOLORIZATIONCOLORCHANGED`。
-- **macOS**：`NSWorkspace.sharedWorkspace.accessibilityDisplayShouldIncreaseContrast`、`accessibilityDisplayShouldReduceMotion`、`NSColor.controlAccentColor`（转 sRGB）；监听 `NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification` 与 `NSSystemColorsDidChangeNotification`。
-- **Linux**：优先通过 `org.freedesktop.portal.Settings`（D-Bus，运行时 `dlopen("libdbus-1.so.3")` 或可选绑定，缺失时静默降级 `known_mask = 0`，**不新增强链接依赖**）读取 `org.freedesktop.appearance.contrast` / `accent-color` 及 `org.gnome.desktop.interface.enable-animations`；回退检查环境变量与 GTK 设置。
-- **Host / 无头测试后端**：允许在 `LnvPlatformHostServices` 尾部或测试钩子注入模拟 `LnvSystemPrefs` 与 Locale，确保全平台 CI 确定性测试高对比度/减少动画/RTL 自动联动，不受 CI runner 宿主系统设置污染。
+- **Windows**：`SPI_GETHIGHCONTRAST`、`SPI_GETCLIENTAREAANIMATION`（取反）、`HKCU\Software\Microsoft\Windows\DWM`（`AccentColor` / `ColorizationColor`）或 `DwmGetColorizationColor`；变更监听复用 `WM_SETTINGCHANGE` / `WM_DWMCOLORIZATIONCOLORCHANGED`。
+- **macOS**：`NSWorkspace` `accessibilityDisplayShouldIncreaseContrast` / `accessibilityDisplayShouldReduceMotion`、`NSColor.controlAccentColor`；监听 `NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification` 与 `NSSystemColorsDidChangeNotification`。
+- **Linux**：优先通过运行时 `dlopen("libdbus-1.so.3")` 查询 `org.freedesktop.portal.Settings`（`contrast` / `accent-color` / `enable-animations`），缺失时静默降级 `known_mask = 0`（不新增强链接依赖）。
+- **Host 后端**：通过 §3.3 `LnvPlatformHostServices` 尾部回调 `get_system_prefs` / `get_preferred_locales` 注入，供全平台 CI 确定性测试。
 
 ### 6.2 `LnvApp` 自动联动策略（`include/lunivect/app.h`）
 
-在 `LnvAppDesc` 尾部追加 `LnvAppPrefsFlags prefs_flags;`（默认 `0u`，经 `LNV_DESC_HAS` 读取，兼容旧调用方）：
+在 `LnvAppDesc` 尾部追加 `LnvAppPrefsFlags prefs_flags;`（默认 `0u`，`lnv_app_desc_default()` 置 `0u`，经 `LNV_DESC_HAS` 读取）：
 
 ```c
 typedef uint32_t LnvAppPrefsFlags;
@@ -494,54 +848,50 @@ typedef uint32_t LnvAppPrefsFlags;
 #define LNV_APP_PREFS_FOLLOW_SYSTEM_RTL      0x8u  /* 显式开启按系统首选 Locale 自动设置根 UI 布局方向 */
 ```
 
-- **默认开启（可显式关闭）**：
-  1. **高对比度**：当 `user_theme == NULL` 且未设 `NO_AUTO_HIGH_CONTRAST` 时，若 `prefs.high_contrast == true`，`LnvApp` 自动选用 `LNV_BUILTIN_THEME_HIGH_CONTRAST`；退出高对比度后自动切回 Light/Dark；
-  2. **减少动画**：未设 `NO_AUTO_REDUCED_MOTION` 时，`LnvApp` 在 UI 窗口创建及每次收到 `LNV_EVENT_SYSTEM_PREFS_CHANGED` 时，自动调用 `lnv_anim_driver_set_reduced_motion(lnv_ui_anim_driver(w->ui), prefs.reduced_motion)`。
-- **默认关闭（显式开启）**：
-  3. **强调色**：仅在 `user_theme == NULL`、`theme_options.accent.a == 0` 且设置 `FOLLOW_SYSTEM_ACCENT` 时采用系统强调色（避免不同开发机/CI 机器强调色差异导致默认主题与截图不可复现）；
-  4. **自动 RTL**：仅在设置 `FOLLOW_SYSTEM_RTL` 时自动把根 UI 方向设为系统默认方向（避免未适配 RTL 的既有应用意外翻转；支持 RTL 的应用置位即可零样板代码生效）。
+- **默认开启（可显式关闭）**：高对比度（`user_theme == NULL` 时切 `LNV_BUILTIN_THEME_HIGH_CONTRAST`）、减少动画（自动同步至 `lnv_anim_driver_set_reduced_motion`）；
+- **默认关闭（显式开启）**：系统强调色（`user_theme == NULL && theme_options.accent.a == 0 && FOLLOW_SYSTEM_ACCENT`）、自动 RTL（`FOLLOW_SYSTEM_RTL` 置位时将根 UI 方向设为 `lnv_platform_default_text_direction` 对应值，保证既有未适配 RTL 的应用与 Golden 不意外翻转）。
 
 ---
 
-## 7. macOS 原生全局菜单栏（`NSMenu`）1.0 vs 1.1 方案评估（OQ-1）
+## 7. macOS 原生全局菜单栏（`NSMenu`）1.0 vs 1.1 方案评估（OQ-1，保留负责人裁定）
 
-`17-gaps.md` #8 与桌面 IDE 场景（对标 Qt 6 / 重型多面板工具）提出：macOS 用户习惯窗口顶部屏幕全局菜单栏（`NSMenu`：应用菜单 About/Settings/Quit、File/Edit/View/Window/Help、系统快捷键 `Cmd+Q`/`Cmd+H`/`Cmd+M` 与服务菜单），而 Lunivect 当前在三桌面统一使用窗口内自绘 `MenuBar`/`Menu`。
+`17-gaps.md` #8 与桌面 IDE 场景（对标 Qt 6 / 重型多面板工具）提出：macOS 用户习惯顶部全局菜单栏（`NSMenu`），而 Lunivect 当前在三桌面统一使用窗口内自绘 `MenuBar`/`Menu`。
 
-### 7.1 方案对比
-
-| 维度 | 方案 A：1.0 保持统一窗口内 `MenuBar`，全局 `NSMenu` 延后至 1.1（**推荐**） | 方案 B：提前至 1.0 `T5-PLAT-01`，新增跨平台 `LnvAppMenu` → macOS `NSMenu` 桥 | 方案 C：1.0 仅在 `platform_macos.h` 暴露最小 macOS 专属回调，跨平台模型留 1.1 |
+| 维度 | 方案 A：1.0 保持统一窗口内 `MenuBar`，全局 `NSMenu` 延后至 1.1（**架构建议，待负责人裁定**） | 方案 B：提前至 1.0 `T5-PLAT-01`，新增跨平台 `LnvAppMenu` → macOS `NSMenu` 桥 | 方案 C：1.0 仅在 `platform_macos.h` 暴露最小 macOS 专属回调，跨平台模型留 1.1 |
 |---|---|---|---|
-| **1.0 用户体验** | macOS 仍具备 SDL3 默认最小 `NSMenu`（含 `Cmd+Q` → `LNV_EVENT_QUIT_REQUESTED` 与 `Cmd+H`/`Cmd+M`），功能菜单位于窗口内 `MenuBar`；与 Windows/Linux 行为完全一致 | macOS 具备原生顶部全局菜单栏，与 Cocoa 应用一致 | 仅 macOS 应用可手写桥接，增加双轨维护 |
-| **实现与维护复杂度** | 低：零 Objective-C 菜单状态同步代码，聚焦 1.0 主线（多窗口/混合 DPI/IME/对外拖放/Inspect） | 高：需新建独立菜单数据模型（或与 `UI` 的 `Menu` 双向同步，跨 `App`/`Platform`/`UI` 三层）、快捷键 `keyEquivalent` 映射、动态启用/勾选状态同步、多窗口切换菜单更新、以及 Objective-C 委托重入防护 | 中：接口形态与 1.1 统一 `LnvAppMenu` 割裂，容易形成过渡包袱 |
-| **真机与测试验证现实** | 诚实可控：SDL3 默认 `Cmd+Q` 可在 macOS CI 自动化验证，无未验真的原生菜单交互缺口 | **高风险**：负责人当前**没有 Apple Silicon Mac 真机**（`phase5-7-taskbook.md` §5.3 B 归为可选）；macOS CI 为无头 runner，无法充分验证多级原生 `NSMenu` 焦点、responder chain、快捷键冲突与输入法交互 | 同 B，缺少真机交互验证 |
-| **1.0 ABI 影响** | **零破坏**：1.1 新增 `LnvAppMenu` API 或 `LnvWindow` 菜单绑定纯增量追加，不影响 1.0 任何 `stable` 结构体或函数 | 需在 1.0 提前定案跨平台菜单模型 API（增加 `RFC-0026` 与 `TR-ADR-01` 冻结面） | 仅影响 macOS 扩展头，但 1.1 仍需第二套 API |
+| **1.0 用户体验** | macOS 仍具备 SDL3 默认最小 `NSMenu`（含 `Cmd+Q` → `LNV_EVENT_QUIT_REQUESTED` 与 `Cmd+H`/`Cmd+M`），功能菜单位于窗口内 `MenuBar`；与 Windows/Linux 一致 | macOS 具备原生顶部全局菜单栏，与 Cocoa 应用一致 | 仅 macOS 应用可手写桥接，形成双轨维护 |
+| **实现与测试现实** | 低成本；SDL3 默认 `Cmd+Q` 可在 macOS CI 自动化验证 | 高成本；负责人当前无 Apple Silicon Mac 真机（`phase5-7-taskbook.md` §5.3 B 归为可选），无头 macOS CI 难以充分验收多级原生 `NSMenu` 焦点、responder chain 与 IME 冲突 | 同 B，且与 1.1 统一 API 割裂 |
+| **1.0 ABI 影响** | **零破坏**：1.1 纯增量追加 `LnvAppMenu`，不破坏 1.0 任何 `stable` 符号 | 需提前在本 RFC 定案跨平台菜单模型并纳入 1.0 冻结面 | 过渡接口容易形成包袱 |
 
-### 7.2 推荐结论（提交 OQ-1 裁定）
-
-推荐 **方案 A**：
-1. 1.0 明确以统一自绘窗口内 `MenuBar`/`Menu` 覆盖三桌面，同时在 `T5-PLAT-01` 中验证并固化 macOS 上 SDL3 默认应用菜单的 `Cmd+Q` → `LNV_EVENT_QUIT_REQUESTED` 退出路径；
-2. 将原生全局 `NSMenu`（以及可选的 Windows/Linux 系统菜单模型桥接）作为纯增量特性排入 **1.1**，并在 `docs/status/feature-matrix.md` 与 1.0 Release Notes 中诚实标注；
-3. 若审查者与负责人评估认为"对标 Qt 6 重型桌面 IDE 必须在 1.0 首版即提供 macOS 原生 `NSMenu`"，则改选 **方案 B**，由本 RFC 补充最小 `LnvAppMenu`（复用 §5 `LnvTrayMenuItem` 同构声明式描述符 + 快捷键字段 + `LNV_EVENT_APP_MENU_ACTIVATED` 事件，严格单向声明、仅在 macOS 映射 `NSMenu`、Win/Linux 返回 `UNSUPPORTED` 或交由应用自行渲染 `MenuBar`），并在 `TR-VAL-01` 中明确其 macOS 真机未测标注或补齐测试环境。
+架构侧建议 **方案 A**（1.0 固化 SDL3 默认 `Cmd+Q` 退出并在 `feature-matrix.md` 与 Release Notes 诚实标注，1.1 纯增量引入 `LnvAppMenu`），**最终版本归属保留由负责人裁定**（若负责人决定提前至 1.0，则按方案 B 增补同构于 `LnvTrayMenuItem` 的声明式 `LnvAppMenu` 章节并复审后进入实现）。
 
 ---
 
 ## 8. 运行时 UI 检查器与调试叠加层（`Lunivect::Inspect`，`T5-DEV-01`）
 
-### 8.1 模块定位、编译期裁剪与安全边界（威胁模型 T12）
+### 8.1 模块定位、编译期裁剪、多视口构建依赖与数据安全边界
 
-- **模块目标与依赖**：`Lunivect::Inspect`（`include/lunivect/inspect.h`，`src/inspect/`），在 `tools/checks/modules.json` 中已定义 `"inspect": { "target": "Lunivect::Inspect", "deps": ["ui"] }`。**不依赖 `platform` 或 `app`**，因此同时适用于 Standalone（`LnvApp`）与 Embedded 模式。
-- **编译期开关与默认策略（落实 `docs/security/01-threat-model.md` T12）**：
-  - 新增 CMake 选项 `LNV_ENABLE_INSPECT`：
-    - 单配置构建：`CMAKE_BUILD_TYPE` 为 `Release` / `MinSizeRel` 时默认 **`OFF`**，其余（`Debug` / `RelWithDebInfo`）默认 **`ON`**；
-    - 多配置生成器（MSVC / Ninja Multi-Config）：由配置级编译定义与目标条件保证 **Release 配置默认编译排除**（除非用户显式传 `-DLNV_ENABLE_INSPECT_ALLOW_RELEASE=ON` 并由 CMake 输出醒目警告）。
-  - **零链接正反证守卫**：`LNV_ENABLE_INSPECT=OFF` 时不编译 `src/inspect/`，不导出任何 `lnv_inspect_*` 符号，不向 `Lunivect::UI` 或 `Lunivect::App` 增加任何检查器结构体字段或运行时分支；在 `tests/inspect/` 增加正反证链接守卫（同 `Game2D`/`Media`/`Render3D`）。
+- **模块目标与依赖**：`Lunivect::Inspect`（`include/lunivect/inspect.h`，`src/inspect/`），在 `tools/checks/modules.json` 中已定义 `"inspect": { "target": "Lunivect::Inspect", "deps": ["ui"] }`。**绝不依赖 `platform` 或 `app`**，同时适用于 Standalone 与 Embedded。
+- **对尚未落地的 `RFC-0023` §2.7.1 `LnvViewportId` 的构建依赖**：
+  - 当前 `include/lunivect/ui.h` 尚未落盘 `LnvViewportId` / `LNV_VIEWPORT_MAIN`（计划随 `T5-UI-07` Step 3 落地）。
+  - **构建解耦契约**：`T5-DEV-01` 依赖 `include/lunivect/ui.h` 提供 `typedef uint64_t LnvViewportId;` 与 `#define LNV_VIEWPORT_MAIN 0ull`（来自已 Accepted 的 `RFC-0023` §2.7.1）。若 `T5-DEV-01` 早于 `T5-UI-07` Step 3 开工，可在 `T5-DEV-01` 首个提交中先向 `ui.h` 补入这两个已定案基础定义（仅主视口 `LNV_VIEWPORT_MAIN` 有效，其他非零 `viewport` 返回 `LNV_ERR_NOT_FOUND`）；待 `T5-UI-07` Step 3 合入次级视口后，`Inspect` 自动无缝支持多视口，零 ABI 变动、零循环依赖。
+- **编译期开关与零链接正反证守卫（威胁模型 T12）**：
+  - `LNV_ENABLE_INSPECT`：单配置 `Release`/`MinSizeRel` 默认 **`OFF`**，`Debug`/`RelWithDebInfo` 默认 **`ON`**；多配置生成器下 Release 配置默认编译排除（除非显式 `-DLNV_ENABLE_INSPECT_ALLOW_RELEASE=ON` 并输出 CMake 警告）；
+  - `LNV_ENABLE_INSPECT=OFF` 时不编译 `src/inspect/`、不导出任何 `lnv_inspect_*` 符号、`Lunivect::UI` 与 `Lunivect::App` 零新增字段与零运行时分支，配正反证链接守卫测试。
 - **只读与零篡改不变量**：
-  - `lnv_inspect_draw_overlay`、`lnv_inspect_pick_node`、`lnv_inspect_snapshot_tree_json`、`lnv_inspect_lint` 全部接受 **`const LnvUi *`**；
-  - 开启/绘制检查器叠加层或导出快照**绝不修改**被检 `LnvUi` 的任何节点属性、脏位、布局缓存、焦点、悬停态或动画时钟；
-  - 节点布局盒细节（外边距 `margin`、边框 `border`、内边距 `padding`、内容区、裁剪矩形与本帧脏区）通过 `src/ui/ui_internal.h`（或 `ui.h` 只读内部/稳定查询辅助）以纯只读方式读取，避免对被检树产生任何副作用。
-- **网络与 IPC 安全红线（T12）**：
-  - **绝不监听任何 TCP/UDP/HTTP/WebSocket 网络端口**；
-  - 1.0 `T5-DEV-01` 默认仅交付**进程内 C API + 调试叠加层 + JSON 快照/Lint**（见 OQ-4）；未来（或若选配）引入本地 IPC 通道时，必须运行时显式开启、仅限本地命名管道（当前用户 DACL）/ Unix 域套接字（`0600`）、绑定 256 位随机令牌、单帧上限 1 MiB，且交互注入仅走合法用户输入事件路径（不绕过 `disabled`，不直接写私有状态）。
+  - `pick_node`、`draw_overlay`、`snapshot_tree_json`、`lint` 全部接受 **`const LnvUi *`**，绝不修改被检 `LnvUi` 的节点属性、脏位、布局缓存、焦点、悬停态或动画时钟。
+- **密码与敏感字段脱敏红线（强制，对齐 `LNV_SEM_FLAG_IS_PASSWORD` 与 `RFC-0023` §4）**：
+  - 凡带 `LNV_SEM_FLAG_IS_PASSWORD`（`include/lunivect/ui.h:476`）或密码模式的控件节点（如密码态 `TextField`）：
+    1. **属性快照（`LNV_INSPECT_SNAP_PROPERTIES`）**：`text` / `value` / `selectedText` 等文本类属性**严禁输出明文**，统一替换为固定脱敏标记 `"[REDACTED]"`（不泄露明文也不泄露真实长度）；
+    2. **语义快照（`LNV_INSPECT_SNAP_SEMANTICS`）**：`value` / `text` 统一输出 `"[REDACTED]"` 并标 `"is_password": true`；
+    3. **调试叠加层（`LNV_INSPECT_OVERLAY_SEMANTICS` / `BOX_MODEL`）**：角标仅绘制角色与可访问标签名及 `"[password]"`，**绝不绘制密码文本**；
+    4. **Lint 诊断消息（`LnvInspectLintIssue::message`）**：只报告控件类型与节点句柄，绝不回显节点文本或密码值。
+- **超限合法输出契约（绝不留下半个 JSON 文档）**：
+  - `lnv_inspect_snapshot_tree_json` 全程先序列化到内部临时 `LnvStrBuf`，**校验完整后再一次性追加至调用方 `out_json`**：
+    1. 触发 `max_depth` 或 `max_nodes` 上限时：停止展开更深/后续节点，正常闭合所有 JSON 数组与对象，在根对象写入 `"truncated": true` 与 `"truncate_reason": "max_depth" | "max_nodes"`，确保输出为**100% 合法可解析的完整 JSON**，追加至 `out_json` 并返回 `LNV_OK`；
+    2. 触发 `max_bytes` 字节上限或 OOM 时：直接丢弃内部临时缓冲，**保持调用方 `out_json` 原样不变（长度与既有内容逐字节无损）**，返回 `LNV_ERR_LIMIT_EXCEEDED` 或 `LNV_ERR_OUT_OF_MEMORY`。
+- **网络与 IPC 安全红线（T12，OQ-4 原则同意方案 A）**：
+  - 绝不监听任何 TCP/UDP/HTTP/WebSocket 网络端口；1.0 `T5-DEV-01` 仅交付进程内 C API、叠加层、快照与 Lint；本地 IPC（命名管道/Unix 域套接字 `0600` + 256 位随机令牌）留 1.x `lunivect inspect` CLI。
 
 ### 8.2 公共 C API（`include/lunivect/inspect.h`，`@stability experimental`）
 
@@ -562,37 +912,33 @@ typedef uint32_t LnvInspectOverlayFlags;
 #define LNV_INSPECT_OVERLAY_CLIP       0x04u /* 裁剪区域边框 */
 #define LNV_INSPECT_OVERLAY_DIRTY      0x08u /* 本帧脏布局/重绘区高亮（带短时衰减） */
 #define LNV_INSPECT_OVERLAY_FOCUS      0x10u /* 当前焦点节点与焦点祖先链高亮 */
-#define LNV_INSPECT_OVERLAY_SEMANTICS  0x20u /* 语义角色与可访问名称角标 */
+#define LNV_INSPECT_OVERLAY_SEMANTICS  0x20u /* 语义角色与可访问名称角标（密码字段脱敏） */
 #define LNV_INSPECT_OVERLAY_PERF_HUD   0x40u /* 实时 FPS / 帧时间 P50/P95 / 节点数 / Render2D 批次 / 内存 HUD */
 
 typedef struct LnvInspectDesc {
     uint32_t size;                     /* = sizeof(LnvInspectDesc) */
-    LnvInspectOverlayFlags flags;      /* 初始叠加层开关 */
-    uint32_t perf_history_frames;      /* HUD 环形缓冲帧数；0 = 120，最大 1024 */
+    LnvInspectOverlayFlags flags;      /* 默认 LNV_INSPECT_OVERLAY_NONE (0u) */
+    uint32_t perf_history_frames;      /* 默认 120u；0 = 120，最大 1024 */
 } LnvInspectDesc;
 
-LNV_INLINE LnvInspectDesc lnv_inspect_desc_default(void)
-{
-    LnvInspectDesc d;
-    d.size = (uint32_t)sizeof(LnvInspectDesc);
-    d.flags = LNV_INSPECT_OVERLAY_NONE;
-    d.perf_history_frames = 120u;
-    return d;
-}
+LNV_INLINE LnvInspectDesc lnv_inspect_desc_default(void);
 
 typedef struct LnvInspectFrameSample {
     uint32_t size;                     /* = sizeof(LnvInspectFrameSample) */
-    double frame_time_ms;              /* 本帧总耗时（ms） */
-    double ui_update_ms;               /* 可选 UI update 耗时（ms，未知填 -1.0） */
-    LnvRender2DStats render2d;         /* 来自 lnv_render2d_stats */
-    bool has_alloc_stats;
-    LnvAllocStats alloc;               /* 可选来自 LnvTrackingAllocator */
+    double frame_time_ms;              /* 默认 0.0；本帧总耗时（ms，须有限且 >= 0） */
+    double ui_update_ms;               /* 默认 -1.0；可选 UI update 耗时（ms，< 0 表示未知） */
+    LnvRender2DStats render2d;         /* 默认全 0；来自 lnv_render2d_stats */
+    bool has_alloc_stats;              /* 默认 false */
+    LnvAllocStats alloc;               /* 默认全 0；可选来自 LnvTrackingAllocator */
 } LnvInspectFrameSample;
+
+/* 默认值：size = sizeof(LnvInspectFrameSample)，frame_time_ms = 0.0，ui_update_ms = -1.0，其余全 0 / false。 */
+LNV_INLINE LnvInspectFrameSample lnv_inspect_frame_sample_default(void);
 
 typedef uint32_t LnvInspectSnapshotFlags;
 #define LNV_INSPECT_SNAP_BOUNDS     0x01u /* 包含 window_bounds / local_bounds / box_model */
-#define LNV_INSPECT_SNAP_PROPERTIES 0x02u /* 包含显式/已计算样式与控件属性 */
-#define LNV_INSPECT_SNAP_SEMANTICS  0x04u /* 包含 role / accessible_name / states */
+#define LNV_INSPECT_SNAP_PROPERTIES 0x02u /* 包含显式/已计算样式与控件属性（密码字段脱敏） */
+#define LNV_INSPECT_SNAP_SEMANTICS  0x04u /* 包含 role / accessible_name / states（密码字段脱敏） */
 #define LNV_INSPECT_SNAP_HIDDEN     0x08u /* 包含 visibility != visible 的节点 */
 
 #define LNV_INSPECT_MAX_SNAPSHOT_DEPTH 256u
@@ -601,12 +947,16 @@ typedef uint32_t LnvInspectSnapshotFlags;
 
 typedef struct LnvInspectSnapshotOpts {
     uint32_t size;                     /* = sizeof(LnvInspectSnapshotOpts) */
-    LnvInspectSnapshotFlags flags;     /* 0 = BOUNDS | SEMANTICS */
-    uint32_t max_depth;                /* 0 = 256，钳制到 LNV_INSPECT_MAX_SNAPSHOT_DEPTH */
-    uint32_t max_nodes;                /* 0 = 200000，钳制到 LNV_INSPECT_MAX_SNAPSHOT_NODES */
-    size_t max_bytes;                  /* 0 = 32 MiB，钳制到 LNV_INSPECT_MAX_SNAPSHOT_BYTES */
-    bool pretty;                       /* true 缩进格式化，false 紧凑单行 */
+    LnvInspectSnapshotFlags flags;     /* 默认 LNV_INSPECT_SNAP_BOUNDS | LNV_INSPECT_SNAP_SEMANTICS */
+    uint32_t max_depth;                /* 默认 256u；0 = 256，钳制到 LNV_INSPECT_MAX_SNAPSHOT_DEPTH */
+    uint32_t max_nodes;                /* 默认 200000u；0 = 200000，钳制到 LNV_INSPECT_MAX_SNAPSHOT_NODES */
+    size_t max_bytes;                  /* 默认 32 MiB；0 = 32 MiB，钳制到 LNV_INSPECT_MAX_SNAPSHOT_BYTES */
+    bool pretty;                       /* 默认 false；true 缩进格式化，false 紧凑单行 */
 } LnvInspectSnapshotOpts;
+
+/* 默认值：size = sizeof(LnvInspectSnapshotOpts)，flags = BOUNDS | SEMANTICS，max_depth = 256，
+ * max_nodes = 200000，max_bytes = 32 MiB，pretty = false。 */
+LNV_INLINE LnvInspectSnapshotOpts lnv_inspect_snapshot_opts_default(void);
 
 typedef uint32_t LnvInspectLintKind;
 #define LNV_INSPECT_LINT_CLIPPED_OVERFLOW   1u /* 子内容超出父容器裁剪区 */
@@ -618,49 +968,121 @@ typedef struct LnvInspectLintIssue {
     LnvNode node;
     LnvInspectLintKind kind;
     LnvRect bounds_dip;
-    char message[128];
+    char message[128];                 /* 仅含控件类与诊断描述，绝不包含用户文本或密码 */
 } LnvInspectLintIssue;
 
-LNV_INLINE LnvInspectFrameSample lnv_inspect_frame_sample_default(void);
-LNV_INLINE LnvInspectSnapshotOpts lnv_inspect_snapshot_opts_default(void);
-
 /**
- * Create a runtime UI inspector instance.
+ * Create a runtime UI inspector instance (`desc == NULL` uses defaults).
  * @thread owner-thread of `ctx`
- * @ownership Caller owns `*out_inspector`; destroy with lnv_inspect_destroy before `ctx`.
+ * @ownership Caller owns `*out_inspector` (NULL on error); destroy with lnv_inspect_destroy before `ctx`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
  * @stability experimental
  */
 LNV_API LnvResult lnv_inspect_create(LnvContext *ctx, const LnvInspectDesc *desc,
                                      LnvInspector **out_inspector);
+
+/**
+ * Destroy an inspector instance. Accepts NULL.
+ * @thread owner-thread of `ctx`
+ * @ownership Consumes `inspector`.
+ * @stability experimental
+ */
 LNV_API void      lnv_inspect_destroy(LnvInspector *inspector);
 
+/**
+ * Set overlay visualization flags.
+ * @thread owner-thread of `ctx`
+ * @ownership Borrows `inspector`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
 LNV_API LnvResult lnv_inspect_set_flags(LnvInspector *inspector, LnvInspectOverlayFlags flags);
+
+/**
+ * Return current overlay flags (`LNV_INSPECT_OVERLAY_NONE` on NULL or wrong thread).
+ * @thread owner-thread of `ctx`
+ * @ownership Borrows `inspector`.
+ * @stability experimental
+ */
 LNV_API LnvInspectOverlayFlags lnv_inspect_flags(const LnvInspector *inspector);
 
+/**
+ * Set or clear (`{0}`) the node highlighted by BOX_MODEL overlay.
+ * @thread owner-thread of `ctx`
+ * @ownership Borrows `inspector` (stores weak handle only; stale handles are safely ignored on draw).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
 LNV_API LnvResult lnv_inspect_set_selected_node(LnvInspector *inspector, LnvNode node);
+
+/**
+ * Return currently selected node handle (`{0}` on NULL, wrong thread, or none selected).
+ * @thread owner-thread of `ctx`
+ * @ownership Borrows `inspector`.
+ * @stability experimental
+ */
 LNV_API LnvNode   lnv_inspect_selected_node(const LnvInspector *inspector);
 
-/** 只读命中拾取（不改变 `ui` 的悬停/焦点态）；命中写入 `*out_node`（未命中写 `{0}`）。 */
+/**
+ * Read-only hit pick at `point_dip` in `viewport` without mutating hover or focus state of `ui`.
+ * @thread owner-thread of `ui` (must share owner thread with `inspector`)
+ * @ownership Borrows `inspector` and `ui`; writes `*out_node` (`{0}` when unhit or on error).
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL or non-finite point), LNV_ERR_NOT_FOUND (unknown viewport),
+ *         or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
 LNV_API LnvResult lnv_inspect_pick_node(const LnvInspector *inspector, const LnvUi *ui,
                                         LnvViewportId viewport, LnvVec2 point_dip,
                                         LnvNode *out_node);
 
-/** 向 HUD 环形缓冲记录一帧性能样本（与 LnvApp / Embedded 宿主解耦）。 */
+/**
+ * Push one frame performance sample into the inspector HUD ring buffer.
+ * @thread owner-thread of `ctx`
+ * @ownership Borrows `inspector` and `sample`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT (NULL, bad size, negative/non-finite frame_time_ms),
+ *         or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
 LNV_API LnvResult lnv_inspect_record_frame_stats(LnvInspector *inspector,
                                                  const LnvInspectFrameSample *sample);
 
-/** 在 `lnv_ui_draw_viewport` 之后调用，向 `canvas` 绘制叠加层；绝不修改 `ui`。 */
+/**
+ * Draw active debug overlays onto `canvas` after `lnv_ui_draw_viewport`. Strictly read-only on `ui`;
+ * redacts password fields.
+ * @thread owner-thread of `ui`
+ * @ownership Borrows `inspector`, `ui`, and `canvas`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND (unknown viewport),
+ *         LNV_ERR_PRECONDITION (outside canvas frame), or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
 LNV_API LnvResult lnv_inspect_draw_overlay(LnvInspector *inspector, const LnvUi *ui,
                                            LnvViewportId viewport, LnvCanvas *canvas);
 
-/** 导出确定性 JSON 控件树快照至 `out_json`（支撑 docs/ai/01-ai-native.md 自动验收）。 */
+/**
+ * Export a deterministic, password-redacted JSON tree snapshot of `viewport` into `out_json` (`opts == NULL`
+ * uses defaults). Depth/node limits produce valid JSON with `"truncated": true`; byte-limit or OOM leaves
+ * `out_json` completely unchanged.
+ * @thread owner-thread of `ui`
+ * @ownership Borrows `inspector`, `ui`, and `opts`; appends valid JSON to `out_json` only on LNV_OK.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND (unknown viewport),
+ *         LNV_ERR_LIMIT_EXCEEDED (exceeds max_bytes; `out_json` untouched), LNV_ERR_OUT_OF_MEMORY,
+ *         or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
 LNV_API LnvResult lnv_inspect_snapshot_tree_json(const LnvInspector *inspector, const LnvUi *ui,
                                                  LnvViewportId viewport,
                                                  const LnvInspectSnapshotOpts *opts,
                                                  LnvStrBuf *out_json);
 
-/** 执行只读布局与无障碍 lint，最多写入 `max_issues` 条，总数写入 `*out_total`。 */
+/**
+ * Run read-only layout and accessibility lint on `viewport`. Writes up to `max_issues` entries into
+ * `out_issues` (may be NULL when `max_issues == 0`) and total issue count into optional `*out_total`.
+ * @thread owner-thread of `ui`
+ * @ownership Borrows `inspector` and `ui`; writes caller buffer `out_issues` and `*out_total`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND (unknown viewport),
+ *         LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD. On error `*out_total` is untouched.
+ * @stability experimental
+ */
 LNV_API LnvResult lnv_inspect_lint(const LnvInspector *inspector, const LnvUi *ui,
                                    LnvViewportId viewport,
                                    LnvInspectLintIssue *out_issues, uint32_t max_issues,
@@ -675,35 +1097,36 @@ LNV_EXTERN_C_END
 
 ---
 
-## 9. 开放问题（Open Questions，待架构审定）
+## 9. 开放问题（Open Questions）
 
-| 编号 | 议题 | 方案 A（推荐） | 方案 B |
-|---|---|---|---|
-| **OQ-1** | **macOS 原生全局 `NSMenu` 是否提前至 1.0？**（§7） | **保持 1.0 统一窗口内 `MenuBar`，全局 `NSMenu` 延后至 1.1**；1.0 保证 SDL3 默认 `Cmd+Q` 退出与文档诚实标注；无 Apple 真机下避免引入未真机验真的原生菜单状态机，且 1.1 纯增量零 ABI 破坏。 | 提前至 1.0 `T5-PLAT-01`，在本 RFC 补充声明式 `LnvAppMenu`（与 `LnvTrayMenuItem` 同构）并映射 macOS `NSMenu`，接受无 macOS 真机时在 Release Notes 标注未在硬件实测。 |
-| **OQ-2** | **剪贴板图片便捷封装与 `platform -> image` 模块边**（§3.2） | **`Platform` 仅保留无压缩 BMP/DIB（`image/bmp`）RGBA8 便捷函数（配 `fuzz_clipboard_bmp`），不新增 `platform -> image` 依赖边**；PNG 读写由调用方用 `get_data("image/png")` + `Lunivect::Image` 完成。 | 新增可选依赖边 `platform --(optional)--> image`（须另立 ADR），在 `LNV_ENABLE_IMAGE=ON` 时由 `Platform` 透明支持 `image/png` 编解码。 |
-| **OQ-3** | **多格式剪贴板与对外拖放的 1.0 载荷提供模式**（§3.1、§4.2） | **1.0 统一采用发起时深拷贝快照（上限 64 MiB）**，无外部延迟提供回调，彻底规避异步粘贴板/OLE 模态循环下的回调重入与 UAF；1.x 按需增量增加延迟 provider 接口。 | 1.0 即同时提供延迟回调型 `set_provider` / `drag_provider`，要求调用方遵守 OS 异步生命周期与禁止重入约定。 |
-| **OQ-4** | **`T5-DEV-01`（1.0 `Lunivect::Inspect`）是否包含本地 IPC 服务？**（§8.1） | **1.0 `T5-DEV-01` 仅交付进程内 C API、调试叠加层、JSON 快照与 Lint**；本地 IPC 通道（命名管道/Unix 套接字 + 随机令牌）随 1.x `lunivect inspect` CLI 一并交付，减少 1.0 攻击面。 | 在 1.0 `T5-DEV-01` 即内置仅本地 + 随机令牌的 IPC 服务端（Release 默认编译排除），供外部测试脚本直接连接。 |
+| 编号 | 议题 | 方案 A | 方案 B | 当前审查进展 |
+|---|---|---|---|---|
+| **OQ-1** | **macOS 原生全局 `NSMenu` 是否提前至 1.0？**（§7） | 1.0 保持统一窗口内 `MenuBar` + SDL3 默认 `Cmd+Q`，全局 `NSMenu` 纯增量延后至 1.1（零 ABI 破坏）。 | 提前至 1.0 `T5-PLAT-01`，增补声明式 `LnvAppMenu` → macOS `NSMenu` 桥。 | 架构建议 **A**，**保留负责人最终裁定** |
+| **OQ-2** | **剪贴板图片便捷封装与 `platform -> image` 模块边**（§3.2） | `Platform` 仅保留完整 BMP（`image/bmp`）RGBA8 便捷函数（配 `fuzz_clipboard_bmp`），不新增 `platform -> image` 边；PNG 走 `get_data("image/png")` + `Lunivect::Image`。 | 新增可选边 `platform -> image`（需另立 ADR）。 | **原则同意 A**（GPT/Codex，2026-12-19） |
+| **OQ-3** | **多格式剪贴板与对外拖放的 1.0 载荷提供模式**（§3.1、§4.2） | 1.0 统一发起时有界深拷贝快照（上限 64 MiB），无外部延迟提供回调；1.x 按需增量增加 provider 接口。 | 1.0 同时提供延迟回调型 provider。 | **原则同意 A**（GPT/Codex，2026-12-19） |
+| **OQ-4** | **`T5-DEV-01`（1.0 `Lunivect::Inspect`）是否包含本地 IPC 服务？**（§8.1） | 1.0 仅交付进程内 C API、调试叠加层、JSON 快照与 Lint；本地 IPC 随 1.x `lunivect inspect` CLI 交付。 | 1.0 即内置仅本地 + 随机令牌的 IPC 服务端。 | **原则同意 A**（GPT/Codex，2026-12-19） |
 
 ---
 
 ## 10. 测试、Fuzz 与 ABI 验证计划
 
 1. **多窗口元数据、混合 DPI 与跨窗 IME（`tests/platform/`、`tests/app/`）**：
-   - `host` 与 `sdl3` 后端均覆盖 `min/max_size`、`always_on_top`、`parent/modal`（含防环与先销毁父窗防 UAF）、图标尺寸/溢出边界、Wayland `get/set_position` 诚实返回 `LNV_ERR_UNSUPPORTED`；
-   - 混合 DPI 单元测试：构造 100% + 150% + 200% 多显示器虚拟桌面布局，验证 `LnvDisplayInfoEx` 拓扑不重叠、`client_to_desktop` ↔ `desktop_to_client` 往返精确、`SCALE_CHANGED` 驱动独立视口重排与 IME `caret` 缩放重提交；
-   - 跨窗口 IME 状态机测试（基于 `host` 后端可全平台 CI 跑通）：窗口 A 组合中切焦点至窗口 B，验证先关 A 再开 B、不泄漏组合串、迟到旧窗 `TEXT_EDITING` 安全丢弃。
+   - `host` 与 `sdl3` 后端覆盖 `min/max_size`、`always_on_top`、`parent/modal`（含防环与先销毁父窗防悬空）、图标尺寸/溢出边界、Wayland `get/set_position` 与 `client<->desktop` 返回 `LNV_ERR_UNSUPPORTED`；
+   - **既有 `LNV_EVENT_WINDOW_MOVED` DIP 兼容性测试**：验证 `WINDOW_MOVED` 仍输出 DIP 坐标不回归；
+   - **混合 DPI 与舍入/误差测试**：构造 100% + 150% + 200% 及**负坐标左置副屏**虚拟桌面布局，验证 `LnvDisplayInfoEx` 拓扑不重叠、`NaN`/`Inf` 返回 `INVALID_ARGUMENT`、越 `INT32` 边界返回 `OVERFLOW`、负坐标 `llround` 对称舍入、`client_to_desktop` → `desktop_to_client` 往返误差 `<= 0.5f / coord_scale + 1e-4f` DIP；
+   - **跨窗 IME 状态机测试（全平台 CI 可跑）**：覆盖 ① A 失焦前已入队的 `TEXT_INPUT` 正常送达 A；② A 失焦后迟到的 `TEXT_INPUT` 与 `TEXT_EDITING` 均丢弃、绝不串入 B；③ 快速 `A → B → A` 切换后旧 `ime_epoch` 迟到提交被丢弃；④ 组合中销毁窗口清理队列无 UAF；⑤ 组合中 `SCALE_CHANGED` 重算 `caret` 区域且不重入泵事件。
 2. **多格式 MIME 剪贴板与对外拖放（`tests/platform/`、`tests/fuzz/`）**：
-   - 剪贴板多 MIME 往返、超限（> 64 MiB / > 64 格式 / 非法 MIME 令牌）拒绝、`host` 后端回调转发；
-   - 新增 **`fuzz_clipboard_bmp`**（纳入 `ci.yml` 60 s 冒烟与 `run_campaign.py`）覆盖 BMP/DIB 头解析边界与整数溢出；
-   - 对外拖放状态机测试（`host` 模拟异步会话 + 桌面平台参数/边界/重入/中途销毁源窗测试）：验证调用方立即释放入参缓冲后在 ASan/UBSan 下零 UAF、`BUSY` 防重入与统一 `LNV_EVENT_DRAG_OUT_COMPLETE` 交付。
+   - 剪贴板：验证带参数 MIME（`text/plain;charset=utf-8`）、非法字符与重复 MIME 拒绝、`list_formats` 256 条/32 KiB 上限与去重、写路径与 `host` 读路径 64 MiB 拦截；
+   - **BMP vs 裸 DIB 与三桌面互通计划**：单元测试覆盖 24bpp/32bpp `BI_RGB`/`BI_BITFIELDS`、自底向上与自顶向下（含 `INT32_MIN`）、步长溢出、全 0 Alpha 提升、拒绝裸无文件头 DIB；新增 **`fuzz_clipboard_bmp`**（纳入 `ci.yml` 与 `run_campaign.py`）；人工/实机互通验收（并入 `TR-VAL-01`）验证 Windows（画图/截图工具 `CF_DIB`/`CF_DIBV5` ↔ `image/bmp`）、Linux（`xclip`/`wl-copy` `image/bmp` 与 `image/png` 降级）与 macOS（`com.microsoft.bmp` 往返与 `public.png` 经 `get_data("image/png")` + `Lunivect::Image` 互通）；
+   - 对外拖放：验证调用方释放入参后 ASan/UBSan 零 UAF、Windows STA/MTA 检查与 `in_drag_modal` 防重入、取消与自然完成竞态下 `LNV_EVENT_DRAG_OUT_COMPLETE` 仅交付一次、销毁源窗保活、以及 `lnv_platform_destroy` 退出时平台线程全量归还 `platform->allocator`（`live_allocs == 0` 且不交付退出后事件）与模拟外部异步 `shell` 在 `destroy` 后访问安全返回空。
 3. **系统托盘与系统偏好/Locale（`tests/platform/`、`tests/app/`）**：
-   - 声明式托盘菜单深度/条目上限与非法项拒绝、模拟点击入队 `LNV_EVENT_TRAY_ACTIVATED`、无托盘环境诚实返回 `UNSUPPORTED`；
-   - `lnv_locale_text_direction` 全量 BCP-47 语料测试（LTR/RTL/畸形标签）、`LnvApp` 模拟高对比度/减少动画/强调色/RTL 开关与变更事件联动测试。
+   - 托盘：验证菜单深度/总数/字节上限、重复 `item_id` 跨子菜单拒绝、**`set_menu`/`set_icon`/`set_tooltip` 失败后旧状态 100% 原子保留**、调用方立即释放入参无 UAF、点击入队 `LNV_EVENT_TRAY_ACTIVATED`；
+   - Locale/方向：静态断言 `LNV_LOCALE_DIRECTION_{AUTO,LTR,RTL} == LNV_TEXT_DIRECTION_{AUTO,LTR,RTL}`（`0/1/2`）；**脚本子标签优先测试**覆盖 `ar-Latn`→LTR、`fa-Latn`→LTR、`ug-Latn`→LTR、`sd-Deva`→LTR、`pa-Guru`→LTR、`ku-Latn`→LTR、`ku-Arab`→RTL、`az-Arab`→RTL、`pa-Arab`→RTL、`he-IL`→RTL、`ar`→RTL、畸形/空/`NULL`→LTR；`LnvApp` 通过 `host` 回调测试高对比度/减少动画/强调色/RTL 联动。
 4. **运行时检查器 `Lunivect::Inspect`（`tests/inspect/`、`tests/golden/`）**：
-   - 只读不变量测试：执行 `pick_node`、`draw_overlay`、`snapshot_tree_json`、`lint` 前后，对被检 `LnvUi` 全部节点布局矩形、脏位与焦点做逐项断言零变化；
-   - JSON 快照结构合法性（由 `core_json_internal` 回读校验）与超限截断/返回 `LNV_ERR_LIMIT_EXCEEDED`；
-   - 三后端（D3D11 / D3D12 / Vulkan / Metal）叠加层 Golden（Metal 参考图取自 macOS CI 真实制品）；
-   - `LNV_ENABLE_INSPECT=OFF` 编译/链接零符号正反证守卫（CI 验证）。
+   - 只读不变量测试：`pick_node`、`draw_overlay`、`snapshot_tree_json`、`lint` 前后断言 `LnvUi` 全部节点布局矩形、脏位与焦点零变化；
+   - **密码脱敏哨兵回归**：向密码态 `TextField` 写入唯一哨兵明文（如 `"LNV_SENTINEL_PW_987654"`），分别执行全标志 `snapshot_tree_json`、`lint` 与 `draw_overlay`（校验叠加层文本输出），断言哨兵明文在所有输出中**零出现**且快照含 `"[REDACTED]"` 与 `"is_password": true`；
+   - **超限合法输出回归**：① `max_depth`/`max_nodes` 触发截断时，由 `core_json_internal` 回读验证 JSON 合法且根对象含 `"truncated": true`；② 小 `max_bytes` 触发 `LNV_ERR_LIMIT_EXCEEDED` 时，验证 `out_json` 既有内容与长度逐字节无损；
+   - 四后端（D3D11 / D3D12 / Vulkan / Metal）叠加层 Golden（Metal 参考图取自 macOS CI 真实制品）与 `LNV_ENABLE_INSPECT=OFF` 零链接正反证守卫。
 5. **ABI 门禁**：
-   - `T5-PLAT-01` 与 `T5-DEV-01` 实现合入时须通过 `test_abi_layout.c`（锁定 `sizeof(LnvEvent)`、`LNV_PLATFORM_HOST_SERVICES_SIZE_1_0` 与既有 `LnvPlatformCaps`/`LnvDisplayInfo` 布局零变动）与 `tools/checks/check_abi.py`；
+   - `T5-PLAT-01` 与 `T5-DEV-01` 实现合入时须通过 `test_abi_layout.c`（锁定 `sizeof(LnvEvent)`、`LNV_PLATFORM_HOST_SERVICES_SIZE_1_0`、`LnvPlatformCaps`、`LnvDisplayInfo` 与 `LNV_EVENT_WINDOW_MOVED` 语义零变动）与 `tools/checks/check_abi.py`；
    - 本 RFC 文档 PR 阶段通过 `python tools/checks/check_repo.py`。
