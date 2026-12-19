@@ -921,6 +921,8 @@ typedef struct TestTree100k_ {
     uint32_t children_per_top;
     bool inject_cycle;
     bool inject_deep_chain;
+    LnvTreeModelChangedFn sub_fn;
+    void *sub_user;
 } TestTree100k_;
 
 static uint32_t tt100k_child_count_(const LnvTreeModel *m, uint64_t parent_id)
@@ -972,14 +974,31 @@ static void tt100k_bind_item_(LnvUi *ui, LnvNode item_node, const LnvTreeModel *
     LNV_UNUSED(user);
 }
 
+static LnvResult tt100k_subscribe_(LnvTreeModel *m, LnvTreeModelChangedFn fn, void *user, uint64_t *out_token)
+{
+    TestTree100k_ *t = (TestTree100k_ *)m;
+    t->sub_fn = fn;
+    t->sub_user = user;
+    if (out_token != NULL) *out_token = 1ull;
+    return LNV_OK;
+}
+
+static void tt100k_unsubscribe_(LnvTreeModel *m, uint64_t token)
+{
+    TestTree100k_ *t = (TestTree100k_ *)m;
+    LNV_UNUSED(token);
+    t->sub_fn = NULL;
+    t->sub_user = NULL;
+}
+
 static const LnvTreeModelVtbl tt100k_vtbl_ = {
     (uint32_t)sizeof(LnvTreeModelVtbl),
     tt100k_child_count_,
     tt100k_child_id_,
     tt100k_has_children_,
     NULL,
-    NULL,
-    NULL,
+    tt100k_subscribe_,
+    tt100k_unsubscribe_,
 };
 
 static LnvResult pro_set_scroll_(LnvUi *ui, LnvNode node, float x, float y)
@@ -1572,8 +1591,10 @@ static void test_pro_property_grid_reflection_filter_and_edit(void)
 typedef struct TvReenterCtx_ {
     LnvUi *ui;
     LnvNode tv;
+    TestTree100k_ *active_model;
+    TestTree100k_ *heap_model;
     LnvTreeModel *replacement_model;
-    int mode; /* 1=clear model, 2=replace model, 3=destroy tree */
+    int mode; /* 1=clear+free heap model, 2=replace model, 3=destroy tree, 4=same-model reset + sync rebuild */
     uint32_t calls;
 } TvReenterCtx_;
 
@@ -1585,10 +1606,28 @@ static void tv_reenter_on_sel_(LnvUi *ui, LnvUiEvent *ev, void *user)
     rc->calls++;
     if (rc->mode == 1) {
         (void)lnv_tree_view_set_model(rc->ui, rc->tv, NULL);
+        if (rc->heap_model != NULL) {
+            free(rc->heap_model);
+            rc->heap_model = NULL;
+        }
     } else if (rc->mode == 2) {
         (void)lnv_tree_view_set_model(rc->ui, rc->tv, rc->replacement_model);
     } else if (rc->mode == 3) {
         lnv_node_destroy(rc->ui, rc->tv);
+    } else if (rc->mode == 4 && rc->active_model != NULL) {
+        LnvTreeChange chg;
+        uint32_t vis_sync = 0u;
+        memset(&chg, 0, sizeof(chg));
+        chg.kind = LNV_TREE_CHANGE_RESET;
+        chg.parent_id = LNV_TREE_ROOT_ID;
+        /* Mutate the same model instance so node id=1 is now a different row, notify,
+         * and force a synchronous rebuild (clearing tree_dirty) inside the callback. */
+        rc->active_model->top_count = 5u;
+        rc->active_model->children_per_top = 3u;
+        if (rc->active_model->sub_fn != NULL) {
+            rc->active_model->sub_fn(rc->active_model->sub_user, &chg);
+        }
+        (void)lnv_tree_view_visible_count(rc->ui, rc->tv, &vis_sync);
     }
 }
 
@@ -1691,13 +1730,18 @@ static void test_pro_tree_view_pointer_reentrancy_offset_scroll_rtl(void)
         LNV_CHECK(f.stats.live_allocs == 0);
     }
 
-    /* Part B: Reentrancy in SELECTION_CHANGE (clear model / replace model with same ID / destroy node) */
+    /* Part B: Reentrancy in SELECTION_CHANGE:
+     * 1 = unbind + immediately free heap-allocated model (no dangling pointer compare),
+     * 2 = replace with another model having the same node id=1,
+     * 3 = destroy TreeView node,
+     * 4 = same-model RESET notification + synchronous visible_count rebuild (clears tree_dirty). */
     {
         int mode;
-        for (mode = 1; mode <= 3; ++mode) {
+        for (mode = 1; mode <= 4; ++mode) {
             ProFx_ f;
             LnvNode tv;
             TestTree100k_ model1, model2;
+            TestTree100k_ *heap_model = NULL;
             LnvTreeViewDelegate del;
             TvReenterCtx_ rc;
             LnvRect wb;
@@ -1722,12 +1766,23 @@ static void test_pro_tree_view_pointer_reentrancy_offset_scroll_rtl(void)
             del.create_item = tt100k_create_item_;
             del.bind_item = tt100k_bind_item_;
             LNV_CHECK_OK(lnv_tree_view_set_delegate(f.ui, tv, &del));
-            LNV_CHECK_OK(lnv_tree_view_set_model(f.ui, tv, &model1.base));
+            if (mode == 1) {
+                heap_model = (TestTree100k_ *)calloc(1u, sizeof(TestTree100k_));
+                LNV_REQUIRE(heap_model != NULL);
+                heap_model->base.vtbl = &tt100k_vtbl_;
+                heap_model->top_count = 3u;
+                heap_model->children_per_top = 2u;
+                LNV_CHECK_OK(lnv_tree_view_set_model(f.ui, tv, &heap_model->base));
+            } else {
+                LNV_CHECK_OK(lnv_tree_view_set_model(f.ui, tv, &model1.base));
+            }
             rt_step_(f.ui, 16 * LNV_NS_PER_MS);
 
             memset(&rc, 0, sizeof(rc));
             rc.ui = f.ui;
             rc.tv = tv;
+            rc.active_model = &model1;
+            rc.heap_model = heap_model;
             rc.replacement_model = &model2.base;
             rc.mode = mode;
             LNV_CHECK_OK(lnv_node_on(f.ui, tv, LNV_UI_EVENT_SELECTION_CHANGE, 0u, tv_reenter_on_sel_, &rc, NULL));
@@ -1739,6 +1794,7 @@ static void test_pro_tree_view_pointer_reentrancy_offset_scroll_rtl(void)
 
             if (mode == 1) {
                 uint32_t vis = 99u;
+                LNV_CHECK(rc.heap_model == NULL);
                 LNV_CHECK_OK(lnv_tree_view_visible_count(f.ui, tv, &vis));
                 LNV_CHECK_EQ_U64(vis, 0u);
             } else if (mode == 2) {
@@ -1747,11 +1803,18 @@ static void test_pro_tree_view_pointer_reentrancy_offset_scroll_rtl(void)
                 LNV_CHECK_OK(lnv_tree_view_visible_count(f.ui, tv, &vis));
                 LNV_CHECK_EQ_U64(vis, 4u);
                 LNV_CHECK_OK(lnv_tree_view_set_model(f.ui, tv, NULL));
-            } else {
+            } else if (mode == 3) {
                 uint32_t vis = 0u;
                 LNV_CHECK_EQ_INT(lnv_tree_view_visible_count(f.ui, tv, &vis), LNV_ERR_STALE_HANDLE);
+            } else {
+                /* Must NOT expand node 1 after same-model reset + synchronous rebuild! */
+                uint32_t vis = 0u;
+                LNV_CHECK_OK(lnv_tree_view_visible_count(f.ui, tv, &vis));
+                LNV_CHECK_EQ_U64(vis, 5u);
+                LNV_CHECK_OK(lnv_tree_view_set_model(f.ui, tv, NULL));
             }
 
+            if (rc.heap_model != NULL) free(rc.heap_model);
             pro_fx_destroy_(&f);
             LNV_CHECK(f.stats.live_allocs == 0);
         }

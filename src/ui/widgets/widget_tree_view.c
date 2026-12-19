@@ -293,6 +293,7 @@ static void lnv_wtv_on_model_changed_(void *user, const LnvTreeChange *change)
     LnvUiNode_ *n;
     LNV_UNUSED(change);
     if (st == NULL || st->self_ui == NULL) return;
+    st->model_gen++;
     st->tree_dirty = true;
     n = lnv_ui_get_node_(st->self_ui, st->self_node);
     if (n != NULL) {
@@ -560,10 +561,11 @@ static bool lnv_wtv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
         row_idx = (uint32_t)raw_row;
         {
             /* Snapshot value-only intent BEFORE any callback (focus / SELECTION_CHANGE)
-             * that may mutate/replace the model, reallocate rows, or destroy the node (KI-172). */
+             * that may mutate/replace/unbind+free the model, reallocate rows, or destroy
+             * the node (KI-172). Compare ONLY the numeric model_gen (never a raw model
+             * pointer that the callback may have freed). */
             const LnvWtvRow_ *rw = &st->rows[row_idx];
             uint64_t target_id = rw->node_id;
-            const LnvTreeModel *orig_model = st->model;
             uint64_t orig_model_gen = st->model_gen;
             bool is_rtl = (n->layout_cache.direction == 2u);
             float ptx = event->position.x;
@@ -579,7 +581,7 @@ static bool lnv_wtv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             (void)lnv_node_focus(self->ui, self->node, LNV_FOCUS_POINTER);
             if (lnv_wtv_resolve_(self->ui, self->node, &st_cur, &n_cur) != LNV_OK ||
                 (n_cur->states & LNV_STATE_DISABLED) != 0u ||
-                st_cur->model != orig_model || st_cur->model_gen != orig_model_gen ||
+                st_cur->model == NULL || st_cur->model_gen != orig_model_gen ||
                 lnv_wtv_find_visible_(st_cur, target_id) < 0) {
                 return true;
             }
@@ -589,7 +591,7 @@ static bool lnv_wtv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
 
             if (lnv_wtv_resolve_(self->ui, self->node, &st_cur, &n_cur) != LNV_OK ||
                 (n_cur->states & LNV_STATE_DISABLED) != 0u ||
-                st_cur->model != orig_model || st_cur->model_gen != orig_model_gen) {
+                st_cur->model == NULL || st_cur->model_gen != orig_model_gen) {
                 return true;
             }
             pos = lnv_wtv_find_visible_(st_cur, target_id);
