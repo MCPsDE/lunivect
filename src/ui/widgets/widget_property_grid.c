@@ -426,7 +426,7 @@ static void lnv_wpg_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     if (st == NULL || n == NULL) return;
 
     bg = lnv_w_theme_color_(self->ui, n, "color.surface", lnv_color8(0xFAu, 0xFBu, 0xFCu, 0xFFu));
-    hdr_bg = lnv_w_theme_color_(self->ui, n, "color.surfaceAlt", lnv_color8(0xECu, 0xEFu, 0xF4u, 0xFFu));
+    hdr_bg = lnv_w_theme_color_(self->ui, n, "color.surfaceSubtle", lnv_color8(0xECu, 0xEFu, 0xF4u, 0xFFu));
     border_c = lnv_w_theme_color_(self->ui, n, "color.border", lnv_color8(0xD0u, 0xD7u, 0xDEu, 0xFFu));
     accent_c = lnv_w_theme_color_(self->ui, n, "color.accent", lnv_color8(0x25u, 0x63u, 0xEBu, 0xFFu));
     text_c = lnv_w_effective_fg_(self->ui, n);
@@ -462,20 +462,25 @@ static void lnv_wpg_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
         LnvUiTextParams_ tp;
 
         if (rw->is_group_header) {
+            bool is_rtl = (n->layout_cache.direction == 2u);
             const char *gname = st->groups[rw->group_idx].name_ptr;
-            LnvRect ibox = lnv_rect(bounds.x + 8.0f, ry + (row_h - 10.0f) * 0.5f, 10.0f, 10.0f);
+            const char *icon_name =
+                st->groups[rw->group_idx].collapsed ? (is_rtl ? "chevron-left" : "chevron-right") : "chevron-down";
+            float ix = is_rtl ? (bounds.x + bounds.w - 18.0f) : (bounds.x + 8.0f);
+            float tx = is_rtl ? (bounds.x + 8.0f) : (bounds.x + 24.0f);
+            LnvRect ibox = lnv_rect(ix, ry + (row_h - 10.0f) * 0.5f, 10.0f, 10.0f);
             lnv_canvas_fill_rect(canvas, rr, &p_hdr);
-            lnv_w_draw_icon_(canvas, st->groups[rw->group_idx].collapsed ? "chevron.right" : "chevron.down",
-                             ibox, muted_c);
+            lnv_w_draw_icon_(canvas, icon_name, ibox, muted_c);
             memset(&tp, 0, sizeof(tp));
             tp.text = gname;
             tp.text_len = strlen(gname);
-            tp.max_width = fmaxf(8.0f, bounds.w - 30.0f);
+            tp.max_width = fmaxf(8.0f, bounds.w - 32.0f);
             tp.max_lines = 1u;
+            tp.align = is_rtl ? 2u : 0u;
             tp.overflow = 1u;
             (void)lnv_w_text_cache_measure_(self->ui, n, &rw->name_tc, &tp);
             lnv_w_text_cache_draw_(self->ui, canvas, &rw->name_tc,
-                                   lnv_vec2(bounds.x + 24.0f, ry + fmaxf(0.0f, (row_h - rw->name_tc.measured_h) * 0.5f)),
+                                   lnv_vec2(tx, ry + fmaxf(0.0f, (row_h - rw->name_tc.measured_h) * 0.5f)),
                                    rr, true, text_c);
         } else {
             const LnvPropertyEntry *e = &st->entries[rw->entry_idx];

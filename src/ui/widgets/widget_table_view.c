@@ -430,7 +430,7 @@ static void lnv_wtb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     if (st == NULL || n == NULL) return;
 
     bg = lnv_w_theme_color_(self->ui, n, "color.surface", lnv_color8(0xFAu, 0xFBu, 0xFCu, 0xFFu));
-    hdr_bg = lnv_w_theme_color_(self->ui, n, "color.surfaceAlt", lnv_color8(0xECu, 0xEFu, 0xF4u, 0xFFu));
+    hdr_bg = lnv_w_theme_color_(self->ui, n, "color.surfaceSubtle", lnv_color8(0xECu, 0xEFu, 0xF4u, 0xFFu));
     border_c = lnv_w_theme_color_(self->ui, n, "color.border", lnv_color8(0xD0u, 0xD7u, 0xDEu, 0xFFu));
     accent_c = lnv_w_theme_color_(self->ui, n, "color.accent", lnv_color8(0x25u, 0x63u, 0xEBu, 0xFFu));
     text_c = lnv_w_effective_fg_(self->ui, n);
@@ -476,6 +476,7 @@ static void lnv_wtb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
 
     /* Draw sticky header row last so it stays above scrolled data rows. */
     if (hdr_h > 0.0f) {
+        bool is_rtl = (n->layout_cache.direction == 2u);
         float cx = bounds.x - scroll.x;
         LnvRect hr = lnv_rect(bounds.x, bounds.y, bounds.w, hdr_h);
         lnv_canvas_push_clip_rect(canvas, hr);
@@ -486,22 +487,24 @@ static void lnv_wtb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
             cw = st->columns[c].desc.width_dip;
             if (st->columns[c].title_copy != NULL && st->columns[c].title_len > 0u) {
                 LnvUiTextParams_ tp;
+                float tx = is_rtl ? (cx + 20.0f) : (cx + 8.0f);
                 memset(&tp, 0, sizeof(tp));
                 tp.text = st->columns[c].title_copy;
                 tp.text_len = st->columns[c].title_len;
-                tp.max_width = fmaxf(4.0f, cw - 20.0f);
+                tp.max_width = fmaxf(4.0f, cw - 26.0f);
                 tp.max_lines = 1u;
                 tp.align = (uint8_t)st->columns[c].desc.align;
                 tp.overflow = 1u;
                 (void)lnv_w_text_cache_measure_(self->ui, n, &st->columns[c].title_tc, &tp);
                 lnv_w_text_cache_draw_(
                     self->ui, canvas, &st->columns[c].title_tc,
-                    lnv_vec2(cx + 8.0f, bounds.y + fmaxf(0.0f, (hdr_h - st->columns[c].title_tc.measured_h) * 0.5f)),
+                    lnv_vec2(tx, bounds.y + fmaxf(0.0f, (hdr_h - st->columns[c].title_tc.measured_h) * 0.5f)),
                     lnv_rect(cx, bounds.y, cw, hdr_h), true, text_c);
             }
             if (st->sort_dir != LNV_SORT_NONE && st->sort_col_id == st->columns[c].desc.column_id) {
-                LnvRect ibox = lnv_rect(cx + cw - 16.0f, bounds.y + (hdr_h - 10.0f) * 0.5f, 10.0f, 10.0f);
-                lnv_w_draw_icon_(canvas, (st->sort_dir == LNV_SORT_ASC) ? "chevron.up" : "chevron.down",
+                float ix = is_rtl ? (cx + 6.0f) : (cx + cw - 16.0f);
+                LnvRect ibox = lnv_rect(ix, bounds.y + (hdr_h - 10.0f) * 0.5f, 10.0f, 10.0f);
+                lnv_w_draw_icon_(canvas, (st->sort_dir == LNV_SORT_ASC) ? "chevron-up" : "chevron-down",
                                  ibox, accent_c);
             }
             lnv_canvas_fill_rect(canvas, lnv_rect(cx + cw - 1.0f, bounds.y + 4.0f, 1.0f, fmaxf(0.0f, hdr_h - 8.0f)),
