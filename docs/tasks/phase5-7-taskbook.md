@@ -177,8 +177,8 @@ Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/�
 - **交付**：详见 §2 第 9 项，审定多窗口管理元数据、多格式剪贴板（MIME/图片）、对外系统拖放、可选系统托盘、系统偏好自动跟随（高对比度/强调色/减少动画）、系统 Locale/默认方向查询，以及运行时检查器 `Lunivect::Inspect`（含 `LNV_ENABLE_INSPECT` 裁剪边界）的公共 API 与 `@stability` 分级。
 - **DoD**：`RFC-0026` 转 `Accepted` 并记入 `DECISIONS.md`。
 - **测试要求**：`check_repo.py` 全绿。
-- **需负责人亲自做的部分**：无（由 Claude 审定）。
-- **尺寸**：S · **状态**：`not started`
+- **需负责人亲自做的部分**：无（OQ-1=B 负责人拍板，OQ-2/3/4=A 由 GPT/Codex 审定）。
+- **尺寸**：S · **状态**：`done (CI)`（PR #308，`RFC-0026` Accepted）
 
 #### T5-PLAT-01 桌面平台集成补齐（多窗口元数据、macOS 全局 `NSMenu`、多格式剪贴板、对外拖放、托盘、系统偏好与 Locale）
 - **范围**：`include/lunivect/platform.h`、`src/platform/`、`src/app/`、`tests/platform/`、`tests/app/`、`docs/status/feature-matrix.md`、`docs/known-issues/`

@@ -330,5 +330,6 @@
   - **OQ-3（选 A，GPT/Codex 架构审定）**：1.0 多格式剪贴板与对外拖放统一采用发起时有界深拷贝快照（上限 64 MiB），不暴露外部延迟提供回调。
   - **OQ-4（选 A，GPT/Codex 架构审定）**：1.0 `T5-DEV-01`（`Lunivect::Inspect`）仅交付进程内 C API、调试叠加层、JSON 快照与 Lint（Release 默认编译排除，密码字段全路径脱敏），本地 IPC 随 1.x CLI 交付。
   - 注：`RFC-0026` 整份转 `Accepted` 待 §7 `NSMenu` 契约复审通过后再行登记。
+- 2026-12-19 · GPT/Codex（代理架构审查）：**RFC-0026 Accepted**（PR #308，`T5-RFC-02`，桌面平台集成补齐与运行时检查器 `Lunivect::Inspect` 公共 API，`docs/rfc/0026-desktop-integration-and-inspect.md`）：终审通过（`OQ-1 = B` 由负责人裁定 macOS 原生全局 `NSMenu` 纳入 1.0，`OQ-2/3/4 = A` 由 GPT/Codex 架构审定），整份 `RFC-0026` 定案为 `Accepted`。随定案补充两处精确契约：（1）统一使用既有 `lnv_platform_poll_event` / `lnv_platform_wait_event`（`include/lunivect/platform.h:127,133`）与 `lnv_app_poll`（`include/lunivect/app.h:123`）驱动内部事件泵，不新增 `lnv_platform_pump` 公共符号；（2）`LnvApp` 默认菜单编辑命令路由除核对 `target_window_id` 外，还须按内部焦点/编辑目标单调版本校验，同一窗口内文档或编辑焦点由 A 切至 B 时丢弃旧剪切/粘贴等滞留编辑动作（在 `T5-PLAT-01` 实现 PR 中补齐同窗口 A→B 回归测试）。
 
 
