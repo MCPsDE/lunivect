@@ -1479,15 +1479,44 @@ static LnvResult gal_pro_prop_get(const LnvPropertySource *src, uint32_t id, Lnv
     }
 }
 
+static void gal_on_pro_table_sort_request(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    LnvGalleryState *st = (LnvGalleryState *)user;
+    const LnvTableSortRequestArgs *args;
+    if (st == NULL || ev == NULL || ev->args == NULL || st->pro_table.id == 0u) return;
+    args = (const LnvTableSortRequestArgs *)ev->args;
+    gal_pro_tbl_sort(&st->pro_table_model, args->column_id, args->direction);
+    (void)lnv_table_view_commit_sort(ui, st->pro_table, args->sort_epoch, args->column_id, args->direction, NULL);
+}
+
 static LnvResult gal_pro_prop_set(LnvPropertySource *src, uint32_t id, const LnvValue *val)
 {
     LnvGalleryProPropSource *ps = (LnvGalleryProPropSource *)src;
     if (ps == NULL || val == NULL) return LNV_ERR_INVALID_ARGUMENT;
-    if (id == 4u && val->type == LNV_VALUE_BOOL) {
+    switch (id) {
+    case 1u:
+        if (val->type != LNV_VALUE_FLOAT || !isfinite(val->u.f) || val->u.f < 0.05f || val->u.f > 0.95f) {
+            return LNV_ERR_INVALID_ARGUMENT;
+        }
+        ps->split_ratio = val->u.f;
+        return LNV_OK;
+    case 2u:
+        if (val->type != LNV_VALUE_FLOAT || !isfinite(val->u.f) || val->u.f < 0.0f || val->u.f > 8.0f) {
+            return LNV_ERR_INVALID_ARGUMENT;
+        }
+        ps->border_dip = val->u.f;
+        return LNV_OK;
+    case 3u:
+        if (val->type != LNV_VALUE_COLOR) return LNV_ERR_INVALID_ARGUMENT;
+        ps->accent_col = val->u.color;
+        return LNV_OK;
+    case 4u:
+        if (val->type != LNV_VALUE_BOOL) return LNV_ERR_INVALID_ARGUMENT;
         ps->snap_grid = val->u.b;
         return LNV_OK;
+    default:
+        return LNV_ERR_NOT_FOUND;
     }
-    return LNV_OK;
 }
 
 static const LnvPropertySourceVtbl g_gal_pro_prop_vtbl = {
@@ -1612,6 +1641,7 @@ static void gal_build_pro_widgets_page(LnvGalleryState *st, LnvNode parent)
             cdel.bind_cell = gal_pro_tbl_bind_cell;
             (void)lnv_table_view_set_delegate(ui, st->pro_table, &cdel);
             (void)lnv_table_view_set_model(ui, st->pro_table, &st->pro_table_model.base);
+            (void)lnv_node_on(ui, st->pro_table, LNV_UI_EVENT_SORT_REQUEST, 0u, gal_on_pro_table_sort_request, st, NULL);
             (void)lnv_table_view_request_sort(ui, st->pro_table, 2u, LNV_SORT_DESC, NULL);
             (void)lnv_table_view_set_selected_row(ui, st->pro_table, 1u, true);
             (void)lnv_node_append(ui, mid_row, st->pro_table);
