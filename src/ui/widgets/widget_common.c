@@ -116,22 +116,36 @@ void lnv_w_draw_focus_ring_(const LnvUi *ui, const LnvUiNode_ *n, LnvCanvas *can
                             LnvCornerRadii radii)
 {
     LnvColor8 ring_c;
-    LnvPaint paint;
-    LnvStroke st;
-    LnvRect rr;
-    LnvCornerRadii cr;
+    LnvPaint paint, halo_paint;
+    LnvStroke st, halo_st;
+    LnvRect rr, hr;
+    LnvCornerRadii cr, hcr;
     if (n == NULL || (n->states & LNV_STATE_FOCUS_VISIBLE) == 0u) return;
     if (bounds.w <= 0.0f || bounds.h <= 0.0f) return;
     ring_c = lnv_w_theme_color_(ui, n, "color.focusRing", lnv_color8(37u, 99u, 235u, 255u));
+
+    /* Soft outer halo for crisp separation on both dark and light surfaces */
+    halo_paint = lnv_paint_solid(lnv_w_color_with_alpha_(ring_c, 0.28f));
+    memset(&halo_st, 0, sizeof(halo_st));
+    halo_st.width = 2.0f;
+    halo_st.align = LNV_STROKE_OUTSIDE;
+    hr = lnv_rect(bounds.x - 2.5f, bounds.y - 2.5f, bounds.w + 5.0f, bounds.h + 5.0f);
+    hcr.top_left = radii.top_left > 0.0f ? radii.top_left + 3.0f : 4.0f;
+    hcr.top_right = radii.top_right > 0.0f ? radii.top_right + 3.0f : 4.0f;
+    hcr.bottom_right = radii.bottom_right > 0.0f ? radii.bottom_right + 3.0f : 4.0f;
+    hcr.bottom_left = radii.bottom_left > 0.0f ? radii.bottom_left + 3.0f : 4.0f;
+    lnv_canvas_stroke_rounded_rect(canvas, hr, hcr, &halo_st, &halo_paint);
+
+    /* Crisp primary keyboard focus ring */
     paint = lnv_paint_solid(ring_c);
     memset(&st, 0, sizeof(st));
-    st.width = 2.0f;
+    st.width = 1.75f;
     st.align = LNV_STROKE_OUTSIDE;
-    rr = lnv_rect(bounds.x - 2.0f, bounds.y - 2.0f, bounds.w + 4.0f, bounds.h + 4.0f);
-    cr.top_left = radii.top_left > 0.0f ? radii.top_left + 2.0f : 3.0f;
-    cr.top_right = radii.top_right > 0.0f ? radii.top_right + 2.0f : 3.0f;
-    cr.bottom_right = radii.bottom_right > 0.0f ? radii.bottom_right + 2.0f : 3.0f;
-    cr.bottom_left = radii.bottom_left > 0.0f ? radii.bottom_left + 2.0f : 3.0f;
+    rr = lnv_rect(bounds.x - 1.5f, bounds.y - 1.5f, bounds.w + 3.0f, bounds.h + 3.0f);
+    cr.top_left = radii.top_left > 0.0f ? radii.top_left + 1.5f : 3.0f;
+    cr.top_right = radii.top_right > 0.0f ? radii.top_right + 1.5f : 3.0f;
+    cr.bottom_right = radii.bottom_right > 0.0f ? radii.bottom_right + 1.5f : 3.0f;
+    cr.bottom_left = radii.bottom_left > 0.0f ? radii.bottom_left + 1.5f : 3.0f;
     lnv_canvas_stroke_rounded_rect(canvas, rr, cr, &st, &paint);
 }
 

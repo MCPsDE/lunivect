@@ -495,13 +495,13 @@ static void lnv_wpg_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
                 memset(&tp, 0, sizeof(tp));
                 tp.text = label;
                 tp.text_len = strlen(label);
-                tp.max_width = fmaxf(8.0f, (split_x - bounds.x) - 16.0f);
+                tp.max_width = fmaxf(8.0f, (split_x - bounds.x) - 20.0f);
                 tp.max_lines = 1u;
                 tp.overflow = 1u;
                 (void)lnv_w_text_cache_measure_(self->ui, n, &rw->name_tc, &tp);
                 lnv_w_text_cache_draw_(self->ui, canvas, &rw->name_tc,
                                        lnv_vec2(bounds.x + 12.0f, ry + fmaxf(0.0f, (row_h - rw->name_tc.measured_h) * 0.5f)),
-                                       lnv_rect(bounds.x, ry, split_x - bounds.x, row_h), true,
+                                       lnv_rect(bounds.x, ry, fmaxf(0.0f, (split_x - bounds.x) - 6.0f), row_h), true,
                                        e->read_only ? muted_c : text_c);
             }
 
