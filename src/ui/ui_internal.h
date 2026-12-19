@@ -32,6 +32,8 @@
 #define LNV_UI_NODE_FLAG_POPUP_ROOT 0x40u
 #define LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT 0x80u
 #define LNV_UI_NODE_FLAG_INIT_FAILED 0x100u /* widget init failed: reclaim without calling fini */
+#define LNV_UI_NODE_FLAG_VIEWPORT_ROOT 0x200u /* root node of an active secondary viewport (RFC-0023 §2.7.1) */
+#define LNV_UI_NODE_FLAG_TEARDOWN 0x400u      /* node subtree is being torn down by lnv_node_destroy (KI-175) */
 
 #define LNV_HANDLE_TAG_UI_BINDING_ 0x3Bu
 
@@ -311,6 +313,7 @@ typedef struct LnvUiPointerTrack_ {
     bool pressed;
     bool dragging;
     bool long_pressed;
+    LnvViewportId viewport;
     uint64_t pointer_id;
     LnvPointerType pointer_type;
     LnvPointerButton button;
@@ -327,6 +330,7 @@ typedef struct LnvUiPointerTrack_ {
 
 typedef struct LnvUiQueuedEvent_ {
     LnvEvent ev;
+    LnvViewportId viewport;
     uint32_t str_offset;
     uint32_t str_len;
     bool has_str;
@@ -352,6 +356,7 @@ typedef struct LnvUiZChild_ {
 typedef struct LnvUiPopupEntry_ {
     LnvNode content;
     LnvNode anchor;
+    LnvViewportId viewport;
     LnvPopupPlacement placement;
     LnvVec2 offset;
     uint32_t flags;
@@ -369,6 +374,7 @@ typedef struct LnvUiCanvasDrawEntry_ {
 
 typedef struct LnvUiSemEv_ {
     LnvSemanticEventKind kind;
+    LnvViewportId viewport;
     LnvSemanticId id;
     LnvSemanticId parent_id;
     uint32_t old_states;
@@ -377,6 +383,19 @@ typedef struct LnvUiSemEv_ {
     uint32_t str_offset; /* offset in sem_str_buf; UINT32_MAX = NULL */
     uint32_t str_len;
 } LnvUiSemEv_;
+
+typedef struct LnvUiViewport_ {
+    bool active;
+    LnvViewportId id;
+    LnvNode root;
+    LnvUiViewportMetrics metrics;
+    float last_layout_scale;
+    uint32_t dirty;
+    LnvNode last_focused;
+    uint64_t host_win_id;
+    bool has_host_win;
+    bool ime_active;
+} LnvUiViewport_;
 
 /* ==== LnvUi Object =========================================================================== */
 
@@ -451,7 +470,26 @@ struct LnvUi {
     LnvResult layout_error;      /* sticky error (e.g. OOM) propagated out of lnv_uilay_run_ */
     bool layout_shared_grew;     /* set during pass 1 if any shared track group increased */
     bool layout_shared_dirty;    /* set when a Grid with shared_group tracks was dirtied */
-    float layout_last_scale;     /* last content_scale used for layout measure cache */
+    float layout_last_scale;     /* last content_scale used for main viewport layout measure cache */
+    LnvViewportId layout_active_viewport;
+    LnvNode layout_active_root;
+    float layout_active_scale;   /* content_scale of the viewport currently being measured/arranged */
+    LnvViewportId draw_active_viewport;
+    LnvNode draw_active_root;
+    float draw_active_scale;     /* content_scale of the viewport currently being drawn */
+
+    /* Secondary viewports (RFC-0023 §2.7.1) */
+    LnvUiViewport_ viewports[LNV_UI_MAX_VIEWPORTS];
+    LnvNode pending_vp_roots[LNV_UI_MAX_VIEWPORTS];
+    uint32_t viewport_count;
+    uint32_t pending_vp_count;
+    uint64_t next_viewport_id;
+    LnvViewportId active_viewport;
+    LnvNode main_last_focused;
+    bool main_ime_active;
+    bool ui_destroying;
+    LnvViewportId in_event_viewport;
+    bool has_in_event_viewport;
 
     /* Deferred destroys during re-entrant callbacks */
     LnvVec deferred_destroys;    /* LnvNode */
@@ -524,12 +562,14 @@ struct LnvUi {
     uint32_t named_handler_count;
     uint32_t named_handler_used; /* live + tombstones */
 
-    /* Incremental semantic change observer & zero-steady-state-alloc queue (RFC-0017 §3) */
+    /* Incremental semantic change observer & zero-steady-state-alloc queue (RFC-0017 §3, RFC-0023 §2.7.1) */
     LnvSemanticObserverFn sem_observer;
+    LnvSemanticObserverV2Fn sem_observer_v2;
     void *sem_observer_user;
     LnvVec sem_events;           /* LnvUiSemEv_ (pending non-destroyed events, capped at 4096) */
     LnvVec sem_destroyed;        /* LnvUiSemEv_ (NODE_DESTROYED events preserved on overflow) */
-    LnvVec sem_drain;            /* LnvSemanticEvent (reused materialized batch for callback) */
+    LnvVec sem_drain;            /* LnvSemanticEvent (reused materialized batch for v1 callback) */
+    LnvVec sem_drain_v2;         /* LnvSemanticEventV2 (reused materialized batch for v2 callback) */
     LnvVec sem_str_buf;          /* char (announcement strings for pending queue) */
     LnvVec sem_str_drain;        /* char (reused announcement buffer during callback) */
     uint32_t *sem_dedup_buckets; /* open-addressing hash index into sem_events (0 = empty, else idx + 1) */
@@ -622,6 +662,19 @@ void lnv_ui_flush_deferred_destroys_(LnvUi *ui);
 LnvResult lnv_uitree_attach_internal_(LnvUi *ui, LnvNode parent, LnvNode child);
 void lnv_uitree_detach_internal_(LnvUi *ui, LnvNode child);
 void lnv_uitree_move_child_before_(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode before);
+
+/* Secondary viewports (RFC-0023 §2.7.1; internal creation/destruction paired with DockSpace/tests) */
+LnvResult lnv_ui_viewport_create_(LnvUi *ui, LnvNode root_node, const char *title_utf8, LnvRect placement_hint_dip,
+                                  const LnvUiViewportMetrics *initial_metrics, LnvViewportId *out_viewport);
+LnvResult lnv_ui_viewport_destroy_(LnvUi *ui, LnvViewportId viewport, bool notify_host);
+LnvUiViewport_ *lnv_ui_viewport_find_(LnvUi *ui, LnvViewportId viewport);
+const LnvUiViewport_ *lnv_ui_viewport_find_const_(const LnvUi *ui, LnvViewportId viewport);
+LnvViewportId lnv_ui_node_viewport_(const LnvUi *ui, LnvNode node);
+LnvNode lnv_ui_viewport_root_(const LnvUi *ui, LnvViewportId viewport);
+bool lnv_ui_viewport_exists_(const LnvUi *ui, LnvViewportId viewport);
+float lnv_ui_effective_content_scale_(const LnvUi *ui, LnvNode node);
+void lnv_ui_viewport_set_ime_state_(LnvUi *ui, LnvViewportId viewport, bool enabled, LnvRect caret_dip);
+void lnv_ui_viewport_record_focus_(LnvUi *ui, LnvNode focused_node);
 
 /* ui_value.c */
 LnvResult lnv_uival_pool_init_(LnvUiStrPool_ *pool, const LnvAllocator *alloc);
@@ -729,6 +782,8 @@ bool lnv_uiev_command_info_(const LnvUi *ui, LnvCommand cmd, const char **out_la
                             bool *out_enabled);
 LnvResult lnv_uiev_exec_command_(LnvUi *ui, LnvCommand cmd, LnvNode source);
 LnvNode lnv_uiev_hit_test_node_(const LnvUi *ui, const LnvUiNode_ *n, LnvVec2 parent_pt);
+LnvNode lnv_uiev_hit_test_viewport_(const LnvUi *ui, LnvViewportId viewport, LnvVec2 point);
+LnvNode lnv_uiev_find_first_focusable_in_viewport_(LnvUi *ui, LnvViewportId viewport);
 bool lnv_uiev_is_ancestor_ext_(const LnvUi *ui, LnvNode ancestor, LnvNode node);
 bool lnv_uiev_node_is_focusable_ext_(const LnvUi *ui, LnvNode node);
 bool lnv_uiev_dispatch_ext_(LnvUi *ui, LnvNode target, LnvUiEventType type, uint32_t routing, const void *args);
@@ -750,11 +805,13 @@ void lnv_uipop_destroy_(LnvUi *ui);
 LnvNode lnv_uipop_inherit_parent_(const LnvUi *ui, LnvNode popup_root);
 void lnv_uipop_mark_children_dirty_(LnvUi *ui, LnvNode inherit_parent);
 void lnv_uipop_layout_all_(LnvUi *ui);
-LnvNode lnv_uipop_hit_test_(const LnvUi *ui, LnvVec2 pt, bool *out_blocked_below);
-LnvNode lnv_uipop_top_modal_(const LnvUi *ui);
-bool lnv_uipop_on_pointer_down_(LnvUi *ui, LnvVec2 pt);
-bool lnv_uipop_on_escape_(LnvUi *ui);
+LnvNode lnv_uipop_hit_test_(const LnvUi *ui, LnvViewportId viewport, LnvVec2 pt, bool *out_blocked_below);
+LnvNode lnv_uipop_top_modal_(const LnvUi *ui, LnvViewportId viewport);
+bool lnv_uipop_on_pointer_down_(LnvUi *ui, LnvViewportId viewport, LnvVec2 pt);
+bool lnv_uipop_on_escape_(LnvUi *ui, LnvViewportId viewport);
 void lnv_uipop_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
+void lnv_uipop_close_for_viewport_(LnvUi *ui, LnvViewportId viewport);
+void lnv_uiev_on_viewport_destroy_(LnvUi *ui, LnvViewportId viewport);
 bool lnv_uipop_is_open_(const LnvUi *ui, LnvNode content);
 LnvResult lnv_uipop_open_custom_(LnvUi *ui, const LnvPopupDesc *desc, bool has_point, LnvVec2 point,
                                  bool center_in_viewport);
