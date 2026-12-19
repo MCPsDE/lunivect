@@ -1,6 +1,6 @@
 # RFC-0023：Phase 5 专业控件公共 API、元数据与 Windows UIA 富文本补齐
 
-> 状态：**Accepted（2026-12-15，Claude 审定；PR #221、#255、#289；2026-12-16 Revision 3 由 Claude 审定 `Rev3-OQ-1` 方案 A）** · 起草：Neon · 审查：Claude（首席架构师）
+> 状态：**Accepted（2026-12-15，Claude 审定；PR #221、#255、#289；2026-12-16 Revision 3 由 Claude 审定，PR #301；2026-12-19 Revision 4 `DockSpace` 由 GPT/Codex 审定，PR #303）** · 起草：Neon · 审查：Claude（首席架构师）、GPT/Codex（Revision 4 临时接替审查）
 > 关联任务：`T5-RFC-01`、`T5-RFC-01b`（`docs/tasks/phase5-7-taskbook.md` §2 第 4 项、§4.1）
 > 上游规范：`RFC-0011`（UI 核心与控件模型）、`RFC-0014`（Phase 3 控件与 `LnvListModel`）、`RFC-0016`（Animation 时间线）、`RFC-0017`（无障碍与语义树）、`RFC-0021`（C ABI 与结构体演进）、`docs/ui/01-ui-object-model.md`、`docs/validation/01-reference-apps.md` §4（`Binary Viewer`）、`docs/architecture/04-modules.md`
 
@@ -445,12 +445,24 @@
   - 面板以调用方提供的稳定字符串 `panel_id`（UTF-8，1..128 字节，禁止 NUL 与控制字符）标识，面板内容为普通 `LnvNode` 子树；
   - 布局树内部由 `SPLIT`（水平/垂直，含切分比例 `[0.05, 0.95]`）、`TABS`（面板 ID 列表 + 活动索引）、`FLOATING`（浮动窗口几何位置与内部子树）三类节点构成：
   ```c
+  #define LNV_DOCK_MAX_JSON_BYTES     (256u * 1024u)
+  #define LNV_DOCK_MAX_DEPTH          32u
+  #define LNV_DOCK_MAX_NODES          1024u
+  #define LNV_DOCK_MAX_PANELS         256u
+  #define LNV_DOCK_MAX_FLOATING       32u
+  #define LNV_DOCK_MAX_PANEL_ID_BYTES 128u
+  #define LNV_DOCK_MAX_TITLE_BYTES    256u
+
   typedef uint32_t LnvDockDropZone;
   #define LNV_DOCK_DROP_CENTER 0u
   #define LNV_DOCK_DROP_LEFT   1u
   #define LNV_DOCK_DROP_RIGHT  2u
   #define LNV_DOCK_DROP_TOP    3u
   #define LNV_DOCK_DROP_BOTTOM 4u
+
+  typedef struct LnvDockEventArgs {
+      const char *panel_id;   /* 目标/活动面板 ID（仅在事件回调同步返回前有效，不可缓存指针） */
+  } LnvDockEventArgs;
 
   typedef struct LnvDockPanelDesc {
       uint32_t size;
@@ -476,19 +488,37 @@
       d.floatable = true;
       return d;
   }
-
-  LNV_API LnvResult lnv_dock_space_add_panel(LnvUi *ui, LnvNode dock, const LnvDockPanelDesc *desc,
-                                             const char *anchor_panel_id, LnvDockDropZone zone,
-                                             float split_ratio);
-  LNV_API LnvResult lnv_dock_space_remove_panel(LnvUi *ui, LnvNode dock, const char *panel_id);
-  LNV_API LnvResult lnv_dock_space_activate_panel(LnvUi *ui, LnvNode dock, const char *panel_id);
-  /* placement_hint_dip: 宽高作为初始尺寸请求；x/y 仅为可选放置提示（Wayland 等禁止顶层自定位的平台忽略坐标）。
-   * 若宿主未提供或拒绝浮动窗口，返回 LNV_ERR_UNSUPPORTED 且面板保持原停靠位置。 */
-  LNV_API LnvResult lnv_dock_space_float_panel(LnvUi *ui, LnvNode dock, const char *panel_id,
-                                               LnvRect placement_hint_dip);
-  LNV_API LnvResult lnv_dock_space_save_layout(const LnvUi *ui, LnvNode dock, LnvStrBuf *out_json);
-  LNV_API LnvResult lnv_dock_space_load_layout(LnvUi *ui, LnvNode dock, const char *json, size_t len);
   ```
+- **元数据属性与事件（`DockSpace.json`，`@stability experimental`）**：
+  - 属性：`tabBarHeight`（Float，默认 `28.0`，最小 `18.0`）、`splitterThickness`（Float，默认 `4.0`，最小 `2.0`）、`allowFloating`（Bool，默认 `true`）、`allowClose`（Bool，默认 `true`）。
+  - 事件：`onLayoutChange`（`LnvDockEventArgs`，`panel_id` 可为最后操作面板或 `NULL`；冒泡）、`onPanelClose`（`LnvDockEventArgs`，冒泡）、`onActivePanelChange`（`LnvDockEventArgs`，冒泡）。
+- **交互、关闭请求、重入与无障碍语义规则（Revision 4 补充）**：
+  - **关闭请求分离**：点击面板标签关闭按钮或触发关闭命令时，仅派发 `onPanelClose` 请求事件，**不自动移除面板**；应用决定关闭后调用 `lnv_dock_space_remove_panel` 才真正移除（以便编辑器先弹窗提示“未保存”）。当 `allowClose == false` 或 `desc->closable == false` 时不显示关闭按钮。
+  - **参数校验与夹紧**：`split_ratio` 为 `NaN` 或 `Inf` 时返回 `LNV_ERR_INVALID_ARGUMENT`；有限值自动夹紧至 `[0.05, 0.95]`。`zone > LNV_DOCK_DROP_BOTTOM`，或 `anchor_panel_id != NULL` 且与目标 `panel_id` **按 UTF-8 字节内容相同**（自锚定，按字节内容比较而非 C 指针地址比较）时，返回 `LNV_ERR_INVALID_ARGUMENT`。
+  - **回调重入安全**：在 `onPanelClose` / `onActivePanelChange` / `onLayoutChange` 回调中调用 `lnv_dock_space_remove_panel`、`lnv_dock_space_dock_panel`、`lnv_dock_space_float_panel` 或 `lnv_dock_space_load_layout` 必须安全（遵循 `src/ui/ui_internal.h` 的 `callback_depth` 与延迟销毁规则，回调返回后不得再解引用旧面板/旧布局树指针）。
+  - **非拖拽停靠与键盘/语义映射**：面板标签右键菜单与快捷键提供“浮动 / 停靠到左·右·上·下 / 合并 / 关闭”；面板双向切换明确绑定 **`Ctrl+Tab`（正向循环）与 `Ctrl+Shift+Tab`（反向循环）**（**明确不使用 `LNV_MOD_PRIMARY`**，因 `include/lunivect/ui.h` 在 macOS 下将其映射为 `Command`，避免与系统 `Cmd+Tab` 切换应用冲突）。切换范围为当前焦点所属 `DockSpace` 内的全部已注册面板（按停靠树顺序依次遍历各标签组内面板，随后接浮动面板，首尾循环，不跨出到其他 `DockSpace`）。无障碍语义树映射复用 `LNV_ROLE_TAB_LIST`（每个 `TABS` 分组标签栏）、`LNV_ROLE_TAB`（单个面板标签，暴露选中/位置与关闭操作）与 `LNV_ROLE_SPLITTER`（每个 `SPLIT` 分隔条，支持方向键微调比例）。
+- **公共控件 API（`include/lunivect/ui_pro.h`，`@stability experimental`）**：
+  - `LnvResult lnv_dock_space_add_panel(LnvUi *ui, LnvNode dock, const LnvDockPanelDesc *desc, const char *anchor_panel_id, LnvDockDropZone zone, float split_ratio)`
+    - 锚点与所有权规则：`anchor_panel_id == NULL` 指向默认中心组；工作区树为空时自动创建首个默认中心 `TABS` 组并加入该面板（`zone` 与 `split_ratio` 仍按上文校验合法性）；`anchor_panel_id != NULL` 但未匹配到已注册面板时返回 `LNV_ERR_NOT_FOUND`。成功时内部深度复制 `desc->panel_id` 与 `desc->title_utf8`，并将 `desc->content` 子树挂载归属 `dock`；**失败时不接管 `desc->content`**（调用方仍保有 `desc->content` 所有权且工作区状态不变）。
+    - `@thread ui-thread`；`@ownership` 借用 `ui`、`desc`、`anchor_panel_id`，仅在返回 `LNV_OK` 时复制 `panel_id`/`title_utf8` 并接管 `desc->content` 归属 `dock`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_INVALID_DATA`、`LNV_ERR_ALREADY_EXISTS`、`LNV_ERR_NOT_FOUND`、`LNV_ERR_LIMIT_EXCEEDED`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_OUT_OF_MEMORY`、`LNV_ERR_WRONG_THREAD`。
+  - `LnvResult lnv_dock_space_remove_panel(LnvUi *ui, LnvNode dock, const char *panel_id)`
+    - `@thread ui-thread`；`@ownership` 借用 `ui` 与 `panel_id`，移除面板并销毁其内容节点及关联浮动视口；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_NOT_FOUND`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_WRONG_THREAD`。
+  - `LnvResult lnv_dock_space_activate_panel(LnvUi *ui, LnvNode dock, const char *panel_id)`
+    - `@thread ui-thread`；`@ownership` 借用 `ui` 与 `panel_id`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_NOT_FOUND`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_WRONG_THREAD`。
+  - `LnvResult lnv_dock_space_float_panel(LnvUi *ui, LnvNode dock, const char *panel_id, LnvRect placement_hint_dip)`（`placement_hint_dip` 宽高作为初始尺寸请求，`x/y` 为可选放置提示；宿主未提供或拒绝浮动窗时返回 `LNV_ERR_UNSUPPORTED` 且面板保持原停靠位置）
+    - `@thread ui-thread`；`@ownership` 借用 `ui` 与 `panel_id`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_NOT_FOUND`、`LNV_ERR_UNSUPPORTED`、`LNV_ERR_LIMIT_EXCEEDED`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_OUT_OF_MEMORY`、`LNV_ERR_WRONG_THREAD`。
+  - `LnvResult lnv_dock_space_dock_panel(LnvUi *ui, LnvNode dock, const char *panel_id, const char *anchor_panel_id, LnvDockDropZone zone, float split_ratio)`（将已存在的停靠面板或浮动面板重新停靠/拖回至 `anchor_panel_id`；`anchor_panel_id == NULL` 指向默认中心组，主停靠树为空时创建首组，非 `NULL` 且找不到对应已注册面板时返回 `LNV_ERR_NOT_FOUND`；失败时面板保持原停靠或浮动状态不变）
+    - `@thread ui-thread`；`@ownership` 借用 `ui`、`panel_id`、`anchor_panel_id`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_NOT_FOUND`、`LNV_ERR_LIMIT_EXCEEDED`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_OUT_OF_MEMORY`、`LNV_ERR_WRONG_THREAD`。
+  - `LnvResult lnv_dock_space_is_floating(const LnvUi *ui, LnvNode dock, const char *panel_id, bool *out_floating)`
+    - `@thread ui-thread`；`@ownership` 借用 `ui` 与 `panel_id`，写入 `*out_floating`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_NOT_FOUND`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_WRONG_THREAD`。
+  - `LnvResult lnv_dock_space_panel_count(const LnvUi *ui, LnvNode dock, uint32_t *out_count)`
+    - `@thread ui-thread`；`@ownership` 借用 `ui`，写入 `*out_count`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_WRONG_THREAD`。
+  - `LnvResult lnv_dock_space_active_panel(const LnvUi *ui, LnvNode dock, char *out_buf, size_t buf_cap, size_t *out_len)`
+    - `@thread ui-thread`；`@ownership` 借用 `ui`，写入调用方缓冲（不足返回 `LNV_ERR_LIMIT_EXCEEDED` 并在 `*out_len` 写入所需字节数，不含 NUL）；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_NOT_FOUND`、`LNV_ERR_LIMIT_EXCEEDED`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_WRONG_THREAD`。
+  - `LnvResult lnv_dock_space_save_layout(const LnvUi *ui, LnvNode dock, LnvStrBuf *out_json)`
+    - `@thread ui-thread`；`@ownership` 借用 `ui`，写入调用方 `out_json`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_OUT_OF_MEMORY`、`LNV_ERR_WRONG_THREAD`。
+  - `LnvResult lnv_dock_space_load_layout(LnvUi *ui, LnvNode dock, const char *json, size_t len)`
+    - `@thread ui-thread`；`@ownership` 借用 `ui` 与 `json`，校验失败时保持当前布局原样并返回 `LNV_ERR_INVALID_DATA` / `LNV_ERR_LIMIT_EXCEEDED`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_INVALID_DATA`、`LNV_ERR_LIMIT_EXCEEDED`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_OUT_OF_MEMORY`、`LNV_ERR_WRONG_THREAD`。
 - **布局序列化格式、JSON 解析器归属与不可信输入契约（`fuzz_dock_layout`）**：
   - 采用 **UTF-8 版本化 JSON**（`{"version":1,"root":{...},"floating":[...]}`），便于用户检视、版本控制与错误诊断；
   - **JSON 解析器来源与模块依赖方向（`AGENTS.md` §2 第 7 条）**：仓库内**不新写第二份 JSON 解析器**。将现有已经过 G-07 `lnvl_lsp` 长时 fuzz 且饱和的 `tools/lnvl-ls/lnvl_json.{h,c}`（受限 RFC 8259 DOM 解析与序列化器）提升为 **Core 内部组件**（如 `src/core/core_json_internal.{h,c}`，不进入 `include/lunivect/` 公共头，不暴露公共 ABI）：
@@ -1090,3 +1120,9 @@ LNV_API LnvResult lnv_ui_semantic_text_hit_test(const LnvUi *ui, LnvSemanticId i
 本修订（Revision 3）将 `T5-UI-06`（`TreeView`、`TableView`、`PropertyGrid`）实现所需但原 §2.4–§2.6 尚未逐一列出的控件函数、类型、常量与元数据属性全部补入规范，确保公共头文件严格对应已接受 RFC。
 
 - **`Rev3-OQ-1`（已定案，Claude，2026-12-16：采用方案 A）**：`lnv_table_sort_index_async` 增加 `const LnvAllocator *allocator` 参数（传 `NULL` 时回退 `lnv_default_allocator()`）。任务上下文在工作线程上释放，调用方传入的 `allocator` 必须能跨线程安全使用（`@thread any-thread`）。
+
+---
+
+## 10. Revision 4 修订说明（2026-12-16，`DockSpace` `T5-UI-07`）
+
+本修订（Revision 4）在 `T5-UI-07` 动工前补齐 §2.7 `DockSpace` 的全部硬上限常量（`LNV_DOCK_MAX_*`）、`DockSpace.json` 属性（`tabBarHeight`、`splitterThickness`、`allowFloating`、`allowClose`）与事件（`onLayoutChange`、`onPanelClose`、`onActivePanelChange`）、拖回/查询函数（`lnv_dock_space_dock_panel`、`lnv_dock_space_is_floating`、`lnv_dock_space_panel_count`、`lnv_dock_space_active_panel`）以及全部 `lnv_dock_space_*` 函数的 `@thread` / `@ownership` / `@return` 契约，不改变已有结构体或函数签名。
