@@ -15,6 +15,10 @@
 
 #define LNV_WDS_MIN_RATIO         0.05f
 #define LNV_WDS_MAX_RATIO         0.95f
+#define LNV_WDS_FLOAT_MIN_DIP_    64.0f
+#define LNV_WDS_FLOAT_MAX_DIP_    4096.0f
+#define LNV_WDS_FLOAT_DEFAULT_W_  320.0f
+#define LNV_WDS_FLOAT_DEFAULT_H_  240.0f
 #define LNV_WDS_JSON_MIN_RATIO_        0.05
 #define LNV_WDS_JSON_MAX_RATIO_        0.95
 #define LNV_WDS_JSON_MAX_DOM_          16384u
@@ -2110,10 +2114,22 @@ LnvResult lnv_dock_space_float_panel(LnvUi *ui, LnvNode dock, const char *panel_
     }
 
     req_rect = placement_hint_dip;
-    req_rect.w = (req_rect.w > 0.0f) ? fmaxf(req_rect.w, st->panels[p_slot].min_width_dip)
-                                     : fmaxf(320.0f, st->panels[p_slot].min_width_dip);
-    req_rect.h = (req_rect.h > 0.0f) ? fmaxf(req_rect.h, st->panels[p_slot].min_height_dip)
-                                     : fmaxf(240.0f, st->panels[p_slot].min_height_dip);
+    {
+        float min_w = (isfinite(st->panels[p_slot].min_width_dip) && st->panels[p_slot].min_width_dip > 0.0f)
+                          ? st->panels[p_slot].min_width_dip
+                          : 0.0f;
+        float min_h = (isfinite(st->panels[p_slot].min_height_dip) && st->panels[p_slot].min_height_dip > 0.0f)
+                          ? st->panels[p_slot].min_height_dip
+                          : 0.0f;
+        if (min_w > LNV_WDS_FLOAT_MAX_DIP_) min_w = LNV_WDS_FLOAT_MAX_DIP_;
+        if (min_h > LNV_WDS_FLOAT_MAX_DIP_) min_h = LNV_WDS_FLOAT_MAX_DIP_;
+        req_rect.w = (req_rect.w > 0.0f) ? fmaxf(req_rect.w, min_w) : fmaxf(LNV_WDS_FLOAT_DEFAULT_W_, min_w);
+        req_rect.h = (req_rect.h > 0.0f) ? fmaxf(req_rect.h, min_h) : fmaxf(LNV_WDS_FLOAT_DEFAULT_H_, min_h);
+        if (req_rect.w < LNV_WDS_FLOAT_MIN_DIP_) req_rect.w = LNV_WDS_FLOAT_MIN_DIP_;
+        else if (req_rect.w > LNV_WDS_FLOAT_MAX_DIP_) req_rect.w = LNV_WDS_FLOAT_MAX_DIP_;
+        if (req_rect.h < LNV_WDS_FLOAT_MIN_DIP_) req_rect.h = LNV_WDS_FLOAT_MIN_DIP_;
+        else if (req_rect.h > LNV_WDS_FLOAT_MAX_DIP_) req_rect.h = LNV_WDS_FLOAT_MAX_DIP_;
+    }
 
     content_h = st->panels[p_slot].content;
     expected_gen = st->state_gen;
@@ -2516,16 +2532,32 @@ LnvResult lnv_dock_space_save_layout(const LnvUi *ui, LnvNode dock, LnvStrBuf *o
         uint32_t i, emitted = 0u;
         for (i = 0u; i < st->panels_cap && r == LNV_OK; ++i) {
             const LnvDockPanel_ *p = &st->panels[i];
+            float eff_w, eff_h;
+            const LnvUiViewport_ *vp_slot;
             if (!p->occupied || !p->floating) continue;
+            /* Use current effective viewport dimensions (synced from host/OS); while minimized
+             * (0x0 metrics), preserve last known non-zero size. x/y degrade to placement hint. */
+            eff_w = p->float_rect.w;
+            eff_h = p->float_rect.h;
+            vp_slot = lnv_ui_viewport_find_(ui->self_mut, p->viewport_id);
+            if (vp_slot != NULL) {
+                if (vp_slot->metrics.width > 0.0f && vp_slot->metrics.height > 0.0f) {
+                    eff_w = vp_slot->metrics.width;
+                    eff_h = vp_slot->metrics.height;
+                } else if (vp_slot->last_nonzero_w > 0.0f && vp_slot->last_nonzero_h > 0.0f) {
+                    eff_w = vp_slot->last_nonzero_w;
+                    eff_h = vp_slot->last_nonzero_h;
+                }
+            }
             if (emitted > 0u) r = lnv_strbuf_append_char(&tmp, ',');
             if (r == LNV_OK) r = lnv_strbuf_append_cstr(&tmp, "{\"x\":");
             if (r == LNV_OK) r = lnv_json_write_f64(&tmp, (double)p->float_rect.x);
             if (r == LNV_OK) r = lnv_strbuf_append_cstr(&tmp, ",\"y\":");
             if (r == LNV_OK) r = lnv_json_write_f64(&tmp, (double)p->float_rect.y);
             if (r == LNV_OK) r = lnv_strbuf_append_cstr(&tmp, ",\"w\":");
-            if (r == LNV_OK) r = lnv_json_write_f64(&tmp, (double)p->float_rect.w);
+            if (r == LNV_OK) r = lnv_json_write_f64(&tmp, (double)eff_w);
             if (r == LNV_OK) r = lnv_strbuf_append_cstr(&tmp, ",\"h\":");
-            if (r == LNV_OK) r = lnv_json_write_f64(&tmp, (double)p->float_rect.h);
+            if (r == LNV_OK) r = lnv_json_write_f64(&tmp, (double)eff_h);
             if (r == LNV_OK) r = lnv_strbuf_append_cstr(&tmp, ",\"root\":{\"type\":\"tabs\",\"panels\":[");
             if (r == LNV_OK) r = lnv_json_write_str(&tmp, p->panel_id, p->panel_id_len);
             if (r == LNV_OK) r = lnv_strbuf_append_cstr(&tmp, "],\"active\":0}}");

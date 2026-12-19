@@ -13,8 +13,16 @@
  */
 #include "lunivect/app.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
+
+LNV_EXTERN_C_BEGIN
+/* Internal UI lifecycle probe (defined in src/ui/ui_tree.c; never exported in shared ABI):
+ * reports whether `ui` is currently inside a synchronous callback/update/layout/draw stack so
+ * lnv_window_destroy defers teardown even when invoked outside LnvApp's event loop (app->depth == 0). */
+bool lnv_ui_is_in_callback_for_app_(const LnvUi *ui);
+LNV_EXTERN_C_END
 
 #if defined(_WIN32)
 #  ifndef WIN32_LEAN_AND_MEAN
@@ -44,12 +52,14 @@ struct LnvWindow {
     uint64_t host_win_id;        /* unique monotonic host_win_id returned by create_floating_window */
     LnvFrameMode mode;
     LnvGpuFormat format;
+    LnvGpuPresentMode present_mode;
     void *user;
     uint64_t frame_number;
     LnvAtomicU32 ui_frame_requested; /* set from any thread by LnvUiHostServices::request_frame */
     int64_t ui_retry_ns; /* B-IDLE backoff deadline after lnv_ui_update failure (0 = healthy) */
     bool ui_error_logged;
     bool is_floating_aux;/* owned internally by LnvApp on behalf of owner_window->ui */
+    bool hidden_with_owner; /* floating aux hidden in lockstep when owner closed/hidden */
     bool dirty;          /* a frame was requested */
     bool animating;      /* the last frame callback asked for another */
     bool visible;
@@ -323,6 +333,41 @@ static LnvResult lnv_app_host_set_text_input_viewport_(void *user, LnvViewportId
 }
 
 static void lnv_window_free_(LnvWindow *w);
+static void lnv_app_collect_gpu_times_(LnvApp *app);
+
+static void lnv_app_retire_swapchain_(LnvApp *app, LnvWindow *w)
+{
+    if (app == NULL || w == NULL || w->sc == NULL || app->in_frame) return;
+    lnv_gpu_swapchain_destroy(w->sc);
+    w->sc = NULL;
+    /* Retire the native swapchain before unmapping/destroying its window so Wayland wl_surface
+     * never unmaps while a FIFO Vulkan swapchain is still attached (KI-056). */
+    if (!lnv_gpu_device_is_lost(app->device) && lnv_gpu_wait_idle(app->device) == LNV_OK &&
+        lnv_gpu_begin_frame(app->device, NULL) == LNV_OK) {
+        lnv_app_collect_gpu_times_(app);
+        (void)lnv_gpu_end_frame(app->device);
+    }
+}
+
+static LnvResult lnv_app_ensure_swapchain_(LnvApp *app, LnvWindow *w, int32_t pw, int32_t ph)
+{
+    LnvGpuSwapchainDesc sd;
+    LnvResult r;
+    if (w->sc != NULL) return LNV_OK;
+    if (w->pw == NULL || pw <= 0 || ph <= 0) return LNV_ERR_BUSY;
+    memset(&sd, 0, sizeof(sd));
+    sd.size = (uint32_t)sizeof(sd);
+    r = lnv_platform_window_native_surface(w->pw, &sd.surface);
+    if (r != LNV_OK) return r;
+    sd.width = (uint32_t)pw;
+    sd.height = (uint32_t)ph;
+    sd.format = w->format;
+    sd.present_mode = w->present_mode;
+    sd.debug_name = w->is_floating_aux ? "Floating" : "Window";
+    r = lnv_gpu_swapchain_create(app->device, &sd, &w->sc);
+    if (r == LNV_OK) w->format = lnv_gpu_swapchain_format(w->sc);
+    return r;
+}
 
 static LnvResult lnv_app_host_create_floating_window_(void *user, const char *title_utf8, LnvRect placement_hint_dip,
                                                       LnvViewportId viewport, uint64_t *out_host_win_id)
@@ -354,12 +399,24 @@ static LnvResult lnv_app_host_create_floating_window_(void *user, const char *ti
         return lnv_context_fail(app->ctx, LNV_ERR_LIMIT_EXCEEDED, "%s: floating window limit exceeded", fn);
     }
 
-    req_w = (placement_hint_dip.w > 0.0f) ? (int32_t)(placement_hint_dip.w + 0.5f) : 320;
-    req_h = (placement_hint_dip.h > 0.0f) ? (int32_t)(placement_hint_dip.h + 0.5f) : 240;
-    if (req_w < 64) req_w = 64;
-    if (req_h < 64) req_h = 64;
-    if (req_w > 4096) req_w = 4096;
-    if (req_h > 4096) req_h = 4096;
+    req_w = 320;
+    req_h = 240;
+    if (!isfinite(placement_hint_dip.x) || !isfinite(placement_hint_dip.y) ||
+        !isfinite(placement_hint_dip.w) || !isfinite(placement_hint_dip.h) ||
+        placement_hint_dip.w < 0.0f || placement_hint_dip.h < 0.0f) {
+        return lnv_context_fail(app->ctx, LNV_ERR_INVALID_ARGUMENT, "%s: invalid placement_hint_dip", fn);
+    }
+    {
+        /* Clamp strictly in float space before converting to int32_t to prevent float-cast-overflow UB. */
+        float fw = (placement_hint_dip.w > 0.0f) ? placement_hint_dip.w : 320.0f;
+        float fh = (placement_hint_dip.h > 0.0f) ? placement_hint_dip.h : 240.0f;
+        if (fw < 64.0f) fw = 64.0f;
+        else if (fw > 4096.0f) fw = 4096.0f;
+        if (fh < 64.0f) fh = 64.0f;
+        else if (fh > 4096.0f) fh = 4096.0f;
+        req_w = (int32_t)(fw + 0.5f);
+        req_h = (int32_t)(fh + 0.5f);
+    }
 
     aux = (LnvWindow *)lnv_alloc(app->allocator, sizeof(LnvWindow), LNV_ALIGNOF(LnvWindow));
     if (aux == NULL) return lnv_context_fail(app->ctx, LNV_ERR_OUT_OF_MEMORY, "%s: out of memory", fn);
@@ -406,8 +463,10 @@ static LnvResult lnv_app_host_create_floating_window_(void *user, const char *ti
     aux->host_win_id = ++app->next_host_win_id;
     aux->mode = owner->mode;
     aux->format = lnv_gpu_swapchain_format(aux->sc);
+    aux->present_mode = LNV_GPU_PRESENT_FIFO;
     aux->visible = owner->visible;
-    aux->dirty = true;
+    aux->hidden_with_owner = !owner->visible;
+    aux->dirty = owner->visible;
     aux->next = app->windows;
     app->windows = aux;
     lnv_context_object_created(app->ctx);
@@ -428,11 +487,43 @@ static void lnv_app_host_destroy_floating_window_(void *user, uint64_t host_win_
     if (!owner->dead) owner->dirty = true;
     aux->owner_window = NULL;
     aux->visible = false;
-    if (app->depth != 0) {
+    aux->hidden_with_owner = false;
+    if (app->depth != 0 || (owner->ui != NULL && lnv_ui_is_in_callback_for_app_(owner->ui))) {
         aux->dead = true;
         return;
     }
     lnv_window_free_(aux);
+}
+
+static void lnv_app_hide_owner_floating_(LnvApp *app, LnvWindow *owner)
+{
+    LnvWindow *aux;
+    if (app == NULL || owner == NULL || owner->is_floating_aux) return;
+    for (aux = app->windows; aux != NULL; aux = aux->next) {
+        if (!aux->dead && aux->is_floating_aux && aux->owner_window == owner) {
+            if (aux->visible) {
+                lnv_app_retire_swapchain_(app, aux);
+                (void)lnv_platform_window_hide(aux->pw);
+                aux->visible = false;
+                aux->hidden_with_owner = true;
+            }
+        }
+    }
+}
+
+static void lnv_app_restore_owner_floating_(LnvApp *app, LnvWindow *owner)
+{
+    LnvWindow *aux;
+    if (app == NULL || owner == NULL || owner->is_floating_aux || owner->dead) return;
+    for (aux = app->windows; aux != NULL; aux = aux->next) {
+        if (!aux->dead && aux->is_floating_aux && aux->owner_window == owner && aux->hidden_with_owner) {
+            (void)lnv_platform_window_show(aux->pw);
+            aux->visible = true;
+            aux->hidden_with_owner = false;
+            aux->blocked = false;
+            aux->dirty = true;
+        }
+    }
 }
 
 static LnvResult lnv_app_host_open_url_(void *user, const char *url)
@@ -520,8 +611,18 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
         case LNV_EVENT_WINDOW_SHOWN:
             w->visible = true;
             w->dirty = true;
+            if (w->is_floating_aux) {
+                w->hidden_with_owner = false;
+            } else {
+                lnv_app_restore_owner_floating_(app, w);
+            }
             break;
-        case LNV_EVENT_WINDOW_HIDDEN: w->visible = false; break;
+        case LNV_EVENT_WINDOW_HIDDEN:
+            w->visible = false;
+            if (!w->is_floating_aux) {
+                lnv_app_hide_owner_floating_(app, w);
+            }
+            break;
         case LNV_EVENT_WINDOW_MINIMIZED: w->minimized = true; break;
         case LNV_EVENT_WINDOW_RESTORED:
         case LNV_EVENT_WINDOW_MAXIMIZED:
@@ -588,8 +689,10 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
         bool any = false;
         w = lnv_app_find_(app, ev->window_id);   /* the callback may have destroyed it */
         if (w != NULL && !w->is_floating_aux) {
+            lnv_app_retire_swapchain_(app, w);
             (void)lnv_platform_window_hide(w->pw);
             w->visible = false;
+            lnv_app_hide_owner_floating_(app, w);
         }
         for (it = app->windows; it != NULL; it = it->next) {
             any = any || (!it->dead && !it->is_floating_aux && it->visible);
@@ -789,8 +892,13 @@ static LnvResult lnv_app_render_(LnvApp *app, LnvWindow *w, bool live, int64_t t
         draw_vp = LNV_VIEWPORT_MAIN;
     }
 
-    r = lnv_gpu_swapchain_resize(w->sc, (uint32_t)pw, (uint32_t)ph);   /* no-op when unchanged */
-    if (r != LNV_OK) return r;
+    if (w->sc == NULL) {
+        r = lnv_app_ensure_swapchain_(app, w, pw, ph);
+        if (r != LNV_OK) return r;
+    } else {
+        r = lnv_gpu_swapchain_resize(w->sc, (uint32_t)pw, (uint32_t)ph);   /* no-op when unchanged */
+        if (r != LNV_OK) return r;
+    }
     memset(&finfo, 0, sizeof(finfo));
     r = lnv_gpu_begin_frame(app->device, &finfo);
     if (r != LNV_OK) return r;
@@ -933,28 +1041,30 @@ static void lnv_window_free_(LnvWindow *w)
             }
         }
     }
-    if (w->sc != NULL) {
-        lnv_gpu_swapchain_destroy(w->sc);
-        /* Release the native swapchain before its window: Vulkan surfaces must not outlive it. */
-        if (!lnv_gpu_device_is_lost(app->device) && lnv_gpu_wait_idle(app->device) == LNV_OK &&
-            lnv_gpu_begin_frame(app->device, NULL) == LNV_OK) {
-            lnv_app_collect_gpu_times_(app);
-            (void)lnv_gpu_end_frame(app->device);
-        }
-    }
+    lnv_app_retire_swapchain_(app, w);
     lnv_platform_window_destroy(w->pw);
     lnv_free(app->allocator, w, sizeof(LnvWindow), LNV_ALIGNOF(LnvWindow));
     lnv_context_object_destroyed(app->ctx);
+}
+
+static bool lnv_app_window_busy_(const LnvApp *app, const LnvWindow *w)
+{
+    if (app != NULL && app->depth != 0) return true;
+    if (w != NULL && w->ui != NULL && lnv_ui_is_in_callback_for_app_(w->ui)) return true;
+    return false;
 }
 
 static void lnv_app_reap_(LnvApp *app)
 {
     if (app->depth != 0) return;
     /* Restart from the list head after each free: lnv_window_free_ destroys owner->ui, which
-     * synchronously destroys floating auxiliary windows that may have been adjacent in app->windows. */
+     * marks floating auxiliary windows dead for immediate reap in the next pass without UAF.
+     * Never reap a window whose LnvUi is still inside a direct non-App callback stack. */
     for (;;) {
         LnvWindow *w = app->windows;
-        while (w != NULL && !w->dead) w = w->next;
+        while (w != NULL && (!w->dead || (w->ui != NULL && lnv_ui_is_in_callback_for_app_(w->ui)))) {
+            w = w->next;
+        }
         if (w == NULL) break;
         lnv_window_free_(w);
     }
@@ -998,6 +1108,7 @@ static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
     bool want = false;
     int64_t t_wait_end, t_input;
     LnvResult r;
+    lnv_app_reap_(app);
     app->depth++;
     if (app->lost) lnv_app_recover_(app);
     /* 1. wait for room in the swapchains that will render (outside GPU frames), or sleep */
@@ -1007,6 +1118,10 @@ static LnvResult lnv_app_iterate_(LnvApp *app, bool may_sleep)
         for (w = app->windows; w != NULL; w = w->next) {
             if (!lnv_app_wants_frame_(w, t_wait_end)) continue;
             want = true;
+            if (w->sc == NULL) {
+                w->slot_ready = true;
+                continue;
+            }
             r = lnv_gpu_swapchain_wait(w->sc, LNV_APP_SLOT_WAIT_NS);
             if (r == LNV_OK) {
                 w->slot_ready = true;
@@ -1232,6 +1347,7 @@ void lnv_app_destroy(LnvApp *app)
         return;
     }
     (void)lnv_platform_set_live_resize_callback(app->platform, NULL, NULL);
+    lnv_app_reap_(app);
     while (app->windows != NULL) {
         if (!app->windows->dead && !app->windows->is_floating_aux) {
             LNV_LOG_ERRORF(ctx, "app", "leak: window %u was not destroyed before its app", (unsigned)app->windows->id);
@@ -1519,6 +1635,7 @@ LnvResult lnv_window_create(LnvApp *app, const LnvWindowDesc *desc, LnvWindow **
     w->format = w->sc != NULL
                     ? lnv_gpu_swapchain_format(w->sc)
                     : (desc->format != LNV_GPU_FORMAT_UNDEFINED ? desc->format : LNV_GPU_FORMAT_BGRA8_UNORM);
+    w->present_mode = desc->present_mode;
     w->user = desc->user;
     w->visible = (desc->flags & LNV_PLATFORM_WINDOW_HIDDEN) == 0;
     w->dirty = true;
@@ -1543,10 +1660,12 @@ void lnv_window_destroy(LnvWindow *window)
                       (unsigned)window->id);
         return;
     }
-    if (app->depth != 0) {
-        /* Inside a callback: defer platform window teardown until lnv_app_reap_() destroys the
-         * swapchain first. Calling lnv_platform_window_hide() here unmaps a Wayland wl_surface
-         * while its Vulkan swapchain is still live / mid-frame, deadlocking FIFO WSI (KI-056). */
+    if (lnv_app_window_busy_(app, window)) {
+        /* Inside an App callback or a direct non-App UI callback stack (app->depth == 0,
+         * ui->callback_depth > 0): defer teardown until lnv_app_reap_() / lnv_app_destroy()
+         * so lnv_ui_destroy never runs re-entrantly and host.user stays valid until callbacks exit.
+         * Calling lnv_platform_window_hide() here is also avoided to preserve Wayland swapchain
+         * teardown order (KI-056). */
         if (!window->dead) {
             window->dead = true;
             window->visible = false;
@@ -1576,6 +1695,7 @@ void lnv_window_request_frame(LnvWindow *window)
 {
     LNV_VERIFY_ARG_VOID(window != NULL);
     if (lnv_app_enter_(window->app, "lnv_window_request_frame") != LNV_OK) return;
+    if (window->dead) return;
     window->dirty = true;   /* on this thread the loop is not sleeping: no wake needed */
     window->blocked = false;
 }
@@ -1584,6 +1704,7 @@ void lnv_window_set_frame_mode(LnvWindow *window, LnvFrameMode mode)
 {
     LNV_VERIFY_ARG_VOID(window != NULL && mode <= LNV_FRAME_CONTINUOUS);
     if (lnv_app_enter_(window->app, "lnv_window_set_frame_mode") != LNV_OK) return;
+    if (window->dead) return;
     window->mode = mode;
     window->dirty = true;
 }

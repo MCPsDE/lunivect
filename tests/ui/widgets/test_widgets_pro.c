@@ -8,6 +8,7 @@
 #include "lunivect/core/job.h"
 #include "ui_internal.h"
 
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -3927,6 +3928,7 @@ typedef struct DockFloatHostMock_ {
     LnvResult fail_create_with;
     int reentrant_mode; /* 0=none, 1=remove panel, 2=destroy dock, 3=load_layout during create, 4=dock during destroy */
     char reentrant_target[32];
+    LnvRect last_create_hint;
 } DockFloatHostMock_;
 
 static LnvResult dfh_create_(void *user, const char *title_utf8, LnvRect placement_hint_dip,
@@ -3934,7 +3936,7 @@ static LnvResult dfh_create_(void *user, const char *title_utf8, LnvRect placeme
 {
     DockFloatHostMock_ *h = (DockFloatHostMock_ *)user;
     LNV_UNUSED(title_utf8);
-    LNV_UNUSED(placement_hint_dip);
+    h->last_create_hint = placement_hint_dip;
     h->create_calls++;
     if (h->fail_create_with != LNV_OK) return h->fail_create_with;
     if (h->reentrant_mode == 1) {
@@ -4211,6 +4213,102 @@ static void test_pro_dock_space_floating_lifecycle_and_rollback(void)
         LNV_CHECK_EQ_INT(hm.live_windows, 0);
         LNV_CHECK(f.stats.live_allocs == 0);
     }
+}
+
+static void test_pro_dock_space_floating_bounds_and_effective_size(void)
+{
+    ProFx_ f;
+    DockFloatHostMock_ hm;
+    LnvUiHostServices host;
+    LnvNode dock = {0u}, p1 = {0u}, p2 = {0u}, p3 = {0u};
+    LnvDockPanelDesc d;
+    LnvStrBuf js;
+    LnvUiViewportMetrics vm;
+    bool is_fl = false;
+
+    memset(&hm, 0, sizeof(hm));
+    memset(&host, 0, sizeof(host));
+    host.size = (uint32_t)sizeof(host);
+    host.user = &hm;
+    host.create_floating_window = dfh_create_;
+    host.destroy_floating_window = dfh_destroy_;
+    host.set_text_input_viewport = dfh_ime_;
+    LNV_REQUIRE(pro_fx_init_host_text_(&f, &host, false));
+    hm.ui = f.ui;
+
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_DOCK_SPACE, &dock) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(f.ui, lnv_ui_root(f.ui), dock) == LNV_OK);
+    hm.dock = dock;
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &p1) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &p2) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &p3) == LNV_OK);
+
+    d = lnv_dock_panel_desc_default();
+    d.panel_id = "ed"; d.content = p1;
+    LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+    d = lnv_dock_panel_desc_default();
+    d.panel_id = "huge_min"; d.content = p2;
+    d.min_width_dip = FLT_MAX; d.min_height_dip = 99999.0f;
+    LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, "ed", LNV_DOCK_DROP_RIGHT, 0.4f));
+    d = lnv_dock_panel_desc_default();
+    d.panel_id = "small"; d.content = p3;
+    d.min_width_dip = 0.0f; d.min_height_dip = 0.0f;
+    LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, "ed", LNV_DOCK_DROP_BOTTOM, 0.4f));
+
+    lnv_strbuf_init(&js, lnv_default_allocator());
+
+    /* 1. Invalid bounds (NaN / Inf / negative) fail atomically without calling host. */
+    LNV_CHECK_EQ_INT(lnv_dock_space_float_panel(f.ui, dock, "small", lnv_rect(INFINITY, 0.0f, 300.0f, 200.0f)),
+                     LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_dock_space_float_panel(f.ui, dock, "small", lnv_rect(0.0f, 0.0f, INFINITY, 200.0f)),
+                     LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_dock_space_float_panel(f.ui, dock, "small", lnv_rect(0.0f, 0.0f, 300.0f, -1.0f)),
+                     LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(hm.create_calls, 0);
+    LNV_CHECK_OK(lnv_dock_space_is_floating(f.ui, dock, "small", &is_fl));
+    LNV_CHECK(!is_fl);
+
+    /* 2. FLT_MAX & min_width_dip=FLT_MAX are clamped safely in float space to <= 4096 DIP. */
+    LNV_CHECK_OK(lnv_dock_space_float_panel(f.ui, dock, "huge_min", lnv_rect(10.0f, 20.0f, FLT_MAX, 50000.0f)));
+    LNV_CHECK(hm.last_create_hint.w >= 64.0f && hm.last_create_hint.w <= 4096.0f);
+    LNV_CHECK(hm.last_create_hint.h >= 64.0f && hm.last_create_hint.h <= 4096.0f);
+    LNV_CHECK_OK(lnv_dock_space_dock_panel(f.ui, dock, "huge_min", "ed", LNV_DOCK_DROP_RIGHT, 0.4f));
+
+    /* 3. Zero size uses default (320x240); sub-minimum (< 64) clamps to 64. */
+    LNV_CHECK_OK(lnv_dock_space_float_panel(f.ui, dock, "small", lnv_rect(0.0f, 0.0f, 0.0f, 0.0f)));
+    LNV_CHECK(fabsf(hm.last_create_hint.w - 320.0f) < 0.5f && fabsf(hm.last_create_hint.h - 240.0f) < 0.5f);
+    LNV_CHECK_OK(lnv_dock_space_dock_panel(f.ui, dock, "small", "ed", LNV_DOCK_DROP_BOTTOM, 0.4f));
+
+    LNV_CHECK_OK(lnv_dock_space_float_panel(f.ui, dock, "small", lnv_rect(15.0f, 25.0f, 20.0f, 30.0f)));
+    LNV_CHECK(fabsf(hm.last_create_hint.w - 64.0f) < 0.5f && fabsf(hm.last_create_hint.h - 64.0f) < 0.5f);
+
+    /* 4. Host resize updates effective viewport metrics -> save_layout serializes resized dimensions. */
+    vm = lnv_ui_viewport_metrics_default();
+    vm.width = 512.0f;
+    vm.height = 333.0f;
+    vm.content_scale = 1.5f;
+    LNV_CHECK_OK(lnv_ui_set_viewport_metrics(f.ui, hm.last_vp, &vm));
+    LNV_CHECK_OK(lnv_dock_space_save_layout(f.ui, dock, &js));
+    LNV_CHECK(strstr(lnv_strbuf_cstr(&js), "\"w\":512,\"h\":333") != NULL);
+
+    /* 5. Minimized viewport (0x0 metrics) preserves last non-zero dimensions in save_layout. */
+    vm.width = 0.0f;
+    vm.height = 0.0f;
+    LNV_CHECK_OK(lnv_ui_set_viewport_metrics(f.ui, hm.last_vp, &vm));
+    LNV_CHECK_OK(lnv_dock_space_save_layout(f.ui, dock, &js));
+    LNV_CHECK(strstr(lnv_strbuf_cstr(&js), "\"w\":512,\"h\":333") != NULL);
+
+    /* 6. Restored to new size updates save_layout again. */
+    vm.width = 640.0f;
+    vm.height = 400.0f;
+    LNV_CHECK_OK(lnv_ui_set_viewport_metrics(f.ui, hm.last_vp, &vm));
+    LNV_CHECK_OK(lnv_dock_space_save_layout(f.ui, dock, &js));
+    LNV_CHECK(strstr(lnv_strbuf_cstr(&js), "\"w\":640,\"h\":400") != NULL);
+
+    lnv_strbuf_destroy(&js);
+    pro_fx_destroy_(&f);
+    LNV_CHECK_EQ_INT(hm.live_windows, 0);
+    LNV_CHECK(f.stats.live_allocs == 0);
 }
 
 static void t5_08_bind_text_cell_(LnvUi *ui, LnvNode cell_node, const LnvListModel *model,
@@ -4787,6 +4885,7 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.dock_space_layout_json_depth_30_31_32_and_33_reject", test_pro_dock_space_layout_json_depth_30_31_32_and_33_reject},
     {"ui.pro.dock_space_layout_json_preserves_default_center_group", test_pro_dock_space_layout_json_preserves_default_center_group},
     {"ui.pro.dock_space_floating_lifecycle_and_rollback", test_pro_dock_space_floating_lifecycle_and_rollback},
+    {"ui.pro.dock_space_floating_bounds_and_effective_size", test_pro_dock_space_floating_bounds_and_effective_size},
     {"ui.pro.t5_08_part3_ellipsis_alignment_rtl_and_dark_textarea", test_pro_t5_08_part3_ellipsis_alignment_rtl_and_dark_textarea},
     {"ui.pro.table_and_tree_bind_reentrancy_and_destroy", test_pro_table_and_tree_bind_reentrancy_and_destroy},
     {"ui.pro.property_grid_hover_full_name_and_desc_hit_bounds", test_pro_property_grid_hover_full_name_and_desc_hit_bounds},

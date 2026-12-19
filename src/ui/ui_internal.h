@@ -389,6 +389,8 @@ typedef struct LnvUiViewport_ {
     LnvViewportId id;
     LnvNode root;
     LnvUiViewportMetrics metrics;
+    float last_nonzero_w;
+    float last_nonzero_h;
     float last_layout_scale;
     uint32_t dirty;
     LnvNode last_focused;
@@ -667,6 +669,9 @@ void lnv_uitree_move_child_before_(LnvUi *ui, LnvNode parent, LnvNode child, Lnv
 LnvResult lnv_ui_viewport_create_(LnvUi *ui, LnvNode root_node, const char *title_utf8, LnvRect placement_hint_dip,
                                   const LnvUiViewportMetrics *initial_metrics, LnvViewportId *out_viewport);
 LnvResult lnv_ui_viewport_destroy_(LnvUi *ui, LnvViewportId viewport, bool notify_host);
+LNV_EXTERN_C_BEGIN
+bool lnv_ui_is_in_callback_for_app_(const LnvUi *ui);
+LNV_EXTERN_C_END
 LnvUiViewport_ *lnv_ui_viewport_find_(LnvUi *ui, LnvViewportId viewport);
 const LnvUiViewport_ *lnv_ui_viewport_find_const_(const LnvUi *ui, LnvViewportId viewport);
 LnvViewportId lnv_ui_node_viewport_(const LnvUi *ui, LnvNode node);
