@@ -6,6 +6,7 @@
 #define LUNIVECT_GALLERY_PAGES_H
 
 #include "lunivect/ui.h"
+#include "lunivect/ui_pro.h"
 
 #include <stdbool.h>
 #include <stdint.h>
@@ -23,13 +24,33 @@ typedef enum LnvGalleryPageId {
     LNV_GAL_PAGE_DPI_THEME = 7,
     LNV_GAL_PAGE_EXTENDED = 8,
     LNV_GAL_PAGE_OVERLAYS_TABS = 9,
-    LNV_GAL_PAGE_COUNT = 10
+    LNV_GAL_PAGE_PRO_WIDGETS = 10,
+    LNV_GAL_PAGE_COUNT = 11
 } LnvGalleryPageId;
 
 typedef struct LnvGalleryListModel {
     LnvListModel base;
     uint32_t count;
 } LnvGalleryListModel;
+
+typedef struct LnvGalleryProTreeModel {
+    LnvTreeModel base;
+} LnvGalleryProTreeModel;
+
+typedef struct LnvGalleryProTableModel {
+    LnvListModel base;
+    uint32_t order[5];
+    uint32_t sort_col;
+    LnvSortDirection sort_dir;
+} LnvGalleryProTableModel;
+
+typedef struct LnvGalleryProPropSource {
+    LnvPropertySource base;
+    float split_ratio;
+    float border_dip;
+    LnvColor8 accent_col;
+    bool snap_grid;
+} LnvGalleryProPropSource;
 
 typedef void (*LnvGalleryThemeChangedFn)(void *user, LnvBuiltinTheme theme, LnvDensity density);
 typedef void (*LnvGalleryNewWindowFn)(void *user);
@@ -75,6 +96,18 @@ typedef struct LnvGalleryState {
     LnvNode ov_submenu;
     LnvNode ov_dialog;
     LnvNode ov_status_text;
+
+    /* Pro Widgets showcase handles and models (T5-UI-08 Part 3). */
+    LnvNode pro_tree;
+    LnvNode pro_table;
+    LnvNode pro_pgrid;
+    LnvNode pro_spin;
+    LnvNode pro_combo;
+    LnvNode pro_textarea;
+    LnvNode pro_toast;
+    LnvGalleryProTreeModel pro_tree_model;
+    LnvGalleryProTableModel pro_table_model;
+    LnvGalleryProPropSource pro_prop_src;
 
     LnvRender2DImage sample_image;
     bool owns_sample_image;

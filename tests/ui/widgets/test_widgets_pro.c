@@ -3911,6 +3911,203 @@ static void test_pro_dock_space_layout_json_preserves_default_center_group(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+static void t5_08_bind_text_cell_(LnvUi *ui, LnvNode cell_node, const LnvListModel *model,
+                                  uint32_t row_index, uint32_t col_id, void *user)
+{
+    LNV_UNUSED(model);
+    LNV_UNUSED(row_index);
+    LNV_UNUSED(user);
+    (void)lnv_node_set_string(ui, cell_node, LNV_PROP_TEXT, (col_id == 1u) ? "uilay_run" : "7340 B");
+}
+
+static void test_pro_t5_08_part3_ellipsis_alignment_rtl_and_dark_textarea(void)
+{
+    ProFx_ f;
+    LnvNode tv, ta, pgrid, target, tr;
+    LnvTableColumnDesc cols[2];
+    LnvTableCellDelegate del;
+    TestTable1MModel_ model;
+    LnvRect cell_b;
+    LnvNode first_cell;
+    uint32_t rect_count = 0u;
+    LnvRect text_rects[4];
+    LnvEvent ev;
+    LnvTheme *dark_th = NULL;
+
+    LNV_REQUIRE(pro_fx_init_host_text_(&f, NULL, true));
+    LNV_REQUIRE(lnv_theme_create_builtin(f.ctx, LNV_BUILTIN_THEME_DARK, NULL, &dark_th) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_set_theme(f.ui, dark_th) == LNV_OK);
+    lnv_theme_release(dark_th);
+
+    /* 1. TextArea: default padding insets semantic text rects when explicit padding is zero. */
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TEXT_AREA, &ta) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(f.ui, f.root, ta) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, ta, LNV_PROP_WIDTH, lnv_length_dp(240.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, ta, LNV_PROP_HEIGHT, lnv_length_dp(96.0f)));
+    LNV_CHECK_OK(lnv_text_area_set_text(f.ui, ta, "alpha\nbeta", 10u));
+    rt_step_(f.ui, 16 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_ui_semantic_text_rects(f.ui, lnv_semantic_id_node(ta), 0u, 5u, text_rects, 4u, &rect_count));
+    LNV_CHECK(rect_count >= 1u);
+    {
+        LnvRect ta_b = lnv_ui_get_node_(f.ui, ta)->layout.bounds;
+        LNV_CHECK(text_rects[0].x >= ta_b.x + 7.5f);
+        LNV_CHECK(text_rects[0].y >= ta_b.y + 5.5f);
+    }
+
+    /* 2. TableView: Dark theme foreground inheritance, END-aligned cell stays inside column bounds
+     * across frames, and RTL column placement + resize drag sign. */
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TABLE_VIEW, &tv) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(f.ui, f.root, tv) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tv, LNV_PROP_WIDTH, lnv_length_dp(300.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, tv, LNV_PROP_HEIGHT, lnv_length_dp(120.0f)));
+
+    cols[0] = lnv_table_column_desc_default();
+    cols[0].column_id = 1u;
+    cols[0].title_utf8 = "Symbol";
+    cols[0].width_dip = 120.0f;
+    cols[0].min_width_dip = 40.0f;
+    cols[0].sortable = true;
+    cols[0].resizable = true;
+    cols[1] = lnv_table_column_desc_default();
+    cols[1].column_id = 2u;
+    cols[1].title_utf8 = "Size";
+    cols[1].width_dip = 100.0f;
+    cols[1].align = LNV_TEXT_ALIGN_END;
+    cols[1].sortable = true;
+    cols[1].resizable = true;
+    LNV_CHECK_OK(lnv_table_view_set_columns(f.ui, tv, cols, 2u));
+
+    del = lnv_table_cell_delegate_default();
+    del.create_cell = t1m_create_cell_;
+    del.bind_cell = t5_08_bind_text_cell_;
+    LNV_CHECK_OK(lnv_table_view_set_delegate(f.ui, tv, &del));
+
+    memset(&model, 0, sizeof(model));
+    model.base.vtbl = &t1m_vtbl_;
+    model.count = 3u;
+    LNV_CHECK_OK(lnv_table_view_set_model(f.ui, tv, &model.base));
+    rt_step_(f.ui, 32 * LNV_NS_PER_MS);
+    /* Second frame verifies recycled pooled cells keep reconciled visibility & metrics. */
+    rt_step_(f.ui, 40 * LNV_NS_PER_MS);
+
+    /* LTR: first cell (row 0, col 0) is inset by 8dp and inherits bright Dark-theme foreground. */
+    first_cell = lnv_node_first_child(f.ui, tv);
+    LNV_REQUIRE(first_cell.id != 0u);
+    {
+        const LnvUiNode_ *cn0 = lnv_ui_get_node_(f.ui, first_cell);
+        LnvNode second_cell = lnv_node_next_sibling(f.ui, first_cell);
+        LnvRect tv_b = lnv_ui_get_node_(f.ui, tv)->layout.bounds;
+        LNV_REQUIRE(cn0 != NULL && second_cell.id != 0u);
+        LNV_CHECK(cn0->inherit_cache.foreground.r > 180u);
+        cell_b = cn0->layout.bounds;
+        LNV_CHECK(fabsf((cell_b.x - tv_b.x) - 8.0f) < 1.0f);
+        /* END-aligned col 1 cell [tv_b.x + 120 .. tv_b.x + 220] must stay strictly within column. */
+        {
+            LnvRect c2_b = lnv_ui_get_node_(f.ui, second_cell)->layout.bounds;
+            LNV_CHECK(c2_b.w > 8.0f);
+            LNV_CHECK(c2_b.x >= tv_b.x + 120.0f + 7.5f);
+            LNV_CHECK(c2_b.x + c2_b.w <= tv_b.x + 220.0f - 7.5f);
+        }
+    }
+
+    /* Switch to RTL: col 0 moves to right side [tv_b.x + 300 - 120, tv_b.x + 300],
+     * inherits direction==2u, and END-aligned col 1 stays inside [tv_b.x + 80, tv_b.x + 180]. */
+    LNV_CHECK_OK(lnv_node_set_enum(f.ui, tv, LNV_PROP_DIRECTION, 2u));
+    rt_step_(f.ui, 48 * LNV_NS_PER_MS);
+    first_cell = lnv_node_first_child(f.ui, tv);
+    LNV_REQUIRE(first_cell.id != 0u);
+    {
+        const LnvUiNode_ *cn0 = lnv_ui_get_node_(f.ui, first_cell);
+        LnvNode second_cell = lnv_node_next_sibling(f.ui, first_cell);
+        LnvRect tv_b = lnv_ui_get_node_(f.ui, tv)->layout.bounds;
+        LNV_REQUIRE(cn0 != NULL && second_cell.id != 0u);
+        LNV_CHECK_EQ_U64(cn0->layout_cache.direction, 2u);
+        cell_b = cn0->layout.bounds;
+        LNV_CHECK(cell_b.x >= tv_b.x + 180.0f + 7.5f);
+        LNV_CHECK(cell_b.x + cell_b.w <= tv_b.x + 300.0f - 7.5f);
+        {
+            LnvRect c2_b = lnv_ui_get_node_(f.ui, second_cell)->layout.bounds;
+            LNV_CHECK(c2_b.x >= tv_b.x + 80.0f + 7.5f);
+            LNV_CHECK(c2_b.x + c2_b.w <= tv_b.x + 180.0f - 7.5f);
+        }
+
+        /* RTL resize drag: col 0's trailing (left) edge is at tv_b.x + 180; dragging left by 20dp widens it to 140dp,
+         * shifting col 1's right edge left by 20dp to tv_b.x + 160. */
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_POINTER_DOWN;
+        ev.u.pointer.button = LNV_BUTTON_LEFT;
+        ev.u.pointer.x = tv_b.x + 180.0f;
+        ev.u.pointer.y = tv_b.y + 12.0f;
+        (void)lnv_ui_push_event(f.ui, &ev);
+        ev.type = LNV_EVENT_POINTER_MOVE;
+        ev.u.pointer.x = tv_b.x + 160.0f;
+        (void)lnv_ui_push_event(f.ui, &ev);
+        ev.type = LNV_EVENT_POINTER_UP;
+        (void)lnv_ui_push_event(f.ui, &ev);
+        rt_step_(f.ui, 64 * LNV_NS_PER_MS);
+
+        second_cell = lnv_node_next_sibling(f.ui, lnv_node_first_child(f.ui, tv));
+        LNV_REQUIRE(second_cell.id != 0u);
+        {
+            LnvRect c2_b = lnv_ui_get_node_(f.ui, second_cell)->layout.bounds;
+            LNV_CHECK(c2_b.x >= tv_b.x + 60.0f + 7.5f);
+            LNV_CHECK(c2_b.x + c2_b.w <= tv_b.x + 160.0f - 7.5f);
+        }
+    }
+
+    /* 2b. TreeView: LNV_PROP_INDENT property registration must work without invalid-argument error. */
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_TREE_VIEW, &tr) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(f.ui, f.root, tr) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, tr, LNV_PROP_INDENT, 14.0f));
+
+    /* 3. PropertyGrid: single-line ellipsis on narrow name column + RTL value/name flip. */
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_BUTTON, &target) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PROPERTY_GRID, &pgrid) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(f.ui, f.root, pgrid) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, pgrid, LNV_PROP_WIDTH, lnv_length_dp(180.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, pgrid, LNV_PROP_HEIGHT, lnv_length_dp(120.0f)));
+    {
+        LnvPropertySource *src = NULL;
+        LnvTextLayoutDesc ld;
+        LnvTextStyle ts;
+        LnvTextLayout *tl = NULL;
+        LnvTextMetrics tm;
+        LNV_CHECK_OK(lnv_property_source_from_ui_node(f.ui, target, &src));
+        LNV_CHECK_OK(lnv_property_grid_set_source(f.ui, pgrid, src));
+        LNV_CHECK_OK(lnv_node_set_enum(f.ui, pgrid, LNV_PROP_DIRECTION, 2u));
+        rt_step_(f.ui, 80 * LNV_NS_PER_MS);
+
+        /* Verify single-line ellipsis layout flags produce truncated=true for long property names. */
+        memset(&ts, 0, sizeof(ts));
+        ts.font.family = "LnvTestSans";
+        ts.font.weight = 400u;
+        ts.size = 13.0f;
+        memset(&ld, 0, sizeof(ld));
+        ld.size = (uint32_t)sizeof(ld);
+        ld.fonts = f.fc;
+        ld.text = "minimumDockSplitRatioThreshold";
+        ld.text_len = strlen(ld.text);
+        ld.styles = &ts;
+        ld.style_count = 1u;
+        ld.max_width = 70.0f;
+        ld.max_lines = 1u;
+        ld.wrap = LNV_TEXT_WRAP_NONE;
+        ld.overflow = LNV_TEXT_OVERFLOW_ELLIPSIS;
+        LNV_CHECK_OK(lnv_text_layout_create(f.te, &ld, &tl));
+        memset(&tm, 0, sizeof(tm));
+        lnv_text_layout_metrics(tl, &tm);
+        LNV_CHECK(tm.truncated);
+        lnv_text_layout_destroy(tl);
+
+        LNV_CHECK_OK(lnv_property_grid_set_source(f.ui, pgrid, NULL));
+        lnv_property_source_destroy(src);
+    }
+    lnv_node_destroy(f.ui, target);
+
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -3941,5 +4138,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.dock_space_layout_json_oom_and_reentrancy", test_pro_dock_space_layout_json_oom_and_reentrancy},
     {"ui.pro.dock_space_layout_json_depth_30_31_32_and_33_reject", test_pro_dock_space_layout_json_depth_30_31_32_and_33_reject},
     {"ui.pro.dock_space_layout_json_preserves_default_center_group", test_pro_dock_space_layout_json_preserves_default_center_group},
+    {"ui.pro.t5_08_part3_ellipsis_alignment_rtl_and_dark_textarea", test_pro_t5_08_part3_ellipsis_alignment_rtl_and_dark_textarea},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

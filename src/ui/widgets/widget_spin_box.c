@@ -23,6 +23,7 @@ typedef struct LnvUiSpinBoxState_ {
     size_t edit_len;
     bool editing;
     bool internal_prop_write;
+    uint8_t hovered_part; /* 0=none, 1=inc, 2=dec */
     LnvUiTextCache_ tc;
 } LnvUiSpinBoxState_;
 
@@ -255,61 +256,79 @@ static void lnv_wsb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     focused = (n->states & (LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE)) != 0u;
     disabled = (n->states & LNV_STATE_DISABLED) != 0u;
     bg = lnv_w_theme_color_(self->ui, n, "color.surface", lnv_color8(0xFFu, 0xFFu, 0xFFu, 0xFFu));
-    border = lnv_w_theme_color_(self->ui, n, focused ? "color.accent" : "color.border",
-                                focused ? lnv_color8(0x25u, 0x63u, 0xEBu, 0xFFu) : lnv_color8(0xCBu, 0xD2u, 0xDCu, 0xFFu));
+    border = lnv_w_theme_color_(self->ui, n, focused ? "color.accent" : "color.borderStrong",
+                                focused ? lnv_color8(0x25u, 0x63u, 0xEBu, 0xFFu) : lnv_color8(0xB4u, 0xBFu, 0xCEu, 0xFFu));
     fg = lnv_w_effective_fg_(self->ui, n);
     if (disabled) fg = lnv_w_color_with_alpha_(fg, 0.45f);
-
-    bp = lnv_paint_solid(bg);
-    fp = lnv_paint_solid(border);
-    lnv_canvas_fill_rounded_rect(canvas, bounds, lnv_corner_radii(4.0f), &bp);
-    memset(&bs, 0, sizeof(bs));
-    bs.width = focused ? 2.0f : 1.0f;
-    bs.align = LNV_STROKE_INSIDE;
-    lnv_canvas_stroke_rounded_rect(canvas, bounds, lnv_corner_radii(4.0f), &bs, &fp);
-
-    cr = lnv_w_content_rect_(n, bounds);
-    txt = st->editing ? st->edit_buf : st->display_buf;
-    tlen = st->editing ? st->edit_len : strlen(st->display_buf);
     {
-        LnvWsbGeom_ g = lnv_wsb_compute_geom_(n, bounds);
-        float reserved = g.has_steppers ? g.btn_w : 0.0f;
+        LnvCornerRadii rad = lnv_w_theme_radii_(self->ui, n, "radius.sm", 5.0f);
+        bp = lnv_paint_solid(bg);
+        fp = lnv_paint_solid(border);
+        lnv_canvas_fill_rounded_rect(canvas, bounds, rad, &bp);
 
-        if (tlen > 0u && cr.w > reserved + 6.0f) {
-            LnvUiTextParams_ tp;
-            float tx = (g.is_rtl && g.has_steppers) ? (cr.x + reserved + 4.0f) : (cr.x + 6.0f);
-            LnvRect tr = lnv_rect(tx, cr.y + 4.0f, cr.w - reserved - 8.0f, cr.h - 8.0f);
-            memset(&tp, 0, sizeof(tp));
-            tp.text = txt;
-            tp.text_len = tlen;
-            tp.max_width = tr.w;
-            tp.wrap = 0u;
-            (void)lnv_w_text_cache_measure_(self->ui, n, &st->tc, &tp);
-            lnv_w_text_cache_draw_(
-                self->ui, canvas, &st->tc,
-                lnv_vec2(tr.x, bounds.y + fmaxf(0.0f, (bounds.h - st->tc.measured_h) * 0.5f)), tr, true, fg);
+        cr = lnv_w_content_rect_(n, bounds);
+        txt = st->editing ? st->edit_buf : st->display_buf;
+        tlen = st->editing ? st->edit_len : strlen(st->display_buf);
+        {
+            LnvWsbGeom_ g = lnv_wsb_compute_geom_(n, bounds);
+            float reserved = g.has_steppers ? g.btn_w : 0.0f;
+
+            if (g.has_steppers) {
+                LnvColor8 step_bg = lnv_w_theme_color_(self->ui, n, "color.surfaceSubtle",
+                                                       lnv_color8(0xEEu, 0xF1u, 0xF6u, 0xFFu));
+                LnvColor8 step_hov = lnv_w_theme_color_(self->ui, n, "color.surfaceHover",
+                                                        lnv_color8(0xE4u, 0xE9u, 0xF2u, 0xFFu));
+                LnvColor8 sep_c = lnv_w_theme_color_(self->ui, n, "color.border", lnv_color8(0xCBu, 0xD2u, 0xDCu, 0xFFu));
+                LnvPaint p_sbg = lnv_paint_solid(step_bg);
+                LnvPaint p_shov = lnv_paint_solid(step_hov);
+                LnvPaint sp = lnv_paint_solid(lnv_w_color_with_alpha_(sep_c, 0.8f));
+                LnvColor8 ic_col = lnv_w_color_with_alpha_(fg, disabled ? 0.45f : 0.82f);
+                float icon_sz = fminf(10.0f, fmaxf(6.0f, fminf(g.btn_w - 2.0f, bounds.h * 0.34f)));
+                LnvRect inc_fill = lnv_rect(g.inc_rect.x + 1.0f, g.inc_rect.y + 1.0f,
+                                            fmaxf(0.0f, g.inc_rect.w - 2.0f), fmaxf(0.0f, g.inc_rect.h - 1.0f));
+                LnvRect dec_fill = lnv_rect(g.dec_rect.x + 1.0f, g.dec_rect.y,
+                                            fmaxf(0.0f, g.dec_rect.w - 2.0f), fmaxf(0.0f, g.dec_rect.h - 1.0f));
+                lnv_canvas_fill_rect(canvas, inc_fill, (st->hovered_part == 1u && !disabled) ? &p_shov : &p_sbg);
+                lnv_canvas_fill_rect(canvas, dec_fill, (st->hovered_part == 2u && !disabled) ? &p_shov : &p_sbg);
+                lnv_canvas_fill_rect(canvas, lnv_rect(g.sep_x, bounds.y + 1.0f, 1.0f, fmaxf(0.0f, bounds.h - 2.0f)),
+                                     &sp);
+                lnv_canvas_fill_rect(canvas, lnv_rect(g.inc_rect.x + 1.0f, g.mid_y, fmaxf(0.0f, g.btn_w - 2.0f), 1.0f),
+                                     &sp);
+                lnv_w_draw_icon_(
+                    canvas, "chevron-up",
+                    lnv_rect(g.inc_rect.x + (g.inc_rect.w - icon_sz) * 0.5f,
+                             g.inc_rect.y + (g.inc_rect.h - icon_sz) * 0.5f, icon_sz, icon_sz),
+                    ic_col);
+                lnv_w_draw_icon_(
+                    canvas, "chevron-down",
+                    lnv_rect(g.dec_rect.x + (g.dec_rect.w - icon_sz) * 0.5f,
+                             g.dec_rect.y + (g.dec_rect.h - icon_sz) * 0.5f, icon_sz, icon_sz),
+                    ic_col);
+            }
+
+            if (tlen > 0u && cr.w > reserved + 6.0f) {
+                LnvUiTextParams_ tp;
+                float tx = (g.is_rtl && g.has_steppers) ? (cr.x + reserved + 6.0f) : (cr.x + 8.0f);
+                LnvRect tr = lnv_rect(tx, cr.y + 4.0f, fmaxf(4.0f, cr.w - reserved - 14.0f), fmaxf(4.0f, cr.h - 8.0f));
+                memset(&tp, 0, sizeof(tp));
+                tp.text = txt;
+                tp.text_len = tlen;
+                tp.max_width = tr.w;
+                tp.wrap = 0u;
+                tp.align = g.is_rtl ? 2u : 0u;
+                (void)lnv_w_text_cache_measure_(self->ui, n, &st->tc, &tp);
+                lnv_w_text_cache_draw_(
+                    self->ui, canvas, &st->tc,
+                    lnv_vec2(tr.x, bounds.y + fmaxf(0.0f, (bounds.h - st->tc.measured_h) * 0.5f)), tr, true, fg);
+            }
         }
 
-        if (g.has_steppers) {
-            LnvColor8 sep_c = lnv_w_theme_color_(self->ui, n, "color.border", lnv_color8(0xCBu, 0xD2u, 0xDCu, 0xFFu));
-            LnvPaint sp = lnv_paint_solid(lnv_w_color_with_alpha_(sep_c, 0.7f));
-            LnvColor8 ic_col = lnv_w_color_with_alpha_(fg, disabled ? 0.45f : 0.8f);
-            float icon_sz = fminf(10.0f, fmaxf(6.0f, fminf(g.btn_w - 2.0f, bounds.h * 0.34f)));
-            lnv_canvas_fill_rect(canvas, lnv_rect(g.sep_x, bounds.y + 1.0f, 1.0f, fmaxf(0.0f, bounds.h - 2.0f)), &sp);
-            lnv_canvas_fill_rect(canvas, lnv_rect(g.inc_rect.x + 1.0f, g.mid_y, fmaxf(0.0f, g.btn_w - 2.0f), 1.0f), &sp);
-            lnv_w_draw_icon_(
-                canvas, "chevron-up",
-                lnv_rect(g.inc_rect.x + (g.inc_rect.w - icon_sz) * 0.5f,
-                         g.inc_rect.y + (g.inc_rect.h - icon_sz) * 0.5f, icon_sz, icon_sz),
-                ic_col);
-            lnv_w_draw_icon_(
-                canvas, "chevron-down",
-                lnv_rect(g.dec_rect.x + (g.dec_rect.w - icon_sz) * 0.5f,
-                         g.dec_rect.y + (g.dec_rect.h - icon_sz) * 0.5f, icon_sz, icon_sz),
-                ic_col);
-        }
+        memset(&bs, 0, sizeof(bs));
+        bs.width = focused ? 1.5f : 1.0f;
+        bs.align = LNV_STROKE_INSIDE;
+        lnv_canvas_stroke_rounded_rect(canvas, bounds, rad, &bs, &fp);
+        lnv_w_draw_focus_ring_(self->ui, n, canvas, bounds, rad);
     }
-    lnv_w_draw_focus_ring_(self->ui, n, canvas, bounds, lnv_corner_radii(4.0f));
 }
 
 static bool lnv_wsb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
@@ -317,6 +336,28 @@ static bool lnv_wsb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     LnvUiSpinBoxState_ *st = (LnvUiSpinBoxState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     if (st == NULL || n == NULL || (n->states & LNV_STATE_DISABLED) != 0u || event == NULL) return false;
+
+    if (event->type == LNV_UI_EVENT_POINTER_LEAVE) {
+        if (st->hovered_part != 0u) {
+            st->hovered_part = 0u;
+            lnv_ui_mark_node_dirty_(self->ui, (LnvUiNode_ *)(uintptr_t)n, LNV_UI_DIRTY_RENDER);
+        }
+        return false;
+    }
+
+    if (event->type == LNV_UI_EVENT_POINTER_MOVE) {
+        LnvWsbGeom_ g = lnv_wsb_compute_geom_(n, lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h));
+        uint8_t next_part = 0u;
+        if (g.has_steppers) {
+            if (lnv_wsb_pt_in_(event->position, g.inc_rect)) next_part = 1u;
+            else if (lnv_wsb_pt_in_(event->position, g.dec_rect)) next_part = 2u;
+        }
+        if (next_part != st->hovered_part) {
+            st->hovered_part = next_part;
+            lnv_ui_mark_node_dirty_(self->ui, (LnvUiNode_ *)(uintptr_t)n, LNV_UI_DIRTY_RENDER);
+        }
+        return false;
+    }
 
     if (event->type == LNV_UI_EVENT_POINTER_DOWN && event->input != NULL &&
         event->input->u.pointer.button == LNV_BUTTON_LEFT) {

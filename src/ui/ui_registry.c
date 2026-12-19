@@ -193,6 +193,7 @@ static const LnvUiBuiltinIdMap_ lnv_uireg_builtin_props_[] = {
     {"decimals", LNV_PROP_DECIMALS},
     {"filterText", LNV_PROP_FILTER_TEXT},
     {"headerHeight", LNV_PROP_HEADER_HEIGHT},
+    {"indent", LNV_PROP_INDENT},
     {"rowHeight", LNV_PROP_ROW_HEIGHT},
     {"showHeader", LNV_PROP_SHOW_HEADER},
     {"nameColumnRatio", LNV_PROP_NAME_COLUMN_RATIO},

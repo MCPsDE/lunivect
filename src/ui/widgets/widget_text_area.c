@@ -790,34 +790,58 @@ static LnvMeasureResult lnv_wta_measure_(const LnvWidgetSelf *self, LnvConstrain
     return res;
 }
 
+static LnvRect lnv_wta_inner_rect_(const LnvUiNode_ *n, LnvRect bounds)
+{
+    LnvRect cr = lnv_w_content_rect_(n, bounds);
+    if (n->layout_cache.inset.left == 0.0f && n->layout_cache.inset.right == 0.0f && cr.w > 16.0f) {
+        cr.x += 8.0f;
+        cr.w -= 16.0f;
+    }
+    if (n->layout_cache.inset.top == 0.0f && n->layout_cache.inset.bottom == 0.0f && cr.h > 12.0f) {
+        cr.y += 6.0f;
+        cr.h -= 12.0f;
+    }
+    return cr;
+}
+
 static void lnv_wta_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect bounds)
 {
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     const LnvUiTextAreaState_ *st = (const LnvUiTextAreaState_ *)self->state;
     LnvRect cr;
-    LnvColor8 bg, border, fg;
+    LnvColor8 bg, border, fg, accent_c, sel_c, muted_c;
     LnvCornerRadii rad;
     float lh;
     uint32_t first_line, last_line, li;
+    bool focused;
 
     if (n == NULL || st == NULL) return;
-    bg = lnv_w_theme_color_(self->ui, n, "input.background", lnv_color8(255u, 255u, 255u, 255u));
-    border = lnv_w_theme_color_(self->ui, n, "input.border", lnv_color8(180u, 180u, 190u, 255u));
-    if ((n->states & LNV_STATE_FOCUSED) != 0u) {
-        border = lnv_w_theme_color_(self->ui, n, "accent.primary", lnv_color8(40u, 110u, 240u, 255u));
-    }
+    focused = (n->states & (LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE)) != 0u;
+    bg = lnv_w_theme_color_(self->ui, n, "color.surface", lnv_color8(255u, 255u, 255u, 255u));
+    accent_c = lnv_w_theme_color_(self->ui, n, "color.accent", lnv_color8(47u, 111u, 235u, 255u));
+    border = lnv_w_theme_color_(self->ui, n, focused ? "color.accent" : "color.borderStrong",
+                                focused ? accent_c : lnv_color8(180u, 191u, 206u, 255u));
+    sel_c = lnv_w_theme_color_(self->ui, n, "color.list.selected",
+                               lnv_color8(accent_c.r, accent_c.g, accent_c.b, 72u));
     fg = lnv_w_effective_fg_(self->ui, n);
+    muted_c = lnv_w_theme_color_(self->ui, n, "color.textMuted", lnv_w_color_with_alpha_(fg, 0.55f));
     rad = lnv_w_node_radii_(self->ui, n);
-    LnvPaint bg_p = lnv_paint_solid(bg);
-    LnvPaint border_p = lnv_paint_solid(border);
-    LnvStroke border_s;
-    memset(&border_s, 0, sizeof(border_s));
-    border_s.width = 1.0f;
-    lnv_canvas_fill_rounded_rect(canvas, bounds, rad, &bg_p);
-    lnv_canvas_stroke_rounded_rect(canvas, bounds, rad, &border_s, &border_p);
+    if (rad.top_left == 0.0f && rad.top_right == 0.0f && rad.bottom_right == 0.0f && rad.bottom_left == 0.0f) {
+        rad = lnv_w_theme_radii_(self->ui, n, "radius.sm", 5.0f);
+    }
+    {
+        LnvPaint bg_p = lnv_paint_solid(bg);
+        LnvPaint border_p = lnv_paint_solid(border);
+        LnvStroke border_s;
+        memset(&border_s, 0, sizeof(border_s));
+        border_s.width = focused ? 1.5f : 1.0f;
+        border_s.align = LNV_STROKE_INSIDE;
+        lnv_canvas_fill_rounded_rect(canvas, bounds, rad, &bg_p);
+        lnv_canvas_stroke_rounded_rect(canvas, bounds, rad, &border_s, &border_p);
+    }
     lnv_w_draw_focus_ring_(self->ui, n, canvas, bounds, rad);
 
-    cr = lnv_w_content_rect_(n, bounds);
+    cr = lnv_wta_inner_rect_(n, bounds);
     if (cr.w <= 0.0f || cr.h <= 0.0f) return;
 
     lnv_canvas_push_clip_rect(canvas, cr);
@@ -832,7 +856,6 @@ static void lnv_wta_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
         const char *ph = lnv_wta_str_(self->ui, n, LNV_PROP_PLACEHOLDER, &ph_len);
         if (ph_len > 0u) {
             LnvUiTextParams_ p;
-            LnvColor8 ph_col = lnv_w_color_with_alpha_(fg, 0.5f);
             memset(&p, 0, sizeof(p));
             p.text = ph;
             p.text_len = ph_len;
@@ -840,10 +863,14 @@ static void lnv_wta_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
             p.wrap = lnv_wta_bool_(self->ui, n, LNV_PROP_WORD_WRAP) ? 1u : 0u;
             (void)lnv_w_text_cache_measure_(self->ui, n, &((LnvUiTextAreaState_ *)(uintptr_t)st)->placeholder_cache, &p);
             lnv_w_text_cache_draw_(self->ui, canvas, &st->placeholder_cache,
-                                   lnv_vec2(cr.x, cr.y), cr, false, ph_col);
+                                   lnv_vec2(cr.x, cr.y), cr, false, muted_c);
         }
     } else if (self->ui->text != NULL) {
         LnvUiTextCache_ row_tc;
+        uint32_t sel_s = st->caret < st->anchor ? st->caret : st->anchor;
+        uint32_t sel_e = st->caret > st->anchor ? st->caret : st->anchor;
+        LnvPaint sel_p = lnv_paint_solid(sel_c);
+        LnvPaint caret_p = lnv_paint_solid(accent_c);
         memset(&row_tc, 0, sizeof(row_tc));
         for (li = first_line; li < last_line; ++li) {
             uint32_t ls = 0u, le = 0u;
@@ -876,9 +903,36 @@ static void lnv_wta_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
                     p.max_width = lnv_wta_bool_(self->ui, n, LNV_PROP_WORD_WRAP) ? cr.w : 1e6f;
                     p.wrap = lnv_wta_bool_(self->ui, n, LNV_PROP_WORD_WRAP) ? 1u : 0u;
                     (void)lnv_w_text_cache_measure_(self->ui, n, &row_tc, &p);
+                    if (sel_e > sel_s && sel_s < le && sel_e > ls && row_tc.layout != NULL) {
+                        uint32_t os = sel_s > ls ? (sel_s - ls) : 0u;
+                        uint32_t oe = sel_e < le ? (sel_e - ls) : line_len;
+                        LnvRect srects[4];
+                        uint32_t sri, scnt = lnv_text_layout_selection_rects(row_tc.layout, os, oe, srects, 4u);
+                        for (sri = 0u; sri < scnt; ++sri) {
+                            LnvRect sr = srects[sri];
+                            sr.x += cr.x - st->scroll_x;
+                            sr.y += y;
+                            lnv_canvas_fill_rounded_rect(canvas, sr, lnv_corner_radii(2.0f), &sel_p);
+                        }
+                    }
                     lnv_w_text_cache_draw_(self->ui, canvas, &row_tc, lnv_vec2(cr.x - st->scroll_x, y), cr, false, fg);
+                    if (focused && st->caret >= ls && st->caret <= le && row_tc.layout != NULL) {
+                        LnvTextPosition cpos;
+                        LnvTextCaret caret_r;
+                        memset(&cpos, 0, sizeof(cpos));
+                        memset(&caret_r, 0, sizeof(caret_r));
+                        cpos.offset = (size_t)(st->caret - ls);
+                        cpos.affinity = LNV_TEXT_AFFINITY_DOWNSTREAM;
+                        lnv_text_layout_caret(row_tc.layout, cpos, &caret_r);
+                        lnv_canvas_fill_rect(canvas, lnv_rect(cr.x - st->scroll_x + caret_r.primary.x,
+                                                              y + caret_r.primary.y, 1.5f,
+                                                              fmaxf(lh * 0.85f, caret_r.primary.h)),
+                                             &caret_p);
+                    }
                 }
                 if (heap_line != NULL) lnv_free(self->ui->alloc, heap_line, line_len, 1u);
+            } else if (focused && st->caret == ls) {
+                lnv_canvas_fill_rect(canvas, lnv_rect(cr.x - st->scroll_x, y + 1.0f, 1.5f, lh * 0.85f), &caret_p);
             }
         }
         lnv_w_text_cache_fini_(self->ui, &row_tc);
@@ -1087,7 +1141,7 @@ static LnvResult lnv_wta_sem_rects_(const LnvWidgetSelf *self, uint32_t sub_id,
         !lnv_wta_is_cp_boundary_(st, end_byte)) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
-    cr = lnv_w_content_rect_(n, n->layout.bounds);
+    cr = lnv_wta_inner_rect_(n, n->layout.bounds);
     if (start_byte == end_byte || cr.w <= 0.0f || cr.h <= 0.0f) {
         *out_total = 0u;
         return LNV_OK;
@@ -1120,7 +1174,7 @@ static LnvResult lnv_wta_sem_hit_test_(const LnvWidgetSelf *self, uint32_t sub_i
     uint32_t li, ls, le;
     (void)sub_id;
     if (n == NULL || st == NULL) return LNV_ERR_STALE_HANDLE;
-    cr = lnv_w_content_rect_(n, n->layout.bounds);
+    cr = lnv_wta_inner_rect_(n, n->layout.bounds);
     if (st->len == 0u || cr.w <= 0.0f || cr.h <= 0.0f) {
         *out_byte_offset = 0u;
         return LNV_OK;

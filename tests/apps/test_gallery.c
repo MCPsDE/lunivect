@@ -48,29 +48,40 @@ typedef struct GalGoldenCase {
     float scale;
     bool focus_input;
     uint32_t open_overlay; /* 0=none, 1=open Menu, 2=open modal Dialog */
+    bool rtl;
+    bool select_pro_pgrid;
 } GalGoldenCase;
 
 static const GalGoldenCase g_gal_golden_cases[] = {
-    {"gallery_overview_100", LNV_GAL_PAGE_OVERVIEW, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u},
-    {"gallery_buttons_100", LNV_GAL_PAGE_BUTTONS, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u},
-    {"gallery_selection_100", LNV_GAL_PAGE_SELECTION, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u},
-    {"gallery_range_100", LNV_GAL_PAGE_RANGE, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u},
-    {"gallery_input_100", LNV_GAL_PAGE_INPUT, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, true, 0u},
-    {"gallery_media_100", LNV_GAL_PAGE_MEDIA, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u},
-    {"gallery_text_100", LNV_GAL_PAGE_TEXT, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u},
-    {"gallery_dpi_theme_100", LNV_GAL_PAGE_DPI_THEME, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u},
-    {"gallery_dpi_theme_150", LNV_GAL_PAGE_DPI_THEME, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.5f, false, 0u},
-    {"gallery_buttons_dark_100", LNV_GAL_PAGE_BUTTONS, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_COMPACT, 1.0f, false, 0u},
+    {"gallery_overview_100", LNV_GAL_PAGE_OVERVIEW, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u, false, false},
+    {"gallery_buttons_100", LNV_GAL_PAGE_BUTTONS, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u, false, false},
+    {"gallery_selection_100", LNV_GAL_PAGE_SELECTION, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u, false, false},
+    {"gallery_range_100", LNV_GAL_PAGE_RANGE, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u, false, false},
+    {"gallery_input_100", LNV_GAL_PAGE_INPUT, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, true, 0u, false, false},
+    {"gallery_media_100", LNV_GAL_PAGE_MEDIA, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u, false, false},
+    {"gallery_text_100", LNV_GAL_PAGE_TEXT, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u, false, false},
+    {"gallery_dpi_theme_100", LNV_GAL_PAGE_DPI_THEME, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u, false, false},
+    {"gallery_dpi_theme_150", LNV_GAL_PAGE_DPI_THEME, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.5f, false, 0u, false, false},
+    {"gallery_buttons_dark_100", LNV_GAL_PAGE_BUTTONS, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_COMPACT, 1.0f, false, 0u, false, false},
     {"gallery_selection_hc_100", LNV_GAL_PAGE_SELECTION, LNV_BUILTIN_THEME_HIGH_CONTRAST, LNV_DENSITY_COMFORTABLE,
-     1.0f, false, 0u},
-    {"gallery_extended_100", LNV_GAL_PAGE_EXTENDED, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u},
-    {"gallery_extended_dark_100", LNV_GAL_PAGE_EXTENDED, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_COMPACT, 1.0f, false, 0u},
+     1.0f, false, 0u, false, false},
+    {"gallery_extended_100", LNV_GAL_PAGE_EXTENDED, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u, false, false},
+    {"gallery_extended_dark_100", LNV_GAL_PAGE_EXTENDED, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_COMPACT, 1.0f, false, 0u, false, false},
     {"gallery_overlays_tabs_100", LNV_GAL_PAGE_OVERLAYS_TABS, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false,
-     0u},
+     0u, false, false},
     {"gallery_overlays_menu_100", LNV_GAL_PAGE_OVERLAYS_TABS, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false,
-     1u},
+     1u, false, false},
     {"gallery_overlays_dialog_dark_100", LNV_GAL_PAGE_OVERLAYS_TABS, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_COMPACT, 1.0f,
-     false, 2u},
+     false, 2u, false, false},
+    /* T5-UI-08 Part 3: IDE Pro Widgets across Light/Dark, 150% DPI, and RTL with long-name ellipsis + footer. */
+    {"gallery_pro_light_100", LNV_GAL_PAGE_PRO_WIDGETS, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u,
+     false, true},
+    {"gallery_pro_dark_100", LNV_GAL_PAGE_PRO_WIDGETS, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_COMPACT, 1.0f, false, 0u,
+     false, true},
+    {"gallery_pro_dark_150", LNV_GAL_PAGE_PRO_WIDGETS, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_COMPACT, 1.5f, false, 0u,
+     false, true},
+    {"gallery_pro_rtl_100", LNV_GAL_PAGE_PRO_WIDGETS, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u,
+     true, true},
 };
 
 static void gal_run_golden_suite(LnvGpuBackend backend)
@@ -165,6 +176,7 @@ static void gal_run_golden_suite(LnvGpuBackend backend)
         char msg[256];
 
         LNV_CHECK_OK(lnv_gallery_apply_theme(&gal, gc->theme, gc->density));
+        LNV_CHECK_OK(lnv_node_set_enum(ui, lnv_ui_root(ui), LNV_PROP_DIRECTION, gc->rtl ? 2u : 1u));
         LNV_CHECK_OK(lnv_gallery_select_page(&gal, gc->page));
 
         fi.width = LOG_W;
@@ -174,6 +186,22 @@ static void gal_run_golden_suite(LnvGpuBackend backend)
         t_ms += 16;
         LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
         LNV_CHECK_OK(lnv_ui_update(ui));
+
+        if (gc->select_pro_pgrid && gal.pro_pgrid.id != 0u) {
+            /* Select row 1 (long property `minimumDockSplitRatioThreshold`) via keyboard Down so the
+               focused row ring + full-name description footer render deterministically. */
+            LnvEvent ev;
+            LNV_CHECK_OK(lnv_node_focus(ui, gal.pro_pgrid, LNV_FOCUS_TAB));
+            memset(&ev, 0, sizeof(ev));
+            ev.type = LNV_EVENT_KEY_DOWN;
+            ev.timestamp_ns = t_ms * LNV_NS_PER_MS;
+            ev.u.key.key = LNV_KEY_DOWN;
+            LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+            fi.time_ns = t_ms * LNV_NS_PER_MS;
+            t_ms += 16;
+            LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+            LNV_CHECK_OK(lnv_ui_update(ui));
+        }
 
         if (gc->open_overlay == 1u && gal.ov_menu.id != 0u && gal.ov_menu_btn.id != 0u) {
             LNV_CHECK_OK(lnv_menu_open(ui, gal.ov_menu, gal.ov_menu_btn, LNV_POPUP_BELOW, lnv_vec2(0.0f, 4.0f)));

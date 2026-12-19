@@ -266,7 +266,7 @@ Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/�
 - **DoD**：Part 1–3 全部合并，Gallery 实际展示页齐备，覆盖 100% / 125% / 150% / 200% DPI、Dark/Light 与 D3D11 / D3D12 / Vulkan / Metal 四后端 Golden，每张 Golden 差异逐张人工复核，禁止批量盲目接受基线，ABI 门禁零变更通过。
 - **测试要求**：像素方向回归（Light/Dark × LTR/RTL）、`lnv_ui_tests`、四后端多 DPI + Dark/Light Golden（Metal 基线取自 macOS CI 制品）、ASan/UBSan 全绿。
 - **需负责人亲自做的部分**：Gallery 视觉与审美体验最终确认（并入 `TR-VAL-01`）。
-- **尺寸**：M · **状态**：`in progress (Neon, 2026-12-19；Part 1 PR #306 已合入，Part 2 默认主题层级与控件状态升级)`
+- **尺寸**：M · **状态**：`in progress (Neon, 2026-12-20；Part 1 PR #306、Part 2 PR #310 已合入；Part 3 专业控件视觉打磨与 Gallery Pro Widgets 展示页待审，Metal 基线待 macOS CI 产出)`
 
 #### T5-EXT-01 专业工具扩展控件第一批（`CodeEditor`、`TerminalView`、`Timeline`、`WaveformView`、`SpectrumView`）
 - **范围**：`include/lunivect/ext/`（或按 `RFC-0023` 路径）、`src/ext/`、`metadata/widgets/`、`tests/ext/`、`apps/gallery/`、`CMakeLists.txt`

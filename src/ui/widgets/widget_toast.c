@@ -186,38 +186,89 @@ static void lnv_wto_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     LnvUiToastState_ *st = (LnvUiToastState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     uint32_t i;
+    bool is_rtl;
     if (st == NULL || n == NULL || st->count == 0u) return;
+    is_rtl = (n->layout_cache.direction == 2u);
 
     for (i = 0u; i < st->count; ++i) {
         const LnvWtoItem_ *it = &st->items[i];
         LnvRect cr = lnv_wto_card_rect_(bounds, i);
-        LnvColor8 bg = lnv_w_theme_color_(self->ui, n, "color.surface", lnv_color8(0xFFu, 0xFFu, 0xFFu, 0xFFu));
-        LnvColor8 accent = lnv_color8(0x25u, 0x63u, 0xEBu, 0xFFu);
+        LnvColor8 bg = lnv_w_theme_color_(self->ui, n, "color.surface.dialog",
+                                          lnv_w_theme_color_(self->ui, n, "color.surface",
+                                                             lnv_color8(0xFFu, 0xFFu, 0xFFu, 0xFFu)));
+        LnvColor8 border_c = lnv_w_theme_color_(self->ui, n, "color.borderStrong",
+                                                lnv_color8(0xCBu, 0xD2u, 0xDCu, 0xFFu));
+        LnvColor8 accent = lnv_w_theme_color_(self->ui, n, "color.accent", lnv_color8(0x25u, 0x63u, 0xEBu, 0xFFu));
         LnvColor8 fg = lnv_w_effective_fg_(self->ui, n);
-        LnvPaint bp, ap;
+        LnvColor8 muted = lnv_w_theme_color_(self->ui, n, "color.textMuted", lnv_w_color_with_alpha_(fg, 0.72f));
+        LnvCornerRadii rad = lnv_w_theme_radii_(self->ui, n, "radius.md", 8.0f);
+        const char *sev_icon = "info";
+        LnvPaint sh_p, bp, ap, border_p;
         LnvStroke bs;
-        if (it->severity == LNV_TOAST_SUCCESS) accent = lnv_color8(0x16u, 0xA3u, 0x4Au, 0xFFu);
-        else if (it->severity == LNV_TOAST_WARNING) accent = lnv_color8(0xD9u, 0x77u, 0x06u, 0xFFu);
-        else if (it->severity == LNV_TOAST_ERROR) accent = lnv_color8(0xDCu, 0x26u, 0x26u, 0xFFu);
+        if (it->severity == LNV_TOAST_SUCCESS) {
+            accent = lnv_color8(0x16u, 0xA3u, 0x4Au, 0xFFu);
+            sev_icon = "check";
+        } else if (it->severity == LNV_TOAST_WARNING) {
+            accent = lnv_color8(0xD9u, 0x77u, 0x06u, 0xFFu);
+            sev_icon = "warning";
+        } else if (it->severity == LNV_TOAST_ERROR) {
+            accent = lnv_w_theme_color_(self->ui, n, "color.danger", lnv_color8(0xDCu, 0x26u, 0x26u, 0xFFu));
+            sev_icon = "error";
+        }
 
+        sh_p = lnv_paint_solid(lnv_color8(0u, 0u, 0u, 32u));
         bp = lnv_paint_solid(bg);
         ap = lnv_paint_solid(accent);
-        lnv_canvas_fill_rounded_rect(canvas, cr, lnv_corner_radii(6.0f), &bp);
+        border_p = lnv_paint_solid(border_c);
+
+        /* Soft drop shadow + elevated rounded card + crisp border. */
+        lnv_canvas_fill_rounded_rect(canvas, lnv_rect(cr.x, cr.y + 2.0f, cr.w, cr.h), rad, &sh_p);
+        lnv_canvas_fill_rounded_rect(canvas, cr, rad, &bp);
         memset(&bs, 0, sizeof(bs));
-        bs.width = 1.5f;
+        bs.width = 1.0f;
         bs.align = LNV_STROKE_INSIDE;
-        lnv_canvas_stroke_rounded_rect(canvas, cr, lnv_corner_radii(6.0f), &bs, &ap);
+        lnv_canvas_stroke_rounded_rect(canvas, cr, rad, &bs, &border_p);
+
+        /* 3.5dp semantic leading accent strip inset cleanly inside the rounded border. */
+        {
+            float strip_x = is_rtl ? (cr.x + cr.w - 4.5f) : (cr.x + 1.0f);
+            lnv_canvas_fill_rounded_rect(canvas, lnv_rect(strip_x, cr.y + 4.0f, 3.5f, fmaxf(0.0f, cr.h - 8.0f)),
+                                         lnv_corner_radii(1.75f), &ap);
+        }
+
+        /* Severity badge icon on leading side. */
+        {
+            float ix = is_rtl ? (cr.x + cr.w - 28.0f) : (cr.x + 12.0f);
+            LnvRect badge = lnv_rect(ix, cr.y + (cr.h - 18.0f) * 0.5f, 18.0f, 18.0f);
+            LnvPaint tint = lnv_paint_solid(lnv_color8(accent.r, accent.g, accent.b, 32u));
+            lnv_canvas_fill_ellipse(canvas, badge, &tint);
+            lnv_w_draw_icon_(canvas, sev_icon, lnv_rect(badge.x + 3.0f, badge.y + 3.0f, 12.0f, 12.0f), accent);
+        }
+
+        /* Trailing dismiss close glyph when dismissible. */
+        if (it->dismissible) {
+            float cx = is_rtl ? (cr.x + 10.0f) : (cr.x + cr.w - 22.0f);
+            lnv_w_draw_icon_(canvas, "close", lnv_rect(cx, cr.y + (cr.h - 12.0f) * 0.5f, 12.0f, 12.0f), muted);
+        }
 
         if (it->message != NULL) {
             LnvUiTextParams_ tp;
-            LnvRect tr = lnv_rect(cr.x + 12.0f, cr.y + 10.0f, cr.w - 36.0f, cr.h - 20.0f);
+            float left_pad = is_rtl ? (it->dismissible ? 28.0f : 12.0f) : 38.0f;
+            float right_pad = is_rtl ? 38.0f : (it->dismissible ? 28.0f : 12.0f);
+            LnvRect tr = lnv_rect(cr.x + left_pad, cr.y + 8.0f, fmaxf(24.0f, cr.w - left_pad - right_pad),
+                                  fmaxf(12.0f, cr.h - 16.0f));
             memset(&tp, 0, sizeof(tp));
             tp.text = it->message;
             tp.text_len = strlen(it->message);
             tp.max_width = tr.w;
+            tp.max_lines = 2u;
+            tp.align = is_rtl ? 2u : 0u;
             tp.wrap = 1u;
+            tp.overflow = 1u;
             (void)lnv_w_text_cache_measure_(self->ui, n, &st->tc, &tp);
-            lnv_w_text_cache_draw_(self->ui, canvas, &st->tc, lnv_vec2(tr.x, tr.y), tr, true, fg);
+            lnv_w_text_cache_draw_(self->ui, canvas, &st->tc,
+                                   lnv_vec2(tr.x, cr.y + fmaxf(6.0f, (cr.h - st->tc.measured_h) * 0.5f)),
+                                   tr, true, fg);
         }
     }
 }
