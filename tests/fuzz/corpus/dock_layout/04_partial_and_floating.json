@@ -1,0 +1,1 @@
+{"version":1,"active":"ghost","root":{"type":"split","vertical":true,"ratio":0.5,"first":{"type":"tabs","panels":["ghost","editor"],"active":1},"second":{"type":"tabs","panels":["unknown"],"active":0}},"floating":[{"x":10,"y":20,"w":300,"h":200,"root":{"type":"tabs","panels":["console"],"active":0}}]}

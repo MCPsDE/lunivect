@@ -14533,6 +14533,18 @@
           "stability": "experimental"
         },
         {
+          "name": "lnv_dock_space_save_layout",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_dock_space_save_layout(const LnvUi *ui, LnvNode dock, LnvStrBuf *out_json);",
+          "stability": "experimental"
+        },
+        {
+          "name": "lnv_dock_space_load_layout",
+          "header": "lunivect/ui_pro.h",
+          "signature": "LNV_API LnvResult lnv_dock_space_load_layout(LnvUi *ui, LnvNode dock, const char *json, size_t len);",
+          "stability": "experimental"
+        },
+        {
           "name": "lnv_ui_register_widget_menu_separator",
           "header": "lunivect/ui_widgets.h",
           "signature": "LNV_API LnvResult lnv_ui_register_widget_menu_separator(LnvUi *ui);",
@@ -16966,6 +16978,12 @@
           "name": "LNV_SORT_DESC",
           "header": "lunivect/ui_pro.h",
           "value": "2u",
+          "stability": "experimental"
+        },
+        {
+          "name": "LNV_DOCK_MAX_JSON_BYTES",
+          "header": "lunivect/ui_pro.h",
+          "value": "(256u * 1024u)",
           "stability": "experimental"
         },
         {
