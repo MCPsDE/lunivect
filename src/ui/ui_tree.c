@@ -1682,6 +1682,16 @@ LnvViewportId lnv_ui_node_viewport_(const LnvUi *ui, LnvNode node)
             }
             break;
         }
+        if ((n->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) {
+            size_t i;
+            for (i = 0u; i < ui->popups.count; ++i) {
+                const LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i);
+                if (pe->content.id == cur.id) {
+                    return pe->viewport;
+                }
+            }
+            break;
+        }
         cur = n->parent;
     }
     return LNV_VIEWPORT_MAIN;
@@ -1998,9 +2008,6 @@ LnvResult lnv_ui_viewport_destroy_(LnvUi *ui, LnvViewportId viewport, bool notif
     root_h = slot->root;
     host_win_id = slot->host_win_id;
     has_host_win = slot->has_host_win;
-    was_active = (ui->active_viewport == viewport);
-    was_ime = slot->ime_active;
-    focus_was_in_vp = (ui->focused_node.id != 0u && lnv_ui_node_viewport_(ui, ui->focused_node) == viewport);
 
     /* Clear viewport-scoped pointers/hover and close open popups belonging to this viewport (KI-175). */
     lnv_uiev_on_viewport_destroy_(ui, viewport);
@@ -2008,12 +2015,18 @@ LnvResult lnv_ui_viewport_destroy_(LnvUi *ui, LnvViewportId viewport, bool notif
     slot = lnv_ui_viewport_find_(ui, viewport);
     if (slot == NULL) return LNV_OK; /* destroyed re-entrantly */
 
-    /* Disable IME for this viewport before unregistering it. */
+    /* Disable IME for this viewport before unregistering it (re-check live state after callbacks). */
+    was_ime = slot->ime_active;
     if (was_ime) {
         lnv_ui_viewport_set_ime_state_(ui, viewport, false, lnv_rect(0.0f, 0.0f, 0.0f, 0.0f));
         slot = lnv_ui_viewport_find_(ui, viewport);
         if (slot == NULL) return LNV_OK; /* destroyed re-entrantly */
     }
+
+    /* Re-query active viewport & focus AFTER teardown callbacks so a re-entrant focus transfer to
+     * another viewport (e.g. C) is preserved instead of cleared (KI-177). */
+    was_active = (ui->active_viewport == viewport);
+    focus_was_in_vp = (ui->focused_node.id != 0u && lnv_ui_node_viewport_(ui, ui->focused_node) == viewport);
 
     rn = lnv_ui_get_node_(ui, root_h);
     if (rn != NULL) {
@@ -2134,7 +2147,13 @@ LnvResult lnv_ui_set_active_viewport(LnvUi *ui, LnvViewportId viewport)
 
     ui->active_viewport = viewport;
 
-    /* If focused_node already belongs to `viewport`, keep it and avoid spurious FOCUS_LOST. */
+    /* If this viewport was ALREADY active (e.g. initial OS WINDOW_FOCUS_GAINED on a single-window
+     * app with no focused node yet), do not spontaneously invent focus (KI-178). Likewise if
+     * focused_node already belongs to `viewport`, keep it and avoid spurious FOCUS_LOST. */
+    if (old_vp == viewport &&
+        (ui->focused_node.id == 0u || lnv_ui_node_viewport_(ui, ui->focused_node) == viewport)) {
+        return LNV_OK;
+    }
     if (ui->focused_node.id != 0u && lnv_ui_node_viewport_(ui, ui->focused_node) == viewport) {
         return LNV_OK;
     }

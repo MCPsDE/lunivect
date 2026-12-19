@@ -221,14 +221,15 @@ LnvNode lnv_uipop_hit_test_(const LnvUi *ui, LnvViewportId viewport, LnvVec2 pt,
     return none;
 }
 
-LnvNode lnv_uipop_top_modal_(const LnvUi *ui)
+LnvNode lnv_uipop_top_modal_(const LnvUi *ui, LnvViewportId viewport)
 {
     LnvNode none;
     size_t i;
     none.id = 0u;
     for (i = ui->popups.count; i > 0u; --i) {
         const LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i - 1u);
-        if ((pe->flags & LNV_POPUP_MODAL) != 0u && lnv_ui_get_node_(ui, pe->content) != NULL) {
+        if (pe->viewport == viewport && (pe->flags & LNV_POPUP_MODAL) != 0u &&
+            lnv_ui_get_node_(ui, pe->content) != NULL) {
             return pe->content;
         }
     }
@@ -259,7 +260,8 @@ static void lnv_uipop_close_idx_(LnvUi *ui, size_t idx, LnvPopupCloseReason reas
 
     cn = lnv_ui_get_node_(ui, pe.content);
     if (cn != NULL) {
-        lnv_uisem_notify_node_destroyed_(ui, cn, ui->root);
+        LnvNode vp_root = lnv_ui_viewport_root_(ui, pe.viewport);
+        lnv_uisem_notify_node_destroyed_(ui, cn, vp_root.id != 0u ? vp_root : ui->root);
         cn->flags &= (uint16_t)(0xFFFFu ^ LNV_UI_NODE_FLAG_POPUP_ROOT);
         lnv_uiev_on_node_detach_(ui, cn, none);
     }
@@ -329,16 +331,18 @@ void lnv_uipop_close_for_viewport_(LnvUi *ui, LnvViewportId viewport)
     }
 }
 
-bool lnv_uipop_on_escape_(LnvUi *ui)
+bool lnv_uipop_on_escape_(LnvUi *ui, LnvViewportId viewport)
 {
-    if (ui->popups.count == 0u) return false;
-    {
-        size_t top = ui->popups.count - 1u;
+    size_t i;
+    for (i = ui->popups.count; i > 0u; --i) {
+        size_t top = i - 1u;
         const LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, top);
+        if (pe->viewport != viewport) continue;
         if ((pe->flags & LNV_POPUP_LIGHT_DISMISS) != 0u) {
             lnv_uipop_close_idx_(ui, top, LNV_POPUP_CLOSE_ESCAPE);
             return true;
         }
+        return false;
     }
     return false;
 }
@@ -421,10 +425,14 @@ LnvResult lnv_uipop_open_custom_(LnvUi *ui, const LnvPopupDesc *desc, bool has_p
     cn->flags |= (uint16_t)LNV_UI_NODE_FLAG_POPUP_ROOT;
     lnv_uistyle_mark_subtree_dirty_(ui, desc->content);
     lnv_ui_mark_node_dirty_(ui, cn, LNV_UI_DIRTY_ALL);
-    lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(ui->root));
+    {
+        LnvNode vp_root = lnv_ui_viewport_root_(ui, pe.viewport);
+        lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(vp_root.id != 0u ? vp_root : ui->root));
+    }
 
-    /* Modal popup takes focus into its scope unless NO_FOCUS is set (RFC-0011 §10). */
+    /* Modal popup takes focus into its viewport's modal scope unless NO_FOCUS is set (RFC-0011 §10). */
     if ((desc->flags & LNV_POPUP_MODAL) != 0u && (desc->flags & LNV_POPUP_NO_FOCUS) == 0u) {
+        ui->active_viewport = pe.viewport;
         if (!lnv_ui_move_focus(ui, LNV_FOCUS_NEXT)) {
             LnvNode none;
             none.id = 0u;

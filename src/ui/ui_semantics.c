@@ -231,7 +231,8 @@ static LnvSemanticId lnv_uisem_nearest_nontransparent_(const LnvUi *ui, LnvNode 
         n = lnv_ui_get_node_(ui, cur);
         if (n == NULL) break;
         if ((n->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) {
-            return ui->root.id != 0u ? lnv_semantic_id_node(ui->root) : lnv_semantic_id_node(cur);
+            LnvNode vp_root = lnv_ui_viewport_root_(ui, lnv_ui_node_viewport_(ui, cur));
+            return vp_root.id != 0u ? lnv_semantic_id_node(vp_root) : lnv_semantic_id_node(cur);
         }
         cur = n->parent;
     }
@@ -273,17 +274,21 @@ uint32_t lnv_ui_semantic_children(const LnvUi *ui, LnvNode node, LnvNode *out, u
     if (ui == NULL || lnv_context_check_thread(ui->ctx) != LNV_OK) return 0u;
     n = lnv_ui_get_node_(ui, node);
     if (n == NULL) return 0u;
-    is_root = (n->flags & LNV_UI_NODE_FLAG_ROOT) != 0u;
+    is_root = (n->flags & (LNV_UI_NODE_FLAG_ROOT | LNV_UI_NODE_FLAG_VIEWPORT_ROOT)) != 0u;
 
     ui->self_mut->callback_depth++;
     lnv_uisem_collect_children_rec_(ui, node, out, max, &total);
 
-    /* Include open popups under Root in the semantic tree. */
+    /* Include open popups belonging to this viewport under its semantic root. */
     if (is_root) {
+        LnvViewportId my_vp = lnv_ui_node_viewport_(ui, node);
         size_t i;
         for (i = 0u; i < ui->popups.count; ++i) {
-            LnvNode ph = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i)->content;
-            const LnvUiNode_ *pn = lnv_ui_get_node_(ui, ph);
+            const LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i);
+            LnvNode ph = pe->content;
+            const LnvUiNode_ *pn;
+            if (pe->viewport != my_vp) continue;
+            pn = lnv_ui_get_node_(ui, ph);
             if (pn == NULL || pn->layout_cache.visibility != 0u ||
                 (pn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) {
                 continue;
@@ -564,7 +569,8 @@ LnvSemanticId lnv_ui_semantic_parent(const LnvUi *ui, LnvSemanticId id)
 
     if ((n->flags & (LNV_UI_NODE_FLAG_ROOT | LNV_UI_NODE_FLAG_VIEWPORT_ROOT)) != 0u) return none;
     if ((n->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) {
-        return ui->root.id != 0u ? lnv_semantic_id_node(ui->root) : none;
+        LnvNode vp_root = lnv_ui_viewport_root_(ui, lnv_ui_node_viewport_(ui, id.node));
+        return vp_root.id != 0u ? lnv_semantic_id_node(vp_root) : none;
     }
     if (n->parent.id == 0u) return none;
     return lnv_uisem_nearest_nontransparent_(ui, n->parent);
@@ -579,7 +585,7 @@ uint32_t lnv_ui_semantic_children_ex(const LnvUi *ui, LnvSemanticId id, LnvSeman
     if (id.sub_id != 0u) return 0u; /* Phase 4: virtual children are leaves */
     n = lnv_ui_get_node_(ui, id.node);
     if (n == NULL) return 0u;
-    is_root = (n->flags & LNV_UI_NODE_FLAG_ROOT) != 0u;
+    is_root = (n->flags & (LNV_UI_NODE_FLAG_ROOT | LNV_UI_NODE_FLAG_VIEWPORT_ROOT)) != 0u;
 
     ui->self_mut->callback_depth++;
     /* RFC-0017 §2.4-§2.5 ordering: SplitView lists panes then splitters; default is virtual then real (e.g. TabView). */
@@ -592,10 +598,14 @@ uint32_t lnv_ui_semantic_children_ex(const LnvUi *ui, LnvSemanticId id, LnvSeman
     }
 
     if (is_root) {
+        LnvViewportId my_vp = lnv_ui_node_viewport_(ui, id.node);
         size_t i;
         for (i = 0u; i < ui->popups.count; ++i) {
-            LnvNode ph = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i)->content;
-            const LnvUiNode_ *pn = lnv_ui_get_node_(ui, ph);
+            const LnvUiPopupEntry_ *pe = LNV_VEC_AT(&ui->popups, LnvUiPopupEntry_, i);
+            LnvNode ph = pe->content;
+            const LnvUiNode_ *pn;
+            if (pe->viewport != my_vp) continue;
+            pn = lnv_ui_get_node_(ui, ph);
             if (pn == NULL || pn->layout_cache.visibility != 0u ||
                 (pn->flags & LNV_UI_NODE_FLAG_HIDDEN_BY_PARENT) != 0u) {
                 continue;
@@ -1592,11 +1602,15 @@ void lnv_uisem_notify_node_destroyed_(LnvUi *ui, const LnvUiNode_ *n, LnvNode ol
     if (!lnv_uisem_has_observer_(ui) || n == NULL) return;
 
     vp = lnv_ui_node_viewport_(ui, n->self_handle);
+    if ((n->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u && old_parent.id != 0u) {
+        vp = lnv_ui_node_viewport_(ui, old_parent);
+    }
     if ((n->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) == 0u) {
         if (old_parent.id != 0u) {
             sem_parent = lnv_uisem_nearest_nontransparent_(ui, old_parent);
-        } else if ((n->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u && ui->root.id != 0u) {
-            sem_parent = lnv_semantic_id_node(ui->root);
+        } else if ((n->flags & LNV_UI_NODE_FLAG_POPUP_ROOT) != 0u) {
+            LnvNode vp_root = lnv_ui_viewport_root_(ui, vp);
+            if (vp_root.id != 0u) sem_parent = lnv_semantic_id_node(vp_root);
         }
     }
 

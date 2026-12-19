@@ -805,7 +805,7 @@ static float lnv_uiev_drag_threshold_(const LnvUi *ui, LnvPointerType ptype)
 static LnvNode lnv_uiev_find_focus_scope_(const LnvUi *ui, LnvNode start)
 {
     const LnvUiPropEntry_ *ps = lnv_uireg_prop_by_id_(ui, LNV_PROP_FOCUS_SCOPE);
-    LnvNode modal = lnv_uipop_top_modal_(ui);
+    LnvNode modal = lnv_uipop_top_modal_(ui, ui->active_viewport);
     LnvNode cur_h = start;
     uint32_t guard = 0u;
     if (modal.id != 0u) {
@@ -1312,7 +1312,7 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, LnvViewportId viewport, c
         LnvNode target = ui->focused_node.id != 0u ? ui->focused_node : lnv_ui_viewport_root_(ui, ui->active_viewport);
         bool handled;
         lnv_uiev_hide_tooltip_(ui);
-        if (ev->u.key.key == LNV_KEY_ESCAPE && lnv_uipop_on_escape_(ui)) {
+        if (ev->u.key.key == LNV_KEY_ESCAPE && lnv_uipop_on_escape_(ui, ui->active_viewport)) {
             break;
         }
         handled = lnv_uiev_dispatch_internal_(ui, target, LNV_UI_EVENT_KEY_DOWN, LNV_ROUTING_TUNNEL_BUBBLE,
