@@ -278,6 +278,7 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
     tc->measured_h = 0.0f;
     tc->baseline = NAN;
     tc->valid = true;
+    tc->truncated = false;
 
     if (p->text == NULL || p->text_len == 0u) {
         return res;
@@ -306,7 +307,7 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
         ld.text_len = p->text_len;
         ld.styles = &style;
         ld.style_count = 1u;
-        ld.max_width = (p->wrap == 0u) ? 0.0f : norm_max_w;
+        ld.max_width = (p->wrap == 0u && p->overflow == 0u) ? 0.0f : norm_max_w;
         ld.max_lines = p->max_lines;
         ld.direction = (tc->direction == 2u) ? LNV_TEXT_DIRECTION_RTL
                                              : ((tc->direction == 1u) ? LNV_TEXT_DIRECTION_LTR : LNV_TEXT_DIRECTION_AUTO);
@@ -331,6 +332,7 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
             tc->measured_w = tm.width;
             tc->measured_h = tm.height;
             tc->baseline = tm.first_baseline;
+            tc->truncated = tm.truncated;
         }
     } else {
         /* Deterministic headless metrics when ui->text == NULL (RFC-0011 §2). */
@@ -341,8 +343,14 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
         if (p->wrap != 0u && norm_max_w > 0.0f && raw_w > norm_max_w) {
             lines = (uint32_t)ceilf(raw_w / norm_max_w);
             raw_w = norm_max_w;
+        } else if (p->overflow == 1u && norm_max_w > 0.0f && raw_w > norm_max_w) {
+            tc->truncated = true;
+            raw_w = norm_max_w;
         }
-        if (p->max_lines > 0u && lines > p->max_lines) lines = p->max_lines;
+        if (p->max_lines > 0u && lines > p->max_lines) {
+            lines = p->max_lines;
+            tc->truncated = true;
+        }
         tc->measured_w = raw_w;
         tc->measured_h = (float)lines * lh;
         tc->baseline = fs * 1.0f;

@@ -29,6 +29,7 @@ typedef struct LnvUiTextCache_ {
     float measured_h;
     float baseline;
     bool valid;
+    bool truncated;
 } LnvUiTextCache_;
 
 typedef struct LnvUiTextParams_ {
