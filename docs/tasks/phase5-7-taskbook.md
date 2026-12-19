@@ -180,19 +180,19 @@ Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/�
 - **需负责人亲自做的部分**：无（由 Claude 审定）。
 - **尺寸**：S · **状态**：`not started`
 
-#### T5-PLAT-01 桌面平台集成补齐（多窗口元数据、多格式剪贴板、对外拖放、托盘、系统偏好与 Locale）
-- **范围**：`include/lunivect/platform.h`、`src/platform/`、`src/app/`、`tests/platform/`、`tests/app/`、`docs/status/feature-matrix.md`、`KNOWN_ISSUES.md`
+#### T5-PLAT-01 桌面平台集成补齐（多窗口元数据、macOS 全局 `NSMenu`、多格式剪贴板、对外拖放、托盘、系统偏好与 Locale）
+- **范围**：`include/lunivect/platform.h`、`src/platform/`、`src/app/`、`tests/platform/`、`tests/app/`、`docs/status/feature-matrix.md`、`docs/known-issues/`
 - **依赖**：`T5-RFC-02`
 - **动工前必须通过的 RFC/ADR**：`RFC-0026`
 - **交付**：
-  1. **多窗口管理元数据（`17-gaps.md` #8）**：实现窗口位置读写（`get/set_position`）、最小/最大尺寸约束（`set_min_size`/`set_max_size`）、窗口图标（`set_icon`）、置顶（always-on-top）与父子/模态所有权（`LnvPlatformWindowDesc` 尾部向后兼容追加 `parent` 字段及模态行为）；记录 macOS 全局 `NSMenu` 与多窗口独立渲染线程（`KI-026`）的 1.0/1.1 边界（按 `RFC-0026` 定案）；
-  2. **多格式剪贴板（`17-gaps.md` #5）**：基于 SDL3 `SDL_SetClipboardData`/`SDL_GetClipboardData` 提供通用 MIME 字节读写与图片（RGBA/PNG）便捷封装，并对外部不可信剪贴板数据设尺寸上限与边界检查；
-  3. **对外 OS 级拖放（`17-gaps.md` #6）**：实现从应用发起系统级文本/文件/跨原生窗口拖放（与 `T5-UI-07` `DockSpace` 跨窗拖放协作）；
-  4. **可选系统托盘（`17-gaps.md` #7）**：按 `RFC-0026` 封装 SDL3 `SDL_CreateTray` 提供托盘图标与菜单；系统原生通知明确延后 1.x；
-  5. **系统偏好跟随与 Locale（`17-gaps.md` #12/#14/#16）**：实现 OS 高对比度、系统强调色、减少动画、系统 BCP-47 Locale 与默认文字方向（LTR/RTL）查询与变更事件，并在 `App` 中自动联动 `LNV_BUILTIN_THEME_HIGH_CONTRAST` 与 `lnv_anim_driver_set_reduced_motion`。
-- **DoD**：三桌面 CI 上全部新增平台能力（含无头/模拟测试后端与真实 Win32/Linux/macOS 路径）单测与 ASan/UBSan 全绿，ABI 门禁增量通过。
-- **测试要求**：`tests/platform/` 与 `tests/app/` 覆盖窗口位置/约束/父子模态、多格式 MIME 剪贴板往返与大载荷拒绝、对外拖放状态机、高对比度/减少动画联动与 Locale→RTL 推导。
-- **需负责人亲自做的部分**：跨显示器拖拽浮动窗口、系统托盘与多格式剪贴板与外部应用互操作体验验收（并入 `TR-VAL-01`）。
+  1. **多窗口管理元数据与 macOS 原生全局菜单栏（`17-gaps.md` #8，依 2026-12-19 负责人决定纳入 1.0）**：实现窗口位置读写（`get/set_position`）、最小/最大尺寸约束（`set_min_size`/`set_max_size`）、窗口图标（`set_icon`）、置顶（always-on-top）、父子/模态所有权（`LnvPlatformWindowDesc` 尾部向后兼容追加 `parent` 与最小/最大尺寸）与混合 DPI 虚拟桌面坐标换算；实现 macOS 原生全局 `NSMenu` 声明式桥接（`lnv_platform_set_app_menu` / `set_item_state` / `app_menu_epoch`、`LNV_EVENT_APP_MENU_ACTIVATED`，非 macOS 诚实降级 `LNV_ERR_UNSUPPORTED`）；多窗口独立渲染线程（`KI-026`）留 1.x；
+  2. **多格式剪贴板（`17-gaps.md` #5）**：基于 SDL3 `SDL_SetClipboardData`/`SDL_GetClipboardData` 提供通用 MIME 字节读写与完整 BMP（`image/bmp`）RGBA8 便捷封装（配 `fuzz_clipboard_bmp`，不新增 `platform -> image` 边），并对外部不可信剪贴板数据设尺寸上限与边界检查；
+  3. **对外 OS 级拖放（`17-gaps.md` #6）**：实现从应用发起系统级文本/文件/自定义 MIME 拖放（与 `T5-UI-07` `DockSpace` 进程内跨窗拖放严划界），按 `RFC-0026` §4 保证异步读取锁内复制与 `window_id = 0` 完成事件；
+  4. **可选系统托盘（`17-gaps.md` #7）**：按 `RFC-0026` 封装 SDL3 `SDL_CreateTray` 提供托盘图标与声明式原子菜单；系统原生通知明确延后 1.x；
+  5. **系统偏好跟随与 Locale（`17-gaps.md` #12/#14/#16）**：实现 OS 高对比度、系统强调色、减少动画、系统 BCP-47 Locale 与默认文字方向（LTR/RTL，对齐 `text.h` 0/1/2 及脚本子标签优先）查询与变更事件，并在 `App` 中自动联动 `LNV_BUILTIN_THEME_HIGH_CONTRAST` 与 `lnv_anim_driver_set_reduced_motion`。
+- **DoD**：三桌面 CI 上全部新增平台能力（含无头/模拟测试后端与真实 Win32/Linux/macOS Cocoa `NSMenu` 路径）单测与 ASan/UBSan/TSan 全绿，ABI 门禁增量通过；macOS CI 自动化测试与真机交互验收状态分开如实标注。
+- **测试要求**：`tests/platform/` 与 `tests/app/` 覆盖窗口位置/约束/父子模态/混合 DPI/跨窗 IME、macOS 原生全局菜单栏（跨平台 `host` + macOS CI Cocoa `NSMenu` 探针，含切换/重复快捷键/0 窗口/窗口销毁/单次分派）、多格式 MIME 剪贴板往返与 `fuzz_clipboard_bmp`、对外拖放并发与取消竞态、高对比度/减少动画联动与脚本优先 Locale→RTL 推导。
+- **需负责人亲自做的部分**：跨显示器拖拽浮动窗口、系统托盘、多格式剪贴板外部互通与 macOS 真机全局菜单栏交互体验验收（并入 `TR-VAL-01`；若无 Mac 真机则按 §5.3 B 诚实标注“仅通过 macOS CI 自动化验证，未在 macOS 真机交互验收”）。
 - **尺寸**：M · **状态**：`not started`
 
 #### T5-DEV-01 运行时 UI 检查器与调试叠加层（`Lunivect::Inspect`，`17-gaps.md` #17）
@@ -787,7 +787,7 @@ Phase 5 + 6 + 7 ──> TR-ADR-01 ──┬──> TR-ABI-01 (全量冻结/ABI/�
 | 5 | **多格式剪贴板（图片、HTML、文件列表、自定义 MIME）** | **新增 1.0 任务** | `T5-RFC-02` → `T5-PLAT-01` | 基于 SDL3 `SDL_SetClipboardData`/`SDL_GetClipboardData` 提供通用 MIME 字节与图片便捷接口，设输入尺寸上限 |
 | 6 | **对外系统级拖放（Outgoing Drag & Drop）** | **新增 1.0 任务** | `T5-RFC-02` → `T5-PLAT-01` | 支持发起 OS 级文本/文件与跨原生窗口拖放，与 `T5-UI-07` `DockSpace` 跨窗拖放协作 |
 | 7 | 系统托盘（Tray）与系统原生通知 | **拆分为 1.0 补入 + 1.x 延后** | `T5-PLAT-01`（可选托盘）；1.x（原生通知） | 托盘可直接封装 SDL3 `SDL_CreateTray`；系统原生通知强耦合各平台权限与打包身份，留 1.x |
-| 8 | **多窗口管理元数据、跨屏行为与 macOS 原生菜单栏** | **新增 1.0 任务（核心元数据）+ 边界评估** | `T5-RFC-02` → `T5-PLAT-01`；1.x（独立渲染线程） | 窗口位置、最小/最大尺寸、窗口图标、置顶、父子/模态所有权在 `T5-PLAT-01` 必做；macOS 全局 `NSMenu` 由 `RFC-0026` 定 1.0/1.1 边界；多窗口独立渲染线程（`KI-026`）留 1.x 防破坏现有单线程渲染不变量 |
+| 8 | **多窗口管理元数据、跨屏行为与 macOS 原生菜单栏** | **新增 1.0 任务（含 macOS `NSMenu`）+ 独立渲染线程延后** | `T5-RFC-02` → `T5-PLAT-01`；1.x（独立渲染线程） | 窗口位置、最小/最大尺寸、窗口图标、置顶、父子/模态所有权、混合 DPI 与 **macOS 原生全局 `NSMenu`**（依 2026-12-19 负责人 OQ-1 方案 B 决定）均在 1.0 `T5-PLAT-01` 交付（macOS CI 自动化与真机交互验收分开标注）；多窗口独立渲染线程（`KI-026`）留 1.x 防破坏现有单线程渲染不变量 |
 | 9 | 移动端平台后端与移动特有集成（Android/iOS、安全区、软键盘、方向、触觉、`AFontMatcher`） | **已覆盖并补细项** | `T7-RFC-01`、`T7-AND-01`、`T7-IOS-01` | 原任务书已覆盖 `GameActivity`/`UIKit`/安全区/IME/`AFontMatcher`；本 PR 显式补充软键盘弹出高度与输入类型提示、屏幕方向控制与触觉反馈 |
 | 10 | **多点触控高级手势与触控惯性滚动** | **新增 1.0 任务** | `T7-RFC-01` → `T7-TOUCH-01` | 补齐 Pinch/Rotate/Swipe 手势识别（接入 `Viewport3D`）与 `ScrollView`/`ListView` 触摸拖拽+惯性滑行/回弹，满足移动端与精密触控板基线 |
 | 11 | **非 Windows 平台无障碍桥接（macOS / iOS / Android / Linux）** | **新增 1.0 任务 + Linux 延后** | `T7-RFC-01` → `T7-A11Y-01`（macOS/iOS/Android）；1.1（Linux `AT-SPI2`） | macOS `NSAccessibility`（Tier 1 必需）、iOS `VoiceOver`、Android `TalkBack` 在 1.0 交付并配 CI 自动化单测；Linux `AT-SPI2` 需 D-Bus 外部守护进程与无头 CI 评估，延后 1.1 并在 Release Notes 诚实说明 |
