@@ -77,6 +77,14 @@ HEADER_API_IDENT = re.compile(r"\b(?:lnv_[A-Za-z0-9_]+|Lnv[A-Z][A-Za-z0-9_]*|LNV
 BRACE_EXPANSION = re.compile(r"^([A-Za-z0-9_]+)\{([A-Za-z0-9_,]+)\}([A-Za-z0-9_]*)$")
 MD_TABLE_SEP = re.compile(r"^\s*\|(?:\s*:?-+:?\s*\|)+\s*$")
 MIGRATION_OLD_COL = re.compile(r"(0\.x|旧|old|before|removed|deprecated)", re.IGNORECASE)
+# Explicitly approved cross-module internal headers (must cite an Accepted RFC/ADR).
+# All other cross-module internal includes remain forbidden (check #2).
+ALLOWED_INTERNAL_INCLUDES = {
+    # Accepted RFC-0023 §2.7 (PR #303 / #305): restricted internal JSON parser promoted into Core
+    # for DockSpace layout serialization without exposing any public JSON ABI.
+    ("ui", "src/core/core_json_internal.h"),
+}
+
 # RFC-0021 §3.3: frozen 1.0 versioned structs whose `.size`/`->size` must never be compared against sizeof(T).
 RFC0021_SIZE_TYPES = (
     "LnvAllocator",
@@ -558,7 +566,8 @@ def run_checks(root, allow_missing_configs=False):
                     if target_rel and target_rel[0] == "poc" and parts[0] != "poc":
                         errors.append(f"{rel(path)}:{lineno}: includes experimental code from poc/")
                     if src_mod and len(target_rel) >= 2 and target_rel[0] == "src" and target_rel[1] != src_mod:
-                        errors.append(f"{rel(path)}:{lineno}: src/{src_mod} includes internal header of src/{target_rel[1]}")
+                        if (src_mod, "/".join(target_rel)) not in ALLOWED_INTERNAL_INCLUDES:
+                            errors.append(f"{rel(path)}:{lineno}: src/{src_mod} includes internal header of src/{target_rel[1]}")
                 if parts[0] == "include" and OS_HEADERS.search(line):
                     errors.append(f"{rel(path)}:{lineno}: public header includes an OS header")
                 if allowed is not None:

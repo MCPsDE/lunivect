@@ -4128,9 +4128,10 @@ Destroy a property source created by `lnv_property_source_from_ui_node` (NULL-sa
 @ownership Transfers ownership of `source` back to Lunivect for destruction.
 @stability experimental
 
-### DockSpace (RFC-0023 §2.7, Step 1: layout tree & panel lifecycle)
+### DockSpace (RFC-0023 §2.7, Steps 1–2: layout tree, panel lifecycle & JSON save/load)
 
 ```c
+#define LNV_DOCK_MAX_JSON_BYTES     (256u * 1024u)
 #define LNV_DOCK_MAX_DEPTH          32u
 #define LNV_DOCK_MAX_NODES          1024u
 #define LNV_DOCK_MAX_PANELS         256u
@@ -4272,6 +4273,51 @@ small, returns `LNV_ERR_LIMIT_EXCEEDED` and writes the required byte count (excl
 @ownership Borrows `ui`; writes caller buffer `out_buf` and optional `*out_len`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_LIMIT_EXCEEDED,
         LNV_ERR_STALE_HANDLE, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_dock_space_save_layout`
+
+```c
+LNV_API LnvResult lnv_dock_space_save_layout(const LnvUi *ui, LnvNode dock, LnvStrBuf *out_json);
+```
+
+Serialize the current DockSpace layout tree to a versioned UTF-8 JSON document (`version: 1`,
+including `"active"`, optional `"default_center"`, `"root"`, and `"floating":[]`) into `out_json`
+(replacing its contents atomically on `LNV_OK`; leaving `out_json` unchanged on failure).
+Safe to call during layout/draw (read-only).
+Current scope (T5-UI-07 Step 2): emits `"floating":[]`; floating-window serialization and
+secondary viewports are deferred to Step 3.
+@thread ui-thread
+@ownership Borrows `ui` and `out_json`; writes UTF-8 JSON into caller-owned `out_json`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_STALE_HANDLE,
+        LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+@stability experimental
+
+#### `lnv_dock_space_load_layout`
+
+```c
+LNV_API LnvResult lnv_dock_space_load_layout(LnvUi *ui, LnvNode dock, const char *json, size_t len);
+```
+
+Parse and apply a versioned UTF-8 JSON layout document (`version: 1`) to `dock` atomically.
+Enforces strict hard limits (`len <= LNV_DOCK_MAX_JSON_BYTES`, semantic layout-node depth
+<= `LNV_DOCK_MAX_DEPTH` (32) with fixed JSON wrapper containers counted separately — +2 main tree,
++4 floating tree, independent JSON DOM depth cap 36 — layout nodes <= `LNV_DOCK_MAX_NODES`,
+panels <= `LNV_DOCK_MAX_PANELS`, `panel_id` <= `LNV_DOCK_MAX_PANEL_ID_BYTES`), rejects malformed
+JSON, unknown versions, NaN/Inf or out-of-range split ratios (`[0.05, 0.95]`), duplicate object
+keys (including Unicode-escaped keys), and duplicate `panel_id` entries.
+On any validation, precondition, limit, or allocation failure, existing workspace state is left
+completely unchanged. Unknown panel IDs in JSON are ignored; registered panels absent from JSON
+fall back into the preserved `"default_center"` group (or deterministically the first leaf when
+omitted/missing, never losing or leaking content nodes).
+Current scope (T5-UI-07 Step 2): optional `"floating"` array entries are schema-validated and
+counted against limits, while any registered panels referenced there fall back into the default
+center group until Step 3 multi-viewport floating windows land.
+Returns `LNV_ERR_PRECONDITION` without mutating state if called during layout or draw.
+@thread ui-thread
+@ownership Borrows `ui` and `json[0..len)`.
+@return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_LIMIT_EXCEEDED,
+        LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
 @stability experimental
 
 ## `lunivect/ui_widgets.h`

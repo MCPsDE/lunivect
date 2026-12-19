@@ -516,15 +516,15 @@
   - `LnvResult lnv_dock_space_active_panel(const LnvUi *ui, LnvNode dock, char *out_buf, size_t buf_cap, size_t *out_len)`
     - `@thread ui-thread`；`@ownership` 借用 `ui`，写入调用方缓冲（不足返回 `LNV_ERR_LIMIT_EXCEEDED` 并在 `*out_len` 写入所需字节数，不含 NUL）；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_NOT_FOUND`、`LNV_ERR_LIMIT_EXCEEDED`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_WRONG_THREAD`。
   - `LnvResult lnv_dock_space_save_layout(const LnvUi *ui, LnvNode dock, LnvStrBuf *out_json)`
-    - `@thread ui-thread`；`@ownership` 借用 `ui`，写入调用方 `out_json`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_OUT_OF_MEMORY`、`LNV_ERR_WRONG_THREAD`。
+    - `@thread ui-thread`；`@ownership` 借用 `ui`，写入调用方 `out_json`（失败时保持 `out_json` 原样）；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_LIMIT_EXCEEDED`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_OUT_OF_MEMORY`、`LNV_ERR_WRONG_THREAD`。
   - `LnvResult lnv_dock_space_load_layout(LnvUi *ui, LnvNode dock, const char *json, size_t len)`
-    - `@thread ui-thread`；`@ownership` 借用 `ui` 与 `json`，校验失败时保持当前布局原样并返回 `LNV_ERR_INVALID_DATA` / `LNV_ERR_LIMIT_EXCEEDED`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_INVALID_DATA`、`LNV_ERR_LIMIT_EXCEEDED`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_OUT_OF_MEMORY`、`LNV_ERR_WRONG_THREAD`。
+    - `@thread ui-thread`；`@ownership` 借用 `ui` 与 `json`，校验或不可变期失败时保持当前布局原样并返回 `LNV_ERR_INVALID_DATA` / `LNV_ERR_LIMIT_EXCEEDED` / `LNV_ERR_PRECONDITION`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_INVALID_DATA`、`LNV_ERR_LIMIT_EXCEEDED`、`LNV_ERR_PRECONDITION`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_OUT_OF_MEMORY`、`LNV_ERR_WRONG_THREAD`。
 - **布局序列化格式、JSON 解析器归属与不可信输入契约（`fuzz_dock_layout`）**：
-  - 采用 **UTF-8 版本化 JSON**（`{"version":1,"root":{...},"floating":[...]}`），便于用户检视、版本控制与错误诊断；
+  - 采用 **UTF-8 版本化 JSON**（`{"version":1,"active":...,"default_center":...,"root":{...},"floating":[...]}`），便于用户检视、版本控制与错误诊断；其中可选 `"default_center"` 保存默认中心组内的稳定 `panel_id`（`null`、缺失或对应面板已不存在时确定性回退至首个叶组），确保左/上切分后重载仍保持原默认中心组归属；
   - **JSON 解析器来源与模块依赖方向（`AGENTS.md` §2 第 7 条）**：仓库内**不新写第二份 JSON 解析器**。将现有已经过 G-07 `lnvl_lsp` 长时 fuzz 且饱和的 `tools/lnvl-ls/lnvl_json.{h,c}`（受限 RFC 8259 DOM 解析与序列化器）提升为 **Core 内部组件**（如 `src/core/core_json_internal.{h,c}`，不进入 `include/lunivect/` 公共头，不暴露公共 ABI）：
     - **依赖方向**：`Lunivect::UI -> Core 内部 JSON`、`tools/lnvl-ls -> Core 内部 JSON`（`UI` 与 `lnvl-ls` 原本即依赖 `Lunivect::Core`，不引入新的外部库或反向依赖边）；
     - **需在 `lnvl_json.c` 上补齐的 4 项缺口**（当前实现核对自 `tools/lnvl-ls/lnvl_json.{h,c}`）：
-      1. **可配置解析上限结构体 `LnvJsonLimits`**：当前 `lnvl_json.h:20-23` 硬编码 `16 MiB / 深度 64 / 262,144 DOM 节点 / 64 MiB arena`；改为接受可选 `const LnvJsonLimits *limits`（`NULL` 时保留 LSP 默认值），`DockSpace` 传入收紧上限（输入 ≤ `256 KiB`、深度 ≤ `32`、DOM 节点 ≤ `16,384`、arena ≤ `2 MiB`）；
+      1. **可配置解析上限结构体 `LnvJsonLimits`**：当前 `lnvl_json.h:20-23` 硬编码 `16 MiB / 深度 64 / 262,144 DOM 节点 / 64 MiB arena`；改为接受可选 `const LnvJsonLimits *limits`（`NULL` 时保留 LSP 默认值），`DockSpace` 传入固定收紧上限（输入 ≤ `256 KiB`、DOM 容器深度 ≤ `36`［对应布局节点深度 `32` + 固定外层包装：主树 `+2`（文档对象 + `panels` 数组）、浮动树 `+4`（文档对象 + `floating` 数组 + 浮窗对象 + `panels` 数组），布局语义递归仍严格限 `32`］、DOM 节点 ≤ `16,384`、arena ≤ `2 MiB`）；
       2. **浮点读写辅助**：现有实现已有与 locale 无关的 `lnv_parse_f64` 与 `!isfinite(dval)` 拒绝（`lnvl_json.c:292-296`），但缺少 `lnv_json_get_f64`（兼容 `INT64`/`DOUBLE`）与 `lnv_json_write_f64`（基于 `lnv_format_f64`，拒绝 NaN/Inf），需补齐以读写切分比例与浮动窗口矩形；
       3. **重复对象键校验**：`lnvl_json_obj_get` 当前为线性首匹配；`DockSpace` 语义校验层须拒绝同一对象内出现重复键；
       4. **嵌入 NUL 校验**：`jp_parse_string_raw_` 允许 `\u0000`；`DockSpace` 的 `panel_id` 校验须检查 `len == strlen(data)` 且不含 `< 0x20` 控制字符。

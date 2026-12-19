@@ -382,7 +382,7 @@ static void test_json_internal(void)
         lnv_json_doc_destroy(&doc);
     }
 
-    /* Limit checks: max_bytes, max_depth, max_nodes */
+    /* Limit checks: max_bytes, max_depth, max_nodes, max_arena */
     {
         const char *js = "{\"a\":[1,2,3]}";
         LnvJsonLimits lim = lnv_json_limits_default();
@@ -396,31 +396,106 @@ static void test_json_internal(void)
         lim = lnv_json_limits_default();
         lim.max_nodes = 2u;
         LNV_CHECK_EQ_INT(lnv_json_parse_ex(alloc, js, strlen(js), &lim, &doc), LNV_ERR_LIMIT_EXCEEDED);
+
+        /* Arena cap (small budget returns OUT_OF_MEMORY with zero leaks). */
+        {
+            LnvTrackingAllocator t;
+            const char *big = "{\"a\":\"0123456789abcdef0123456789abcdef\",\"b\":[1,2,3,4,5,6,7,8]}";
+            LNV_CHECK_OK(lnv_tracking_allocator_init(&t, NULL));
+            lim = lnv_json_limits_default();
+            lim.max_arena = 32u;
+            LNV_CHECK_EQ_INT(lnv_json_parse_ex(&t.iface, big, strlen(big), &lim, &doc), LNV_ERR_OUT_OF_MEMORY);
+            LNV_CHECK(doc.root == NULL);
+            LNV_CHECK_EQ_U64(lnv_tracking_allocator_report(&t, NULL, NULL), 0u);
+            lnv_tracking_allocator_destroy(&t);
+        }
+
+        /* Failing-allocator OOM sweep across parse allocations: zero leaks on every failure. */
+        {
+            const char *sample = "{\"version\":1,\"root\":{\"type\":\"tabs\",\"panels\":[\"alpha\",\"beta\"],\"active\":0},\"floating\":[]}";
+            int k;
+            for (k = 0; k < 16; ++k) {
+                LnvTrackingAllocator t;
+                LnvResult pr;
+                LNV_CHECK_OK(lnv_tracking_allocator_init(&t, NULL));
+                lnv_tracking_allocator_fail_after(&t, k);
+                pr = lnv_json_parse_ex(&t.iface, sample, strlen(sample), NULL, &doc);
+                if (pr == LNV_OK) {
+                    lnv_json_doc_destroy(&doc);
+                } else {
+                    LNV_CHECK_EQ_INT(pr, LNV_ERR_OUT_OF_MEMORY);
+                    LNV_CHECK(doc.root == NULL);
+                }
+                lnv_tracking_allocator_fail_after(&t, -1);
+                LNV_CHECK_EQ_U64(lnv_tracking_allocator_report(&t, NULL, NULL), 0u);
+                lnv_tracking_allocator_destroy(&t);
+                if (pr == LNV_OK) break;
+            }
+        }
     }
 
-    /* Duplicate keys & clean ID checks (embedded NUL, control chars, empty) */
+    /* Duplicate keys (raw and escaped) & clean ID checks (embedded NUL, control chars, DEL, empty) */
     {
         const char *dup_js = "{\"a\":1,\"a\":2}";
-        const char *bad_id_js = "{\"nul\":\"a\\u0000b\",\"ctrl\":\"a\\u0007b\",\"empty\":\"\"}";
+        const char *esc_dup_js = "{\"version\":1,\"ver\\u0073ion\":2}";
+        const char *bad_id_js = "{\"nul\":\"a\\u0000b\",\"ctrl\":\"a\\u0007b\",\"del\":\"a\\u007fb\",\"empty\":\"\"}";
         LNV_CHECK_OK(lnv_json_parse(alloc, dup_js, strlen(dup_js), &doc));
+        LNV_CHECK(lnv_json_obj_has_duplicate_keys(doc.root));
+        lnv_json_doc_destroy(&doc);
+
+        LNV_CHECK_OK(lnv_json_parse(alloc, esc_dup_js, strlen(esc_dup_js), &doc));
         LNV_CHECK(lnv_json_obj_has_duplicate_keys(doc.root));
         lnv_json_doc_destroy(&doc);
 
         LNV_CHECK_OK(lnv_json_parse(alloc, bad_id_js, strlen(bad_id_js), &doc));
         LNV_CHECK(!lnv_json_str_is_clean_id(lnv_json_obj_get(doc.root, "nul"), 64u));
         LNV_CHECK(!lnv_json_str_is_clean_id(lnv_json_obj_get(doc.root, "ctrl"), 64u));
+        LNV_CHECK(!lnv_json_str_is_clean_id(lnv_json_obj_get(doc.root, "del"), 64u));
         LNV_CHECK(!lnv_json_str_is_clean_id(lnv_json_obj_get(doc.root, "empty"), 64u));
         lnv_json_doc_destroy(&doc);
     }
 
-    /* lnv_json_write_f64: finite succeeds, NaN/Inf rejected */
+    /* lnv_json_write_f64: KI-401 17-digit double round-trip (non-integers & boundaries),
+     * NaN/Inf rejected, and exact i64 path preserved for LSP integer IDs. */
     {
+        static const double cases[] = {
+            0.0,
+            0.5,
+            1.0000000001,
+            -3.141592653589793,
+            0.1234567890123456,
+            1e-300,
+            1e300,
+            2.2250738585072014e-308,
+            1.7976931348623157e+308
+        };
+        size_t i;
         LnvStrBuf sb;
         lnv_strbuf_init(&sb, alloc);
-        LNV_CHECK_OK(lnv_json_write_f64(&sb, 0.5));
-        LNV_CHECK(lnv_str_eq(lnv_strbuf_view(&sb), LNV_STR("0.5")));
+        for (i = 0u; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+            double out_v = 0.0;
+            lnv_strbuf_clear(&sb);
+            LNV_CHECK_OK(lnv_json_write_f64(&sb, cases[i]));
+            LNV_CHECK_OK(lnv_json_parse(alloc, lnv_strbuf_cstr(&sb), sb.len, &doc));
+            LNV_CHECK(lnv_json_get_f64(doc.root, &out_v));
+            LNV_CHECK(out_v == cases[i]);
+            lnv_json_doc_destroy(&doc);
+        }
         LNV_CHECK_EQ_INT(lnv_json_write_f64(&sb, (double)NAN), LNV_ERR_INVALID_ARGUMENT);
         LNV_CHECK_EQ_INT(lnv_json_write_f64(&sb, (double)INFINITY), LNV_ERR_INVALID_ARGUMENT);
+        LNV_CHECK_EQ_INT(lnv_json_write_f64(&sb, -(double)INFINITY), LNV_ERR_INVALID_ARGUMENT);
+
+        /* Exact int64 round-trip remains on the integer path. */
+        {
+            int64_t out_i = 0;
+            lnv_strbuf_clear(&sb);
+            LNV_CHECK_OK(lnv_json_write_i64(&sb, INT64_MAX));
+            LNV_CHECK_OK(lnv_json_parse(alloc, lnv_strbuf_cstr(&sb), sb.len, &doc));
+            LNV_CHECK(doc.root->kind == LNV_JSON_INT64);
+            LNV_CHECK(lnv_json_get_i64(doc.root, &out_i));
+            LNV_CHECK(out_i == INT64_MAX);
+            lnv_json_doc_destroy(&doc);
+        }
         lnv_strbuf_destroy(&sb);
     }
 }

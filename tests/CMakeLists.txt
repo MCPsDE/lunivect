@@ -1229,9 +1229,10 @@ if(TARGET Lunivect::Text)
     set(LNV_FUZZ_LIB_text_layout Lunivect::Text)
 endif()
 if(TARGET Lunivect::UI)
-    list(APPEND LNV_FUZZ_TARGETS text_field text_area)   # T2-UI-02, T5-UI-05
+    list(APPEND LNV_FUZZ_TARGETS text_field text_area dock_layout)   # T2-UI-02, T5-UI-05, T5-UI-07
     set(LNV_FUZZ_LIB_text_field Lunivect::UI)
     set(LNV_FUZZ_LIB_text_area Lunivect::UI)
+    set(LNV_FUZZ_LIB_dock_layout Lunivect::UI)
 endif()
 if(TARGET Lunivect::Media)
     # T3-MED-01 (ADR-0015 §3, RFC-0013) + T4-MED-02 (ADR-0008, RFC-0019): audio, metadata & video container fuzzers.

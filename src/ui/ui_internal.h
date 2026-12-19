@@ -806,6 +806,9 @@ LnvRect lnv_wvv_compute_fit_rect_(LnvRect cr, float nat_w, float nat_h, uint32_t
 LnvResult lnv_text_area_set_undo_budget_for_test_(LnvUi *ui, LnvNode node, size_t max_bytes);
 LnvResult lnv_text_area_verify_for_test_(const LnvUi *ui, LnvNode node);
 
+/* widgets/widget_dock_space.c (internal test/fuzz invariant verifier, T5-UI-07) */
+LnvResult lnv_dock_space_verify_for_test_(const LnvUi *ui, LnvNode dock);
+
 /* ui_tree.c: built-in string override lookup (RFC-0023 §8.3) */
 const char *lnv_ui_get_builtin_str_(const LnvUi *ui, LnvUiStringId id);
 

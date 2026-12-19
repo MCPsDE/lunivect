@@ -27,6 +27,7 @@ Phase 4 引入四个涉及潜在第三方依赖边界的子领域，需在 `T4-L
 
 - `tools/lnvl-ls/` 是独立开发期工具可执行文件，直接链接 `Lunivect::LayoutSyntax`（只依赖 `Lunivect::Core`，零图形/平台依赖）；
 - **运行时库（`liblunivect` / `Lunivect::Core`/`UI`/`Layout`）绝不包含任何 JSON 解析器**（延续 `T2-META-01` 约定）；
+  - *后续修订注记（2026-12-19，见已接受的 `docs/rfc/0023-phase5-pro-widgets-and-uia-richtext.md` §2.7 与 PR #305）*：为支撑 `DockSpace` 布局序列化且不复制第二份实现，仅将上述自研受限 RFC 8259 JSON 内部组件提升至 Core 内部（`src/core/core_json_internal.{h,c}`，不进入公共头与公共 ABI），由 `Lunivect::UI` 与 `tools/lnvl-ls` 共用；JSON-RPC 2.0 帧与协议处理仍严格限定于 `tools/lnvl-ls/` 工具侧，且不引入任何第三方 JSON 库。
 - 需处理 LSP 3.17 子集的 stdio `Content-Length: <N>\r\n\r\n<UTF-8 JSON>` 帧、JSON-RPC 2.0 请求/通知/响应/错误对象、UTF-16 代理对转义（`\uD83D\uDE00` 等，LSP 位置计算与字符串编辑高频出现），以及畸形输入对抗（`fuzz_lnvl_lsp` 必须覆盖帧层与 JSON 解析层）；
 - 10k 行文档增量编辑诊断目标 ≤ 20 ms（本机 Release 报告，见 `T4-BENCH-04`），JSON 单条增量编辑报文通常仅数百字节至数 KB，解析耗时 < 0.05 ms，非性能瓶颈。
 
