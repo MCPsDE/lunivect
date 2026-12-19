@@ -415,16 +415,12 @@ static void lnv_wcb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     }
     lnv_strbuf_destroy(&sb);
 
-    /* Dropdown chevron on trailing side */
+    /* Dropdown chevron on trailing side via shared vector icon renderer */
     {
         float cx = rtl ? (bounds.x + 12.0f) : (bounds.x + bounds.w - 12.0f);
         float cy = bounds.y + bounds.h * 0.5f;
-        LnvPaint ap = lnv_paint_solid(fg);
-        LnvStroke as;
-        memset(&as, 0, sizeof(as));
-        as.width = 1.5f;
-        lnv_canvas_stroke_line(canvas, lnv_vec2(cx - 4.0f, cy - 2.0f), lnv_vec2(cx, cy + 2.0f), &as, &ap);
-        lnv_canvas_stroke_line(canvas, lnv_vec2(cx, cy + 2.0f), lnv_vec2(cx + 4.0f, cy - 2.0f), &as, &ap);
+        lnv_w_draw_icon_(canvas, st->is_open ? "chevron-up" : "chevron-down",
+                         lnv_rect(cx - 6.0f, cy - 6.0f, 12.0f, 12.0f), fg);
     }
     lnv_w_draw_focus_ring_(self->ui, n, canvas, bounds, lnv_corner_radii(4.0f));
 }

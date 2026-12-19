@@ -688,28 +688,11 @@ static void lnv_wmi_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
         lnv_w_text_cache_draw_(ui, canvas, &st->shortcut_tc, lnv_vec2(sx, sy), cr, true, muted);
     }
 
-    /* Submenu arrow indicator */
+    /* Submenu arrow indicator via shared vector icon renderer */
     if (has_sub) {
-        float ax = is_rtl ? (cr.x + 2.0f) : (cr.x + cr.w - LNV_WMENU_ARROW_COL_W + 2.0f);
-        float ay = cr.y + cr.h * 0.5f;
-        LnvVec2 pts[3];
-        if (!is_rtl) {
-            pts[0] = lnv_vec2(ax + 3.0f, ay - 4.0f);
-            pts[1] = lnv_vec2(ax + 8.0f, ay);
-            pts[2] = lnv_vec2(ax + 3.0f, ay + 4.0f);
-        } else {
-            pts[0] = lnv_vec2(ax + 8.0f, ay - 4.0f);
-            pts[1] = lnv_vec2(ax + 3.0f, ay);
-            pts[2] = lnv_vec2(ax + 8.0f, ay + 4.0f);
-        }
-        LnvStroke stk;
-        LnvPaint sp = lnv_paint_solid(muted);
-        stk.width = 1.5f;
-        stk.align = LNV_STROKE_CENTER;
-        stk.cap = LNV_STROKE_CAP_ROUND;
-        stk.join = LNV_STROKE_JOIN_MITER;
-        stk.miter_limit = 4.0f;
-        lnv_canvas_stroke_polyline(canvas, pts, 3u, &stk, &sp);
+        float ax = is_rtl ? (cr.x + 1.0f) : (cr.x + cr.w - LNV_WMENU_ARROW_COL_W + 1.0f);
+        float ay = cr.y + (cr.h - 12.0f) * 0.5f;
+        lnv_w_draw_icon_(canvas, is_rtl ? "chevron-left" : "chevron-right", lnv_rect(ax, ay, 12.0f, 12.0f), muted);
     }
 
     if ((n->states & LNV_STATE_FOCUS_VISIBLE) != 0u) {

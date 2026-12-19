@@ -50,6 +50,7 @@ typedef struct LnvUiTreeViewState_ {
 
     LnvNode self_node;
     LnvUi *self_ui;
+    uint64_t model_gen;
     bool tree_dirty;
 } LnvUiTreeViewState_;
 
@@ -292,6 +293,7 @@ static void lnv_wtv_on_model_changed_(void *user, const LnvTreeChange *change)
     LnvUiNode_ *n;
     LNV_UNUSED(change);
     if (st == NULL || st->self_ui == NULL) return;
+    st->model_gen++;
     st->tree_dirty = true;
     n = lnv_ui_get_node_(st->self_ui, st->self_node);
     if (n != NULL) {
@@ -443,9 +445,12 @@ static void lnv_wtv_arrange_(const LnvWidgetSelf *self, LnvRect content_rect)
         item_node = lnv_wtv_acquire_slot_(self->ui, st, vt, rw->node_id);
         if (item_node.id != 0u) {
             LnvUiNode_ *in = lnv_ui_get_node_(self->ui, item_node);
-            float x_off = content_rect.x + (float)rw->depth * indent;
+            bool is_rtl = (n->layout_cache.direction == 2u);
+            const float disc_gutter = 20.0f;
+            float lead_off = 4.0f + (float)rw->depth * indent + disc_gutter;
+            float x_off = is_rtl ? content_rect.x : (content_rect.x + lead_off);
             float y_off = content_rect.y + (float)i * item_ext - scroll_y;
-            float w = fmaxf(0.0f, content_rect.w - (float)rw->depth * indent);
+            float w = fmaxf(0.0f, content_rect.w - lead_off);
             if (st->delegate.bind_item != NULL) {
                 uint32_t saved_lay = self->ui->in_layout_depth;
                 self->ui->in_layout_depth = 0u;
@@ -494,12 +499,29 @@ static void lnv_wtv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
     if (last_row > st->row_count) last_row = st->row_count;
 
     sp = lnv_paint_solid(lnv_color8(sel_col.r, sel_col.g, sel_col.b, 48u));
-    for (i = first_row; i < last_row; ++i) {
-        uint64_t dummy = 0ull;
-        if (lnv_hashmap_u64_get(&st->selected_set, st->rows[i].node_id, &dummy)) {
-            LnvRect rr = lnv_rect(bounds.x, bounds.y + (float)i * item_ext - scroll_y, bounds.w, item_ext);
-            lnv_canvas_fill_rect(canvas, rr, &sp);
+    {
+        LnvRect cr = lnv_w_content_rect_(n, bounds);
+        bool is_rtl = (n->layout_cache.direction == 2u);
+        float indent = lnv_wtv_float_prop_(self->ui, n, LNV_PROP_INDENT, 18.0f);
+        LnvColor8 icon_col = lnv_w_color_with_alpha_(lnv_w_effective_fg_(self->ui, n), 0.72f);
+        lnv_canvas_push_clip_rect(canvas, cr);
+        for (i = first_row; i < last_row; ++i) {
+            const LnvWtvRow_ *rw = &st->rows[i];
+            float ry = cr.y + (float)i * item_ext - scroll_y;
+            uint64_t dummy = 0ull;
+            if (lnv_hashmap_u64_get(&st->selected_set, rw->node_id, &dummy)) {
+                LnvRect rr = lnv_rect(cr.x, ry, cr.w, item_ext);
+                lnv_canvas_fill_rect(canvas, rr, &sp);
+            }
+            if (rw->has_children) {
+                const char *iname = rw->expanded ? "chevron-down" : (is_rtl ? "chevron-left" : "chevron-right");
+                float ix = is_rtl ? (cr.x + cr.w - 4.0f - (float)rw->depth * indent - 16.0f)
+                                  : (cr.x + 6.0f + (float)rw->depth * indent);
+                LnvRect ibox = lnv_rect(ix, ry + (item_ext - 12.0f) * 0.5f, 12.0f, 12.0f);
+                lnv_w_draw_icon_(canvas, iname, ibox, icon_col);
+            }
         }
+        lnv_canvas_pop(canvas);
     }
     lnv_w_draw_focus_ring_(self->ui, n, canvas, bounds, lnv_corner_radii(4.0f));
 }
@@ -509,6 +531,80 @@ static bool lnv_wtv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
     LnvUiTreeViewState_ *st = (LnvUiTreeViewState_ *)self->state;
     const LnvUiNode_ *n = lnv_ui_get_node_(self->ui, self->node);
     if (st == NULL || n == NULL || (n->states & LNV_STATE_DISABLED) != 0u || event == NULL) return false;
+
+    if (event->type == LNV_UI_EVENT_POINTER_DOWN && event->input != NULL &&
+        event->input->u.pointer.button == LNV_BUTTON_LEFT && st->row_count > 0u) {
+        LnvRect local_b = lnv_rect(0.0f, 0.0f, n->layout.bounds.w, n->layout.bounds.h);
+        LnvRect cr = lnv_w_content_rect_(n, local_b);
+        float item_ext = fmaxf(8.0f, lnv_wtv_float_prop_(self->ui, n, LNV_PROP_ITEM_EXTENT, 28.0f));
+        float indent = lnv_wtv_float_prop_(self->ui, n, LNV_PROP_INDENT, 18.0f);
+        float scroll_y = 0.0f;
+        const LnvUiPropEntry_ *pe = lnv_uireg_prop_by_id_(self->ui, LNV_PROP_SCROLL_OFFSET);
+        double raw_row;
+        uint32_t row_idx;
+        if (!isfinite(event->position.x) || !isfinite(event->position.y)) return false;
+        if (event->position.x < cr.x || event->position.x >= cr.x + cr.w ||
+            event->position.y < cr.y || event->position.y >= cr.y + cr.h) {
+            return false;
+        }
+        if (pe != NULL) {
+            LnvValue sv;
+            (void)lnv_uiprop_eval_(self->ui, n, pe, &sv);
+            if (sv.type == LNV_VALUE_POINT && isfinite(sv.u.vec2.y) && sv.u.vec2.y > 0.0f) {
+                scroll_y = sv.u.vec2.y;
+            }
+        }
+        raw_row = floor(((double)(event->position.y - cr.y) + (double)scroll_y) / (double)item_ext);
+        if (!isfinite(raw_row) || raw_row < 0.0 || raw_row >= (double)st->row_count) {
+            return false;
+        }
+        row_idx = (uint32_t)raw_row;
+        {
+            /* Snapshot value-only intent BEFORE any callback (focus / SELECTION_CHANGE)
+             * that may mutate/replace/unbind+free the model, reallocate rows, or destroy
+             * the node (KI-172). Compare ONLY the numeric model_gen (never a raw model
+             * pointer that the callback may have freed). */
+            const LnvWtvRow_ *rw = &st->rows[row_idx];
+            uint64_t target_id = rw->node_id;
+            uint64_t orig_model_gen = st->model_gen;
+            bool is_rtl = (n->layout_cache.direction == 2u);
+            float ptx = event->position.x;
+            float gx0 = is_rtl ? (cr.x + cr.w - 4.0f - (float)rw->depth * indent - 20.0f)
+                               : (cr.x + 4.0f + (float)rw->depth * indent);
+            bool want_toggle = rw->has_children && (ptx >= gx0 && ptx < gx0 + 20.0f);
+            bool was_expanded = rw->expanded;
+            LnvResult sel_r;
+            LnvUiTreeViewState_ *st_cur = NULL;
+            const LnvUiNode_ *n_cur = NULL;
+            int32_t pos;
+
+            (void)lnv_node_focus(self->ui, self->node, LNV_FOCUS_POINTER);
+            if (lnv_wtv_resolve_(self->ui, self->node, &st_cur, &n_cur) != LNV_OK ||
+                (n_cur->states & LNV_STATE_DISABLED) != 0u ||
+                st_cur->model == NULL || st_cur->model_gen != orig_model_gen ||
+                lnv_wtv_find_visible_(st_cur, target_id) < 0) {
+                return true;
+            }
+
+            sel_r = lnv_tree_view_select_node(self->ui, self->node, target_id, true);
+            if (sel_r != LNV_OK || !want_toggle) return true;
+
+            if (lnv_wtv_resolve_(self->ui, self->node, &st_cur, &n_cur) != LNV_OK ||
+                (n_cur->states & LNV_STATE_DISABLED) != 0u ||
+                st_cur->model == NULL || st_cur->model_gen != orig_model_gen) {
+                return true;
+            }
+            pos = lnv_wtv_find_visible_(st_cur, target_id);
+            if (pos >= 0 && (uint32_t)pos < st_cur->row_count && st_cur->rows[pos].has_children) {
+                if (was_expanded && st_cur->rows[pos].expanded) {
+                    (void)lnv_tree_view_collapse(self->ui, self->node, target_id);
+                } else if (!was_expanded && !st_cur->rows[pos].expanded) {
+                    (void)lnv_tree_view_expand(self->ui, self->node, target_id);
+                }
+            }
+            return true;
+        }
+    }
 
     if (event->type == LNV_UI_EVENT_KEY_DOWN && event->input != NULL && st->row_count > 0u) {
         LnvKey k = event->input->u.key.key;
@@ -578,6 +674,7 @@ LnvResult lnv_tree_view_set_model(LnvUi *ui, LnvNode tree_view, LnvTreeModel *mo
     lnv_hashmap_u64_clear(&st->selected_set);
     st->primary_selected = 0ull;
     st->model = model;
+    st->model_gen++;
     if (model != NULL && model->vtbl->subscribe != NULL) {
         (void)model->vtbl->subscribe(model, lnv_wtv_on_model_changed_, st, &st->model_token);
     }
