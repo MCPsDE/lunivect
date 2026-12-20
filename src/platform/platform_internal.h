@@ -65,6 +65,12 @@ typedef struct LnvPlatformBackendIface {
     /* Optional additions (RFC-0026 §2.3): cross-window IME area refresh & backend-aligned clock. */
     LnvResult (*window_update_text_input_area)(LnvPlatform *p, LnvPlatformWindow *w, LnvRect caret);
     int64_t (*now_ns)(const LnvPlatform *p);
+    /* Optional additions (RFC-0026 §3.3): multi-format MIME clipboard. */
+    LnvResult (*clipboard_set_data)(LnvPlatform *p, const LnvClipboardItem *items, uint32_t count);
+    LnvResult (*clipboard_get_data)(LnvPlatform *p, const char *mime_type, uint8_t **out_data, size_t *out_size);
+    bool (*clipboard_has_format)(LnvPlatform *p, const char *mime_type);
+    LnvResult (*clipboard_list_formats)(LnvPlatform *p, LnvStrBuf *out_nul_separated, uint32_t *out_count);
+    LnvResult (*clipboard_clear)(LnvPlatform *p);
 } LnvPlatformBackendIface;
 
 struct LnvPlatformWindow {
@@ -131,6 +137,19 @@ typedef struct LnvRawInputState_ {
     uint64_t held_bits[8];             /* 512-bit USB HID scancode held bitmap */
 } LnvRawInputState_;
 
+typedef struct LnvClipAllocRec_ {
+    void *ptr;
+    size_t size;
+    size_t align;
+} LnvClipAllocRec_;
+
+typedef struct LnvClipListBuilder_ {
+    LnvStrBuf *out;
+    size_t orig_len;
+    size_t appended_bytes;
+    uint32_t count;
+} LnvClipListBuilder_;
+
 struct LnvPlatform {
     LnvContext *ctx;
     const LnvAllocator *allocator;
@@ -162,6 +181,8 @@ struct LnvPlatform {
     bool in_live;                      /* inside live_fn: poll/wait do not pump */
     /* high-precision raw input channel (RFC-0018) */
     LnvRawInputState_ raw;
+    /* tracked clipboard allocations returned by lnv_platform_clipboard_get_data (RFC-0026 §3.3) */
+    LnvVec clip_allocs;                /* LnvClipAllocRec_ */
 };
 
 /* ---- Common helpers for backends (platform.c) ------------------------------------------------ */
@@ -174,6 +195,12 @@ void lnv_platform_drop_window_events_(LnvPlatform *p, uint32_t window_id);
 /* Cross-window IME helpers (RFC-0026 §2.3). */
 bool lnv_platform_ime_accept_backend_event_(LnvPlatform *p, LnvPlatformWindow *w, int64_t event_ts_ns,
                                             bool *out_should_stop_stale);
+/* Multi-format MIME clipboard helpers (RFC-0026 §3.1 / §3.3). */
+bool lnv_platform_mime_canonicalize_(const char *mime, char out[LNV_CLIPBOARD_MAX_MIME_LEN + 1u], size_t *out_len);
+void *lnv_platform_clip_alloc_(LnvPlatform *p, size_t size, size_t align);
+LnvResult lnv_platform_clip_track_(LnvPlatform *p, void *ptr, size_t size, size_t align);
+void lnv_platform_clip_list_init_(LnvClipListBuilder_ *b, LnvStrBuf *out);
+LnvResult lnv_platform_clip_list_add_(LnvClipListBuilder_ *b, const char *mime);
 /* The wait used by backends without their own: sleeps until lnv_platform_wake or the timeout. */
 void lnv_platform_wait_wake_(LnvPlatform *p, int64_t timeout_ns);
 void lnv_platform_signal_wake_(LnvPlatform *p);
