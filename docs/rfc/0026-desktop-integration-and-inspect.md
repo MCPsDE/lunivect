@@ -895,7 +895,9 @@ typedef uint32_t LnvAppPrefsFlags;
 3. **编辑 / 退出命令与 IME 快捷键优先级**：
    - **IME 组合输入最高优先**：当焦点窗口存在活跃 IME 组合串时，未修饰的字符/编辑键及组合控制键（`Return`/`Escape`/`Backspace`/`Space`/方向键）必须优先交由系统输入法处理，**严禁被全局菜单快捷键劫持或被去重逻辑误吞**。为此菜单快捷键强制受限：非空快捷键（`key != LNV_KEY_UNKNOWN`）**必须**包含 `LNV_MOD_SUPER`、`LNV_MOD_CTRL` 或 `LNV_MOD_ALT` 至少其一，或为功能键 `F1..F12`；否则 `set_app_menu` 返回 `LNV_ERR_INVALID_ARGUMENT`。
    - **标准编辑与关闭窗口角色（`UNDO`/`REDO`/`CUT`/`COPY`/`PASTE`/`SELECT_ALL`/`CLOSE_WINDOW`）**：触发时一律入队 `LNV_EVENT_APP_MENU_ACTIVATED`（携带 `item_id`、`role` 与触发时刻的 `target_window_id`）；在 `LnvApp` 中先交 `LnvAppCallbacks::event`，若应用未消费（返回 `false`）且 `target_window_id != 0u` **且该目标窗口仍存活并仍为当前焦点窗口**，才由 `LnvApp` 执行对应焦点控件标准编辑动作或向 `target_window_id` 发起关窗请求，确保应用自定义处理与内置默认路由**二选一、仅分派一次且绝不误投给已切换的新窗口/新文档**。
-   - **系统窗口/应用角色（`HIDE`/`HIDE_OTHERS`/`SHOW_ALL`/`MINIMIZE`/`ZOOM`）**：在 macOS 上直接绑定 AppKit 标准 selector（`hide:`/`hideOtherApplications:`/`unhideAllApplications:`/`performMiniaturize:`/`performZoom:`），由系统直接完成，不产生冗余应用事件（允许 `item_id == 0`）。
+   - **系统窗口/应用角色（`HIDE`/`HIDE_OTHERS`/`SHOW_ALL`/`MINIMIZE`/`ZOOM`/`TOGGLE_FULLSCREEN`）与系统注册子菜单角色（`SERVICES`/`WINDOW_MENU`/`HELP_MENU`，2026-12-20 勘误，PR #321）**：
+     - `HIDE`/`HIDE_OTHERS`/`SHOW_ALL`/`MINIMIZE`/`ZOOM`/`TOGGLE_FULLSCREEN` 仅用于 `LNV_APP_MENU_ITEM_ACTION`，在 macOS 上直接绑定 AppKit 标准 selector（`hide:`/`hideOtherApplications:`/`unhideAllApplications:`/`performMiniaturize:`/`performZoom:`/`toggleFullScreen:`），由系统直接完成，不产生冗余应用事件（允许 `item_id == 0`）；
+     - `SERVICES`/`WINDOW_MENU`/`HELP_MENU` **仅允许用于 `LNV_APP_MENU_ITEM_SUBMENU` 项，且全树各最多出现 1 个**（用于其他 `kind` 或重复出现均返回 `LNV_ERR_INVALID_ARGUMENT` 并保持旧菜单不变；允许 `item_id == 0` 且允许空子菜单）。在 macOS 上分别登记至 `NSApp.servicesMenu`（应用菜单中的“服务”子菜单，系统自动填充）、`NSApp.windowsMenu`（系统自动维护打开窗口列表）与 `NSApp.helpMenu`（系统自动注入菜单搜索框）；替换菜单或销毁平台时同步重置为新菜单的对应子菜单或 `nil`，不残留悬空引用。
    - **退出角色（`LNV_APP_MENU_ROLE_QUIT`，通常 `Cmd+Q`）**：
      - 未调用 `set_app_menu`（或传入 `NULL, 0` 恢复默认菜单）时，保持现有 SDL3 默认应用菜单行为：`Cmd+Q` / Quit 入队一次 `LNV_EVENT_QUIT_REQUESTED`；
      - 自定义菜单包含 `LNV_APP_MENU_ROLE_QUIT` 且 `item_id == 0` 时，同样入队一次 `LNV_EVENT_QUIT_REQUESTED`；
@@ -910,7 +912,7 @@ typedef uint32_t LnvAppPrefsFlags;
    - 硬上限：`LNV_APP_MENU_MAX_TOP_MENUS = 32u`、`LNV_APP_MENU_MAX_DEPTH = 8u`、`LNV_APP_MENU_MAX_ITEMS = 512u`、`LNV_APP_MENU_MAX_LABEL_BYTES = 256u`；
    - 全部 `label_utf8`（非分隔符须为非空合法 UTF-8 且无控制字符）与整棵描述符树在调用返回前深拷贝至 `platform->allocator` 镜像状态，调用方返回后可立即释放全部入参；
    - **唯一性校验**：
-     - 全树（含全部嵌套子菜单）中非零 `item_id` 必须**全局唯一**（重复返回 `LNV_ERR_INVALID_ARGUMENT`）；非分隔符且非系统直连角色（`HIDE`/`HIDE_OTHERS`/`SHOW_ALL`/`MINIMIZE`/`ZOOM`/`QUIT` 默认）的条目必须提供非零 `item_id`；
+     - 全树（含全部嵌套子菜单）中非零 `item_id` 必须**全局唯一**（重复返回 `LNV_ERR_INVALID_ARGUMENT`）；非分隔符且非系统直连/系统注册角色（`HIDE`/`HIDE_OTHERS`/`SHOW_ALL`/`MINIMIZE`/`ZOOM`/`TOGGLE_FULLSCREEN`/`SERVICES`/`WINDOW_MENU`/`HELP_MENU`/`QUIT` 默认）的条目必须提供非零 `item_id`；`SERVICES`/`WINDOW_MENU`/`HELP_MENU` 仅允许用于 `LNV_APP_MENU_ITEM_SUBMENU` 且全树各最多 1 个，`TOGGLE_FULLSCREEN` 仅允许用于 `LNV_APP_MENU_ITEM_ACTION`；
      - 全树中非空快捷键按规范化 `(key, mods)`（字符键统一小写）**禁止重复**（两个条目绑定同一快捷键返回 `LNV_ERR_INVALID_ARGUMENT`，防止 AppKit 歧义分派）。
 2. **原子性更新与 `host` 后端同一代数规则**：
    - `LnvPlatform` 持有唯一权威单调计数器 `app_menu_epoch`；**仅 `lnv_platform_set_app_menu` 成功时递增 `app_menu_epoch`（`+1`），`lnv_platform_app_menu_set_item_state` 任何时候都不递增 `app_menu_epoch`**。
@@ -949,9 +951,14 @@ typedef uint32_t LnvAppMenuRole;
 #define LNV_APP_MENU_ROLE_COPY         10u /* focus-scoped: bound to target_window_id at trigger time */
 #define LNV_APP_MENU_ROLE_PASTE        11u /* focus-scoped: bound to target_window_id at trigger time */
 #define LNV_APP_MENU_ROLE_SELECT_ALL   12u /* focus-scoped: bound to target_window_id at trigger time */
-#define LNV_APP_MENU_ROLE_MINIMIZE     13u /* OS handled on macOS */
-#define LNV_APP_MENU_ROLE_ZOOM         14u /* OS handled on macOS */
-#define LNV_APP_MENU_ROLE_CLOSE_WINDOW 15u /* focus-scoped: bound to target_window_id at trigger time */
+#define LNV_APP_MENU_ROLE_MINIMIZE          13u /* OS handled on macOS: performMiniaturize: */
+#define LNV_APP_MENU_ROLE_ZOOM              14u /* OS handled on macOS: performZoom: */
+#define LNV_APP_MENU_ROLE_CLOSE_WINDOW      15u /* focus-scoped: bound to target_window_id at trigger time */
+/* 2026-12-20 erratum (PR #321, Claude): standard macOS system submenus & fullscreen toggle */
+#define LNV_APP_MENU_ROLE_SERVICES          16u /* SUBMENU only (<=1): NSApp.servicesMenu */
+#define LNV_APP_MENU_ROLE_WINDOW_MENU       17u /* SUBMENU only (<=1): NSApp.windowsMenu */
+#define LNV_APP_MENU_ROLE_HELP_MENU         18u /* SUBMENU only (<=1): NSApp.helpMenu */
+#define LNV_APP_MENU_ROLE_TOGGLE_FULLSCREEN 19u /* ACTION only, OS handled on macOS: toggleFullScreen: */
 
 typedef struct LnvAppMenuEventData {
     uint64_t menu_epoch;        /* 菜单项创建时绑定的代数（绝不动态读取最新 epoch） */
