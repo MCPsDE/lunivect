@@ -1,6 +1,6 @@
 # RFC-0025：移动端平台层（Android / iOS）、多点触控手势与非 Windows 无障碍 API
 
-- **状态**：Draft（已按 2026-12-20 Claude 审查意见修订，待 Claude 终审确认后转 `Accepted`；OQ-1 至 OQ-4 审查定案见 §12）
+- **状态**：Accepted（2026-12-20，Claude，PR #324；OQ-1 至 OQ-4 审定记录见 §12）
 - **任务编号**：`T7-RFC-01`（驱动 `T7-TOUCH-01`、`T7-AND-01`、`T7-IOS-01`、`T7-A11Y-01`、`T7-COMPAT-01`）
 - **起草**：Neon（2026-12-20）
 - **关联文档**：`docs/tasks/phase5-7-taskbook.md`（§2 第 8 项、§4.3）、`docs/architecture/04-modules.md`、`docs/architecture/07-memory-and-lifetime.md`、`docs/architecture/08-threading.md`、`docs/architecture/10-platform.md`、`docs/architecture/11-cross-platform.md`、`docs/architecture/14-dependencies.md`、`docs/rfc/0002-platform-abstraction.md`、`docs/rfc/0008-text.md`、`docs/rfc/0011-ui.md`、`docs/rfc/0017-a11y-uia-and-semantics.md`、`docs/rfc/0021-host-interface-evolution-and-abi.md`、`docs/rfc/0023-phase5-pro-widgets-and-uia-richtext.md`、`docs/rfc/0026-desktop-integration-and-inspect.md`、`docs/adr/0020-gles3-and-gl33-backend.md`、`DECISIONS.md`（2026-12-05、2026-12-14、2026-12-20）
@@ -263,7 +263,7 @@ typedef struct LnvAudioRouteEventData {
 - Android 的 `AccessibilityNodeProvider`（`createAccessibilityNodeInfo`、`performAction`、`findFocus`、`findAccessibilityNodeInfosByText`）在 **Java 主线程同步调用**，严禁跨线程直接读取 `LnvUi` 内部树，也严禁按 §3.1.1 死锁预防规则同步阻塞等 Lunivect 线程。
 - **按需不可变快照协议**：
   1. 当系统未启用无障碍服务（`AccessibilityManager.isEnabled() == false`）或窗口带 `LNV_PLATFORM_WINDOW_NO_A11Y` 时，**完全不生成快照、不挂载语义观察者，零分配、零每帧开销**；
-  2. 当无障碍服务启用时，Lunivect 线程在每次 `lnv_ui_update` 结束且语义树存在变更时，构建一份**不可变引用计数语义快照**（扁平节点数组、虚拟 ID、角色、标签、状态、物理像素边界、密码字段按 `RFC-0023` §4.3 脱敏、子节点区间索引），通过原子指针交换（`LnvAtomicPtr` + 引用计数）发布给 Java 主线程无锁只读查询；
+  2. 当无障碍服务启用时，Lunivect 线程在每次 `lnv_ui_update` 结束且语义树存在变更时，在锁外构建一份**不可变引用计数语义快照**（扁平节点数组、虚拟 ID、角色、标签、状态、物理像素边界、密码字段按 `RFC-0023` §4.3 脱敏、子节点区间索引），再通过一把**极小互斥锁（`LnvMutex`）**保护且**仅保护**两个 O(1) 操作：（a）Java 主线程“读取当前快照指针并递增引用计数”；（b）Lunivect 线程“将当前快照指针替换为新快照”。锁内绝不执行节点读取、快照构建、引用计数归零释放、JNI 或回调（旧快照释放与树遍历均在锁外进行），从而彻底消除“先读指针后增引用”的 UAF 竞态。**不违反 §3.1.1 死锁预防规则**：持有该极小互斥锁期间，任一线程绝不等待另一线程、绝不获取第二把锁，仅做数条内存指令即刻解锁；
   3. `AccessibilityNodeProvider.performAction` 不直接改写 UI，而是核对快照中该节点是否声明了对应动作位，若支持则将动作请求经 `lnv_ui_post` + `lnv_platform_wake` 异步派发回 Lunivect 线程执行并返回 `true`。
 
 ### 3.2 生命周期状态机（Pause ≠ Background，表面销毁 ≠ 设备丢失）
@@ -304,7 +304,7 @@ Android 的 `onPause` / iOS 的 `applicationWillResignActive` 表示窗口失焦
 
 - 移动端平台（`LNV_PLATFORM_BACKEND_ANDROID`、`LNV_PLATFORM_BACKEND_IOS`）仅提供**唯一主原生窗口**（`caps_ex.multi_window == false`）。
 - `lnv_platform_window_create` / `lnv_window_create`：
-  - 首次调用绑定主原生窗口并返回有效句柄（尺寸与缩放由系统控制，忽略初始桌面 `width`/`height`）；
+  - 首次调用绑定主原生窗口并返回有效句柄；为保障现有桌面应用零修改即可迁移至移动端，`LnvPlatformWindowDesc` / `LnvWindowDesc` 中的桌面专属字段（初始 `width`/`height`、`min_width`/`min_height`/`max_width`/`max_height`、`LNV_PLATFORM_WINDOW_RESIZABLE` / `BORDERLESS` / `ALWAYS_ON_TOP` / `UTILITY` 等窗口提示、图标及 `parent == NULL`）在移动端一律**静默忽略，绝不导致创建失败**；
   - 第二次调用（首个窗口未销毁前）返回 **`LNV_ERR_UNSUPPORTED`**。
 - **弹出层、对话框与 `DockSpace`**：
   - `Menu`、`ComboBox` 下拉列表、`Tooltip`、`Dialog`、`Toast` 及触摸文本选择浮动工具栏全部在主表面覆盖层（主 `LnvUi` 覆盖层树）内渲染，绝不创建次级原生窗口；
@@ -490,7 +490,7 @@ typedef struct LnvTextInputConfig {
     uint32_t           selection_end;     /* UTF-8 byte offset in mirror_utf8 (>= selection_start) */
     int32_t            composing_start;   /* UTF-8 byte offset in mirror_utf8 (-1 = no composition) */
     int32_t            composing_end;     /* UTF-8 byte offset in mirror_utf8 (-1 = no composition) */
-    uint64_t           revision;          /* monotonic per-session revision incremented on every UI state change */
+    uint64_t           revision;          /* monotonic per-session revision incremented ONLY on UI/platform divergence or idle re-windowing */
 } LnvTextInputConfig;
 
 LNV_INLINE LnvTextInputConfig lnv_text_input_config_default(void)
@@ -541,17 +541,19 @@ LNV_API void lnv_widget_set_text_input_ex(const LnvWidgetSelf *self, const LnvTe
 
 ### 5.2 双向同步协议、UTF-8/UTF-16 转换、密码脱敏与宿主钩子
 
-1. **镜像窗口构造（UI → Platform）**：
-   - 当移动软键盘激活且文本、选区、组合区间或光标矩形发生变化时，聚焦的可编辑控件以光标/选区为中心截取不超过 **`4096` 字节**的 UTF-8 镜像切片，前后截断点**严格落在 Unicode 扩展字素簇（Extended Grapheme Cluster，UAX #29）边界**，递增会话版本号 `revision` 并下发 `LnvTextInputConfig`。
-2. **区间替换事件（Platform → UI：`LNV_EVENT_TEXT_REPLACE`）**：
-   - 当 Android `GameTextInput` / iOS `UITextInput` 执行输入、纠错、组合、删除或移动选区时，平台层发出 `LNV_EVENT_TEXT_REPLACE`（`ev.u.text_replace`，见 §2.2），语义为：“基于版本号 `revision` 的镜像，将 UTF-8 字节区间 `[replace_start, replace_end)` 替换为 `text`，编辑后的新选区为 `[selection_start, selection_end)`、新组合区间为 `[composing_start, composing_end)`（`-1, -1` 表示无组合）”。
-   - **过期版本号丢弃与重同步**：`LnvUi` 收到 `LNV_EVENT_TEXT_REPLACE` 时，先核对 `ev.u.text_replace.revision == focused_widget.ime_revision`。若版本号过期（例如程序侧并发改写了文本或已有更新编辑），`LnvUi` **直接丢弃该事件**，并立即递增 `revision` 重新下发最新镜像，使系统输入法自动重同步。
+1. **镜像窗口构造与空闲重滑窗（UI → Platform）**：
+   - 软键盘会话开启时，聚焦的可编辑控件以光标/选区为中心截取不超过 **`4096` 字节**的 UTF-8 镜像切片，前后截断点**严格落在 Unicode 扩展字素簇（Extended Grapheme Cluster，UAX #29）边界**，随初始 `revision` 下发 `LnvTextInputConfig`。
+   - **重滑窗时机限制**：当光标接近 4 KiB 镜像边界需要移动镜像窗口（re-windowing）时，**仅当当前无活跃组合串（`composing_start < 0`）且最近 500 ms 内无编辑事件时**才递增 `revision` 并重发新镜像窗口，避免快速输入中途触发窗口重切导致丢字。
+2. **区间替换事件与高速连打不丢字协议（Platform → UI：`LNV_EVENT_TEXT_REPLACE`）**：
+   - 当 Android `GameTextInput` / iOS `UITextInput` 执行输入、纠错、组合、删除或移动选区时，平台层**立即将该次编辑应用到平台侧自身维护的镜像副本**，并发出 `LNV_EVENT_TEXT_REPLACE`（`ev.u.text_replace`，见 §2.2），语义为：“基于版本号 `revision` 的当前镜像，将 UTF-8 字节区间 `[replace_start, replace_end)` 替换为 `text`，编辑后的新选区为 `[selection_start, selection_end)`、新组合区间为 `[composing_start, composing_end)`（`-1, -1` 表示无组合）”。在 UI 未发生分歧前，平台后续连续发出的编辑**沿用同一个 `revision`**，偏移量依次基于更新后的平台镜像递增计算，从而允许输入法以任意速度连续连打而无须逐字符往返确认。
+   - **同版本原样应用不递增 `revision`**：当 `LnvUi` 收到版本号匹配的 `LNV_EVENT_TEXT_REPLACE` 并将其原样应用到控件文档与镜像后，UI **绝不递增 `revision`，也绝不回发镜像**。
+   - **仅在分歧时递增 `revision` 并重同步**：只有当 UI 侧状态与平台镜像发生**分歧**（例如应用代码改写文本、撤销/重做、输入被 `maxLength`/校验器过滤或截断、用户通过点击/方向键外部移动光标或选区，或满足第 1 条空闲 500 ms 无组合重滑窗条件）时，UI 才递增 `revision` 并下发最新镜像；仅此时，队列中仍携带旧 `revision` 的迟到 `LNV_EVENT_TEXT_REPLACE` 才会被丢弃。
 3. **统一 UTF-8 偏移与平台 UTF-16 换算**：
    - 公共协议中全部偏移（`selection_*`、`composing_*`、`replace_*`）**一律为 UTF-8 字节偏移**（与 `LnvTextEditingEventData` 及 `RFC-0023` 一致）；Android 与 iOS 平台后端负责与系统 UTF-16 码元偏移双向无损换算（正确处理代理对）。
 4. **`RFC-0026` §2.3 会话代数规则同样适用**：
    - `LNV_EVENT_TEXT_REPLACE` 完全纳入 `RFC-0026` §2.3 的 `text_input_epoch`、`text_input_started_ns`、失焦提交截止点以及 `A → B → A` 过期事件静默丢弃契约；关闭或切换输入会话后滞留的旧 `LNV_EVENT_TEXT_REPLACE` 必须静默丢弃且不得关闭新会话。
 5. **密码字段红线（对齐 `RFC-0023` §4.3）**：
-   - 当控件为密码输入态（`LNV_TEXT_INPUT_PASSWORD` / `LNV_SEM_FLAG_IS_PASSWORD`）时，`mirror_utf8` **仅填充与实际字符等量的占位字符（`'*'`，按码点/字素 1:1 映射，上限 4 KiB）**，以保持退格与光标移动正常；**密码明文绝不离开控件**（绝不传入 `mirror_utf8`、OS IME 词库/缓存、剪贴板或无障碍快照）。
+   - 当控件为密码输入态（`LNV_TEXT_INPUT_PASSWORD` / `LNV_SEM_FLAG_IS_PASSWORD`）时，`mirror_utf8` **严格按 Unicode 码点 1:1 映射为占位字符 `'*'`**（1 个 Unicode 码点严格对应 1 个 `'*'` 字节，上限 4 KiB），保证光标/选区偏移映射直接无歧义且退格正常；**密码明文绝不离开控件**（绝不传入 `mirror_utf8`、OS IME 词库/缓存、剪贴板或无障碍快照）。
 6. **桌面行为不变与 `host` 后端尾扩展**：
    - 桌面 SDL3 后端行为保持完全不变（继续使用既有 `TEXT_INPUT` / `TEXT_EDITING` 与光标矩形，忽略镜像字段）。
    - `LnvPlatformHostServices`（`LNV_PLATFORM_HOST_SERVICES_SIZE_1_0` 保持冻结）与 `LnvUiHostServices` 在尾部追加可选回调（通过 `LNV_DESC_HAS` 判定，默认 `NULL`）：
@@ -938,16 +940,16 @@ LNV_API LnvResult lnv_platform_window_trigger_haptic(LnvPlatformWindow *window,
 | `window_set_title` | 空操作 `LNV_OK` | 空操作 `LNV_OK` | Android 可选更新最近任务栏描述 |
 | `window_set_size` / `set_min_size` / `set_max_size` | `UNSUPPORTED` | `UNSUPPORTED` | 窗口尺寸由 OS 控制；分屏/旋转通过 `WINDOW_RESIZED` 上报 |
 | `window_get_position` / `set_position` / `client_to_desktop` / `desktop_to_client` | `UNSUPPORTED` | `UNSUPPORTED` | `caps_ex.window_position = false` |
-| `window_show` / `window_hide` | `UNSUPPORTED` | `UNSUPPORTED` | 可见性由 OS 生命周期控制 |
+| `window_show` / `window_hide` | `show` 空操作 `LNV_OK` / `hide` `UNSUPPORTED` | `show` 空操作 `LNV_OK` / `hide` `UNSUPPORTED` | 移动端主窗口已由 OS 可见，忽略 `show` 保障桌面代码直迁；不可程序隐藏 |
 | `window_minimize` | 正常（`moveTaskToBack(true)`，`LNV_OK`） | `UNSUPPORTED` | iOS HIG 禁止应用主动退后台 |
-| `window_maximize` / `window_restore` / `window_is_maximized` | `UNSUPPORTED` / `UNSUPPORTED` / 返回 `false` | `UNSUPPORTED` / `UNSUPPORTED` / 返回 `false` | — |
+| `window_maximize` / `window_restore` / `window_is_maximized` | `maximize` `UNSUPPORTED` / `restore` 空操作 `LNV_OK` / `is_maximized` 返回 `false` | `maximize` `UNSUPPORTED` / `restore` 空操作 `LNV_OK` / `is_maximized` 返回 `false` | 移动端主窗口已处于正常显示态，`restore` 空操作返回 `LNV_OK` 保障桌面代码兼容 |
 | `window_set_fullscreen` | 正常（沉浸式隐藏/显示系统栏，`LNV_OK`） | 正常（隐藏/显示状态栏与 Home 指示条，`LNV_OK`） | 通过 `WindowInsetsControllerCompat` / `UIViewController` 控制 |
 | `window_set_icon` / `set_always_on_top` / `set_parent` / `set_modal` / `set_hit_test` / `set_a11y_get_object` | `UNSUPPORTED`（`is_always_on_top` 返回 `false`） | `UNSUPPORTED`（`is_always_on_top` 返回 `false`） | 桌面多窗/自绘标题栏/Win32 UIA 专用 |
 | `window_set_cursor` | 空操作 `LNV_OK`（外接鼠标时可选映射 `PointerIcon`） | 空操作 `LNV_OK` | `LnvPlatformCaps::cursors = false` |
 | `window_set_text_input` / `window_set_text_input_ex` | 正常（`GameTextInput`） | 正常（`UITextInput`） | 见 §5 镜像同步协议 |
 | `clipboard_set_text` / `get_text` 及 `set_data`/`get_data`（`text/plain`） | 正常（`ClipboardManager`） | 正常（`UIPasteboard`） | UTF-8 纯文本 |
 | `clipboard_set_data` / `get_data`（`text/html`） | 正常（`ClipData.newHtmlText`） | 正常（`public.html`） | HTML 片段互通 |
-| `clipboard_set_data` / `get_data`（`image/*`）及 `set/get_image_rgba8` | `UNSUPPORTED`（1.0） | 正常（`public.png` / `image/bmp` 桥接） | Android 图片剪贴板需应用级 `FileProvider` 配置，1.0 明确不支持 |
+| `clipboard_set_data` / `get_data`（`image/*`）及 `set/get_image_rgba8` | 正常（读：经 `ContentResolver` 直接打开 `content://` 图片 URI，零应用配置；写：由 AAR 内置 `${applicationId}` 前缀 `ContentProvider` 经 manifest merger 自动合并提供，仅未用 AAR 且未声明该 provider 时返回 `UNSUPPORTED`） | 正常（`public.png` / `image/bmp` 桥接） | Android 1.0 完整支持图片剪贴板读写 |
 | `clipboard_has_format` / `list_formats` / `clear` | 正常（覆盖上述受支持类型；未支持自定义二进制 MIME 写返回 `UNSUPPORTED`） | 正常 | — |
 | `show_file_dialog`（`OPEN` / `SAVE`） | 正常（SAF，带 `OPAQUE_URI` 标志） | 正常（`UIDocumentPickerViewController`，带 `OPAQUE_URI` 标志） | 配合 `lnv_platform_file_*` 读写 |
 | `show_file_dialog`（`FOLDER`） | **`UNSUPPORTED`（1.0）** | **`UNSUPPORTED`（1.0）** | 1.0 不支持移动端目录选择器 |
@@ -971,9 +973,9 @@ LNV_API LnvResult lnv_platform_window_trigger_haptic(LnvPlatformWindow *window,
 3. **示例与模板 `AndroidManifest.xml` 强制 `configChanges`**：
    - 示例应用与模板的 `<activity>` 必须声明：
      ```xml
-     android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|uiMode|density|fontScale|keyboard|keyboardHidden|navigation"
+     android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|uiMode|density|fontScale|fontWeightAdjustment|locale|layoutDirection|colorMode|keyboard|keyboardHidden|navigation"
      ```
-     确保横竖屏旋转、折叠屏形态切换、分屏尺寸变化、深浅色模式切换（`uiMode`）与系统字体缩放变更直接派发为 `LNV_EVENT_WINDOW_RESIZED` / `LNV_EVENT_THEME_CHANGED` / `LNV_EVENT_SYSTEM_PREFS_CHANGED`，**不触发 Activity 销毁重建**。
+     确保横竖屏旋转、折叠屏形态切换、分屏尺寸变化、深浅色与色彩模式切换（`uiMode` / `colorMode`）、系统字体缩放与字重调整（`fontScale` / `fontWeightAdjustment`）以及语言与文字方向切换（`locale` / `layoutDirection`）直接派发为 `LNV_EVENT_WINDOW_RESIZED`、`LNV_EVENT_THEME_CHANGED`、`LNV_EVENT_SYSTEM_PREFS_CHANGED` 与 **`LNV_EVENT_LOCALE_CHANGED`**（`RFC-0026` §6.1，`0x104u`），**不触发 Activity 销毁重建**。
 4. **GPU 后端自动回退**（配合 `ADR-0020` / `T7-GPU-01`）：Android `LNV_GPU_BACKEND_AUTO` 在 Vulkan 不可用（例如 Adreno 650 / Android 13 / Vulkan 1.1.128 缺少 `VK_KHR_dynamic_rendering`）或命中黑名单时自动切换到 GLES 3.0，并在日志记录设备名、驱动版本与回退原因。
 5. **Android 系统字体发现与 SA 断行（关闭 `KI-048` 与 `KI-034` Android 部分，位于 `src/text/platform_android.c`）**：
    - **API 29+**：`dlopen("libandroid.so")` + `dlsym` 解析 `ASystemFontIterator_*`、`AFont_*`、`AFontMatcher_*`，按码点、字重、斜体与 BCP-47 locale（区分 `zh-Hans` / `zh-Hant` / `ja` / `ko`，覆盖拉丁、CJK、阿拉伯、泰文、彩色表情）定位系统字体文件供 FreeType/HarfBuzz 加载；
@@ -1011,7 +1013,7 @@ LNV_API LnvResult lnv_platform_window_trigger_haptic(LnvPlatformWindow *window,
 | 平台 | 原生接口 | 桥接文件 | 核心映射与线程模型 | CI 自动化验证 |
 |---|---|---|---|---|
 | **macOS**（Tier 1） | `NSAccessibility`（`NSAccessibilityElement` 子类） | `src/app/a11y_macos.m` | 主线程同属 UI 线程；`LnvSemanticRole` → `NSAccessibilityRole`；`accessibilityChildren` / `accessibilityFrame`（Cocoa 翻转 Y）/ `accessibilityLabel` / `accessibilityValue` / `accessibilityPerformPress`；通知走 `NSAccessibilityPostNotification` | macOS CI 单元测试查询 `NSAccessibilityElement` 树、角色、边界、执行 `accessibilityPerformPress` 并验证通知 |
-| **Android**（TalkBack） | `View.getAccessibilityNodeProvider()` → `AccessibilityNodeProvider` / `AccessibilityNodeInfo`（JNI） | `src/app/a11y_android.c` + Java 轻量桥 | **按 §3.1.3 不可变快照模型**：仅在系统无障碍启用时在每次 `lnv_ui_update` 后原子发布不可变语义快照供 Java 主线程无锁只读；`performAction`（`ACTION_CLICK`/`ACCESSIBILITY_FOCUS`/`SCROLL_*`/`SET_TEXT`）异步 `lnv_ui_post` 回 Lunivect 线程；虚拟节点 ID 用低 31 位映射表防冲突；通知走 `TYPE_VIEW_FOCUSED` / `WINDOW_CONTENT_CHANGED` / `ANNOUNCEMENT` | 宿主侧纯 C 映射、不可变快照并发读写与 ID 表单元测试（全平台 CI）+ Android arm64/x86_64 交叉编译；TalkBack 真机听读归 `TR-VAL-01` |
+| **Android**（TalkBack） | `View.getAccessibilityNodeProvider()` → `AccessibilityNodeProvider` / `AccessibilityNodeInfo`（JNI） | `src/app/a11y_android.c` + Java 轻量桥 | **按 §3.1.3 不可变快照模型**：仅在系统无障碍启用时在每次 `lnv_ui_update` 后在锁外构建不可变语义快照，由极小 `LnvMutex` 仅保护指针交换与引用计数增持（读写与释放均在锁外）；`performAction`（`ACTION_CLICK`/`ACCESSIBILITY_FOCUS`/`SCROLL_*`/`SET_TEXT`）异步 `lnv_ui_post` 回 Lunivect 线程；虚拟节点 ID 用低 31 位映射表防冲突；通知走 `TYPE_VIEW_FOCUSED` / `WINDOW_CONTENT_CHANGED` / `ANNOUNCEMENT` | 宿主侧纯 C 映射、不可变快照并发读写与 ID 表单元测试（全平台 CI）+ Android arm64/x86_64 交叉编译；TalkBack 真机听读归 `TR-VAL-01` |
 | **iOS**（VoiceOver） | `UIAccessibilityContainer` / `UIAccessibilityElement` | `src/app/a11y_ios.m` | 主线程即 owner 线程；映射 `accessibilityTraits`（Button / Selected / NotEnabled / Adjustable / Header / Link / StaticText）、`accessibilityLabel`、`accessibilityValue`、`accessibilityFrameInContainerSpace`；支持 `accessibilityActivate` / `accessibilityIncrement` / `accessibilityDecrement`；通知走 `UIAccessibilityPostNotification` | macOS CI iOS Simulator 单元测试查询 `UIAccessibilityElement` 属性与动作；VoiceOver 真机听读归 `TR-VAL-01`（视设备） |
 | **Linux**（`AT-SPI2`） | — | **延后至 1.1** | 需 D-Bus/AT-SPI 外部守护进程，不在 1.0 引入运行时外部依赖；在 `feature-matrix.md` 与 1.0 Release Notes 显式说明 | — |
 
@@ -1034,9 +1036,9 @@ LNV_API LnvResult lnv_platform_window_trigger_haptic(LnvPlatformWindow *window,
 
 1. **自动化单元测试（桌面全平台 CI + Android 真机 + iOS Simulator CI）**：
    - `android.threading_no_deadlock`：并发压测 `onNativeWindowDestroyed`（验证等待交换链销毁后才返回）与 `onStop`（含模拟慢保存 > 2 s 验证 2 秒超时放行与告警日志），同时 Lunivect 线程并发异步下发 `set_text_input_ex`、`trigger_haptic`、`set_back_intercept`，验证零死锁（遵循 §3.1.1 死锁预防规则）。
-   - `platform.mobile_lifecycle`：验证 `onPause`/`willResignActive` 仅发 `WINDOW_FOCUS_LOST` 且继续渲染；`onStop`/`didEnterBackground` 发 `WILL/DID_ENTER_BACKGROUND` 并排空 GPU；`SURFACE_DESTROYED` 无表面期核对全部 API 返回值（`LNV_ERR_BUSY` / 设备资源保留 / `poll_event` `bool` / `lnv_app_poll` 非阻塞）→ `SURFACE_CREATED` 恢复；iOS `lnv_app_run` 返回 `LNV_ERR_UNSUPPORTED`；第二窗口返回 `LNV_ERR_UNSUPPORTED`；`DockSpace` 禁止浮出且跨平台布局 JSON 往返保留原 `"floating"` 记录。
+   - `platform.mobile_lifecycle`：验证 `onPause`/`willResignActive` 仅发 `WINDOW_FOCUS_LOST` 且继续渲染；`onStop`/`didEnterBackground` 发 `WILL/DID_ENTER_BACKGROUND` 并排空 GPU；`SURFACE_DESTROYED` 无表面期核对全部 API 返回值（`LNV_ERR_BUSY` / 设备资源保留 / `poll_event` `bool` / `lnv_app_poll` 非阻塞）→ `SURFACE_CREATED` 恢复；iOS `lnv_app_run` 返回 `LNV_ERR_UNSUPPORTED`；验证带桌面专属字段（min/max size、桌面窗口标志、`parent == NULL`）的 `LnvWindowDesc` 在移动端成功创建主窗口且 `window_show`/`window_restore` 返回 `LNV_OK`、`window_hide` 返回 `LNV_ERR_UNSUPPORTED`；第二窗口返回 `LNV_ERR_UNSUPPORTED`；`DockSpace` 禁止浮出且跨平台布局 JSON 往返保留原 `"floating"` 记录。
    - `platform.insets_and_ime_pan`：验证 `LNV_SAFE_AREA_AUTO`（背景全屏、内容内缩）与 `LNV_SAFE_AREA_MANUAL`，验证 `Popup`/`Dialog`/`Toast` 在两种模式下均受安全区+软键盘约束；验证 `gesture_left/right/bottom` 上报；验证基于控件上报 `caret_dip`（含自定义可编辑控件与可编辑 `ComboBox`）的自动滚到软键盘上方与收起还原。
-   - `platform.soft_keyboard_mirror`：经 `host` 后端 `set_text_input_ex` 尾回调验证 4 KiB 字素簇边界截断、`LNV_EVENT_TEXT_REPLACE` UTF-8 区间替换与过期 `revision` 丢弃重发、`RFC-0026` §2.3 会话代数过期过滤，以及密码字段仅传占位符明文零泄露。
+   - `platform.soft_keyboard_mirror`：经 `host` 后端 `set_text_input_ex` 尾回调验证 4 KiB 字素簇边界截断、**连续突发 20 次携带同一 `revision` 的 `LNV_EVENT_TEXT_REPLACE` 零丢字且严格保序**（UI 原样应用时不递增 `revision`、不回发镜像）、仅分歧时递增 `revision` 丢弃旧版编辑并重同步、无组合且空闲 500 ms 才重滑窗、`RFC-0026` §2.3 会话代数过期过滤，以及密码字段按 Unicode 码点 1:1 映射 `'*'` 且明文零泄露。
    - `platform.back_routing`：验证 `lnv_app_set_has_back_stack` 与弹出层联合决定 `intercept`；验证手势开始时刻归属锁定（有覆盖层时应用不收到任何阶段；无覆盖层时全部阶段给应用；`COMMIT` 未消费调 `moveTaskToBack` 不销毁 Activity）。
    - `platform.file_uri`：验证 `LNV_FILE_DIALOG_FLAG_OPAQUE_URI`、`lnv_platform_file_open_uri`/`display_name`/`persist_uri`/`read`/`write`/`seek`/`size`/`close`、保存模式严格截断无尾部残余字节、`LNV_ERR_ACCESS_DENIED`、移动端 `FOLDER` 返回 `LNV_ERR_UNSUPPORTED`、超长 URI 拒绝、`lnv_platform_destroy` 后未关闭句柄告警且安全 `close` 及计数分配器零泄漏。
    - `platform.audio_focus_and_font_scale`：验证 `lnv_platform_set_audio_session`、`LNV_EVENT_AUDIO_INTERRUPTION` / `ROUTE_CHANGED` 与 `LnvApp` 默认暂停/恢复（及 `NO_AUTO_AUDIO_INTERRUPT` 关闭）；验证 `LnvSystemPrefs::font_scale` 自动应用至 `LnvUi`（及 `NO_AUTO_FONT_SCALE` 关闭）。
