@@ -409,7 +409,9 @@ static void lnv_wcb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
         tp.text = disp;
         tp.text_len = disp_len;
         tp.max_width = tr.w;
+        tp.max_lines = 1u;
         tp.wrap = 0u;
+        tp.overflow = 1u;
         (void)lnv_w_text_cache_measure_(self->ui, n, &st->text_cache, &tp);
         lnv_w_text_cache_draw_(self->ui, canvas, &st->text_cache, lnv_vec2(tr.x, tr.y), tr, true, fg);
     }

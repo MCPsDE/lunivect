@@ -314,8 +314,10 @@ static void lnv_wsb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
                 tp.text = txt;
                 tp.text_len = tlen;
                 tp.max_width = tr.w;
+                tp.max_lines = 1u;
                 tp.wrap = 0u;
-                tp.align = g.is_rtl ? 2u : 0u;
+                tp.overflow = 1u;
+                tp.align = 0u;
                 (void)lnv_w_text_cache_measure_(self->ui, n, &st->tc, &tp);
                 lnv_w_text_cache_draw_(
                     self->ui, canvas, &st->tc,

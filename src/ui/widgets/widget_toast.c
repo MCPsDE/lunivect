@@ -262,7 +262,7 @@ static void lnv_wto_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
             tp.text_len = strlen(it->message);
             tp.max_width = tr.w;
             tp.max_lines = 2u;
-            tp.align = is_rtl ? 2u : 0u;
+            tp.align = 0u;
             tp.wrap = 1u;
             tp.overflow = 1u;
             (void)lnv_w_text_cache_measure_(self->ui, n, &st->tc, &tp);
