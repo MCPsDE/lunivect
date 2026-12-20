@@ -1805,7 +1805,7 @@ LNV_API void lnv_property_source_destroy(LnvPropertySource *source);;
 LNV_API LnvResult lnv_dock_space_add_panel(LnvUi *ui, LnvNode dock, const LnvDockPanelDesc *desc, const char *anchor_panel_id, LnvDockDropZone zone, float split_ratio);;
 LNV_API LnvResult lnv_dock_space_remove_panel(LnvUi *ui, LnvNode dock, const char *panel_id);;
 LNV_API LnvResult lnv_dock_space_activate_panel(LnvUi *ui, LnvNode dock, const char *panel_id);;
-LNV_API LnvResult lnv_dock_space_float_panel(LnvUi *ui, LnvNode dock, const char *panel_id, LnvRect placement_hint_dip);;
+LNV_API LnvResult lnv_dock_space_float_panel(LnvUi *ui, LnvNode dock, const char *panel_id, LnvRect placement_hint);;
 LNV_API LnvResult lnv_dock_space_dock_panel(LnvUi *ui, LnvNode dock, const char *panel_id, const char *anchor_panel_id, LnvDockDropZone zone, float split_ratio);;
 LNV_API LnvResult lnv_dock_space_is_floating(const LnvUi *ui, LnvNode dock, const char *panel_id, bool *out_floating);;
 LNV_API LnvResult lnv_dock_space_panel_count(const LnvUi *ui, LnvNode dock, uint32_t *out_count);;

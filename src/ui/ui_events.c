@@ -1120,10 +1120,9 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
         break;
     }
     case LNV_EVENT_WINDOW_MOVED:
-        if (viewport != LNV_VIEWPORT_MAIN) {
-            lnv_ui_viewport_set_position_from_event_(ui, viewport, (float)ev->u.window.x,
-                                                     (float)ev->u.window.y, qe->pos_seq);
-        }
+        /* Secondary viewport positions are virtual desktop coordinates reported solely by LnvApp
+         * via lnv_ui_viewport_set_position_; LNV_EVENT_WINDOW_MOVED carries DIP coordinates and
+         * must not overwrite the virtual desktop position (RFC-0023 §2.7 erratum, KI-403). */
         break;
     case LNV_EVENT_WINDOW_CLOSE_REQUESTED:
         if (viewport != LNV_VIEWPORT_MAIN) {
@@ -2008,9 +2007,6 @@ static LnvResult lnv_ui_push_event_viewport_impl_(LnvUi *ui, LnvViewportId viewp
     qe.ev = *event;
     qe.ev.window_id = 0u; /* ignored per RFC-0011 §2 */
     qe.viewport = viewport;
-    if (event->type == LNV_EVENT_WINDOW_MOVED && viewport != LNV_VIEWPORT_MAIN) {
-        qe.pos_seq = ++ui->vp_pos_ev_seq;
-    }
 
     if (event->type == LNV_EVENT_TEXT_INPUT || event->type == LNV_EVENT_TEXT_EDITING) {
         bool vp_focused = false;

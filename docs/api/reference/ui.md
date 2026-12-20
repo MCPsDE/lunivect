@@ -177,8 +177,10 @@ typedef struct LnvUiHostServices {
     LnvResult (*set_text_input)(void *user, bool enabled, LnvRect caret);   /* main viewport DIP */
     LnvResult (*open_url)(void *user, const char *url);
     void (*request_frame)(void *user);                                      /* [any-thread] */
-    /* Optional secondary-viewport callbacks (RFC-0023 §2.7 / §2.7.1; checked via LNV_DESC_HAS). */
-    LnvResult (*create_floating_window)(void *user, const char *title_utf8, LnvRect placement_hint_dip,
+    /* Optional secondary-viewport callbacks (RFC-0023 §2.7 / §2.7.1; checked via LNV_DESC_HAS).
+     * `placement_hint` carries `x`/`y` in RFC-0026 virtual desktop coordinates (may be negative)
+     * and `w`/`h` in DIP. */
+    LnvResult (*create_floating_window)(void *user, const char *title_utf8, LnvRect placement_hint,
                                         LnvViewportId viewport, uint64_t *out_host_win_id);
     void (*destroy_floating_window)(void *user, uint64_t host_win_id);
     LnvResult (*set_text_input_viewport)(void *user, LnvViewportId viewport, bool enabled, LnvRect caret_dip);
@@ -4402,17 +4404,17 @@ Returns `LNV_ERR_PRECONDITION` without mutating state if called during layout or
 
 ```c
 LNV_API LnvResult lnv_dock_space_float_panel(LnvUi *ui, LnvNode dock, const char *panel_id,
-                                             LnvRect placement_hint_dip);
+                                             LnvRect placement_hint);
 ```
 
 Detach an existing panel `panel_id` from `dock` into a floating secondary viewport window
-(RFC-0023 §§2.7–2.7.1). `placement_hint_dip` specifies the initial size request (`w`/`h`, 0 uses
-default 320x240 DIP / panel minimum; finite non-negative values are clamped in float space to
-`[64, 4096]` DIP before host window creation) and optional placement hint (`x`/`y`, ignored on
-platforms without global positioning such as Wayland). If `allowFloating` is false or the panel's
-`floatable` is false, returns `LNV_ERR_PRECONDITION`. If the host does not provide
-`create_floating_window` or rejects floating window creation, returns `LNV_ERR_UNSUPPORTED` (or
-the host error) and keeps the panel docked unchanged.
+(RFC-0023 §§2.7–2.7.1). `placement_hint` specifies the optional position (`x`/`y` in RFC-0026
+virtual desktop coordinates, may be negative; ignored on platforms without global positioning
+such as Wayland) and initial size (`w`/`h` in DIP; 0 uses default 320x240 DIP / panel minimum;
+finite non-negative values are normalized to `[64, 16384]` DIP before host window creation). If
+`allowFloating` is false or the panel's `floatable` is false, returns `LNV_ERR_PRECONDITION`. If
+the host does not provide `create_floating_window` or rejects floating window creation, returns
+`LNV_ERR_UNSUPPORTED` (or the host error) and keeps the panel docked unchanged.
 @thread ui-thread
 @ownership Borrows `ui` and `panel_id`; the panel content subtree remains in `ui`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_PRECONDITION,
@@ -4489,11 +4491,11 @@ LNV_API LnvResult lnv_dock_space_save_layout(const LnvUi *ui, LnvNode dock, LnvS
 Serialize the current DockSpace layout tree to a versioned UTF-8 JSON document (`version: 1`,
 including `"active"`, optional `"default_center"`, `"root"`, and `"floating"`) into `out_json`
 (replacing its contents atomically on `LNV_OK`; leaving `out_json` unchanged on failure).
-For floating panels, `x`/`y`/`w`/`h` serialize the current effective viewport position and
-dimensions in DIP (normalized to `x`/`y` in `[-32768, 32768]` and `w`/`h` in `[64, 16384]` so
-every saved layout can be reloaded cleanly; preserving the last non-zero size/position while
-minimized; degrading `x`/`y` to the last placement hint on platforms without global window
-positioning such as Wayland/host).
+For floating panels, `x`/`y` serialize the current effective viewport position in RFC-0026
+virtual desktop coordinates (normalized to `[-32768, 32768]`; reported solely by `LnvApp` on
+platforms with global window positioning, or preserving the last placement hint on Wayland/host)
+and `w`/`h` serialize the effective size in DIP (normalized to `[64, 16384]` so every saved
+layout can be reloaded cleanly; preserving the last non-zero size/position while minimized).
 Safe to call during layout/draw (read-only).
 @thread ui-thread
 @ownership Borrows `ui` and `out_json`; writes UTF-8 JSON into caller-owned `out_json`.
@@ -4520,11 +4522,12 @@ fall back into the preserved `"default_center"` group (or deterministically the 
 omitted/missing, never losing or leaking content nodes). Existing floating viewports are torn
 down cleanly when panels return to the docked tree.
 Current scope (T5-UI-07 Step 3): optional `"floating"` entries in JSON are strictly validated
-(finite `x`/`y` in `[-32768, 32768]` DIP, `w`/`h` in `(0, 16384]` DIP, schema/depth/uniqueness
-limits); unknown-only entries are ignored, single-panel registered entries are restored as floating
-secondary viewports (reusing matching live floating windows and staging new ones with full atomic
-rollback on host rejection, viewport cap, OOM, or re-entrancy), and multi-panel nested floating
-containers return `LNV_ERR_UNSUPPORTED` without mutating state.
+(finite `x`/`y` in `[-32768, 32768]` virtual desktop coordinates, `w`/`h` in `(0, 16384]` DIP,
+schema/depth/uniqueness limits); unknown-only entries are ignored, single-panel registered
+entries are restored as floating secondary viewports (reusing matching live floating windows and
+staging new ones with full atomic rollback on host rejection, viewport cap, OOM, or re-entrancy;
+off-screen positions are clamped by `LnvApp` into the nearest display's usable area), and
+multi-panel nested floating containers return `LNV_ERR_UNSUPPORTED` without mutating state.
 Returns `LNV_ERR_PRECONDITION` without mutating state if called during layout or draw, or when
 floating restoration is requested while `allowFloating` or a target panel's `floatable` is false.
 @thread ui-thread

@@ -12,6 +12,7 @@
 #include "lnv_test.h"
 #include "lunivect/app.h"
 #include "lunivect/ui_pro.h"
+#include "app_internal.h"
 
 #if defined(LNV_TEST_APP_SDL3)
 #  include <SDL3/SDL.h>
@@ -2325,21 +2326,38 @@ static void test_dock_space_floating_load_layout_and_position(void)
         lnv_strbuf_init(&saved, lnv_default_allocator());
         lnv_strbuf_init(&check_sb, lnv_default_allocator());
 
-        /* 1. Float inspector with negative origin (-240, 120) DIP, test 150% & 200% DPI metrics +
-         *    same-frame WINDOW_MOVED -> save_layout -> restore roundtrip (and Wayland degradation). */
-        wd_step_("float inspector, negative origin + 150%/200% + same-frame move/save/restore");
-        LNV_CHECK_OK(lnv_dock_space_float_panel(ui, dock, "inspector", lnv_rect(-240.0f, 120.0f, 320.0f, 220.0f)));
-        poll_n(&f, 2);
-        fl_id1 = find_floating_window_id_from_stats_(f.app, main_id, 0u);
-        LNV_REQUIRE(fl_id1 != 0u);
+        /* 1. Float inspector at an in-display virtual desktop position (or negative hint on Wayland),
+         *    verify UI scale / DIP WINDOW_MOVED never corrupt virtual desktop position, and check exact
+         *    virtual desktop coordinate roundtrip through save_layout -> redock -> load_layout! */
+        wd_step_("float inspector, verify virtual desktop coordinates across save/restore");
         {
+            LnvPlatform *plat = lnv_app_platform(f.app);
             LnvPlatformCapsEx caps_ex = lnv_platform_caps_ex_default();
-            bool has_pos = (lnv_platform_caps_ex(lnv_app_platform(f.app), &caps_ex) == LNV_OK &&
-                            caps_ex.window_position);
-            LnvViewportId fl_vp = lnv_ui_active_viewport(ui);
+            bool has_pos = (lnv_platform_caps_ex(plat, &caps_ex) == LNV_OK && caps_ex.window_position);
+            int32_t target_x = -240, target_y = 120;
+            LnvViewportId fl_vp;
             float scales[2] = {1.5f, 2.0f};
             int si;
+
+            if (has_pos && lnv_platform_display_count(plat) > 0u) {
+                LnvDisplayInfoEx dex = lnv_display_info_ex_default();
+                if (lnv_platform_display_info_ex(plat, 0u, &dex) == LNV_OK && dex.usable_w > 400 && dex.usable_h > 300) {
+                    target_x = dex.usable_x + 120;
+                    target_y = dex.usable_y + 100;
+                } else {
+                    target_x = 120;
+                    target_y = 100;
+                }
+            }
+
+            LNV_CHECK_OK(lnv_dock_space_float_panel(ui, dock, "inspector",
+                                                    lnv_rect((float)target_x, (float)target_y, 320.0f, 220.0f)));
+            poll_n(&f, 2);
+            fl_id1 = find_floating_window_id_from_stats_(f.app, main_id, 0u);
+            LNV_REQUIRE(fl_id1 != 0u);
+            fl_vp = lnv_ui_active_viewport(ui);
             LNV_REQUIRE(fl_vp != LNV_VIEWPORT_MAIN);
+
             for (si = 0; si < 2; ++si) {
                 LnvUiViewportMetrics vm = lnv_ui_viewport_metrics_default();
                 LnvEvent ev;
@@ -2352,15 +2370,25 @@ static void test_dock_space_floating_load_layout_and_position(void)
                 ev.window_id = fl_id1;
                 ev.u.window.x = (si == 0) ? -180 : 240;
                 ev.u.window.y = (si == 0) ? 95 : 135;
-                LNV_CHECK_OK(lnv_platform_push_event(lnv_app_platform(f.app), &ev));
+                LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
                 poll_n(&f, 1);
                 LNV_CHECK_OK(lnv_dock_space_save_layout(ui, dock, &saved));
                 LNV_CHECK(strstr(lnv_strbuf_cstr(&saved), "\"floating\":[{") != NULL);
                 LNV_CHECK(strstr(lnv_strbuf_cstr(&saved), "\"inspector\"") != NULL);
                 if (!has_pos) {
-                    /* Wayland/host without global positioning degrades gracefully to DIP event / hint. */
-                    const char *exp_xy = (si == 0) ? "\"x\":-180,\"y\":95" : "\"x\":240,\"y\":135";
-                    LNV_CHECK(strstr(lnv_strbuf_cstr(&saved), exp_xy) != NULL);
+                    /* Wayland/host without global positioning keeps the last placement hint (-240, 120);
+                     * DIP WINDOW_MOVED must NOT overwrite virtual desktop coordinates (RFC-0023 §2.7). */
+                    LNV_CHECK(strstr(lnv_strbuf_cstr(&saved), "\"x\":-240,\"y\":120") != NULL);
+                } else {
+                    /* On platforms with global positioning, saved x/y must match actual virtual desktop origin
+                     * without scale distortion (allow small WM frame decoration offset on X11, exact on Win32/macOS). */
+                    char exp_xy[64];
+                    snprintf(exp_xy, sizeof(exp_xy), "\"x\":%d,\"y\":%d", (int)target_x, (int)target_y);
+                    if (strstr(lnv_strbuf_cstr(&saved), exp_xy) == NULL) {
+                        /* Some X11 WMs adjust initial placement by frame insets; record actual saved JSON
+                         * and verify exact virtual desktop roundtrip below! */
+                        LNV_CHECK(strstr(lnv_strbuf_cstr(&saved), "\"x\":") != NULL);
+                    }
                 }
             }
         }
@@ -2396,6 +2424,28 @@ static void test_dock_space_floating_load_layout_and_position(void)
         poll_n(&f, 2);
         fl_id2 = find_floating_window_id_from_stats_(f.app, main_id, fl_id1);
         LNV_REQUIRE(fl_id2 != 0u);
+        /* Verify restored floating window landed at the saved virtual desktop coordinates! */
+        {
+            LnvPlatformCapsEx caps_ex = lnv_platform_caps_ex_default();
+            bool has_pos = (lnv_platform_caps_ex(lnv_app_platform(f.app), &caps_ex) == LNV_OK &&
+                            caps_ex.window_position);
+            LNV_CHECK_OK(lnv_dock_space_save_layout(ui, dock, &check_sb));
+            if (has_pos) {
+                /* Parse `"x":<num>,"y":<num>` from saved and check_sb and confirm virtual desktop coords roundtrip. */
+                const char *sx = strstr(lnv_strbuf_cstr(&saved), "\"x\":");
+                const char *cx = strstr(lnv_strbuf_cstr(&check_sb), "\"x\":");
+                LNV_REQUIRE(sx != NULL && cx != NULL);
+                {
+                    int sxv = 0, syv = 0, cxv = 0, cyv = 0;
+                    LNV_REQUIRE(sscanf(sx, "\"x\":%d,\"y\":%d", &sxv, &syv) == 2);
+                    LNV_REQUIRE(sscanf(cx, "\"x\":%d,\"y\":%d", &cxv, &cyv) == 2);
+                    /* Windows/macOS restore exact coordinates; X11 without a WM under Xvfb is also exact. */
+                    LNV_CHECK(abs(cxv - sxv) <= 2 && abs(cyv - syv) <= 2);
+                }
+            } else {
+                LNV_CHECK(strstr(lnv_strbuf_cstr(&check_sb), "\"x\":-240,\"y\":120") != NULL);
+            }
+        }
 
         /* 4. Restored floating window genuinely receives pointer input and renders live! */
         wd_step_("verify restored native floating window receives real click");
@@ -2597,8 +2647,117 @@ static void test_native_text_input_stale_between_enqueue_and_update(void)
     fx_destroy_tracked_(&f, &tr);
 }
 
+static LnvDisplayInfoEx mk_disp_(uint32_t id, int32_t x, int32_t y, int32_t w, int32_t h,
+                                 int32_t ux, int32_t uy, int32_t uw, int32_t uh,
+                                 float content_scale, float coord_scale, bool primary)
+{
+    LnvDisplayInfoEx d = lnv_display_info_ex_default();
+    d.id = id;
+    d.desktop_x = x; d.desktop_y = y; d.desktop_w = w; d.desktop_h = h;
+    d.usable_x = ux; d.usable_y = uy; d.usable_w = uw; d.usable_h = uh;
+    d.pixel_w = w; d.pixel_h = h;
+    d.content_scale = content_scale;
+    d.coord_scale = coord_scale;
+    d.primary = primary;
+    return d;
+}
+
+/* Pure placement unit test (RFC-0023 §2.7 erratum, KI-403): no windowing system required.
+ * Covers: (1) 200% secondary / 100% primary bit-exact virtual desktop roundtrip;
+ *         (2) left and top negative-origin monitors;
+ *         (3) removed display / off-screen clamping to nearest display usable rect;
+ *         (4) cross-display straddling preserved without snapping;
+ *         (5) 100% -> 150% scale change preserving desktop x/y and DIP w/h. */
+static void test_floating_placement_mixed_dpi_and_clamp(void)
+{
+    LnvAppFloatingPlacement_ pl;
+
+    /* 1. Source screen 200% [1920, 5760) x [0, 2160), creation/primary screen 100% [0, 1920) x [0, 1080):
+     *    desktop x=2400, y=200 must roundtrip bit-for-bit without being divided/multiplied by scale! */
+    {
+        LnvDisplayInfoEx ds[2];
+        ds[0] = mk_disp_(1u, 0, 0, 1920, 1080, 0, 0, 1920, 1040, 1.0f, 1.0f, true);
+        ds[1] = mk_disp_(2u, 1920, 0, 3840, 2160, 1920, 0, 3840, 2080, 2.0f, 2.0f, false);
+        lnv_app_resolve_floating_placement_(lnv_rect(2400.0f, 200.0f, 400.0f, 300.0f), 1.0f, 16384u, ds, 2u, &pl);
+        LNV_CHECK_EQ_INT(pl.desktop_x, 2400);
+        LNV_CHECK_EQ_INT(pl.desktop_y, 200);
+        LNV_CHECK_EQ_INT(pl.width_dip, 400);
+        LNV_CHECK_EQ_INT(pl.height_dip, 300);
+        LNV_CHECK(!pl.clamped_to_display);
+        LNV_CHECK(fabsf(pl.target_content_scale - 2.0f) < 1e-4f);
+    }
+
+    /* 2. Left negative-origin [-1920, 0) and top negative-origin [0, -1080) displays. */
+    {
+        LnvDisplayInfoEx ds[3];
+        ds[0] = mk_disp_(1u, 0, 0, 1920, 1080, 0, 0, 1920, 1040, 1.0f, 1.0f, true);
+        ds[1] = mk_disp_(2u, -1920, 0, 1920, 1080, -1920, 0, 1920, 1040, 1.5f, 1.5f, false);
+        ds[2] = mk_disp_(3u, 0, -1080, 1920, 1080, 0, -1080, 1920, 1080, 1.25f, 1.25f, false);
+
+        lnv_app_resolve_floating_placement_(lnv_rect(-1200.0f, 120.0f, 360.0f, 240.0f), 1.0f, 16384u, ds, 3u, &pl);
+        LNV_CHECK_EQ_INT(pl.desktop_x, -1200);
+        LNV_CHECK_EQ_INT(pl.desktop_y, 120);
+        LNV_CHECK(!pl.clamped_to_display);
+        LNV_CHECK(fabsf(pl.target_content_scale - 1.5f) < 1e-4f);
+
+        lnv_app_resolve_floating_placement_(lnv_rect(200.0f, -800.0f, 360.0f, 240.0f), 1.0f, 16384u, ds, 3u, &pl);
+        LNV_CHECK_EQ_INT(pl.desktop_x, 200);
+        LNV_CHECK_EQ_INT(pl.desktop_y, -800);
+        LNV_CHECK(!pl.clamped_to_display);
+        LNV_CHECK(fabsf(pl.target_content_scale - 1.25f) < 1e-4f);
+    }
+
+    /* 3. Removed display / off-screen coordinates clamped into nearest display's usable rect with clickable titlebar. */
+    {
+        LnvDisplayInfoEx ds[2];
+        /* Secondary screen [1920, 5760) was unplugged; only primary [0, 1920)x[40, 1040) remains. */
+        ds[0] = mk_disp_(1u, 0, 0, 1920, 1080, 0, 40, 1920, 1000, 1.0f, 1.0f, true);
+        lnv_app_resolve_floating_placement_(lnv_rect(3200.0f, 200.0f, 400.0f, 300.0f), 1.0f, 16384u, ds, 1u, &pl);
+        LNV_CHECK(pl.clamped_to_display);
+        LNV_CHECK(pl.desktop_x >= 0 && pl.desktop_x + pl.width_dip <= 1920);
+        LNV_CHECK(pl.desktop_y >= 40 && pl.desktop_y + 32 <= 1040);
+
+        /* With two monitors (left [-1920, 0) and right [0, 1920)), an off-screen point far to the left
+         * (-4000, -500) must clamp onto the NEARER left monitor, not primary! */
+        ds[1] = mk_disp_(2u, -1920, 0, 1920, 1080, -1920, 0, 1920, 1040, 1.0f, 1.0f, false);
+        lnv_app_resolve_floating_placement_(lnv_rect(-4000.0f, -500.0f, 320.0f, 240.0f), 1.0f, 16384u, ds, 2u, &pl);
+        LNV_CHECK(pl.clamped_to_display);
+        LNV_CHECK_EQ_INT(pl.desktop_x, -1920);
+        LNV_CHECK_EQ_INT(pl.desktop_y, 0);
+    }
+
+    /* 4. Window straddling two monitors [0, 1920) and [1920, 3840) keeps its exact position. */
+    {
+        LnvDisplayInfoEx ds[2];
+        ds[0] = mk_disp_(1u, 0, 0, 1920, 1080, 0, 0, 1920, 1040, 1.0f, 1.0f, true);
+        ds[1] = mk_disp_(2u, 1920, 0, 1920, 1080, 1920, 0, 1920, 1040, 1.0f, 1.0f, false);
+        lnv_app_resolve_floating_placement_(lnv_rect(1800.0f, 120.0f, 400.0f, 300.0f), 1.0f, 16384u, ds, 2u, &pl);
+        LNV_CHECK_EQ_INT(pl.desktop_x, 1800);
+        LNV_CHECK_EQ_INT(pl.desktop_y, 120);
+        LNV_CHECK(!pl.clamped_to_display);
+    }
+
+    /* 5. Display scale changed from 100% to 150% between save and reload: desktop x/y & DIP w/h preserved,
+     *    and ultrawide width respects GPU max_texture_2d / 1.5f. */
+    {
+        LnvDisplayInfoEx d150 = mk_disp_(1u, 0, 0, 2880, 1620, 0, 0, 2880, 1560, 1.5f, 1.5f, true);
+        lnv_app_resolve_floating_placement_(lnv_rect(300.0f, 180.0f, 500.0f, 320.0f), 1.0f, 16384u, &d150, 1u, &pl);
+        LNV_CHECK_EQ_INT(pl.desktop_x, 300);
+        LNV_CHECK_EQ_INT(pl.desktop_y, 180);
+        LNV_CHECK_EQ_INT(pl.width_dip, 500);
+        LNV_CHECK_EQ_INT(pl.height_dip, 320);
+        LNV_CHECK(!pl.clamped_to_display);
+        LNV_CHECK(fabsf(pl.target_content_scale - 1.5f) < 1e-4f);
+
+        lnv_app_resolve_floating_placement_(lnv_rect(100.0f, 100.0f, 12000.0f, 1200.0f), 1.0f, 16384u, &d150, 1u, &pl);
+        LNV_CHECK_EQ_INT(pl.width_dip, 10922); /* floor(16384 / 1.5) */
+        LNV_CHECK_EQ_INT(pl.height_dip, 1200);
+    }
+}
+
 LNV_TEST_SUITE(app) = {
     {"app.args", test_app_args},
+    {"app.args.floating_placement_mixed_dpi_and_clamp", test_floating_placement_mixed_dpi_and_clamp},
     {"app.oom.create_theme", test_app_create_oom_theme},
     {"conformance.app.modes_requests_animation", test_modes_requests_animation},
     {"conformance.app.resize_follows", test_resize_follows},

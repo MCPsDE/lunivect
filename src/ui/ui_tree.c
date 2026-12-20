@@ -1811,7 +1811,7 @@ static LnvViewportId lnv_ui_alloc_viewport_id_(LnvUi *ui)
     return LNV_VIEWPORT_MAIN;
 }
 
-LnvResult lnv_ui_viewport_create_(LnvUi *ui, LnvNode root_node, const char *title_utf8, LnvRect placement_hint_dip,
+LnvResult lnv_ui_viewport_create_(LnvUi *ui, LnvNode root_node, const char *title_utf8, LnvRect placement_hint,
                                   const LnvUiViewportMetrics *initial_metrics, LnvViewportId *out_viewport)
 {
     LnvUiNode_ *rn;
@@ -1831,10 +1831,10 @@ LnvResult lnv_ui_viewport_create_(LnvUi *ui, LnvNode root_node, const char *titl
         return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION,
                             "lnv_ui_viewport_create_: cannot create viewport while UI is destroying");
     }
-    if (!isfinite(placement_hint_dip.x) || !isfinite(placement_hint_dip.y) ||
-        !isfinite(placement_hint_dip.w) || !isfinite(placement_hint_dip.h) ||
-        placement_hint_dip.w < 0.0f || placement_hint_dip.h < 0.0f) {
-        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_viewport_create_: invalid placement_hint_dip");
+    if (!isfinite(placement_hint.x) || !isfinite(placement_hint.y) ||
+        !isfinite(placement_hint.w) || !isfinite(placement_hint.h) ||
+        placement_hint.w < 0.0f || placement_hint.h < 0.0f) {
+        return lnv_ui_fail_(ui, LNV_ERR_INVALID_ARGUMENT, "lnv_ui_viewport_create_: invalid placement_hint");
     }
     if (ui->has_host && ui->host.create_floating_window != NULL && ui->host.destroy_floating_window == NULL) {
         return lnv_ui_fail_(ui, LNV_ERR_PRECONDITION,
@@ -1853,8 +1853,8 @@ LnvResult lnv_ui_viewport_create_(LnvUi *ui, LnvNode root_node, const char *titl
         m = *initial_metrics;
         m.size = (uint32_t)sizeof(LnvUiViewportMetrics);
     } else {
-        m.width = placement_hint_dip.w;
-        m.height = placement_hint_dip.h;
+        m.width = placement_hint.w;
+        m.height = placement_hint.h;
         m.content_scale = (ui->has_frame && ui->frame.content_scale > 0.0f) ? ui->frame.content_scale : 1.0f;
     }
 
@@ -1913,7 +1913,7 @@ LnvResult lnv_ui_viewport_create_(LnvUi *ui, LnvNode root_node, const char *titl
         ui->pending_vp_count++;
         ui->callback_depth++;
         r = ui->host.create_floating_window(ui->host.user, title_utf8 != NULL ? title_utf8 : "",
-                                            placement_hint_dip, candidate_id, &host_win_id);
+                                            placement_hint, candidate_id, &host_win_id);
         ui->callback_depth--;
         for (pi = ui->pending_vp_count; pi > 0u; --pi) {
             if (ui->pending_vp_ids[pi - 1u] == candidate_id) {
@@ -2117,48 +2117,24 @@ static void lnv_ui_viewport_release_pending_(LnvUi *ui, LnvViewportId candidate_
     }
 }
 
-void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float x_dip, float y_dip)
+void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float desktop_x, float desktop_y)
 {
     LnvUiViewport_ *slot;
     if (ui == NULL || viewport == LNV_VIEWPORT_MAIN) return;
-    if (!isfinite(x_dip) || !isfinite(y_dip)) return;
-    if (x_dip < -32768.0f) x_dip = -32768.0f;
-    else if (x_dip > 32768.0f) x_dip = 32768.0f;
-    if (y_dip < -32768.0f) y_dip = -32768.0f;
-    else if (y_dip > 32768.0f) y_dip = 32768.0f;
+    if (!isfinite(desktop_x) || !isfinite(desktop_y)) return;
+    if (desktop_x < -32768.0f) desktop_x = -32768.0f;
+    else if (desktop_x > 32768.0f) desktop_x = 32768.0f;
+    if (desktop_y < -32768.0f) desktop_y = -32768.0f;
+    else if (desktop_y > 32768.0f) desktop_y = 32768.0f;
     slot = lnv_ui_viewport_find_(ui, viewport);
     if (slot == NULL) return;
     slot->has_effective_pos = true;
-    slot->last_pos_x = x_dip;
-    slot->last_pos_y = y_dip;
-    slot->last_applied_pos_seq = ++ui->vp_pos_ev_seq;
-}
-
-void lnv_ui_viewport_set_position_from_event_(LnvUi *ui, LnvViewportId viewport, float x_dip, float y_dip,
-                                              uint64_t ev_pos_seq)
-{
-    LnvUiViewport_ *slot;
-    if (ui == NULL || viewport == LNV_VIEWPORT_MAIN) return;
-    if (!isfinite(x_dip) || !isfinite(y_dip)) return;
-    slot = lnv_ui_viewport_find_(ui, viewport);
-    if (slot == NULL) return;
-    /* Drop stale queued WINDOW_MOVED superseded by a newer authoritative query/move (KI-184),
-     * and ignore move events while minimized (0x0 metrics) so OS minimized sentinels cannot
-     * clobber the last valid floating position. */
-    if (ev_pos_seq <= slot->last_applied_pos_seq) return;
-    if (slot->metrics.width <= 0.0f || slot->metrics.height <= 0.0f) return;
-    if (x_dip < -32768.0f) x_dip = -32768.0f;
-    else if (x_dip > 32768.0f) x_dip = 32768.0f;
-    if (y_dip < -32768.0f) y_dip = -32768.0f;
-    else if (y_dip > 32768.0f) y_dip = 32768.0f;
-    slot->has_effective_pos = true;
-    slot->last_pos_x = x_dip;
-    slot->last_pos_y = y_dip;
-    slot->last_applied_pos_seq = ev_pos_seq;
+    slot->last_pos_x = desktop_x;
+    slot->last_pos_y = desktop_y;
 }
 
 LnvResult lnv_ui_viewport_stage_create_(LnvUi *ui, LnvNode root_node, bool allow_existing_vp_root,
-                                        const char *title_utf8, LnvRect placement_hint_dip,
+                                        uint32_t retiring_slots, const char *title_utf8, LnvRect placement_hint,
                                         LnvUiViewportStaged_ *out_staged)
 {
     LnvUiNode_ *rn;
@@ -2171,12 +2147,13 @@ LnvResult lnv_ui_viewport_stage_create_(LnvUi *ui, LnvNode root_node, bool allow
 
     LNV_VERIFY_ARG(ui != NULL && out_staged != NULL);
     memset(out_staged, 0, sizeof(*out_staged));
+    out_staged->commit_slot = LNV_UI_MAX_VIEWPORTS;
     r = lnv_ui_check_mutable_(ui, "lnv_ui_viewport_stage_create_");
     if (r != LNV_OK) return r;
     if (ui->ui_destroying) return LNV_ERR_PRECONDITION;
-    if (!isfinite(placement_hint_dip.x) || !isfinite(placement_hint_dip.y) ||
-        !isfinite(placement_hint_dip.w) || !isfinite(placement_hint_dip.h) ||
-        placement_hint_dip.w < 0.0f || placement_hint_dip.h < 0.0f) {
+    if (!isfinite(placement_hint.x) || !isfinite(placement_hint.y) ||
+        !isfinite(placement_hint.w) || !isfinite(placement_hint.h) ||
+        placement_hint.w < 0.0f || placement_hint.h < 0.0f) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
     if (!ui->has_host || ui->host.create_floating_window == NULL) {
@@ -2192,8 +2169,8 @@ LnvResult lnv_ui_viewport_stage_create_(LnvUi *ui, LnvNode root_node, bool allow
         }
     }
 
-    m.width = placement_hint_dip.w;
-    m.height = placement_hint_dip.h;
+    m.width = placement_hint.w;
+    m.height = placement_hint.h;
     m.content_scale = (ui->has_frame && ui->frame.content_scale > 0.0f) ? ui->frame.content_scale : 1.0f;
 
     rn = lnv_ui_get_node_(ui, root_node);
@@ -2201,7 +2178,8 @@ LnvResult lnv_ui_viewport_stage_create_(LnvUi *ui, LnvNode root_node, bool allow
     if (lnv_ui_node_in_teardown_(ui, root_node)) return LNV_ERR_PRECONDITION;
     if ((rn->flags & (LNV_UI_NODE_FLAG_ROOT | LNV_UI_NODE_FLAG_POPUP_ROOT)) != 0u) return LNV_ERR_PRECONDITION;
     if (!allow_existing_vp_root && (rn->flags & LNV_UI_NODE_FLAG_VIEWPORT_ROOT) != 0u) return LNV_ERR_PRECONDITION;
-    if (ui->viewport_count + ui->pending_vp_count >= LNV_UI_MAX_VIEWPORTS) {
+    if (ui->pending_vp_count >= LNV_UI_MAX_VIEWPORTS * 2u ||
+        ui->viewport_count + ui->pending_vp_count >= LNV_UI_MAX_VIEWPORTS + retiring_slots) {
         return LNV_ERR_LIMIT_EXCEEDED;
     }
     for (i = 0u; i < LNV_UI_MAX_VIEWPORTS; ++i) {
@@ -2224,14 +2202,14 @@ LnvResult lnv_ui_viewport_stage_create_(LnvUi *ui, LnvNode root_node, bool allow
     if (candidate_id == LNV_VIEWPORT_MAIN) return LNV_ERR_LIMIT_EXCEEDED;
 
     /* Reserve capacity & candidate root across the ENTIRE staging batch (released ONLY by
-     * lnv_ui_viewport_stage_abort_ or lnv_ui_viewport_stage_commit_; KI-184). */
+     * lnv_ui_viewport_stage_abort_ or lnv_ui_viewport_stage_commit_; KI-184 / KI-403). */
     ui->pending_vp_roots[ui->pending_vp_count] = root_node;
     ui->pending_vp_ids[ui->pending_vp_count] = candidate_id;
     ui->pending_vp_count++;
 
     ui->callback_depth++;
     r = ui->host.create_floating_window(ui->host.user, title_utf8 != NULL ? title_utf8 : "",
-                                        placement_hint_dip, candidate_id, &host_win_id);
+                                        placement_hint, candidate_id, &host_win_id);
     ui->callback_depth--;
     if (ui->callback_depth == 0u && !ui->in_update) {
         lnv_ui_flush_deferred_destroys_(ui);
@@ -2263,9 +2241,10 @@ LnvResult lnv_ui_viewport_stage_create_(LnvUi *ui, LnvNode root_node, bool allow
     out_staged->id = candidate_id;
     out_staged->root = root_node;
     out_staged->metrics = m;
-    out_staged->hint_rect = placement_hint_dip;
+    out_staged->hint_rect = placement_hint;
     out_staged->host_win_id = host_win_id;
     out_staged->has_host_win = has_host_win;
+    out_staged->commit_slot = LNV_UI_MAX_VIEWPORTS;
     return LNV_OK;
 }
 
@@ -2364,35 +2343,31 @@ bool lnv_ui_viewport_detach_no_callbacks_(LnvUi *ui, LnvViewportId viewport, Lnv
     return true;
 }
 
-bool lnv_ui_viewport_stage_commit_(LnvUi *ui, LnvUiViewportStaged_ *staged)
+void lnv_ui_viewport_stage_commit_(LnvUi *ui, LnvUiViewportStaged_ *staged)
 {
-    uint32_t i, free_idx = LNV_UI_MAX_VIEWPORTS;
+    uint32_t slot_idx;
     LnvUiNode_ *rn;
-    if (ui == NULL || staged == NULL || !staged->active) return false;
+    LNV_ASSERT(ui != NULL && staged != NULL && staged->active);
+    slot_idx = staged->commit_slot;
+    LNV_ASSERT(slot_idx < LNV_UI_MAX_VIEWPORTS && !ui->viewports[slot_idx].active);
+    LNV_ASSERT(ui->viewport_count < LNV_UI_MAX_VIEWPORTS);
     rn = lnv_ui_get_node_(ui, staged->root);
-    if (rn == NULL || ui->viewport_count >= LNV_UI_MAX_VIEWPORTS) return false;
-    for (i = 0u; i < LNV_UI_MAX_VIEWPORTS; ++i) {
-        if (!ui->viewports[i].active) {
-            free_idx = i;
-            break;
-        }
-    }
-    if (free_idx == LNV_UI_MAX_VIEWPORTS) return false;
+    LNV_ASSERT(rn != NULL);
 
     lnv_ui_viewport_release_pending_(ui, staged->id);
-    memset(&ui->viewports[free_idx], 0, sizeof(LnvUiViewport_));
-    ui->viewports[free_idx].active = true;
-    ui->viewports[free_idx].id = staged->id;
-    ui->viewports[free_idx].root = staged->root;
-    ui->viewports[free_idx].metrics = staged->metrics;
+    memset(&ui->viewports[slot_idx], 0, sizeof(LnvUiViewport_));
+    ui->viewports[slot_idx].active = true;
+    ui->viewports[slot_idx].id = staged->id;
+    ui->viewports[slot_idx].root = staged->root;
+    ui->viewports[slot_idx].metrics = staged->metrics;
     if (staged->metrics.width > 0.0f && staged->metrics.height > 0.0f) {
-        ui->viewports[free_idx].last_nonzero_w = staged->metrics.width;
-        ui->viewports[free_idx].last_nonzero_h = staged->metrics.height;
+        ui->viewports[slot_idx].last_nonzero_w = staged->metrics.width;
+        ui->viewports[slot_idx].last_nonzero_h = staged->metrics.height;
     }
-    ui->viewports[free_idx].last_layout_scale = 0.0f;
-    ui->viewports[free_idx].dirty = LNV_UI_DIRTY_ALL;
-    ui->viewports[free_idx].host_win_id = staged->host_win_id;
-    ui->viewports[free_idx].has_host_win = staged->has_host_win;
+    ui->viewports[slot_idx].last_layout_scale = 0.0f;
+    ui->viewports[slot_idx].dirty = LNV_UI_DIRTY_ALL;
+    ui->viewports[slot_idx].host_win_id = staged->host_win_id;
+    ui->viewports[slot_idx].has_host_win = staged->has_host_win;
     ui->viewport_count++;
 
     rn->flags |= (uint16_t)LNV_UI_NODE_FLAG_VIEWPORT_ROOT;
@@ -2405,7 +2380,6 @@ bool lnv_ui_viewport_stage_commit_(LnvUi *ui, LnvUiViewportStaged_ *staged)
         }
     }
     memset(staged, 0, sizeof(*staged));
-    return true;
 }
 
 void lnv_ui_viewport_finalize_detached_(LnvUi *ui, const LnvUiViewportDetached_ *detached, bool notify_host)

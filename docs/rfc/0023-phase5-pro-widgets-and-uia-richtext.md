@@ -505,7 +505,7 @@
     - `@thread ui-thread`；`@ownership` 借用 `ui` 与 `panel_id`，移除面板并销毁其内容节点及关联浮动视口；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_NOT_FOUND`、`LNV_ERR_PRECONDITION`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_WRONG_THREAD`。
   - `LnvResult lnv_dock_space_activate_panel(LnvUi *ui, LnvNode dock, const char *panel_id)`
     - `@thread ui-thread`；`@ownership` 借用 `ui` 与 `panel_id`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_NOT_FOUND`、`LNV_ERR_PRECONDITION`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_WRONG_THREAD`。
-  - `LnvResult lnv_dock_space_float_panel(LnvUi *ui, LnvNode dock, const char *panel_id, LnvRect placement_hint_dip)`（`placement_hint_dip` 宽高作为初始尺寸请求，`x/y` 为可选放置提示；宿主未提供或拒绝浮动窗时返回 `LNV_ERR_UNSUPPORTED` 且面板保持原停靠位置）
+  - `LnvResult lnv_dock_space_float_panel(LnvUi *ui, LnvNode dock, const char *panel_id, LnvRect placement_hint)`（`placement_hint` 中 `x`/`y` 为 `RFC-0026` §2.2 虚拟桌面坐标［可为负；无全局定位平台如 Wayland/host 忽略］、`w`/`h` 为初始 DIP 尺寸请求；宿主未提供或拒绝浮动窗时返回 `LNV_ERR_UNSUPPORTED` 且面板保持原停靠位置）
     - `@thread ui-thread`；`@ownership` 借用 `ui` 与 `panel_id`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_NOT_FOUND`、`LNV_ERR_PRECONDITION`、`LNV_ERR_UNSUPPORTED`、`LNV_ERR_LIMIT_EXCEEDED`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_OUT_OF_MEMORY`、`LNV_ERR_WRONG_THREAD`。
   - `LnvResult lnv_dock_space_dock_panel(LnvUi *ui, LnvNode dock, const char *panel_id, const char *anchor_panel_id, LnvDockDropZone zone, float split_ratio)`（将已存在的停靠面板或浮动面板重新停靠/拖回至 `anchor_panel_id`；`anchor_panel_id == NULL` 指向默认中心组，主停靠树为空时创建首组，非 `NULL` 且找不到对应已注册面板时返回 `LNV_ERR_NOT_FOUND`；失败时面板保持原停靠或浮动状态不变）
     - `@thread ui-thread`；`@ownership` 借用 `ui`、`panel_id`、`anchor_panel_id`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_NOT_FOUND`、`LNV_ERR_PRECONDITION`、`LNV_ERR_LIMIT_EXCEEDED`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_OUT_OF_MEMORY`、`LNV_ERR_WRONG_THREAD`。
@@ -532,10 +532,13 @@
   - **容错与原子性**：反序列化先在临时布局结构中完整解析并校验（含未知 `version` 拒绝、NaN/Inf/越界比例拒绝、重复键与重复 `panel_id` 拒绝），校验全部通过后再原子替换当前布局；若布局中引用已不存在的面板则忽略，若当前已注册面板未出现在布局中则回落到默认中心组（绝不丢失或泄漏内容 `LnvNode`）；解析失败时当前布局原样保持不变并返回 `LNV_ERR_INVALID_DATA`。
 - **多窗口浮动宿主协调、节点归属与跨平台定位降级（Revision 2 修订，见 §7.2 `Rev-OQ-1`）**：
   - **节点归属（解决 `LnvNode` 绑定单 `LnvUi` 的限制）**：按 §7.2 `Rev-OQ-1` 推荐方案 A，浮动面板的 `LnvNode` 子树始终保留在主 `LnvUi` 内（保持数据绑定、命令作用域、主题与句柄零迁移），由 `LnvUi` 新增次级视口布局/绘制/事件入口（以 `uint64_t viewport_id` 区分，主窗口为 `0`），不再构造独立 `sub_ui`；
-  - **跨平台窗口定位降级（Wayland / 嵌入 `host` 后端）**：Wayland `xdg_toplevel` 与 SDL3（`SDL_SetWindowPosition`）不支持顶层窗口自定位，且嵌入式 `host` 后端不具备多窗口能力。因此 `placement_hint_dip` 的 `x`/`y` 仅为可选放置提示（Wayland 仅采纳 `w`/`h` 并忽略坐标；同步在 `T5-UI-07` 为 `LnvPlatformWindowDesc` 尾部按 `LNV_DESC_HAS` 扩展可选 `has_position_hint` / `x_dip` / `y_dip` 提示字段）；当宿主未提供 `create_floating_window` 或其返回 `LNV_ERR_UNSUPPORTED` 时，浮动功能安全降级为禁用（`lnv_dock_space_float_panel` 返回 `LNV_ERR_UNSUPPORTED`，拖拽保持在主窗口内停靠）；
+  - **浮动窗口坐标单位与跨平台降级（2026-12-20 勘误，Claude 定案，PR #318）**：
+    - 布局 JSON `"floating"` 条目的 `x`/`y`、`lnv_dock_space_float_panel` 与 `LnvUiHostServices::create_floating_window` 的 `placement_hint.x`/`y` 统一为 **`RFC-0026` §2.2 虚拟桌面坐标**（与 `lnv_platform_window_get_position`/`set_position`、`client_to_desktop` 同一空间，可为负），`w`/`h` 仍为 **DIP**；`LnvApp` 保存与恢复时直接读写虚拟桌面坐标，不做比例乘除，若移动后窗口 `content_scale` 变化则按 DIP 重新应用 `w`/`h`；
+    - 次级视口位置仅由 `LnvApp` 通过内部接口上报，`LNV_EVENT_WINDOW_MOVED` 携带 DIP 坐标、不用于更新次级视口桌面位置；屏幕移除或提示坐标落在所有屏外时，`LnvApp` 将其拉回最近一块显示器的 `usable_*` 区域内以保证标题栏可点到；跨两块屏摆放且标题栏可点到的窗口保持原坐标不变；
+    - **Wayland / 嵌入 `host` 后端降级**：无全局定位能力时，`placement_hint` 的 `x`/`y` 仅保留为最后一次提示值，`w`/`h` 正常生效；当宿主未提供 `create_floating_window` 或其返回 `LNV_ERR_UNSUPPORTED` 时，浮动功能安全降级为禁用（`lnv_dock_space_float_panel` 返回 `LNV_ERR_UNSUPPORTED`，拖拽保持在主窗口内停靠）；
   - 在 `LnvUiHostServices`（`include/lunivect/ui.h:89`，首字段 `uint32_t size`）末尾按 `RFC-0021` 追加三个可选回调（经 `LNV_DESC_HAS` 判定，旧宿主传 `NULL` 时安全退化为仅限单窗口停靠与主视口 IME，符合 `RFC-0021` §4.2）：
   ```c
-  LnvResult (*create_floating_window)(void *user, const char *title_utf8, LnvRect placement_hint_dip,
+  LnvResult (*create_floating_window)(void *user, const char *title_utf8, LnvRect placement_hint,
                                       LnvViewportId viewport, uint64_t *out_host_win_id);
   void (*destroy_floating_window)(void *user, uint64_t host_win_id);
   LnvResult (*set_text_input_viewport)(void *user, LnvViewportId viewport, bool enabled, LnvRect caret_dip);
