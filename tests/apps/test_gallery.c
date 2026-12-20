@@ -49,39 +49,52 @@ typedef struct GalGoldenCase {
     bool focus_input;
     uint32_t open_overlay; /* 0=none, 1=open Menu, 2=open modal Dialog */
     bool rtl;
-    bool select_pro_pgrid;
+    uint32_t pro_focus_mode; /* 0=none, 1=PropertyGrid Tab+Down, 2=TreeView Tab+Down, 3=TableView Tab+Down */
 } GalGoldenCase;
 
 static const GalGoldenCase g_gal_golden_cases[] = {
-    {"gallery_overview_100", LNV_GAL_PAGE_OVERVIEW, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u, false, false},
-    {"gallery_buttons_100", LNV_GAL_PAGE_BUTTONS, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u, false, false},
-    {"gallery_selection_100", LNV_GAL_PAGE_SELECTION, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u, false, false},
-    {"gallery_range_100", LNV_GAL_PAGE_RANGE, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u, false, false},
-    {"gallery_input_100", LNV_GAL_PAGE_INPUT, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, true, 0u, false, false},
-    {"gallery_media_100", LNV_GAL_PAGE_MEDIA, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u, false, false},
-    {"gallery_text_100", LNV_GAL_PAGE_TEXT, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u, false, false},
-    {"gallery_dpi_theme_100", LNV_GAL_PAGE_DPI_THEME, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u, false, false},
-    {"gallery_dpi_theme_150", LNV_GAL_PAGE_DPI_THEME, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.5f, false, 0u, false, false},
-    {"gallery_buttons_dark_100", LNV_GAL_PAGE_BUTTONS, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_COMPACT, 1.0f, false, 0u, false, false},
+    {"gallery_overview_100", LNV_GAL_PAGE_OVERVIEW, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u, false, 0u},
+    {"gallery_buttons_100", LNV_GAL_PAGE_BUTTONS, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u, false, 0u},
+    {"gallery_selection_100", LNV_GAL_PAGE_SELECTION, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u, false, 0u},
+    {"gallery_range_100", LNV_GAL_PAGE_RANGE, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u, false, 0u},
+    {"gallery_input_100", LNV_GAL_PAGE_INPUT, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, true, 0u, false, 0u},
+    {"gallery_media_100", LNV_GAL_PAGE_MEDIA, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u, false, 0u},
+    {"gallery_text_100", LNV_GAL_PAGE_TEXT, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u, false, 0u},
+    {"gallery_dpi_theme_100", LNV_GAL_PAGE_DPI_THEME, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u, false, 0u},
+    {"gallery_dpi_theme_150", LNV_GAL_PAGE_DPI_THEME, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.5f, false, 0u, false, 0u},
+    {"gallery_buttons_dark_100", LNV_GAL_PAGE_BUTTONS, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_COMPACT, 1.0f, false, 0u, false, 0u},
     {"gallery_selection_hc_100", LNV_GAL_PAGE_SELECTION, LNV_BUILTIN_THEME_HIGH_CONTRAST, LNV_DENSITY_COMFORTABLE,
-     1.0f, false, 0u, false, false},
-    {"gallery_extended_100", LNV_GAL_PAGE_EXTENDED, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u, false, false},
-    {"gallery_extended_dark_100", LNV_GAL_PAGE_EXTENDED, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_COMPACT, 1.0f, false, 0u, false, false},
+     1.0f, false, 0u, false, 0u},
+    {"gallery_extended_100", LNV_GAL_PAGE_EXTENDED, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u, false, 0u},
+    {"gallery_extended_dark_100", LNV_GAL_PAGE_EXTENDED, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_COMPACT, 1.0f, false, 0u, false, 0u},
     {"gallery_overlays_tabs_100", LNV_GAL_PAGE_OVERLAYS_TABS, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false,
-     0u, false, false},
+     0u, false, 0u},
     {"gallery_overlays_menu_100", LNV_GAL_PAGE_OVERLAYS_TABS, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false,
-     1u, false, false},
+     1u, false, 0u},
     {"gallery_overlays_dialog_dark_100", LNV_GAL_PAGE_OVERLAYS_TABS, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_COMPACT, 1.0f,
-     false, 2u, false, false},
+     false, 2u, false, 0u},
     /* T5-UI-08 Part 3: IDE Pro Widgets across Light/Dark, 150% DPI, and RTL with long-name ellipsis + footer. */
     {"gallery_pro_light_100", LNV_GAL_PAGE_PRO_WIDGETS, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u,
-     false, true},
+     false, 1u},
     {"gallery_pro_dark_100", LNV_GAL_PAGE_PRO_WIDGETS, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_COMPACT, 1.0f, false, 0u,
-     false, true},
+     false, 1u},
     {"gallery_pro_dark_150", LNV_GAL_PAGE_PRO_WIDGETS, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_COMPACT, 1.5f, false, 0u,
-     false, true},
+     false, 1u},
     {"gallery_pro_rtl_100", LNV_GAL_PAGE_PRO_WIDGETS, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.0f, false, 0u,
-     true, true},
+     true, 1u},
+    /* T5-UI-08 Part 4: 125% and 200% HiDPI Gallery Pro Widgets across Light/Dark, RTL, and real keyboard focus. */
+    {"gallery_pro_light_125", LNV_GAL_PAGE_PRO_WIDGETS, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.25f, false, 0u,
+     false, 1u},
+    {"gallery_pro_dark_125", LNV_GAL_PAGE_PRO_WIDGETS, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_COMPACT, 1.25f, false, 0u,
+     false, 2u},
+    {"gallery_pro_light_200", LNV_GAL_PAGE_PRO_WIDGETS, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 2.0f, false, 0u,
+     false, 3u},
+    {"gallery_pro_dark_200", LNV_GAL_PAGE_PRO_WIDGETS, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_COMPACT, 2.0f, false, 0u,
+     false, 1u},
+    {"gallery_pro_rtl_125", LNV_GAL_PAGE_PRO_WIDGETS, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR, 1.25f, false, 0u,
+     true, 1u},
+    {"gallery_pro_rtl_200", LNV_GAL_PAGE_PRO_WIDGETS, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_COMPACT, 2.0f, false, 0u,
+     true, 2u},
 };
 
 static void gal_run_golden_suite(LnvGpuBackend backend)
@@ -187,20 +200,26 @@ static void gal_run_golden_suite(LnvGpuBackend backend)
         LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
         LNV_CHECK_OK(lnv_ui_update(ui));
 
-        if (gc->select_pro_pgrid && gal.pro_pgrid.id != 0u) {
-            /* Select row 1 (long property `minimumDockSplitRatioThreshold`) via keyboard Down so the
-               focused row ring + full-name description footer render deterministically. */
+        if (gc->pro_focus_mode != 0u) {
+            /* Drive real keyboard focus (LNV_FOCUS_TAB + Down) on the target Pro Widget so visible
+               focus rings, active row accents, and PropertyGrid full-name footers render deterministically. */
+            LnvNode target = {0u};
             LnvEvent ev;
-            LNV_CHECK_OK(lnv_node_focus(ui, gal.pro_pgrid, LNV_FOCUS_TAB));
-            memset(&ev, 0, sizeof(ev));
-            ev.type = LNV_EVENT_KEY_DOWN;
-            ev.timestamp_ns = t_ms * LNV_NS_PER_MS;
-            ev.u.key.key = LNV_KEY_DOWN;
-            LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
-            fi.time_ns = t_ms * LNV_NS_PER_MS;
-            t_ms += 16;
-            LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
-            LNV_CHECK_OK(lnv_ui_update(ui));
+            if (gc->pro_focus_mode == 1u) target = gal.pro_pgrid;
+            else if (gc->pro_focus_mode == 2u) target = gal.pro_tree;
+            else if (gc->pro_focus_mode == 3u) target = gal.pro_table;
+            if (target.id != 0u) {
+                LNV_CHECK_OK(lnv_node_focus(ui, target, LNV_FOCUS_TAB));
+                memset(&ev, 0, sizeof(ev));
+                ev.type = LNV_EVENT_KEY_DOWN;
+                ev.timestamp_ns = t_ms * LNV_NS_PER_MS;
+                ev.u.key.key = LNV_KEY_DOWN;
+                LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+                fi.time_ns = t_ms * LNV_NS_PER_MS;
+                t_ms += 16;
+                LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+                LNV_CHECK_OK(lnv_ui_update(ui));
+            }
         }
 
         if (gc->open_overlay == 1u && gal.ov_menu.id != 0u && gal.ov_menu_btn.id != 0u) {
@@ -641,6 +660,416 @@ static void test_gallery_pro_widgets_sort_and_property_edit(void)
     lnv_context_destroy(ctx);
 }
 
+#if defined(LNV_GOLDEN_D3D11) || defined(LNV_GOLDEN_VULKAN) || defined(LNV_GOLDEN_METAL)
+static uint32_t gal_count_nonbg_pixels_(const unsigned char *rgba, uint32_t img_w, uint32_t img_h,
+                                        uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1,
+                                        uint32_t ref_x, uint32_t ref_y)
+{
+    uint32_t x, y, cnt = 0u;
+    const unsigned char *bg;
+    if (ref_x >= img_w || ref_y >= img_h) return 0u;
+    bg = rgba + ((size_t)ref_y * (size_t)img_w + (size_t)ref_x) * 4u;
+    if (x1 > img_w) x1 = img_w;
+    if (y1 > img_h) y1 = img_h;
+    for (y = y0; y < y1; ++y) {
+        for (x = x0; x < x1; ++x) {
+            const unsigned char *p = rgba + ((size_t)y * (size_t)img_w + (size_t)x) * 4u;
+            int dr = (int)p[0] - (int)bg[0];
+            int dg = (int)p[1] - (int)bg[1];
+            int db = (int)p[2] - (int)bg[2];
+            if (dr < 0) dr = -dr;
+            if (dg < 0) dg = -dg;
+            if (db < 0) db = -db;
+            if (dr > 18 || dg > 18 || db > 18) cnt++;
+        }
+    }
+    return cnt;
+}
+
+/* Failing-first regression for KI-183:
+ * Under RTL direction, PropertyGrid (group header/name/value/desc), SpinBox, and Toast must use
+ * logical START alignment (tp.align = 0u) rather than double-flipping to END (2u), so text aligns
+ * to the RIGHT leading edge next to chevrons/badges instead of clinging to the LEFT trailing edge. */
+static void test_gallery_pro_widgets_rtl_text_alignment(void)
+{
+    LnvGpuBackend backend =
+#if defined(LNV_GOLDEN_D3D11)
+        LNV_GPU_BACKEND_D3D11;
+#elif defined(LNV_GOLDEN_VULKAN)
+        LNV_GPU_BACKEND_VULKAN;
+#else
+        LNV_GPU_BACKEND_METAL;
+#endif
+    const uint32_t W = 640u, H = 420u;
+    LnvContext *ctx = NULL;
+    LnvGpuDevice *dev = NULL;
+    LnvRender2D *r2d = NULL;
+    LnvTextEngine *te = NULL;
+    LnvFontCollection *fc = NULL;
+    void *plex_ttf = NULL;
+    size_t plex_sz = 0u;
+    LnvUi *ui = NULL;
+    LnvGalleryState gal;
+    LnvGpuDeviceDesc gd = lnv_gpu_device_desc_default();
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvGalleryOptions go;
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    LnvGpuTexture tex = {0u};
+    LnvGpuBuffer readback = {0u};
+    LnvGpuTextureDesc td;
+    LnvGpuBufferDesc bd;
+    LnvRender2DTarget rt;
+    LnvCanvas *canvas = NULL;
+    size_t row_bytes = (((size_t)W * 4u) + 255u) & ~(size_t)255u;
+    size_t total_bytes = row_bytes * (size_t)H;
+    unsigned char *rgba = NULL;
+    LnvRect r_pg, r_spin, r_toast;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    gd.backend = backend;
+    gd.flags = gal_t_device_flags(backend);
+    LNV_REQUIRE(lnv_gpu_device_create(ctx, &gd, &dev) == LNV_OK);
+    LNV_REQUIRE(lnv_render2d_create(dev, NULL, &r2d) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &te) == LNV_OK);
+
+    {
+        FILE *fp = fopen(LNV_GOLDEN_FONT_PATH, "rb");
+        long fsz = 0;
+        LnvFontSource src;
+        LnvFontCollectionDesc fcd;
+        LNV_REQUIRE(fp != NULL && fseek(fp, 0, SEEK_END) == 0);
+        fsz = ftell(fp);
+        LNV_REQUIRE(fsz > 0 && fseek(fp, 0, SEEK_SET) == 0);
+        plex_sz = (size_t)fsz;
+        plex_ttf = malloc(plex_sz);
+        LNV_REQUIRE(plex_ttf != NULL && fread(plex_ttf, 1u, plex_sz, fp) == plex_sz);
+        fclose(fp);
+        memset(&src, 0, sizeof(src));
+        memset(&fcd, 0, sizeof(fcd));
+        src.data = (const uint8_t *)plex_ttf;
+        src.data_size = plex_sz;
+        fcd.size = (uint32_t)sizeof(fcd);
+        fcd.sources = &src;
+        fcd.source_count = 1u;
+        fcd.flags = LNV_FONT_COLLECTION_NO_SYSTEM;
+        LNV_REQUIRE(lnv_font_collection_create(te, &fcd, &fc) == LNV_OK);
+    }
+
+    ud.render2d = r2d;
+    ud.text = te;
+    ud.fonts = fc;
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    memset(&go, 0, sizeof(go));
+    go.initial_page = LNV_GAL_PAGE_PRO_WIDGETS;
+    go.initial_theme = LNV_BUILTIN_THEME_LIGHT;
+    go.initial_density = LNV_DENSITY_REGULAR;
+    LNV_REQUIRE(lnv_gallery_init(ctx, ui, r2d, &go, &gal) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_string(ui, lnv_ui_root(ui), LNV_PROP_FONT_FAMILY, "IBM Plex Sans"));
+    LNV_CHECK_OK(lnv_node_set_enum(ui, lnv_ui_root(ui), LNV_PROP_DIRECTION, 2u)); /* RTL */
+
+    fi.width = (float)W;
+    fi.height = (float)H;
+    fi.content_scale = 1.0f;
+    fi.time_ns = 16 * LNV_NS_PER_MS;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+
+    r_pg = lnv_node_window_bounds(ui, gal.pro_pgrid);
+    r_spin = lnv_node_window_bounds(ui, gal.pro_spin);
+    r_toast = lnv_node_window_bounds(ui, gal.pro_toast);
+
+    memset(&td, 0, sizeof(td));
+    td.size = (uint32_t)sizeof(td);
+    td.width = W;
+    td.height = H;
+    td.format = LNV_GPU_FORMAT_RGBA8_UNORM;
+    td.usage = LNV_GPU_TEXTURE_RENDER_TARGET | LNV_GPU_TEXTURE_COPY_SRC;
+    LNV_REQUIRE(lnv_gpu_texture_create(dev, &td, NULL, &tex) == LNV_OK);
+    memset(&bd, 0, sizeof(bd));
+    bd.size = (uint32_t)sizeof(bd);
+    bd.byte_size = (uint64_t)total_bytes;
+    bd.usage = LNV_GPU_BUFFER_COPY_DST;
+    bd.memory = LNV_GPU_MEMORY_READBACK;
+    LNV_REQUIRE(lnv_gpu_buffer_create(dev, &bd, NULL, &readback) == LNV_OK);
+
+    LNV_REQUIRE(lnv_gpu_begin_frame(dev, NULL) == LNV_OK);
+    memset(&rt, 0, sizeof(rt));
+    rt.size = (uint32_t)sizeof(rt);
+    rt.texture = tex;
+    rt.load = LNV_GPU_LOAD_CLEAR;
+    rt.clear_color = lnv_color8(248u, 249u, 251u, 255u);
+    rt.content_scale = 1.0f;
+    rt.time_ns = fi.time_ns;
+    LNV_REQUIRE(lnv_render2d_begin(r2d, &rt, &canvas) == LNV_OK);
+    LNV_CHECK_OK(lnv_ui_draw(ui, canvas));
+    LNV_CHECK_OK(lnv_render2d_end(r2d, canvas, NULL));
+    {
+        LnvGpuCommandBuffer *cmd = NULL;
+        LnvGpuTextureRegion reg;
+        memset(&reg, 0, sizeof(reg));
+        reg.width = W;
+        reg.height = H;
+        LNV_REQUIRE(lnv_gpu_acquire_command_buffer(dev, &cmd) == LNV_OK);
+        lnv_gpu_cmd_copy_texture_to_buffer(cmd, tex, &reg, readback, 0u, (uint32_t)row_bytes);
+        LNV_REQUIRE(lnv_gpu_submit(dev, cmd) == LNV_OK);
+    }
+    LNV_REQUIRE(lnv_gpu_end_frame(dev) == LNV_OK);
+    LNV_REQUIRE(lnv_gpu_wait_idle(dev) == LNV_OK);
+
+    rgba = (unsigned char *)malloc((size_t)W * (size_t)H * 4u);
+    LNV_REQUIRE(rgba != NULL);
+    {
+        unsigned char *raw = (unsigned char *)malloc(total_bytes);
+        uint32_t y;
+        LNV_REQUIRE(raw != NULL && lnv_gpu_buffer_read(dev, readback, 0u, raw, (uint64_t)total_bytes) == LNV_OK);
+        for (y = 0u; y < H; ++y) memcpy(rgba + (size_t)y * (size_t)W * 4u, raw + (size_t)y * row_bytes, (size_t)W * 4u);
+        free(raw);
+    }
+
+    /* 1. PropertyGrid RTL "Layout" header: text ink must sit in the RIGHT half (next to chevron), not the LEFT half. */
+    {
+        uint32_t x0 = (uint32_t)(r_pg.x + 12.0f);
+        uint32_t xm = (uint32_t)(r_pg.x + r_pg.w * 0.5f);
+        uint32_t x1 = (uint32_t)(r_pg.x + r_pg.w - 24.0f);
+        uint32_t y0 = (uint32_t)(r_pg.y + 4.0f);
+        uint32_t y1 = (uint32_t)(r_pg.y + 20.0f);
+        uint32_t left_ink = gal_count_nonbg_pixels_(rgba, W, H, x0, y0, xm, y1, x0, y0);
+        uint32_t right_ink = gal_count_nonbg_pixels_(rgba, W, H, xm, y0, x1, y1, x0, y0);
+        LNV_CHECK(right_ink > 20u && left_ink == 0u);
+    }
+
+    /* 2. SpinBox RTL "1.50": text ink must sit in the RIGHT half of the value box (away from left stepper). */
+    {
+        uint32_t x0 = (uint32_t)(r_spin.x + 28.0f);
+        uint32_t xm = (uint32_t)(r_spin.x + 28.0f + (r_spin.w - 36.0f) * 0.5f);
+        uint32_t x1 = (uint32_t)(r_spin.x + r_spin.w - 6.0f);
+        uint32_t y0 = (uint32_t)(r_spin.y + 5.0f);
+        uint32_t y1 = (uint32_t)(r_spin.y + r_spin.h - 5.0f);
+        uint32_t left_ink = gal_count_nonbg_pixels_(rgba, W, H, x0, y0, xm, y1, x0, y0);
+        uint32_t right_ink = gal_count_nonbg_pixels_(rgba, W, H, xm, y0, x1, y1, x0, y0);
+        LNV_CHECK(right_ink > 15u && left_ink < right_ink);
+    }
+
+    /* 3. Toast RTL "Layout saved.": text ink must sit in the RIGHT half (next to green badge), not hugging left 'x'. */
+    {
+        uint32_t x0 = (uint32_t)(r_toast.x + 30.0f);
+        uint32_t xm = (uint32_t)(r_toast.x + 30.0f + (r_toast.w - 72.0f) * 0.5f);
+        uint32_t x1 = (uint32_t)(r_toast.x + r_toast.w - 42.0f);
+        uint32_t y0 = (uint32_t)(r_toast.y + 18.0f);
+        uint32_t y1 = (uint32_t)(r_toast.y + r_toast.h - 18.0f);
+        uint32_t left_ink = gal_count_nonbg_pixels_(rgba, W, H, x0, y0, xm, y1, x0, y0);
+        uint32_t right_ink = gal_count_nonbg_pixels_(rgba, W, H, xm, y0, x1, y1, x0, y0);
+        LNV_CHECK(right_ink > 25u && right_ink > left_ink);
+    }
+
+    /* 4. ComboBox RTL "Vulkan": text ink must sit in the RIGHT half (away from left chevron). */
+    {
+        LnvRect r_combo = lnv_node_window_bounds(ui, gal.pro_combo);
+        uint32_t x0 = (uint32_t)(r_combo.x + 24.0f);
+        uint32_t xm = (uint32_t)(r_combo.x + 24.0f + (r_combo.w - 30.0f) * 0.5f);
+        uint32_t x1 = (uint32_t)(r_combo.x + r_combo.w - 6.0f);
+        uint32_t y0 = (uint32_t)(r_combo.y + 5.0f);
+        uint32_t y1 = (uint32_t)(r_combo.y + r_combo.h - 5.0f);
+        uint32_t left_ink = gal_count_nonbg_pixels_(rgba, W, H, x0, y0, xm, y1, x0, y0);
+        uint32_t right_ink = gal_count_nonbg_pixels_(rgba, W, H, xm, y0, x1, y1, x0, y0);
+        LNV_CHECK(right_ink > 20u && left_ink < right_ink);
+    }
+
+    free(rgba);
+    lnv_gpu_buffer_destroy(dev, readback);
+    lnv_gpu_texture_destroy(dev, tex);
+    lnv_gallery_fini(&gal);
+    lnv_ui_destroy(ui);
+    lnv_font_collection_release(fc);
+    free(plex_ttf);
+    lnv_text_engine_destroy(te);
+    lnv_render2d_destroy(r2d);
+    lnv_gpu_device_destroy(dev);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+#endif
+
+static void gal_push_key_(LnvUi *ui, LnvKey key, LnvKeyMods mods, int64_t *t_ms, float scale)
+{
+    LnvEvent ev;
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_KEY_DOWN;
+    ev.timestamp_ns = (*t_ms) * LNV_NS_PER_MS;
+    ev.u.key.key = key;
+    ev.u.key.mods = mods;
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    fi.width = 640.0f;
+    fi.height = 420.0f;
+    fi.content_scale = scale;
+    fi.time_ns = (*t_ms) * LNV_NS_PER_MS;
+    *t_ms += 16;
+    LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+    LNV_CHECK_OK(lnv_ui_update(ui));
+}
+
+/* T5-UI-08 Part 4: Multi-DPI (100%/125%/150%/200%) real keyboard focus traversal & interaction
+ * across Light/Dark and LTR/RTL on the Gallery Pro Widgets page. */
+static void test_gallery_pro_widgets_hidpi_keyboard_focus_and_interaction(void)
+{
+    static const float k_scales[4] = {1.0f, 1.25f, 1.5f, 2.0f};
+    LnvContext *ctx = NULL;
+    LnvTextEngine *te = NULL;
+    LnvUi *ui = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvGalleryState gal;
+    int64_t t_ms = 16;
+    size_t si;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &te) == LNV_OK);
+    ud.text = te;
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_gallery_init(ctx, ui, NULL, NULL, &gal) == LNV_OK);
+
+    for (si = 0u; si < 4u; ++si) {
+        int dir_i;
+        for (dir_i = 0; dir_i < 2; ++dir_i) {
+            bool rtl = (dir_i == 1);
+            float scale = k_scales[si];
+            LnvBuiltinTheme theme = (si % 2u == 0u) ? LNV_BUILTIN_THEME_LIGHT : LNV_BUILTIN_THEME_DARK;
+            LnvDensity density = (si % 2u == 0u) ? LNV_DENSITY_REGULAR : LNV_DENSITY_COMPACT;
+            LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+            LnvRect r_tree, r_table, r_pgrid, r_spin, r_ta;
+            double spin_v = 0.0;
+            uint32_t sel_rows[4], sel_total = 0u;
+            uint32_t col = 0u;
+            LnvSortDirection sdir = LNV_SORT_NONE;
+            bool pending = true;
+            bool saw_combo = false, saw_tree = false, saw_table = false, saw_pgrid = false, saw_ta = false;
+            int step;
+
+            LNV_CHECK_OK(lnv_gallery_apply_theme(&gal, theme, density));
+            LNV_CHECK_OK(lnv_node_set_enum(ui, lnv_ui_root(ui), LNV_PROP_DIRECTION, rtl ? 2u : 1u));
+            LNV_CHECK_OK(lnv_gallery_select_page(&gal, LNV_GAL_PAGE_PRO_WIDGETS));
+
+            fi.width = 640.0f;
+            fi.height = 420.0f;
+            fi.content_scale = scale;
+            fi.time_ns = t_ms * LNV_NS_PER_MS;
+            t_ms += 16;
+            LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+            LNV_CHECK_OK(lnv_ui_update(ui));
+
+            /* 1. Layout bounds sanity across 100%/125%/150%/200% and LTR/RTL mirroring. */
+            r_spin = lnv_node_window_bounds(ui, gal.pro_spin);
+            r_tree = lnv_node_window_bounds(ui, gal.pro_tree);
+            r_table = lnv_node_window_bounds(ui, gal.pro_table);
+            r_pgrid = lnv_node_window_bounds(ui, gal.pro_pgrid);
+            r_ta = lnv_node_window_bounds(ui, gal.pro_textarea);
+            LNV_CHECK(r_spin.w > 80.0f && r_spin.h > 20.0f && r_spin.x >= 0.0f && r_spin.x + r_spin.w <= 640.5f);
+            LNV_CHECK(r_tree.w > 100.0f && r_tree.h > 150.0f && r_tree.x >= 0.0f && r_tree.x + r_tree.w <= 640.5f);
+            LNV_CHECK(r_table.w > 130.0f && r_table.h > 150.0f && r_table.x >= 0.0f && r_table.x + r_table.w <= 640.5f);
+            LNV_CHECK(r_pgrid.w > 140.0f && r_pgrid.h > 150.0f && r_pgrid.x >= 0.0f && r_pgrid.x + r_pgrid.w <= 640.5f);
+            LNV_CHECK(r_ta.w > 200.0f && r_ta.h > 60.0f && r_ta.y + r_ta.h <= 420.5f);
+            if (!rtl) {
+                LNV_CHECK(r_tree.x + r_tree.w <= r_table.x + 0.5f);
+                LNV_CHECK(r_table.x + r_table.w <= r_pgrid.x + 0.5f);
+            } else {
+                LNV_CHECK(r_pgrid.x + r_pgrid.w <= r_table.x + 0.5f);
+                LNV_CHECK(r_table.x + r_table.w <= r_tree.x + 0.5f);
+            }
+
+            /* 2. Real keyboard Tab traversal from SpinBox visits ComboBox, TreeView, TableView, PropertyGrid, TextArea
+             *    and sets LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE on each visited control. */
+            LNV_CHECK_OK(lnv_node_focus(ui, gal.pro_spin, LNV_FOCUS_TAB));
+            LNV_CHECK((lnv_node_states(ui, gal.pro_spin) & (LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE)) ==
+                      (LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE));
+            /* SpinBox real Up/Down keyboard stepping. */
+            gal_push_key_(ui, LNV_KEY_UP, 0u, &t_ms, scale);
+            LNV_CHECK_OK(lnv_spin_box_get_value(ui, gal.pro_spin, &spin_v));
+            LNV_CHECK_NEAR(spin_v, 1.75, 1e-6);
+            gal_push_key_(ui, LNV_KEY_DOWN, 0u, &t_ms, scale);
+            LNV_CHECK_OK(lnv_spin_box_get_value(ui, gal.pro_spin, &spin_v));
+            LNV_CHECK_NEAR(spin_v, 1.50, 1e-6);
+
+            for (step = 0; step < 12; ++step) {
+                LnvNode f;
+                gal_push_key_(ui, LNV_KEY_TAB, 0u, &t_ms, scale);
+                f = lnv_ui_focused(ui);
+                LNV_REQUIRE(f.id != 0u);
+                LNV_CHECK((lnv_node_states(ui, f) & (LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE)) ==
+                          (LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE));
+                if (f.id == gal.pro_combo.id) saw_combo = true;
+                if (f.id == gal.pro_tree.id) saw_tree = true;
+                if (f.id == gal.pro_table.id) saw_table = true;
+                if (f.id == gal.pro_pgrid.id) saw_pgrid = true;
+                if (f.id == gal.pro_textarea.id) saw_ta = true;
+            }
+            LNV_CHECK(saw_combo && saw_tree && saw_table && saw_pgrid && saw_ta);
+
+            /* 3. Real Shift+Tab backwards traversal from PropertyGrid lands back on TableView. */
+            LNV_CHECK_OK(lnv_node_focus(ui, gal.pro_pgrid, LNV_FOCUS_TAB));
+            gal_push_key_(ui, LNV_KEY_TAB, LNV_MOD_SHIFT, &t_ms, scale);
+            LNV_CHECK_EQ_U64(lnv_ui_focused(ui).id, gal.pro_table.id);
+            LNV_CHECK((lnv_node_states(ui, gal.pro_table) & (LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE)) ==
+                      (LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE));
+
+            /* TableView real Down/Up row navigation + RTL-aware header sort click. */
+            gal_push_key_(ui, LNV_KEY_DOWN, 0u, &t_ms, scale);
+            LNV_CHECK_OK(lnv_table_view_get_selected_rows(ui, gal.pro_table, sel_rows, 4u, &sel_total));
+            LNV_CHECK(sel_total == 1u && sel_rows[0] == 2u);
+            gal_push_key_(ui, LNV_KEY_UP, 0u, &t_ms, scale);
+            LNV_CHECK_OK(lnv_table_view_get_selected_rows(ui, gal.pro_table, sel_rows, 4u, &sel_total));
+            LNV_CHECK(sel_total == 1u && sel_rows[0] == 1u);
+
+            {
+                LnvEvent ev;
+                /* Size column (col 2, 64dp) sits on right half in LTR and left half in RTL. */
+                float size_hdr_x = rtl ? (r_table.x + 32.0f) : (r_table.x + 115.0f);
+                memset(&ev, 0, sizeof(ev));
+                ev.type = LNV_EVENT_POINTER_DOWN;
+                ev.timestamp_ns = t_ms * LNV_NS_PER_MS;
+                ev.u.pointer.pointer_id = 1u;
+                ev.u.pointer.button = LNV_BUTTON_LEFT;
+                ev.u.pointer.x = size_hdr_x;
+                ev.u.pointer.y = r_table.y + 12.0f;
+                LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+                fi.time_ns = t_ms * LNV_NS_PER_MS;
+                t_ms += 16;
+                LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+                LNV_CHECK_OK(lnv_ui_update(ui));
+                LNV_CHECK_OK(lnv_table_view_get_sort_state(ui, gal.pro_table, &col, &sdir, NULL, &pending));
+                LNV_CHECK_EQ_INT((int)col, 2);
+                LNV_CHECK_EQ_INT((int)sdir, (int)LNV_SORT_ASC);
+                LNV_CHECK(!pending);
+            }
+
+            /* 4. TextArea real text input while keyboard-focused via Tab. */
+            LNV_CHECK_OK(lnv_node_focus(ui, gal.pro_textarea, LNV_FOCUS_TAB));
+            {
+                LnvEvent ev;
+                LnvValue tv;
+                memset(&ev, 0, sizeof(ev));
+                ev.type = LNV_EVENT_TEXT_INPUT;
+                ev.timestamp_ns = t_ms * LNV_NS_PER_MS;
+                ev.u.text.text = "/*ok*/";
+                LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+                fi.time_ns = t_ms * LNV_NS_PER_MS;
+                t_ms += 16;
+                LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+                LNV_CHECK_OK(lnv_ui_update(ui));
+                memset(&tv, 0, sizeof(tv));
+                LNV_CHECK_OK(lnv_node_get(ui, gal.pro_textarea, LNV_PROP_TEXT, &tv));
+                LNV_CHECK(tv.type == LNV_VALUE_STRING && tv.u.str.ptr != NULL &&
+                          strstr(tv.u.str.ptr, "/*ok*/") != NULL);
+            }
+        }
+    }
+
+    lnv_gallery_fini(&gal);
+    lnv_ui_destroy(ui);
+    lnv_text_engine_destroy(te);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 #if defined(LNV_GOLDEN_D3D11)
 static void test_gallery_golden_d3d11(void) { gal_run_golden_suite(LNV_GPU_BACKEND_D3D11); }
 #endif
@@ -663,6 +1092,11 @@ LNV_TEST_SUITE(gallery_all) = {
 #endif
     {"app.gallery.system_fonts_smoke", test_gallery_system_fonts_smoke},
     {"app.gallery.pro_widgets_sort_and_property_edit", test_gallery_pro_widgets_sort_and_property_edit},
+    {"app.gallery.pro_widgets_hidpi_keyboard_focus_and_interaction",
+     test_gallery_pro_widgets_hidpi_keyboard_focus_and_interaction},
+#if defined(LNV_GOLDEN_D3D11) || defined(LNV_GOLDEN_VULKAN) || defined(LNV_GOLDEN_METAL)
+    {"app.gallery.pro_widgets_rtl_text_alignment", test_gallery_pro_widgets_rtl_text_alignment},
+#endif
 #if defined(LNV_GALLERY_HAS_APP)
     {"app.gallery.multi_window_10", test_gallery_multi_window_10_arbitrary_close},
 #endif

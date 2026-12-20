@@ -518,7 +518,7 @@ static void lnv_wpg_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
             tp.text_len = strlen(gname);
             tp.max_width = fmaxf(8.0f, bounds.w - 34.0f);
             tp.max_lines = 1u;
-            tp.align = is_rtl ? 2u : 0u;
+            tp.align = 0u;
             tp.overflow = 1u;
             (void)lnv_w_text_cache_measure_(self->ui, n, &rw->name_tc, &tp);
             lnv_w_text_cache_draw_(self->ui, canvas, &rw->name_tc,
@@ -564,7 +564,7 @@ static void lnv_wpg_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
                 tp.text_len = strlen(label);
                 tp.max_width = avail_w;
                 tp.max_lines = 1u;
-                tp.align = is_rtl ? 2u : 0u;
+                tp.align = 0u;
                 tp.overflow = 1u;
                 (void)lnv_w_text_cache_measure_(self->ui, n, &rw->name_tc, &tp);
                 lnv_w_text_cache_draw_(
@@ -604,7 +604,7 @@ static void lnv_wpg_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
                     tp.text_len = strlen(vbuf);
                     tp.max_width = vavail;
                     tp.max_lines = 1u;
-                    tp.align = is_rtl ? 2u : 0u;
+                    tp.align = 0u;
                     tp.overflow = 1u;
                     (void)lnv_w_text_cache_measure_(self->ui, n, &rw->val_tc, &tp);
                     lnv_w_text_cache_draw_(self->ui, canvas, &rw->val_tc,
@@ -650,7 +650,7 @@ static void lnv_wpg_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
                 tp.text_len = strlen(fbuf);
                 tp.max_width = fmaxf(8.0f, dr.w - 16.0f);
                 tp.max_lines = 2u;
-                tp.align = is_rtl ? 2u : 0u;
+                tp.align = 0u;
                 tp.wrap = 1u;
                 tp.overflow = 1u;
                 (void)lnv_w_text_cache_measure_(self->ui, n, &st->desc_tc, &tp);
