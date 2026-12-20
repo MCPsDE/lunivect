@@ -323,6 +323,7 @@ LNV_API LnvResult lnv_platform_window_desktop_to_client(const LnvPlatformWindow 
    - `LnvPlatform` 维护全局 `uint32_t active_text_input_window_id` 与单调递增的 `uint64_t next_text_input_epoch`；每个 `LnvPlatformWindow` 保存 `bool text_input_active`、`uint64_t text_input_epoch`、`int64_t text_input_started_ns`（开启当前会话时的单调时钟基线）与 `LnvRect last_caret_dip`。
    - 调用 `lnv_platform_window_set_text_input(win_B, true, caret)` 时，若已有另一窗口 `win_A` 处于活跃态，Platform 先对 `win_A` 调用 `SDL_StopTextInput(win_A)`、清零 `win_A->text_input_active` 并推进 `win_A->text_input_epoch`，再为 `win_B` 分配新的 `text_input_epoch`、记录 `win_B->text_input_started_ns = lnv_time_now_ns()` 并启用 `SDL_StartTextInput(win_B)`。
    - **队列级会话标签（严格封装在 `Lunivect::Platform` 内部，不改公共 `LnvEvent`）**：在 `src/platform/platform_internal.h` 的私有 `LnvQueuedEvent_` 中记录 `uint64_t ime_epoch`（入队时快照目标窗口当时的 `text_input_epoch`）。**`LnvApp` 绝不访问 `LnvQueuedEvent_` 或任何 `platform_internal.h` 私有字段**，仅消费 `lnv_platform_poll_event` / `wait_event` 返回的公共 `LnvEvent`。
+   - **App/Platform → UI 交界与入队至 `update` 间过期丢弃**：`LnvApp` 向 `LnvUi` 转发原生 `TEXT_INPUT`/`TEXT_EDITING` 时，通过内部原生会话入口校验来源视口处于活跃聚焦且 `ime_active` 有效，并在 UI 队列中快照 `ime_session_gen` 与当前聚焦节点；若入队时已失效或在入队后至 `lnv_ui_update` 消费前发生焦点变更、失焦或视口切换，事件必须**直接丢弃**，绝不回落至来源视口根节点，也不误投至新焦点控件；同时不破坏直接/嵌入式 `lnv_ui_push_event` 遵循 `RFC-0023` §2.7.1 的全局焦点投递契约。
 2. **焦点离开与提交截止点（Commit Cutoff）**：
    - 严禁在 `WINDOW_FOCUS_LOST` 处理器内重入调用 `SDL_PumpEvents` / `lnv_platform_poll_event` 强行拉取系统事件。
    - **截止点前**：已进入 `LnvPlatform` 事件队列且排在 `LNV_EVENT_WINDOW_FOCUS_LOST(A)` 之前的 `LNV_EVENT_TEXT_INPUT(A)` 按 FIFO 顺序正常交付给窗口 A。

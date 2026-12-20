@@ -648,7 +648,10 @@
 3. **焦点与活动视口规则**：
    - 整个 `LnvUi` 始终保持**单一全局键盘焦点节点**（`focused_node`），同时维护当前活动视口（`active_viewport`，初始为 `LNV_VIEWPORT_MAIN`）以及每个视口最近一次聚焦节点的弱句柄缓存。
    - 操作系统激活主窗口或任意浮动窗口时，宿主调用 `lnv_ui_set_active_viewport(ui, vp)`（或经 `lnv_ui_push_event_viewport` 收到窗口获焦事件自动触发）：若当前 `focused_node` 不属于新 `vp`，先在旧焦点节点派发 `LNV_UI_EVENT_FOCUS_LOST`，再恢复新 `vp` 缓存的焦点节点（失效则聚焦该视口内首个可聚焦节点，否则焦点置空）。
-   - **键盘与文本输入路由**：所有键盘（`KEY_DOWN`/`KEY_UP`）与文本输入（`TEXT_INPUT`/`TEXT_EDITING`）事件**一律按当前 `focused_node` 路由**（而非按 OS 收到事件消息的窗口/视口），保障快捷键与输入法稳定送达焦点控件；`Tab`/`Shift+Tab` 顺序遍历限定在 `active_viewport` 对应子树内循环。
+   - **键盘与文本输入路由（两层边界澄清）**：
+     - **直接 / 嵌入式 UI（`lnv_ui_push_event` / `lnv_ui_push_event_viewport`）**：所有有效键盘（`KEY_DOWN`/`KEY_UP`）与文本输入（`TEXT_INPUT`/`TEXT_EDITING`）事件按当前单一全局 `focused_node` 路由（无焦点时落到 `active_viewport` 根），保障单视口及全局焦点嵌入式宿主稳定送达；但若显式投递到某一视口 `vp` 的 `TEXT_INPUT`/`TEXT_EDITING` 在入队时该视口已失焦，或自入队至 `lnv_ui_update` 期间焦点已离开 `vp`（或目标为非活动次级视口且该视口无焦点），一律**静默丢弃**，绝不退回来源视口根（避免根本身即为已失焦编辑控件或挂有应用级处理器时误收旧提交），也不串入新焦点控件。
+     - **原生 `LnvApp` / `LnvPlatform` 交界**：`LnvApp` 经内部原生会话通道入队 `TEXT_INPUT`/`TEXT_EDITING`，在入队时与 `lnv_ui_update` 消费时双向校验来源视口处于活跃聚焦且 `ime_active == true`、焦点节点未变更且会话代数一致；任何已失效的原生文本输入均直接丢弃，绝不投给视口根或新控件。
+     - `Tab`/`Shift+Tab` 顺序遍历限定在 `active_viewport` 对应子树内循环。
 
 4. **语义与无障碍**：
    - 每个视口各自维护独立语义根（`lnv_ui_semantic_root_for_viewport(ui, vp)`），主视口语义树不包含已分离到次级视口的子树；`LnvSemanticInfo`（已带 `uint32_t size`）末尾按 `RFC-0021` 追加 `LnvViewportId viewport`。

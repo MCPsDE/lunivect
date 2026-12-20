@@ -1632,6 +1632,134 @@ static void test_vp_window_focus_gained_same_active_no_spurious_focus(void)
     lnv_context_destroy(ctx);
 }
 
+/* ==== 14. Stale TEXT_INPUT/TEXT_EDITING must drop instead of falling back to unfocused root (KI-182) ==== */
+
+typedef struct VpTextSpy_ {
+    int root_text_hits;
+    int root_edit_hits;
+} VpTextSpy_;
+
+static void vp_root_text_spy_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    VpTextSpy_ *s = (VpTextSpy_ *)user;
+    LNV_UNUSED(ui);
+    if (ev->type == LNV_UI_EVENT_TEXT_INPUT) s->root_text_hits++;
+    else if (ev->type == LNV_UI_EVENT_TEXT_EDITING) s->root_edit_hits++;
+}
+
+static bool vp_tf_equals_(LnvUi *ui, LnvNode tf, const char *expected)
+{
+    LnvValue v;
+    memset(&v, 0, sizeof(v));
+    if (lnv_node_get(ui, tf, LNV_PROP_TEXT, &v) != LNV_OK) return false;
+    if (v.type != LNV_VALUE_STRING) return false;
+    if (expected == NULL || expected[0] == '\0') return v.u.str.len == 0u;
+    return v.u.str.len == strlen(expected) && memcmp(v.u.str.ptr, expected, v.u.str.len) == 0;
+}
+
+static void test_vp_stale_text_input_root_and_cross_viewport_drop(void)
+{
+    LnvContext *ctx = NULL;
+    LnvUi *ui = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    VpHostState_ hs;
+    LnvUiHostServices host;
+    LnvNode root, tf_a, tf_b;
+    LnvViewportId vp_a = LNV_VIEWPORT_MAIN;
+    LnvUiViewportMetrics m = lnv_ui_viewport_metrics_default();
+    LnvEvent ev;
+    VpTextSpy_ root_spy;
+
+    memset(&hs, 0, sizeof(hs));
+    memset(&root_spy, 0, sizeof(root_spy));
+    host = vp_make_host_(&hs);
+    ud.host = &host;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+
+    root = lnv_ui_root(ui);
+    /* Secondary viewport A whose root ITSELF is a TextField (tf_a), plus main viewport TextField tf_b. */
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf_a) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, tf_a, LNV_PROP_WIDTH, lnv_length_dp(160.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, tf_a, LNV_PROP_HEIGHT, lnv_length_dp(28.0f)));
+    LNV_REQUIRE(lnv_node_append(ui, root, tf_a) == LNV_OK);
+
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_TEXT_FIELD, &tf_b) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(ui, tf_b, LNV_PROP_WIDTH, lnv_length_dp(160.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(ui, tf_b, LNV_PROP_HEIGHT, lnv_length_dp(28.0f)));
+    LNV_REQUIRE(lnv_node_append(ui, root, tf_b) == LNV_OK);
+
+    LNV_CHECK_OK(lnv_node_on(ui, tf_a, LNV_UI_EVENT_TEXT_INPUT, LNV_HANDLER_PREVIEW, vp_root_text_spy_cb_, &root_spy, NULL));
+    LNV_CHECK_OK(lnv_node_on(ui, tf_a, LNV_UI_EVENT_TEXT_EDITING, LNV_HANDLER_PREVIEW, vp_root_text_spy_cb_, &root_spy, NULL));
+
+    m.width = 200.0f;
+    m.height = 120.0f;
+    m.content_scale = 1.0f;
+    LNV_REQUIRE(lnv_ui_viewport_create_(ui, tf_a, "vp_a", lnv_rect(10.0f, 10.0f, 200.0f, 120.0f), &m, &vp_a) == LNV_OK);
+    vp_step_frame_(ui, 320.0f, 240.0f, 1.0f, 16 * LNV_NS_PER_MS);
+
+    /* 1. Focus tf_a in vp_a, enqueue TEXT_INPUT & TEXT_EDITING for vp_a, then switch to MAIN/tf_b
+     *    BEFORE lnv_ui_update: stale events MUST be dropped (delivered to NEITHER tf_a root NOR tf_b). */
+    LNV_CHECK_OK(lnv_node_focus(ui, tf_a, LNV_FOCUS_POINTER));
+    vp_step_frame_(ui, 320.0f, 240.0f, 1.0f, 32 * LNV_NS_PER_MS);
+    root_spy.root_text_hits = 0;
+    root_spy.root_edit_hits = 0;
+
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_EDITING;
+    ev.timestamp_ns = 40 * LNV_NS_PER_MS;
+    ev.u.editing.text = "stale_pre";
+    LNV_CHECK_OK(lnv_ui_push_event_viewport(ui, vp_a, &ev));
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_INPUT;
+    ev.timestamp_ns = 41 * LNV_NS_PER_MS;
+    ev.u.text.text = "stale_a";
+    LNV_CHECK_OK(lnv_ui_push_event_viewport(ui, vp_a, &ev));
+
+    /* Switch active viewport & focus to MAIN (tf_b) BEFORE lnv_ui_update drains the queue! */
+    LNV_CHECK_OK(lnv_ui_set_active_viewport(ui, LNV_VIEWPORT_MAIN));
+    LNV_CHECK_OK(lnv_node_focus(ui, tf_b, LNV_FOCUS_POINTER));
+    vp_step_frame_(ui, 320.0f, 240.0f, 1.0f, 48 * LNV_NS_PER_MS);
+
+    LNV_CHECK_EQ_INT(root_spy.root_text_hits, 0);
+    LNV_CHECK_EQ_INT(root_spy.root_edit_hits, 0);
+    LNV_CHECK(vp_tf_equals_(ui, tf_a, ""));
+    LNV_CHECK(vp_tf_equals_(ui, tf_b, ""));
+
+    /* 2. Late TEXT_INPUT pushed to inactive secondary vp_a (whose root is tf_a) while tf_b is focused:
+     *    MUST be dropped (delivered to NEITHER tf_a NOR tf_b). */
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_INPUT;
+    ev.timestamp_ns = 60 * LNV_NS_PER_MS;
+    ev.u.text.text = "late_inactive_a";
+    LNV_CHECK_OK(lnv_ui_push_event_viewport(ui, vp_a, &ev));
+    vp_step_frame_(ui, 320.0f, 240.0f, 1.0f, 64 * LNV_NS_PER_MS);
+    LNV_CHECK_EQ_INT(root_spy.root_text_hits, 0);
+    LNV_CHECK(vp_tf_equals_(ui, tf_a, ""));
+    LNV_CHECK(vp_tf_equals_(ui, tf_b, ""));
+
+    /* 3. Direct embedded global-focus routing preserved (RFC-0023 §2.7.1):
+     *    With tf_a focused in vp_a and MAIN focused, calling lnv_ui_push_event(ui, TEXT_INPUT)
+     *    routes to the single global focused_node (tf_a). */
+    LNV_CHECK_OK(lnv_node_focus(ui, tf_a, LNV_FOCUS_POINTER));
+    vp_step_frame_(ui, 320.0f, 240.0f, 1.0f, 80 * LNV_NS_PER_MS);
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_TEXT_INPUT;
+    ev.timestamp_ns = 90 * LNV_NS_PER_MS;
+    ev.u.text.text = "global_ok";
+    LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+    vp_step_frame_(ui, 320.0f, 240.0f, 1.0f, 96 * LNV_NS_PER_MS);
+    LNV_CHECK(vp_tf_equals_(ui, tf_a, "global_ok"));
+    LNV_CHECK(vp_tf_equals_(ui, tf_b, ""));
+
+    LNV_CHECK_OK(lnv_ui_viewport_destroy_(ui, vp_a, true));
+    lnv_ui_destroy(ui);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 LNV_TEST_SUITE(ui_viewports) = {
     {"ui.viewports.lifecycle_cap_and_node_destroy", test_vp_lifecycle_cap_and_node_destroy},
     {"ui.viewports.mixed_dpi_layout_and_exclusion", test_vp_mixed_dpi_layout_and_exclusion},
@@ -1646,5 +1774,6 @@ LNV_TEST_SUITE(ui_viewports) = {
     {"ui.viewports.popup_viewport_ownership_focus_ime_and_escape", test_vp_popup_viewport_ownership_focus_ime_and_escape},
     {"ui.viewports.destroy_reentrant_focus_transfer_to_c", test_vp_destroy_reentrant_focus_transfer_to_c},
     {"ui.viewports.window_focus_gained_same_active_no_spurious_focus", test_vp_window_focus_gained_same_active_no_spurious_focus},
+    {"ui.viewports.stale_text_input_root_and_cross_viewport_drop", test_vp_stale_text_input_root_and_cross_viewport_drop},
 };
 LNV_TEST_SUITE_COUNT(ui_viewports);

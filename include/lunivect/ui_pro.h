@@ -750,12 +750,13 @@ LNV_API LnvResult lnv_property_source_from_ui_node(LnvUi *ui, LnvNode target, Ln
  */
 LNV_API void lnv_property_source_destroy(LnvPropertySource *source);
 
-/* ==== DockSpace (RFC-0023 §2.7, Steps 1–2: layout tree, panel lifecycle & JSON save/load) ==== */
+/* ==== DockSpace (RFC-0023 §2.7, Steps 1–3: layout tree, JSON save/load & floating windows) ==== */
 
 #define LNV_DOCK_MAX_JSON_BYTES     (256u * 1024u)
 #define LNV_DOCK_MAX_DEPTH          32u
 #define LNV_DOCK_MAX_NODES          1024u
 #define LNV_DOCK_MAX_PANELS         256u
+#define LNV_DOCK_MAX_FLOATING       32u
 #define LNV_DOCK_MAX_PANEL_ID_BYTES 128u
 #define LNV_DOCK_MAX_TITLE_BYTES    256u
 
@@ -836,8 +837,29 @@ LNV_API LnvResult lnv_dock_space_remove_panel(LnvUi *ui, LnvNode dock, const cha
 LNV_API LnvResult lnv_dock_space_activate_panel(LnvUi *ui, LnvNode dock, const char *panel_id);
 
 /**
- * Re-dock an existing panel `panel_id` relative to `anchor_panel_id` (`NULL` targets the default
- * center group). Preserves existing layout atomically on any validation, precondition, or allocation failure.
+ * Detach an existing panel `panel_id` from `dock` into a floating secondary viewport window
+ * (RFC-0023 §§2.7–2.7.1). `placement_hint_dip` specifies the initial size request (`w`/`h`, 0 uses
+ * default 320x240 DIP / panel minimum; finite non-negative values are clamped in float space to
+ * `[64, 4096]` DIP before host window creation) and optional placement hint (`x`/`y`, ignored on
+ * platforms without global positioning such as Wayland). If `allowFloating` is false or the panel's
+ * `floatable` is false, returns `LNV_ERR_PRECONDITION`. If the host does not provide
+ * `create_floating_window` or rejects floating window creation, returns `LNV_ERR_UNSUPPORTED` (or
+ * the host error) and keeps the panel docked unchanged.
+ * @thread ui-thread
+ * @ownership Borrows `ui` and `panel_id`; the panel content subtree remains in `ui`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_PRECONDITION,
+ *         LNV_ERR_UNSUPPORTED, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_STALE_HANDLE,
+ *         LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_dock_space_float_panel(LnvUi *ui, LnvNode dock, const char *panel_id,
+                                             LnvRect placement_hint_dip);
+
+/**
+ * Re-dock an existing docked or floating panel `panel_id` relative to `anchor_panel_id` (`NULL`
+ * targets the default center group, or creates the first group when the main dock tree is empty).
+ * When re-docking a floating panel, destroys its secondary viewport and host floating window.
+ * Preserves existing layout atomically on any validation, precondition, or allocation failure.
  * @thread ui-thread
  * @ownership Borrows `ui`, `panel_id`, and `anchor_panel_id`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_PRECONDITION,
@@ -847,6 +869,18 @@ LNV_API LnvResult lnv_dock_space_activate_panel(LnvUi *ui, LnvNode dock, const c
 LNV_API LnvResult lnv_dock_space_dock_panel(LnvUi *ui, LnvNode dock, const char *panel_id,
                                             const char *anchor_panel_id, LnvDockDropZone zone,
                                             float split_ratio);
+
+/**
+ * Query whether `panel_id` in `dock` is currently floating in a secondary viewport window
+ * (RFC-0023 §2.7). Safe to call during layout or draw (read-only).
+ * @thread ui-thread
+ * @ownership Borrows `ui` and `panel_id`; writes `*out_floating`.
+ * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_NOT_FOUND, LNV_ERR_STALE_HANDLE,
+ *         or LNV_ERR_WRONG_THREAD.
+ * @stability experimental
+ */
+LNV_API LnvResult lnv_dock_space_is_floating(const LnvUi *ui, LnvNode dock, const char *panel_id,
+                                             bool *out_floating);
 
 /**
  * Query total number of registered panels in `dock`.
@@ -871,11 +905,12 @@ LNV_API LnvResult lnv_dock_space_active_panel(const LnvUi *ui, LnvNode dock,
 
 /**
  * Serialize the current DockSpace layout tree to a versioned UTF-8 JSON document (`version: 1`,
- * including `"active"`, optional `"default_center"`, `"root"`, and `"floating":[]`) into `out_json`
+ * including `"active"`, optional `"default_center"`, `"root"`, and `"floating"`) into `out_json`
  * (replacing its contents atomically on `LNV_OK`; leaving `out_json` unchanged on failure).
+ * For floating panels, `w`/`h` serialize the current effective viewport dimensions (preserving the
+ * last non-zero size while minimized), while `x`/`y` currently degrade to the initial placement
+ * hint until cross-window position tracking is added.
  * Safe to call during layout/draw (read-only).
- * Current scope (T5-UI-07 Step 2): emits `"floating":[]`; floating-window serialization and
- * secondary viewports are deferred to Step 3.
  * @thread ui-thread
  * @ownership Borrows `ui` and `out_json`; writes UTF-8 JSON into caller-owned `out_json`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_STALE_HANDLE,
@@ -895,10 +930,11 @@ LNV_API LnvResult lnv_dock_space_save_layout(const LnvUi *ui, LnvNode dock, LnvS
  * On any validation, precondition, limit, or allocation failure, existing workspace state is left
  * completely unchanged. Unknown panel IDs in JSON are ignored; registered panels absent from JSON
  * fall back into the preserved `"default_center"` group (or deterministically the first leaf when
- * omitted/missing, never losing or leaking content nodes).
- * Current scope (T5-UI-07 Step 2): optional `"floating"` array entries are schema-validated and
- * counted against limits, while any registered panels referenced there fall back into the default
- * center group until Step 3 multi-viewport floating windows land.
+ * omitted/missing, never losing or leaking content nodes). Existing floating viewports are torn
+ * down cleanly when panels return to the docked tree.
+ * Current scope (T5-UI-07 Step 3 Part 2): `"floating"` entries in JSON are schema-validated and
+ * counted against limits, while registered panels referenced there fall back into the default center
+ * group until floating-layout restoration is added in a follow-up PR.
  * Returns `LNV_ERR_PRECONDITION` without mutating state if called during layout or draw.
  * @thread ui-thread
  * @ownership Borrows `ui` and `json[0..len)`.

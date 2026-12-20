@@ -1046,8 +1046,10 @@ static void lnv_uiev_try_wheel_scroll_(LnvUi *ui, LnvNode start_h, float wheel_x
 
 /* ==== Process Single Queued Platform Event =================================================== */
 
-static void lnv_uiev_handle_platform_event_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *ev)
+static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *qe)
 {
+    LnvViewportId viewport = qe->viewport;
+    const LnvEvent *ev = &qe->ev;
     LnvViewportId saved_ev_vp;
     bool saved_has_ev_vp;
     if (viewport != LNV_VIEWPORT_MAIN && !lnv_ui_viewport_exists_(ui, viewport)) {
@@ -1105,9 +1107,15 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, LnvViewportId viewport, c
         }
         break;
     }
+    case LNV_EVENT_WINDOW_CLOSE_REQUESTED:
+        if (viewport != LNV_VIEWPORT_MAIN) {
+            lnv_dock_space_on_viewport_close_requested_(ui, viewport);
+        }
+        break;
     case LNV_EVENT_WINDOW_FOCUS_LOST: {
         uint32_t i;
         bool vp_ime_active = false;
+        ui->ime_session_gen++;
         if (viewport == LNV_VIEWPORT_MAIN) {
             ui->main_window_focused = false;
         } else {
@@ -1410,20 +1418,57 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, LnvViewportId viewport, c
         break;
     }
 
-    case LNV_EVENT_TEXT_INPUT: {
-        LnvNode target = (ui->focused_node.id != 0u && lnv_ui_node_viewport_(ui, ui->focused_node) == viewport)
-                             ? ui->focused_node
-                             : lnv_ui_viewport_root_(ui, viewport);
-        (void)lnv_uiev_dispatch_internal_(ui, target, LNV_UI_EVENT_TEXT_INPUT, LNV_ROUTING_TUNNEL_BUBBLE,
-                                          ev->timestamp_ns, false, lnv_vec2(0.0f, 0.0f), ev, NULL);
-        break;
-    }
-
+    case LNV_EVENT_TEXT_INPUT:
     case LNV_EVENT_TEXT_EDITING: {
-        LnvNode target = (ui->focused_node.id != 0u && lnv_ui_node_viewport_(ui, ui->focused_node) == viewport)
-                             ? ui->focused_node
-                             : lnv_ui_viewport_root_(ui, viewport);
-        (void)lnv_uiev_dispatch_internal_(ui, target, LNV_UI_EVENT_TEXT_EDITING, LNV_ROUTING_TUNNEL_BUBBLE,
+        bool vp_focused = false;
+        bool vp_ime_active = false;
+        LnvNode target = {0u};
+        LnvUiEventType ui_ev_type = (ev->type == LNV_EVENT_TEXT_INPUT)
+                                        ? LNV_UI_EVENT_TEXT_INPUT
+                                        : LNV_UI_EVENT_TEXT_EDITING;
+        if (viewport == LNV_VIEWPORT_MAIN) {
+            vp_focused = ui->main_window_focused;
+            vp_ime_active = ui->main_ime_active;
+        } else {
+            const LnvUiViewport_ *slot = lnv_ui_viewport_find_const_(ui, viewport);
+            if (slot != NULL) {
+                vp_focused = slot->window_focused;
+                vp_ime_active = slot->ime_active;
+            }
+        }
+        if (qe->native_text_session) {
+            /* Native App/Platform->UI boundary (RFC-0026 §2.3, KI-182): drop stale queued text
+             * whenever the IME session generation, focused node, or source viewport active/IME
+             * state changed between enqueue and update. Never fall back to an unfocused root or
+             * bleed into a newly focused control. */
+            if (qe->ime_session_gen != ui->ime_session_gen ||
+                !vp_focused || !vp_ime_active ||
+                ui->focused_node.id == 0u ||
+                ui->focused_node.id != qe->expected_focus.id ||
+                lnv_ui_node_viewport_(ui, ui->focused_node) != viewport) {
+                break;
+            }
+            target = ui->focused_node;
+        } else {
+            /* Direct / embedded UI (RFC-0023 §2.7.1):
+             * 1. Drop explicitly stale events targeting an unfocused viewport, a viewport whose
+             *    focused node moved away between enqueue and update, or an inactive secondary
+             *    viewport with no focus.
+             * 2. Otherwise preserve the single global focused_node routing contract. */
+            if (!vp_focused) {
+                break;
+            }
+            if (qe->queued_vp_had_focus && qe->ime_session_gen != ui->ime_session_gen &&
+                (ui->focused_node.id == 0u || lnv_ui_node_viewport_(ui, ui->focused_node) != viewport)) {
+                break;
+            }
+            if (viewport != LNV_VIEWPORT_MAIN && viewport != ui->active_viewport &&
+                (ui->focused_node.id == 0u || lnv_ui_node_viewport_(ui, ui->focused_node) != viewport)) {
+                break;
+            }
+            target = ui->focused_node.id != 0u ? ui->focused_node : lnv_ui_viewport_root_(ui, ui->active_viewport);
+        }
+        (void)lnv_uiev_dispatch_internal_(ui, target, ui_ev_type, LNV_ROUTING_TUNNEL_BUBBLE,
                                           ev->timestamp_ns, false, lnv_vec2(0.0f, 0.0f), ev, NULL);
         break;
     }
@@ -1613,7 +1658,10 @@ void lnv_uiev_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n)
             i++;
         }
     }
-    if (ui->focused_node.id == n->self_handle.id) ui->focused_node.id = 0u;
+    if (ui->focused_node.id == n->self_handle.id) {
+        ui->focused_node.id = 0u;
+        ui->ime_session_gen++;
+    }
     if (ui->main_ime_node.id == n->self_handle.id) {
         ui->main_ime_wanted = false;
         ui->main_ime_node.id = 0u;
@@ -1740,7 +1788,7 @@ void lnv_uiev_process_queue_(LnvUi *ui)
                 else if (qe.ev.type == LNV_EVENT_TEXT_EDITING) qe.ev.u.editing.text = s;
                 else if (qe.ev.type == LNV_EVENT_DROP_FILE || qe.ev.type == LNV_EVENT_DROP_TEXT) qe.ev.u.drop.text = s;
             }
-            lnv_uiev_handle_platform_event_(ui, qe.viewport, &qe.ev);
+            lnv_uiev_handle_platform_event_(ui, &qe);
         }
         ui->ev_drain.count = 0u;
         ui->ev_str_drain.count = 0u;
@@ -1750,7 +1798,7 @@ void lnv_uiev_process_queue_(LnvUi *ui)
     if (ui->ev_critical.count > 0u) {
         for (i = 0u; i < ui->ev_critical.count; ++i) {
             LnvUiQueuedEvent_ qe = *LNV_VEC_AT(&ui->ev_critical, LnvUiQueuedEvent_, i);
-            lnv_uiev_handle_platform_event_(ui, qe.viewport, &qe.ev);
+            lnv_uiev_handle_platform_event_(ui, &qe);
         }
         ui->ev_critical.count = 0u;
     }
@@ -1925,13 +1973,14 @@ LnvResult lnv_uiev_exec_command_(LnvUi *ui, LnvCommand cmd, LnvNode source)
 
 /* ==== Public Event, Hit-Test, Capture, Focus, Command & Widget Helper APIs =================== */
 
-LnvResult lnv_ui_push_event_viewport(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event)
+static LnvResult lnv_ui_push_event_viewport_impl_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event,
+                                                  bool native_app_source, const char *fn)
 {
     LnvUiQueuedEvent_ qe;
     const char *src_str = NULL;
     LnvResult r;
     LNV_VERIFY_ARG(ui != NULL && event != NULL);
-    r = lnv_ui_enter_(ui, "lnv_ui_push_event_viewport");
+    r = lnv_ui_enter_(ui, fn);
     if (r != LNV_OK) return r;
     if (!lnv_ui_viewport_exists_(ui, viewport)) {
         return LNV_ERR_NOT_FOUND;
@@ -1941,6 +1990,32 @@ LnvResult lnv_ui_push_event_viewport(LnvUi *ui, LnvViewportId viewport, const Ln
     qe.ev = *event;
     qe.ev.window_id = 0u; /* ignored per RFC-0011 §2 */
     qe.viewport = viewport;
+
+    if (event->type == LNV_EVENT_TEXT_INPUT || event->type == LNV_EVENT_TEXT_EDITING) {
+        bool vp_focused = false;
+        bool vp_ime_active = false;
+        bool vp_has_focus = (ui->focused_node.id != 0u && lnv_ui_node_viewport_(ui, ui->focused_node) == viewport);
+        if (viewport == LNV_VIEWPORT_MAIN) {
+            vp_focused = ui->main_window_focused;
+            vp_ime_active = ui->main_ime_active;
+        } else {
+            const LnvUiViewport_ *slot = lnv_ui_viewport_find_const_(ui, viewport);
+            if (slot != NULL) {
+                vp_focused = slot->window_focused;
+                vp_ime_active = slot->ime_active;
+            }
+        }
+        if (native_app_source) {
+            /* Filter stale native text input immediately at the App/Platform->UI boundary (KI-182). */
+            if (!vp_focused || !vp_ime_active || !vp_has_focus) {
+                return LNV_OK;
+            }
+            qe.native_text_session = true;
+        }
+        qe.queued_vp_had_focus = vp_has_focus;
+        qe.ime_session_gen = ui->ime_session_gen;
+        qe.expected_focus = ui->focused_node;
+    }
 
     if (ui->ev_queue.count >= LNV_UI_MAX_QUEUED_EVENTS) {
         /* Retain POINTER_UP and POINTER_CANCEL even when queue is full, up to LNV_UI_MAX_CRITICAL_EVENTS (RFC-0011 §14). */
@@ -1989,6 +2064,16 @@ LnvResult lnv_ui_push_event_viewport(LnvUi *ui, LnvViewportId viewport, const Ln
     }
 
     return lnv_vec_push(&ui->ev_queue, &qe);
+}
+
+LnvResult lnv_ui_push_event_viewport(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event)
+{
+    return lnv_ui_push_event_viewport_impl_(ui, viewport, event, false, "lnv_ui_push_event_viewport");
+}
+
+LnvResult lnv_ui_push_native_event_viewport_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event)
+{
+    return lnv_ui_push_event_viewport_impl_(ui, viewport, event, true, "lnv_ui_push_native_event_viewport_for_app_");
 }
 
 LnvResult lnv_ui_push_event(LnvUi *ui, const LnvEvent *event)
@@ -2307,6 +2392,7 @@ LnvResult lnv_node_focus(LnvUi *ui, LnvNode node, LnvFocusReason reason)
                               lnv_ui_viewport_find_const_(ui, old_vp)->ime_active);
 
         ui->focused_node = node;
+        ui->ime_session_gen++;
         if (node.id != 0u) {
             lnv_ui_viewport_record_focus_(ui, node);
         }
