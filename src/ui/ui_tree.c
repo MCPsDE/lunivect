@@ -477,6 +477,8 @@ LnvResult lnv_ui_create(LnvContext *ctx, const LnvUiDesc *desc, LnvUi **out_ui)
     }
     ui->next_viewport_id = 1ull;
     ui->active_viewport = LNV_VIEWPORT_MAIN;
+    ui->main_window_focused = true;
+    ui->ime_session_gen = 1ull;
     ui->layout_active_scale = 1.0f;
     ui->draw_active_scale = 1.0f;
     seq = lnv_context_next_id(ctx);
@@ -1720,7 +1722,10 @@ float lnv_ui_effective_content_scale_(const LnvUi *ui, LnvNode node)
 
 void lnv_ui_viewport_set_ime_state_(LnvUi *ui, LnvViewportId viewport, bool enabled, LnvRect caret_dip)
 {
+    LnvResult r = LNV_OK;
+    bool called_host = false;
     if (ui == NULL) return;
+    if (!enabled) ui->ime_session_gen++;
     if (viewport == LNV_VIEWPORT_MAIN) {
         ui->main_ime_active = enabled;
     } else {
@@ -1729,18 +1734,28 @@ void lnv_ui_viewport_set_ime_state_(LnvUi *ui, LnvViewportId viewport, bool enab
     }
     if (!ui->has_host) return;
     if (ui->host.set_text_input_viewport != NULL) {
+        called_host = true;
         ui->callback_depth++;
-        (void)ui->host.set_text_input_viewport(ui->host.user, viewport, enabled, caret_dip);
+        r = ui->host.set_text_input_viewport(ui->host.user, viewport, enabled, caret_dip);
         ui->callback_depth--;
         if (ui->callback_depth == 0u && !ui->in_update) {
             lnv_ui_flush_deferred_destroys_(ui);
         }
     } else if (viewport == LNV_VIEWPORT_MAIN && ui->host.set_text_input != NULL) {
+        called_host = true;
         ui->callback_depth++;
-        (void)ui->host.set_text_input(ui->host.user, enabled, caret_dip);
+        r = ui->host.set_text_input(ui->host.user, enabled, caret_dip);
         ui->callback_depth--;
         if (ui->callback_depth == 0u && !ui->in_update) {
             lnv_ui_flush_deferred_destroys_(ui);
+        }
+    }
+    if (called_host && enabled && r != LNV_OK) {
+        if (viewport == LNV_VIEWPORT_MAIN) {
+            ui->main_ime_active = false;
+        } else {
+            LnvUiViewport_ *slot = lnv_ui_viewport_find_(ui, viewport);
+            if (slot != NULL) slot->ime_active = false;
         }
     }
 }
@@ -1969,6 +1984,7 @@ LnvResult lnv_ui_viewport_create_(LnvUi *ui, LnvNode root_node, const char *titl
     ui->viewports[free_idx].dirty = LNV_UI_DIRTY_ALL;
     ui->viewports[free_idx].host_win_id = host_win_id;
     ui->viewports[free_idx].has_host_win = has_host_win;
+    ui->viewports[free_idx].window_focused = true;
     ui->viewport_count++;
 
     rn->flags |= (uint16_t)LNV_UI_NODE_FLAG_VIEWPORT_ROOT;
@@ -2041,6 +2057,7 @@ LnvResult lnv_ui_viewport_destroy_(LnvUi *ui, LnvViewportId viewport, bool notif
 
     memset(slot, 0, sizeof(*slot));
     if (ui->viewport_count > 0u) ui->viewport_count--;
+    ui->ime_session_gen++;
 
     if (old_parent.id != 0u) {
         LnvUiNode_ *pn = lnv_ui_get_node_(ui, old_parent);
@@ -2160,6 +2177,7 @@ LnvResult lnv_ui_set_active_viewport(LnvUi *ui, LnvViewportId viewport)
     }
 
     ui->active_viewport = viewport;
+    if (old_vp != viewport) ui->ime_session_gen++;
 
     /* If this viewport was ALREADY active (e.g. initial OS WINDOW_FOCUS_GAINED on a single-window
      * app with no focused node yet), do not spontaneously invent focus (KI-178). Likewise if

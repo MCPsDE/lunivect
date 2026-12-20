@@ -286,6 +286,8 @@ static void test_event_translation(void)
     sid = only_sdl_window();
     LNV_REQUIRE(sid != 0);
     drain(&f);
+    /* Enable text input on w so RFC-0026 §2.3 session gate accepts TEXT_EDITING / TEXT_INPUT. */
+    LNV_CHECK_OK(lnv_platform_window_set_text_input(w, true, lnv_rect(10.0f, 10.0f, 2.0f, 18.0f)));
 
     SDL_zero(s);
     s.type = SDL_EVENT_KEY_DOWN;
@@ -1230,6 +1232,7 @@ static void test_raw_input_conformance(void)
         LnvEvent got;
         SDL_WindowID wid = only_sdl_window();
         drain(&f);
+        LNV_CHECK_OK(lnv_platform_window_set_text_input(w, true, lnv_rect(10.0f, 10.0f, 2.0f, 18.0f)));
 
         memset(&se, 0, sizeof(se));
         se.type = SDL_EVENT_KEY_DOWN;
@@ -1932,6 +1935,173 @@ static void test_deep_parent_chain_detach_failure(void)
     sfx_destroy(&f);
 }
 
+/*
+ * T5-PLAT-01 Part 2 (RFC-0026 §2.3): real SDL3 cross-window IME coordination & mixed-DPI
+ * candidate rect refresh (Boundary A + Boundary B + fast A -> B -> A + mid-composition destroy).
+ */
+static void test_cross_window_ime_sdl3(void)
+{
+    SdlFx f;
+    LnvPlatformWindow *wa = NULL, *wb = NULL;
+    SDL_Window *sa = NULL, *sb = NULL;
+    SDL_WindowID sid_a = 0, sid_b = 0;
+    SDL_Event se;
+    LnvEvent got;
+    SDL_Rect area;
+    int cursor_off = -1;
+    Uint64 ts_old_sdl = 0;
+    uint32_t id_a, id_b;
+
+    SFX_INIT(&f);
+    wa = mk_window(&f, 360, 240, LNV_PLATFORM_WINDOW_HIDDEN);
+    wb = mk_window(&f, 320, 220, LNV_PLATFORM_WINDOW_HIDDEN);
+    LNV_REQUIRE(wa != NULL && wb != NULL);
+    id_a = lnv_platform_window_id(wa);
+    id_b = lnv_platform_window_id(wb);
+    sa = (SDL_Window *)lnv_sdl_window_handle_for_test_(wa);
+    sb = (SDL_Window *)lnv_sdl_window_handle_for_test_(wb);
+    LNV_REQUIRE(sa != NULL && sb != NULL);
+    sid_a = SDL_GetWindowID(sa);
+    sid_b = SDL_GetWindowID(sb);
+    LNV_REQUIRE(sid_a != 0 && sid_b != 0);
+    drain(&f);
+
+    /* 1. Inactive window drops SDL TEXT_INPUT / TEXT_EDITING at translation (Boundary B.1). */
+    SDL_zero(se);
+    se.type = SDL_EVENT_TEXT_INPUT;
+    se.text.windowID = sid_a;
+    se.text.text = "inactive_sdl_drop";
+    LNV_REQUIRE(SDL_PushEvent(&se));
+    LNV_CHECK(!wait_for(&f, LNV_EVENT_TEXT_INPUT, 50, &got));
+
+    /* 2. Single active IME window: enabling B stops A cleanly. */
+    lnv_sdl_set_scale_override_for_test_(wa, 1.0f);
+    LNV_CHECK_OK(lnv_platform_window_set_text_input(wa, true, lnv_rect(100.0f, 50.0f, 2.0f, 20.0f)));
+    LNV_CHECK(SDL_TextInputActive(sa));
+    LNV_CHECK(!SDL_TextInputActive(sb));
+    memset(&area, 0, sizeof(area));
+    LNV_CHECK(SDL_GetTextInputArea(sa, &area, &cursor_off));
+    LNV_CHECK_EQ_INT(area.x, 100);
+    LNV_CHECK_EQ_INT(area.y, 50);
+    LNV_CHECK_EQ_INT(area.w, 2);
+    LNV_CHECK_EQ_INT(area.h, 20);
+    LNV_CHECK_EQ_INT(cursor_off, 0);
+
+    /* 3. Mixed-DPI transition mid-composition (1.0x -> 1.5x -> 2.0x) recalculates SDL_SetTextInputArea
+     *    without stopping SDL_TextInputActive or disrupting composition. */
+    lnv_sdl_set_scale_override_for_test_(wa, 1.5f);
+    SDL_zero(se);
+    se.type = SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED;
+    se.window.windowID = sid_a;
+    LNV_REQUIRE(SDL_PushEvent(&se));
+    drain(&f);
+    LNV_CHECK(SDL_TextInputActive(sa));
+    memset(&area, 0, sizeof(area));
+    LNV_CHECK(SDL_GetTextInputArea(sa, &area, &cursor_off));
+    LNV_CHECK_EQ_INT(area.x, 150);
+    LNV_CHECK_EQ_INT(area.y, 75);
+    LNV_CHECK_EQ_INT(area.w, 3);
+    LNV_CHECK_EQ_INT(area.h, 30);
+
+    lnv_sdl_set_scale_override_for_test_(wa, 2.0f);
+    SDL_zero(se);
+    se.type = SDL_EVENT_WINDOW_MOVED;
+    se.window.windowID = sid_a;
+    se.window.data1 = 200;
+    se.window.data2 = 160;
+    LNV_REQUIRE(SDL_PushEvent(&se));
+    LNV_REQUIRE(wait_for(&f, LNV_EVENT_WINDOW_MOVED, 500, &got) && got.window_id == id_a);
+    LNV_CHECK(SDL_TextInputActive(sa));
+    memset(&area, 0, sizeof(area));
+    LNV_CHECK(SDL_GetTextInputArea(sa, &area, &cursor_off));
+    LNV_CHECK_EQ_INT(area.x, 200);
+    LNV_CHECK_EQ_INT(area.y, 100);
+    LNV_CHECK_EQ_INT(area.w, 4);
+    LNV_CHECK_EQ_INT(area.h, 40);
+    lnv_sdl_set_scale_override_for_test_(wa, 0.0f);
+
+    /* 4. Fast A -> B -> A with late SDL event (Boundary B.2: timestamp < text_input_started_ns)
+     *    must silently drop the late event and MUST NOT call SDL_StopTextInput(sa)! */
+    ts_old_sdl = SDL_GetTicksNS();
+    LNV_CHECK_OK(lnv_platform_window_set_text_input(wb, true, lnv_rect(10.0f, 10.0f, 2.0f, 16.0f)));
+    LNV_CHECK(!SDL_TextInputActive(sa));
+    LNV_CHECK(SDL_TextInputActive(sb));
+
+    /* Ensure monotonic clock advances strictly past ts_old_sdl before reopening A. */
+    lnv_sleep_ns(2 * LNV_NS_PER_MS);
+    LNV_CHECK_OK(lnv_platform_window_set_text_input(wa, true, lnv_rect(40.0f, 60.0f, 2.0f, 18.0f)));
+    LNV_CHECK(SDL_TextInputActive(sa));
+    LNV_CHECK(!SDL_TextInputActive(sb));
+
+    /* Push stale SDL_EVENT_TEXT_EDITING and SDL_EVENT_TEXT_INPUT carrying ts_old_sdl (< started_ns). */
+    SDL_zero(se);
+    se.type = SDL_EVENT_TEXT_EDITING;
+    se.common.timestamp = ts_old_sdl > 1000000ull ? (ts_old_sdl - 1000000ull) : 1ull;
+    se.edit.windowID = sid_a;
+    se.edit.text = "stale_sdl_preedit";
+    se.edit.start = 0;
+    se.edit.length = 5;
+    LNV_REQUIRE(SDL_PushEvent(&se));
+
+    SDL_zero(se);
+    se.type = SDL_EVENT_TEXT_INPUT;
+    se.common.timestamp = ts_old_sdl > 500000ull ? (ts_old_sdl - 500000ull) : 1ull;
+    se.text.windowID = sid_a;
+    se.text.text = "stale_sdl_commit";
+    LNV_REQUIRE(SDL_PushEvent(&se));
+
+    /* Push fresh composition & commit with current SDL timestamp -> must arrive, stale dropped,
+     * and SDL_TextInputActive(sa) MUST stay true throughout! */
+    SDL_zero(se);
+    se.type = SDL_EVENT_TEXT_EDITING;
+    se.edit.windowID = sid_a;
+    se.edit.text = "fresh_comp";
+    se.edit.start = 0;
+    se.edit.length = 10;
+    LNV_REQUIRE(SDL_PushEvent(&se));
+
+    SDL_zero(se);
+    se.type = SDL_EVENT_TEXT_INPUT;
+    se.text.windowID = sid_a;
+    se.text.text = "fresh_commit";
+    LNV_REQUIRE(SDL_PushEvent(&se));
+
+    LNV_REQUIRE(wait_for(&f, LNV_EVENT_TEXT_EDITING, 1000, &got));
+    LNV_CHECK(got.window_id == id_a && strcmp(got.u.editing.text, "fresh_comp") == 0);
+    LNV_CHECK(SDL_TextInputActive(sa));
+    LNV_REQUIRE(wait_for(&f, LNV_EVENT_TEXT_INPUT, 1000, &got));
+    LNV_CHECK(got.window_id == id_a && strcmp(got.u.text.text, "fresh_commit") == 0);
+    LNV_CHECK(SDL_TextInputActive(sa));
+
+    /* 5. Huge finite caret coordinates clamp safely without float->int UB. */
+    LNV_CHECK_OK(lnv_platform_window_set_text_input(wa, true, lnv_rect(1e20f, -1e20f, 1e20f, 1e20f)));
+    LNV_CHECK(SDL_TextInputActive(sa));
+
+    /* 6. Destroying active IME window mid-composition cleans queue & leaves B intact. */
+    SDL_zero(se);
+    se.type = SDL_EVENT_TEXT_EDITING;
+    se.edit.windowID = sid_a;
+    se.edit.text = "destroyed_mid_comp";
+    LNV_REQUIRE(SDL_PushEvent(&se));
+    lnv_platform_window_destroy(wa);
+    wa = NULL;
+    while (lnv_platform_poll_event(f.p, &got)) {
+        LNV_CHECK(got.window_id != id_a);
+    }
+    LNV_CHECK_OK(lnv_platform_window_set_text_input(wb, true, lnv_rect(8.0f, 12.0f, 2.0f, 16.0f)));
+    LNV_CHECK(SDL_TextInputActive(sb));
+    SDL_zero(se);
+    se.type = SDL_EVENT_TEXT_INPUT;
+    se.text.windowID = sid_b;
+    se.text.text = "after_a_destroyed";
+    LNV_REQUIRE(SDL_PushEvent(&se));
+    LNV_REQUIRE(wait_for(&f, LNV_EVENT_TEXT_INPUT, 1000, &got));
+    LNV_CHECK(got.window_id == id_b && strcmp(got.u.text.text, "after_a_destroyed") == 0);
+    LNV_CHECK_OK(lnv_platform_window_set_text_input(wb, false, lnv_rect(0.0f, 0.0f, 0.0f, 0.0f)));
+    lnv_platform_window_destroy(wb);
+    sfx_destroy(&f);
+}
+
 LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.caps_and_displays", test_caps_and_displays},
     {"conformance.platform.window_lifecycle_1000", test_window_lifecycle_1000},
@@ -1951,6 +2121,7 @@ LNV_TEST_SUITE(platform_sdl3) = {
     {"conformance.platform.raw_input", test_raw_input_conformance},
     {"conformance.platform.multiwindow_metadata_and_mixed_dpi", test_multiwindow_metadata_and_mixed_dpi},
     {"conformance.platform.deep_parent_chain_detach_failure", test_deep_parent_chain_detach_failure},
+    {"conformance.platform.cross_window_ime_sdl3", test_cross_window_ime_sdl3},
 #if defined(LNV_TEST_PLATFORM_GPU)
     {"conformance.platform.gpu_swapchain", test_gpu_swapchain_on_window},
 #endif
