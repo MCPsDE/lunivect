@@ -39,9 +39,10 @@ static const LnvLocaleWord_ lnv_locale_rtl_languages_[] = {
     LNV_LOCALE_WORD_("ks")
 };
 
-/* Keep this list identical to RFC-0026 §6.1; unlisted scripts are LTR. */
+/* Unicode 16.0 Bidi-class R/AL scripts plus Aran, per the owner review of RFC-0026. */
 static const LnvLocaleWord_ lnv_locale_rtl_scripts_[] = {
     LNV_LOCALE_WORD_("Arab"),
+    LNV_LOCALE_WORD_("Aran"),
     LNV_LOCALE_WORD_("Hebr"),
     LNV_LOCALE_WORD_("Syrc"),
     LNV_LOCALE_WORD_("Thaa"),
@@ -62,7 +63,21 @@ static const LnvLocaleWord_ lnv_locale_rtl_scripts_[] = {
     LNV_LOCALE_WORD_("Avst"),
     LNV_LOCALE_WORD_("Khar"),
     LNV_LOCALE_WORD_("Orkh"),
-    LNV_LOCALE_WORD_("Hung")
+    LNV_LOCALE_WORD_("Hung"),
+    LNV_LOCALE_WORD_("Cprt"),
+    LNV_LOCALE_WORD_("Gara"),
+    LNV_LOCALE_WORD_("Mani"),
+    LNV_LOCALE_WORD_("Merc"),
+    LNV_LOCALE_WORD_("Mero"),
+    LNV_LOCALE_WORD_("Narb"),
+    LNV_LOCALE_WORD_("Nbat"),
+    LNV_LOCALE_WORD_("Ougr"),
+    LNV_LOCALE_WORD_("Palm"),
+    LNV_LOCALE_WORD_("Phli"),
+    LNV_LOCALE_WORD_("Phlp"),
+    LNV_LOCALE_WORD_("Prti"),
+    LNV_LOCALE_WORD_("Sarb"),
+    LNV_LOCALE_WORD_("Sogo")
 };
 
 static uint8_t lnv_locale_ascii_lower_(uint8_t c)
