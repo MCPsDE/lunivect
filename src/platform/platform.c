@@ -174,12 +174,25 @@ static void lnv_platform_window_free_now_(LnvPlatform *p, LnvPlatformWindow *win
 
 static void lnv_platform_reap_deferred_windows_(LnvPlatform *p)
 {
-    if (p == NULL || p->ime_cb_depth > 0u) return;
+    if (p == NULL || p->host_cb_depth > 0u) return;
     for (;;) {
         LnvPlatformWindow *w = p->windows;
         while (w != NULL && !w->deferred_destroy) w = w->next;
         if (w == NULL) break;
         lnv_platform_window_free_now_(p, w);
+    }
+}
+
+void lnv_platform_host_cb_enter_(LnvPlatform *p)
+{
+    if (p != NULL) p->host_cb_depth++;
+}
+
+void lnv_platform_host_cb_leave_(LnvPlatform *p)
+{
+    if (p != NULL && p->host_cb_depth > 0u) {
+        p->host_cb_depth--;
+        if (p->host_cb_depth == 0u) lnv_platform_reap_deferred_windows_(p);
     }
 }
 
@@ -194,18 +207,18 @@ static int64_t lnv_platform_now_ns_(const LnvPlatform *p)
 static LnvResult lnv_platform_be_set_text_input_(LnvPlatform *p, LnvPlatformWindow *w, bool enabled, LnvRect caret)
 {
     LnvResult r;
-    p->ime_cb_depth++;
+    p->host_cb_depth++;
     r = p->be->window_set_text_input(p, w, enabled, caret);
-    p->ime_cb_depth--;
+    p->host_cb_depth--;
     return r;
 }
 
 static LnvResult lnv_platform_be_update_text_input_area_(LnvPlatform *p, LnvPlatformWindow *w, LnvRect caret)
 {
     LnvResult r;
-    p->ime_cb_depth++;
+    p->host_cb_depth++;
     r = p->be->window_update_text_input_area(p, w, caret);
-    p->ime_cb_depth--;
+    p->host_cb_depth--;
     return r;
 }
 
@@ -619,9 +632,9 @@ void lnv_platform_destroy(LnvPlatform *platform)
     const LnvAllocator *a;
     if (platform == NULL) return;
     if (lnv_platform_enter_(platform, "lnv_platform_destroy") != LNV_OK) return;
-    if (platform->ime_cb_depth > 0u) {
+    if (platform->host_cb_depth > 0u) {
         (void)lnv_platform_fail_(platform, LNV_ERR_PRECONDITION,
-                                 "lnv_platform_destroy: called re-entrantly from host text-input callback");
+                                 "lnv_platform_destroy: called re-entrantly from host callback");
         return;
     }
     lnv_platform_reap_deferred_windows_(platform);
@@ -689,9 +702,9 @@ bool lnv_platform_poll_event(LnvPlatform *platform, LnvEvent *out)
     LNV_VERIFY_ARG_RET(platform != NULL && out != NULL, false);
     memset(out, 0, sizeof(*out));
     if (lnv_platform_enter_(platform, "lnv_platform_poll_event") != LNV_OK) return false;
-    if (platform->ime_cb_depth > 0u) {
+    if (platform->host_cb_depth > 0u) {
         (void)lnv_platform_fail_(platform, LNV_ERR_PRECONDITION,
-                                 "lnv_platform_poll_event: called re-entrantly from host text-input callback");
+                                 "lnv_platform_poll_event: called re-entrantly from host callback");
         return false;
     }
     if (lnv_platform_pop_(platform, out)) return true;
@@ -707,9 +720,9 @@ bool lnv_platform_wait_event(LnvPlatform *platform, int64_t timeout_ns, LnvEvent
     LNV_VERIFY_ARG_RET(platform != NULL && out != NULL, false);
     memset(out, 0, sizeof(*out));
     if (lnv_platform_enter_(platform, "lnv_platform_wait_event") != LNV_OK) return false;
-    if (platform->ime_cb_depth > 0u) {
+    if (platform->host_cb_depth > 0u) {
         (void)lnv_platform_fail_(platform, LNV_ERR_PRECONDITION,
-                                 "lnv_platform_wait_event: called re-entrantly from host text-input callback");
+                                 "lnv_platform_wait_event: called re-entrantly from host callback");
         return false;
     }
     if (lnv_platform_pop_(platform, out)) return true;
@@ -900,8 +913,8 @@ void lnv_platform_window_destroy(LnvPlatformWindow *window)
     if (lnv_platform_enter_(p, "lnv_platform_window_destroy") != LNV_OK) return;
     if (window->deferred_destroy) return;
     wid = window->id;
-    if (p->ime_cb_depth > 0u) {
-        /* Defer actual unlink/free until the active host IME callback unwinds (KI-182). */
+    if (p->host_cb_depth > 0u) {
+        /* Defer actual unlink/free until the active host callback unwinds (KI-182 / KI-404). */
         window->deferred_destroy = true;
         if (window->text_input_active) {
             window->text_input_active = false;
@@ -1081,9 +1094,9 @@ LnvResult lnv_platform_window_set_text_input(LnvPlatformWindow *window, bool ena
     p = window->platform;
     r = lnv_platform_enter_(p, fn);
     if (r != LNV_OK) return r;
-    if (p->ime_cb_depth > 0u) {
+    if (p->host_cb_depth > 0u) {
         return lnv_platform_fail_(p, LNV_ERR_PRECONDITION,
-                                  "%s: called re-entrantly from host text-input callback", fn);
+                                  "%s: called re-entrantly from host callback", fn);
     }
     r = lnv_platform_check_window_live_(window, fn);
     if (r != LNV_OK) return r;
@@ -1610,6 +1623,48 @@ bool lnv_platform_mime_canonicalize_(const char *mime, char out[LNV_CLIPBOARD_MA
     return true;
 }
 
+static bool lnv_mime_ascii_ieq_(const char *s, size_t len, const char *lower_lit)
+{
+    size_t i;
+    for (i = 0u; lower_lit[i] != '\0'; ++i) {
+        if (i >= len) return false;
+        if (lnv_mime_ascii_lower_((unsigned char)s[i]) != lower_lit[i]) return false;
+    }
+    return i == len;
+}
+
+/* True for canonical `text/plain` or `text/plain;...` without a non-UTF-8 charset parameter
+ * (RFC-0026 §3.1 / §3.3 erratum, KI-404). */
+bool lnv_platform_mime_is_plain_utf8_(const char *canon)
+{
+    const char *p;
+    bool has_charset = false;
+    bool charset_utf8 = false;
+    if (canon == NULL) return false;
+    if (strcmp(canon, "text/plain") == 0) return true;
+    if (strncmp(canon, "text/plain;", 11u) != 0) return false;
+    p = canon + 11u;
+    while (*p != '\0') {
+        const char *k_start = p;
+        const char *eq = strchr(k_start, '=');
+        const char *v_start;
+        const char *semi;
+        size_t k_len, v_len;
+        if (eq == NULL) return false;
+        k_len = (size_t)(eq - k_start);
+        v_start = eq + 1;
+        semi = strchr(v_start, ';');
+        v_len = (semi != NULL) ? (size_t)(semi - v_start) : strlen(v_start);
+        if (k_len == 7u && memcmp(k_start, "charset", 7u) == 0) {
+            has_charset = true;
+            charset_utf8 = lnv_mime_ascii_ieq_(v_start, v_len, "utf-8");
+            if (!charset_utf8) return false;
+        }
+        p = (semi != NULL) ? (semi + 1) : (v_start + v_len);
+    }
+    return !has_charset || charset_utf8;
+}
+
 void *lnv_platform_clip_alloc_(LnvPlatform *p, size_t size, size_t align)
 {
     void *mem;
@@ -1729,6 +1784,21 @@ LnvResult lnv_platform_clipboard_set_data(LnvPlatform *platform, const LnvClipbo
     if (total_bytes > (size_t)LNV_CLIPBOARD_MAX_BYTES) {
         return lnv_platform_fail_(platform, LNV_ERR_LIMIT_EXCEEDED,
                                   "%s: clipboard payload exceeds %u bytes", fn, (unsigned)LNV_CLIPBOARD_MAX_BYTES);
+    }
+    /* Pass 3: text/plain (with or without charset=utf-8) must be valid NUL-free UTF-8 before
+     * touching any backend (RFC-0026 §3.1 / §3.3 erratum, KI-404). Other MIME types allow raw bytes. */
+    for (i = 0u; i < count; ++i) {
+        char ci[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
+        if (items[i].size == 0u) continue;
+        (void)lnv_platform_mime_canonicalize_(items[i].mime_type, ci, NULL);
+        if (lnv_platform_mime_is_plain_utf8_(ci)) {
+            if (memchr(items[i].data, '\0', items[i].size) != NULL ||
+                !lnv_utf8_validate((const char *)items[i].data, items[i].size, NULL)) {
+                return lnv_platform_fail_(platform, LNV_ERR_INVALID_DATA,
+                                          "%s: items[%u] ('%s') contains NUL or invalid UTF-8",
+                                          fn, (unsigned)i, ci);
+            }
+        }
     }
     if (platform->be->clipboard_set_data == NULL) {
         return lnv_platform_fail_(platform, LNV_ERR_UNSUPPORTED, "%s: not supported by the %s backend", fn,

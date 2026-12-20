@@ -51,7 +51,9 @@ typedef struct LnvSdlWindow_ {
     float scale_override_for_test;     /* > 0 only in conformance tests simulating mixed-DPI transitions */
 } LnvSdlWindow_;
 
+#if !defined(_WIN32) && !defined(__APPLE__)
 typedef struct LnvSdlClipSnapshot_ LnvSdlClipSnapshot_;
+#endif
 
 typedef struct LnvSdl_ {
     Uint32 wake_type;                  /* SDL event type posted by lnv_platform_wake */
@@ -60,7 +62,9 @@ typedef struct LnvSdl_ {
     SDL_Cursor *cursors[LNV_CURSOR_COUNT];
     float pen_pressure;
     uint32_t detach_fail_mask_for_test;
+#if !defined(_WIN32) && !defined(__APPLE__)
     LnvSdlClipSnapshot_ *active_clip_snap;
+#endif
 } LnvSdl_;
 
 /* A dialog request; filters must stay valid until SDL calls back. Allocated with SDL_malloc. */
@@ -642,7 +646,9 @@ static bool SDLCALL lnv_sdl_watch_(void *userdata, SDL_Event *e)
 
 /* ==== Backend functions ========================================================================== */
 
+#if !defined(_WIN32) && !defined(__APPLE__)
 static void lnv_sdl_clip_snapshot_free_(LnvSdlClipSnapshot_ *snap);
+#endif
 
 static void lnv_sdl_destroy(LnvPlatform *p)
 {
@@ -650,20 +656,27 @@ static void lnv_sdl_destroy(LnvPlatform *p)
     SDL_Event e;
     int i;
     SDL_RemoveEventWatch(lnv_sdl_watch_, p);
-    /* Release any SDL clipboard snapshot BEFORE SDL_Quit while p->allocator is alive. */
-    (void)SDL_ClearClipboardData();
-    if (s->active_clip_snap != NULL) {
-        LnvSdlClipSnapshot_ *leftover = s->active_clip_snap;
-        s->active_clip_snap = NULL;
-        lnv_sdl_clip_snapshot_free_(leftover);
-    }
+#if defined(_WIN32)
+    /* Destroy only our private HWND_MESSAGE clipboard owner; NEVER clear the OS clipboard (KI-404). */
+    lnv_win32_clipboard_destroy_(p);
+#endif
     while (SDL_PollEvent(&e)) {   /* free pending dialog results */
         if (e.type == s->dialog_type) lnv_sdl_dialog_result_(p, &e);
     }
     for (i = 0; i < (int)LNV_CURSOR_COUNT; ++i) {
         if (s->cursors[i] != NULL) SDL_DestroyCursor(s->cursors[i]);
     }
+    /* SDL_VideoQuit calls SDL_CancelClipboardData(0) which runs cleanup_cb once while p->allocator
+     * and s are still alive, without touching the system clipboard (KI-404). */
     SDL_Quit();
+#if !defined(_WIN32) && !defined(__APPLE__)
+    LNV_ASSERT(s->active_clip_snap == NULL);
+    if (s->active_clip_snap != NULL) {
+        LnvSdlClipSnapshot_ *leftover = s->active_clip_snap;
+        s->active_clip_snap = NULL;
+        lnv_sdl_clip_snapshot_free_(leftover);
+    }
+#endif
     lnv_free(p->allocator, s, sizeof(LnvSdl_), LNV_ALIGNOF(LnvSdl_));
     lnv_atomic_store_u32(&lnv_sdl_in_use_, 0, LNV_ORDER_RELEASE);
 }
@@ -1235,6 +1248,45 @@ static LnvResult lnv_sdl_set_cursor(LnvPlatform *p, LnvPlatformWindow *w, LnvSys
     return SDL_ShowCursor() ? LNV_OK : lnv_sdl_fail_(p, LNV_ERR_IO, "SDL_ShowCursor");
 }
 
+#if defined(_WIN32)
+
+static LnvResult lnv_sdl_clipboard_set(LnvPlatform *p, const char *utf8)
+{
+    return lnv_win32_clipboard_set_text_(p, utf8);
+}
+
+static LnvResult lnv_sdl_clipboard_get(LnvPlatform *p, LnvStrBuf *out)
+{
+    return lnv_win32_clipboard_get_text_(p, out);
+}
+
+static LnvResult lnv_sdl_clipboard_set_data(LnvPlatform *p, const LnvClipboardItem *items, uint32_t count)
+{
+    return lnv_win32_clipboard_set_data_(p, items, count);
+}
+
+static LnvResult lnv_sdl_clipboard_get_data(LnvPlatform *p, const char *mime_type, uint8_t **out_data, size_t *out_size)
+{
+    return lnv_win32_clipboard_get_data_(p, mime_type, out_data, out_size);
+}
+
+static bool lnv_sdl_clipboard_has_format(LnvPlatform *p, const char *mime_type)
+{
+    return lnv_win32_clipboard_has_format_(p, mime_type);
+}
+
+static LnvResult lnv_sdl_clipboard_list_formats(LnvPlatform *p, LnvStrBuf *out_nul_separated, uint32_t *out_count)
+{
+    return lnv_win32_clipboard_list_formats_(p, out_nul_separated, out_count);
+}
+
+static LnvResult lnv_sdl_clipboard_clear(LnvPlatform *p)
+{
+    return lnv_win32_clipboard_clear_(p);
+}
+
+#else /* __APPLE__ (native Cocoa write + SDL read) or Linux X11/Wayland (SDL3) */
+
 static LnvResult lnv_sdl_clipboard_set(LnvPlatform *p, const char *utf8)
 {
     return SDL_SetClipboardText(utf8) ? LNV_OK : lnv_sdl_fail_(p, LNV_ERR_IO, "SDL_SetClipboardText");
@@ -1251,6 +1303,8 @@ static LnvResult lnv_sdl_clipboard_get(LnvPlatform *p, LnvStrBuf *out)
     return LNV_OK;
 }
 
+#if !defined(__APPLE__)
+
 typedef struct LnvSdlClipItem_ {
     const char *mime;                  /* canonical NUL-terminated MIME string inside snapshot slab */
     const uint8_t *data;               /* payload bytes inside snapshot slab (NULL when size == 0) */
@@ -1261,7 +1315,8 @@ struct LnvSdlClipSnapshot_ {
     const LnvAllocator *alloc;
     size_t total_alloc_size;
     LnvSdlClipSnapshot_ **owner_slot;  /* points to LnvSdl_::active_clip_snap */
-    bool *freed_flag;                  /* non-NULL only during SDL_SetClipboardData / SDL_ClearClipboardData */
+    bool *freed_flag;                  /* non-NULL only during SDL_SetClipboardData */
+    bool invalidated;                  /* set if SDL_SetClipboardData failed without invoking cleanup */
     uint32_t count;
     LnvSdlClipItem_ *items;
     const char **mime_ptrs;
@@ -1297,7 +1352,7 @@ static const LnvSdlClipItem_ *lnv_sdl_snap_find_item_(const LnvSdlClipSnapshot_ 
                                                       const char *mime_type, const char *canon)
 {
     uint32_t i;
-    if (snap == NULL || mime_type == NULL) return NULL;
+    if (snap == NULL || snap->invalidated || mime_type == NULL) return NULL;
     for (i = 0u; i < snap->count; ++i) {
         if (strcmp(snap->items[i].mime, mime_type) == 0 ||
             (canon != NULL && strcmp(snap->items[i].mime, canon) == 0)) {
@@ -1336,7 +1391,7 @@ static const void *SDLCALL lnv_sdl_clip_data_cb_(void *userdata, const char *mim
     char canon[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
     const LnvSdlClipItem_ *it;
     if (size != NULL) *size = 0u;
-    if (snap == NULL || mime_type == NULL) return NULL;
+    if (snap == NULL || snap->invalidated || mime_type == NULL) return NULL;
     it = lnv_sdl_snap_find_item_(snap, mime_type,
                                  lnv_platform_mime_canonicalize_(mime_type, canon, NULL) ? canon : NULL);
     if (it != NULL) {
@@ -1362,42 +1417,6 @@ static LnvResult lnv_sdl_clipboard_set_data(LnvPlatform *p, const LnvClipboardIt
     LnvSdlClipSnapshot_ *snap;
     bool cleaned_up = false;
     bool ok;
-
-#if defined(__APPLE__)
-    /* Work around SDL3 Cocoa_SetClipboardData (SDL_cocoaclipboard.m:233-239), which casts
-     * clipboard_userdata directly to (char *) whenever num_clipboard_mime_types == 1 and
-     * mime_types[0] starts with "text/plain;charset=utf-8". Route that exact single-text case
-     * through SDL_SetClipboardText with a NUL-terminated UTF-8 buffer when representable. */
-    if (count == 1u) {
-        char c0[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
-        size_t c0_len = 0u;
-        if (lnv_platform_mime_canonicalize_(items[0].mime_type, c0, &c0_len) &&
-            c0_len >= 24u && memcmp(c0, "text/plain;charset=utf-8", 24u) == 0) {
-            size_t sz = items[0].size;
-            if (sz == 0u) {
-                return SDL_SetClipboardText("") ? LNV_OK : lnv_sdl_fail_(p, LNV_ERR_IO, "SDL_SetClipboardText");
-            }
-            if (memchr(items[0].data, '\0', sz) == NULL &&
-                lnv_utf8_validate((const char *)items[0].data, sz, NULL)) {
-                size_t alloc_sz = 0u;
-                char *tmp_txt;
-                bool tok;
-                if (lnv_add_overflow_size(sz, 1u, &alloc_sz)) {
-                    return lnv_platform_fail_(p, LNV_ERR_OVERFLOW, "lnv_platform_clipboard_set_data: text size overflow");
-                }
-                tmp_txt = (char *)lnv_alloc(p->allocator, alloc_sz, 1u);
-                if (tmp_txt == NULL) {
-                    return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "lnv_platform_clipboard_set_data: out of memory");
-                }
-                memcpy(tmp_txt, items[0].data, sz);
-                tmp_txt[sz] = '\0';
-                tok = SDL_SetClipboardText(tmp_txt);
-                lnv_free(p->allocator, tmp_txt, alloc_sz, 1u);
-                return tok ? LNV_OK : lnv_sdl_fail_(p, LNV_ERR_IO, "SDL_SetClipboardText");
-            }
-        }
-    }
-#endif
 
     if (lnv_mul_overflow_size((size_t)count, sizeof(LnvSdlClipItem_), &items_bytes) ||
         lnv_mul_overflow_size((size_t)count, sizeof(const char *), &ptrs_bytes)) {
@@ -1466,14 +1485,12 @@ static LnvResult lnv_sdl_clipboard_set_data(LnvPlatform *p, const LnvClipboardIt
     if (!cleaned_up) snap->freed_flag = NULL;
     if (!ok) {
         if (!cleaned_up) {
-            /* SDL may keep userdata installed on backend SetClipboardData failure without calling cleanup. */
-            bool cleared_now = false;
-            snap->freed_flag = &cleared_now;
-            (void)SDL_ClearClipboardData();
-            if (!cleared_now) {
-                snap->freed_flag = NULL;
-                lnv_sdl_clip_snapshot_free_(snap);
-            }
+            /* SDL installs userdata before calling _this->SetClipboardData and does not call cleanup
+             * on backend failure. Never call SDL_ClearClipboardData() (which would wipe external
+             * clipboard data); keep the snapshot invalidated so SDL_CancelClipboardData(0) on the
+             * next write or SDL_Quit releases it cleanly once (KI-404). */
+            snap->invalidated = true;
+            s->active_clip_snap = snap;
         }
         return lnv_sdl_fail_(p, LNV_ERR_IO, "SDL_SetClipboardData");
     }
@@ -1481,27 +1498,45 @@ static LnvResult lnv_sdl_clipboard_set_data(LnvPlatform *p, const LnvClipboardIt
     return LNV_OK;
 }
 
+#else /* __APPLE__ */
+
+static LnvResult lnv_sdl_clipboard_set_data(LnvPlatform *p, const LnvClipboardItem *items, uint32_t count)
+{
+    return lnv_cocoa_clipboard_set_data_(p, items, count);
+}
+
+#endif /* !__APPLE__ */
+
 static const char *lnv_sdl_clipboard_resolve_mime_(const char *mime_type, char canon_buf[LNV_CLIPBOARD_MAX_MIME_LEN + 1u])
 {
     if (SDL_HasClipboardData(mime_type)) return mime_type;
-    if (lnv_platform_mime_canonicalize_(mime_type, canon_buf, NULL) &&
-        strcmp(canon_buf, mime_type) != 0 &&
-        SDL_HasClipboardData(canon_buf)) {
-        return canon_buf;
+    if (lnv_platform_mime_canonicalize_(mime_type, canon_buf, NULL)) {
+        if (strcmp(canon_buf, mime_type) != 0 && SDL_HasClipboardData(canon_buf)) {
+            return canon_buf;
+        }
+        if (lnv_platform_mime_is_plain_utf8_(canon_buf)) {
+            if (SDL_HasClipboardData("text/plain;charset=utf-8")) return "text/plain;charset=utf-8";
+            if (SDL_HasClipboardData("text/plain")) return "text/plain";
+        }
     }
     return NULL;
 }
 
 static LnvResult lnv_sdl_clipboard_get_data(LnvPlatform *p, const char *mime_type, uint8_t **out_data, size_t *out_size)
 {
+#if !defined(__APPLE__)
     LnvSdl_ *s = lnv_sdl_(p);
+#endif
     char canon[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
+#if !defined(__APPLE__)
     const char *canon_ptr = lnv_platform_mime_canonicalize_(mime_type, canon, NULL) ? canon : NULL;
+#endif
     const char *query_mime = lnv_sdl_clipboard_resolve_mime_(mime_type, canon);
     size_t sdl_size = 0u;
     void *raw;
     uint8_t *buf;
     if (query_mime == NULL) {
+#if !defined(__APPLE__)
         /* SDL3 X11_HasClipboardData returns `length > 0` (SDL_x11clipboard.c:292), hiding 0-byte items
          * even while SDL_GetClipboardMimeTypes still advertises our active snapshot's MIME entry. */
         const LnvSdlClipItem_ *own = lnv_sdl_snap_find_item_(s->active_clip_snap, mime_type, canon_ptr);
@@ -1510,18 +1545,21 @@ static LnvResult lnv_sdl_clipboard_get_data(LnvPlatform *p, const char *mime_typ
             *out_size = 0u;
             return LNV_OK;
         }
+#endif
         return lnv_platform_fail_(p, LNV_ERR_NOT_FOUND,
                                   "lnv_platform_clipboard_get_data: format '%s' is not on the clipboard", mime_type);
     }
     SDL_ClearError();
     raw = SDL_GetClipboardData(query_mime, &sdl_size);
     if (raw == NULL) {
+#if !defined(__APPLE__)
         const LnvSdlClipItem_ *own = lnv_sdl_snap_find_item_(s->active_clip_snap, mime_type, canon_ptr);
         if (sdl_size == 0u && own != NULL && own->size == 0u && lnv_sdl_clip_mime_advertised_(mime_type, canon_ptr)) {
             *out_data = NULL;
             *out_size = 0u;
             return LNV_OK;
         }
+#endif
         if (!SDL_HasClipboardData(query_mime)) {
             return lnv_platform_fail_(p, LNV_ERR_NOT_FOUND,
                                       "lnv_platform_clipboard_get_data: format '%s' is no longer on the clipboard",
@@ -1556,21 +1594,30 @@ static LnvResult lnv_sdl_clipboard_get_data(LnvPlatform *p, const char *mime_typ
 
 static bool lnv_sdl_clipboard_has_format(LnvPlatform *p, const char *mime_type)
 {
-    LnvSdl_ *s = lnv_sdl_(p);
     char canon[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
+#if !defined(__APPLE__)
+    LnvSdl_ *s = lnv_sdl_(p);
     const char *canon_ptr = lnv_platform_mime_canonicalize_(mime_type, canon, NULL) ? canon : NULL;
+#else
+    LNV_UNUSED(p);
+#endif
     if (lnv_sdl_clipboard_resolve_mime_(mime_type, canon) != NULL) return true;
+#if !defined(__APPLE__)
     {
         const LnvSdlClipItem_ *own = lnv_sdl_snap_find_item_(s->active_clip_snap, mime_type, canon_ptr);
         if (own != NULL && own->size == 0u && lnv_sdl_clip_mime_advertised_(mime_type, canon_ptr)) {
             return true;
         }
     }
+#endif
     return false;
 }
 
 static LnvResult lnv_sdl_clipboard_list_formats(LnvPlatform *p, LnvStrBuf *out_nul_separated, uint32_t *out_count)
 {
+#if defined(__APPLE__)
+    return lnv_cocoa_clipboard_list_formats_(p, out_nul_separated, out_count);
+#else
     size_t num_mimes = 0u, i;
     char **mimes;
     LnvClipListBuilder_ b;
@@ -1590,12 +1637,19 @@ static LnvResult lnv_sdl_clipboard_list_formats(LnvPlatform *p, LnvStrBuf *out_n
     SDL_free(mimes);
     *out_count = b.count;
     return LNV_OK;
+#endif
 }
 
 static LnvResult lnv_sdl_clipboard_clear(LnvPlatform *p)
 {
+#if defined(__APPLE__)
+    return lnv_cocoa_clipboard_clear_(p);
+#else
     return SDL_ClearClipboardData() ? LNV_OK : lnv_sdl_fail_(p, LNV_ERR_IO, "SDL_ClearClipboardData");
+#endif
 }
+
+#endif /* !_WIN32 */
 
 /* Runs on whatever thread SDL chooses: pack the result and post it. */
 static void SDLCALL lnv_sdl_dialog_callback_(void *userdata, const char *const *filelist, int filter)

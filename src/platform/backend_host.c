@@ -73,41 +73,61 @@ static LnvResult lnv_host_set_title(LnvPlatform *p, LnvPlatformWindow *w, const 
 
 static LnvResult lnv_host_set_text_input(LnvPlatform *p, LnvPlatformWindow *w, bool enabled, LnvRect caret)
 {
+    LnvResult r;
     if (p->host.set_text_input == NULL) {
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED, "lnv_platform_window_set_text_input: the host provides no set_text_input");
     }
-    return p->host.set_text_input(p->host.user, w->id, enabled, caret);
+    lnv_platform_host_cb_enter_(p);
+    r = p->host.set_text_input(p->host.user, w->id, enabled, caret);
+    lnv_platform_host_cb_leave_(p);
+    return r;
 }
 
 static LnvResult lnv_host_update_text_input_area(LnvPlatform *p, LnvPlatformWindow *w, LnvRect caret)
 {
+    LnvResult r;
     if (p->host.set_text_input == NULL) return LNV_ERR_UNSUPPORTED;
-    return p->host.set_text_input(p->host.user, w->id, true, caret);
+    lnv_platform_host_cb_enter_(p);
+    r = p->host.set_text_input(p->host.user, w->id, true, caret);
+    lnv_platform_host_cb_leave_(p);
+    return r;
 }
 
 static LnvResult lnv_host_set_cursor(LnvPlatform *p, LnvPlatformWindow *w, LnvSystemCursor cursor)
 {
+    LnvResult r;
     if (p->host.set_cursor == NULL) {
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED, "lnv_platform_window_set_cursor: the host provides no set_cursor");
     }
     w->cursor = cursor;
-    return p->host.set_cursor(p->host.user, w->id, cursor);
+    lnv_platform_host_cb_enter_(p);
+    r = p->host.set_cursor(p->host.user, w->id, cursor);
+    lnv_platform_host_cb_leave_(p);
+    return r;
 }
 
 static LnvResult lnv_host_clipboard_set(LnvPlatform *p, const char *utf8)
 {
+    LnvResult r;
     if (p->host.set_clipboard_text == NULL) {
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED, "lnv_platform_clipboard_set_text: the host provides no clipboard");
     }
-    return p->host.set_clipboard_text(p->host.user, utf8);
+    lnv_platform_host_cb_enter_(p);
+    r = p->host.set_clipboard_text(p->host.user, utf8);
+    lnv_platform_host_cb_leave_(p);
+    return r;
 }
 
 static LnvResult lnv_host_clipboard_get(LnvPlatform *p, LnvStrBuf *out)
 {
+    LnvResult r;
     if (p->host.get_clipboard_text == NULL) {
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED, "lnv_platform_clipboard_get_text: the host provides no clipboard");
     }
-    return p->host.get_clipboard_text(p->host.user, out);
+    lnv_platform_host_cb_enter_(p);
+    r = p->host.get_clipboard_text(p->host.user, out);
+    lnv_platform_host_cb_leave_(p);
+    return r;
 }
 
 typedef struct LnvHostClipAllocCtx_ {
@@ -194,11 +214,15 @@ static void lnv_host_clip_free_all_(LnvHostClipAllocCtx_ *c)
 
 static LnvResult lnv_host_clipboard_set_data(LnvPlatform *p, const LnvClipboardItem *items, uint32_t count)
 {
+    LnvResult r;
     if (p->host.set_clipboard_data == NULL) {
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
                                   "lnv_platform_clipboard_set_data: the host provides no set_clipboard_data");
     }
-    return p->host.set_clipboard_data(p->host.user, items, count);
+    lnv_platform_host_cb_enter_(p);
+    r = p->host.set_clipboard_data(p->host.user, items, count);
+    lnv_platform_host_cb_leave_(p);
+    return r;
 }
 
 static LnvResult lnv_host_clipboard_get_data(LnvPlatform *p, const char *mime_type, uint8_t **out_data, size_t *out_size)
@@ -220,7 +244,9 @@ static LnvResult lnv_host_clipboard_get_data(LnvPlatform *p, const char *mime_ty
     wrap.free = lnv_host_clip_wrap_free_;
     wrap.user = &ctx;
 
+    lnv_platform_host_cb_enter_(p);
     r = p->host.get_clipboard_data(p->host.user, mime_type, &wrap, (size_t)LNV_CLIPBOARD_MAX_BYTES, &host_ptr, &host_size);
+    lnv_platform_host_cb_leave_(p);
     if (r != LNV_OK) {
         lnv_host_clip_free_all_(&ctx);
         return r;
@@ -283,8 +309,12 @@ static LnvResult lnv_host_clipboard_get_data(LnvPlatform *p, const char *mime_ty
 
 static bool lnv_host_clipboard_has_format(LnvPlatform *p, const char *mime_type)
 {
+    bool ok;
     if (p->host.has_clipboard_format == NULL) return false;
-    return p->host.has_clipboard_format(p->host.user, mime_type);
+    lnv_platform_host_cb_enter_(p);
+    ok = p->host.has_clipboard_format(p->host.user, mime_type);
+    lnv_platform_host_cb_leave_(p);
+    return ok;
 }
 
 static LnvResult lnv_host_clipboard_list_formats(LnvPlatform *p, LnvStrBuf *out_nul_separated, uint32_t *out_count)
@@ -299,7 +329,9 @@ static LnvResult lnv_host_clipboard_list_formats(LnvPlatform *p, LnvStrBuf *out_
                                   "lnv_platform_clipboard_list_formats: the host provides no list_clipboard_formats");
     }
     lnv_strbuf_init(&tmp, p->allocator);
+    lnv_platform_host_cb_enter_(p);
     r = p->host.list_clipboard_formats(p->host.user, &tmp, &host_count);
+    lnv_platform_host_cb_leave_(p);
     if (r != LNV_OK) {
         lnv_strbuf_destroy(&tmp);
         return r;
@@ -327,11 +359,15 @@ static LnvResult lnv_host_clipboard_list_formats(LnvPlatform *p, LnvStrBuf *out_
 
 static LnvResult lnv_host_clipboard_clear(LnvPlatform *p)
 {
+    LnvResult r;
     if (p->host.clear_clipboard == NULL) {
         return lnv_platform_fail_(p, LNV_ERR_UNSUPPORTED,
                                   "lnv_platform_clipboard_clear: the host provides no clear_clipboard");
     }
-    return p->host.clear_clipboard(p->host.user);
+    lnv_platform_host_cb_enter_(p);
+    r = p->host.clear_clipboard(p->host.user);
+    lnv_platform_host_cb_leave_(p);
+    return r;
 }
 
 static const LnvPlatformBackendIface lnv_host_iface_ = {

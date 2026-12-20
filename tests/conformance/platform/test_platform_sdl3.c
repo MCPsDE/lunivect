@@ -25,6 +25,7 @@
 #    define WIN32_LEAN_AND_MEAN
 #  endif
 #  include <windows.h>
+#  include <wchar.h>
 #endif
 
 #include <math.h>
@@ -372,22 +373,70 @@ static void test_event_translation(void)
     sfx_destroy(&f);
 }
 
+#if defined(_WIN32)
+/* Spawn sibling lnv_win32_clip_iso_helper.exe (which creates a private Window Station) and verify
+ * our interactive WinSta0 clipboard sequence number never changes (KI-404). */
+static void run_win32_clip_iso_suite_(const wchar_t *mode_arg)
+{
+    wchar_t self_path[MAX_PATH];
+    wchar_t helper_path[MAX_PATH];
+    wchar_t cmdline[MAX_PATH + 64];
+    wchar_t *slash;
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    DWORD seq_before, seq_after, wait_rc, exit_code = 1u;
+
+    LNV_REQUIRE(GetModuleFileNameW(NULL, self_path, MAX_PATH) != 0u);
+    wcscpy(helper_path, self_path);
+    slash = wcsrchr(helper_path, L'\\');
+    if (slash == NULL) slash = wcsrchr(helper_path, L'/');
+    LNV_REQUIRE(slash != NULL);
+    wcscpy(slash + 1, L"lnv_win32_clip_iso_helper.exe");
+    swprintf(cmdline, MAX_PATH + 64u, L"\"%ls\" %ls", helper_path, mode_arg);
+
+    seq_before = GetClipboardSequenceNumber();
+    memset(&si, 0, sizeof(si));
+    si.cb = (DWORD)sizeof(si);
+    memset(&pi, 0, sizeof(pi));
+    LNV_REQUIRE(CreateProcessW(helper_path, cmdline, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi) != 0);
+    wait_rc = WaitForSingleObject(pi.hProcess, 60000u);
+    LNV_REQUIRE(wait_rc == WAIT_OBJECT_0);
+    LNV_REQUIRE(GetExitCodeProcess(pi.hProcess, &exit_code) != 0);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    seq_after = GetClipboardSequenceNumber();
+
+    LNV_CHECK_EQ_U64(exit_code, 0u);
+    LNV_CHECK_EQ_U64(seq_before, seq_after);
+}
+#endif
+
 static void test_clipboard_roundtrip(void)
 {
+#if defined(_WIN32)
+    if (env_on("LNV_TEST_PLATFORM_NO_CLIPBOARD")) {
+        printf("  SKIP: LNV_TEST_PLATFORM_NO_CLIPBOARD=1\n");
+        return;
+    }
+    run_win32_clip_iso_suite_(L"--suite-text");
+#else
     static const char text[] = "Lunivect \xE2\x9C\x93 \xE5\x89\xAA\xE8\xB4\xB4\xE6\x9D\xBF";
+    const char *ci_env = getenv("CI");
     SdlFx f;
     LnvPlatformWindow *w;
-    LnvStrBuf sb, saved;
+    LnvStrBuf sb;
     if (env_on("LNV_TEST_PLATFORM_NO_CLIPBOARD")) {
         printf("  SKIP: LNV_TEST_PLATFORM_NO_CLIPBOARD=1 (no seat, so no clipboard)\n");
+        return;
+    }
+    if (ci_env == NULL || ci_env[0] == '\0') {
+        printf("  SKIP: non-Windows clipboard test requires CI=1 to avoid modifying developer clipboard\n");
         return;
     }
     SFX_INIT(&f);
     w = mk_window(&f, 100, 100, 0);   /* some systems want a window for the clipboard */
     LNV_REQUIRE(w != NULL);
     drain(&f);
-    lnv_strbuf_init(&saved, NULL);   /* a developer's clipboard is put back afterwards */
-    (void)lnv_platform_clipboard_get_text(f.p, &saved);
     LNV_CHECK_OK(lnv_platform_clipboard_set_text(f.p, text));
     lnv_strbuf_init(&sb, NULL);
     LNV_CHECK_OK(lnv_platform_clipboard_get_text(f.p, &sb));
@@ -395,10 +444,9 @@ static void test_clipboard_roundtrip(void)
         lnv_test_failf(__FILE__, __LINE__, "clipboard returned '%s'", lnv_strbuf_cstr(&sb));
     }
     lnv_strbuf_destroy(&sb);
-    if (saved.len != 0) (void)lnv_platform_clipboard_set_text(f.p, lnv_strbuf_cstr(&saved));
-    lnv_strbuf_destroy(&saved);
     lnv_platform_window_destroy(w);
     sfx_destroy(&f);
+#endif
 }
 
 typedef struct Waker {
@@ -2102,6 +2150,7 @@ static void test_cross_window_ime_sdl3(void)
     sfx_destroy(&f);
 }
 
+#if !defined(_WIN32)
 static bool mime_list_contains_(const LnvStrBuf *sb, size_t start_off, const char *needle)
 {
     size_t pos = start_off;
@@ -2115,9 +2164,18 @@ static bool mime_list_contains_(const LnvStrBuf *sb, size_t start_off, const cha
     }
     return false;
 }
+#endif
 
 static void test_clipboard_mime_sdl3(void)
 {
+#if defined(_WIN32)
+    if (env_on("LNV_TEST_PLATFORM_NO_CLIPBOARD")) {
+        printf("  SKIP: LNV_TEST_PLATFORM_NO_CLIPBOARD=1\n");
+        return;
+    }
+    run_win32_clip_iso_suite_(L"--suite-mime");
+#else
+    const char *ci_env = getenv("CI");
     LnvTrackingAllocator tr;
     LnvContextDesc cd = lnv_context_desc_default();
     LnvContext *ctx = NULL;
@@ -2126,13 +2184,16 @@ static void test_clipboard_mime_sdl3(void)
     LnvPlatformWindowDesc wd;
     LnvPlatformWindow *w = NULL;
     LnvPlatformCapsEx capex = lnv_platform_caps_ex_default();
-    LnvStrBuf saved;
     LnvResult r;
     uint8_t *got = NULL;
     size_t got_sz = 0u;
 
     if (env_on("LNV_TEST_PLATFORM_NO_CLIPBOARD")) {
         printf("  SKIP: LNV_TEST_PLATFORM_NO_CLIPBOARD=1 (no seat, so no clipboard)\n");
+        return;
+    }
+    if (ci_env == NULL || ci_env[0] == '\0') {
+        printf("  SKIP: non-Windows MIME clipboard test requires CI=1 to avoid modifying developer clipboard\n");
         return;
     }
 
@@ -2165,8 +2226,20 @@ static void test_clipboard_mime_sdl3(void)
         }
     }
 
-    lnv_strbuf_init(&saved, NULL);
-    (void)lnv_platform_clipboard_get_text(p, &saved);
+    /* 0. text/plain (with or without charset=utf-8) rejects NUL & invalid UTF-8 before touching OS clipboard. */
+    {
+        static const uint8_t nul_txt[4] = {'a', 0x00u, 'b', 'c'};
+        static const uint8_t bad_utf8[2] = {0xFFu, 0xFEu};
+        LnvClipboardItem it;
+        it.mime_type = "text/plain";
+        it.data = nul_txt;
+        it.size = sizeof(nul_txt);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_data(p, &it, 1u), LNV_ERR_INVALID_DATA);
+        it.mime_type = "text/plain;charset=utf-8";
+        it.data = bad_utf8;
+        it.size = sizeof(bad_utf8);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_data(p, &it, 1u), LNV_ERR_INVALID_DATA);
+    }
 
     /* 1. Eager deep-copy snapshot: caller overwrites and frees source buffers immediately after set_data. */
     {
@@ -2259,19 +2332,28 @@ static void test_clipboard_mime_sdl3(void)
         LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_data(p, "application/x-second", &got, &got_sz), LNV_ERR_NOT_FOUND);
     }
 
-    /* 2b. Single-item UTF-8 text/plain;charset=utf-8 roundtrip (exercises Cocoa SDL3 workaround). */
+    /* 2b. Single-item UTF-8 text/plain;charset=utf-8 roundtrip + empty text/plain. */
     {
         static const char single_txt[] = "single-utf8-mime";
         LnvClipboardItem st = {"text/plain;charset=utf-8", (const uint8_t *)single_txt, sizeof(single_txt) - 1u};
+        LnvClipboardItem empty_txt = {"text/plain;charset=utf-8", NULL, 0u};
         LNV_CHECK_OK(lnv_platform_clipboard_set_data(p, &st, 1u));
         LNV_CHECK(lnv_platform_clipboard_has_format(p, "text/plain;charset=utf-8"));
+        LNV_CHECK(lnv_platform_clipboard_has_format(p, "text/plain"));
         LNV_CHECK_OK(lnv_platform_clipboard_get_data(p, "text/plain;charset=utf-8", &got, &got_sz));
         LNV_REQUIRE(got != NULL && got_sz == sizeof(single_txt) - 1u && memcmp(got, single_txt, got_sz) == 0);
         lnv_platform_clipboard_free(p, got);
         got = NULL;
+
+        LNV_CHECK_OK(lnv_platform_clipboard_set_data(p, &empty_txt, 1u));
+        got = (uint8_t *)(uintptr_t)0x1u;
+        got_sz = 42u;
+        LNV_CHECK_OK(lnv_platform_clipboard_get_data(p, "text/plain;charset=utf-8", &got, &got_sz));
+        LNV_CHECK(got == NULL && got_sz == 0u);
     }
 
-    /* 3. Leave an active snapshot installed across lnv_platform_destroy -> zero leaks under tracking allocator! */
+    /* 3. Leave clipboard populated across lnv_platform_destroy -> zero leaks under tracking allocator,
+     *    and on macOS native immediate write persists across platform teardown (KI-404). */
     {
         static const uint8_t tail_bytes[3] = {1u, 2u, 3u};
         LnvClipboardItem tail = {"application/x-teardown-check", tail_bytes, sizeof(tail_bytes)};
@@ -2281,6 +2363,22 @@ static void test_clipboard_mime_sdl3(void)
 
     lnv_platform_window_destroy(w);
     lnv_platform_destroy(p);
+    p = NULL;
+    w = NULL;
+
+#if defined(__APPLE__)
+    /* On macOS, native NSPasteboardItem write persists after lnv_platform_destroy without dangling provider. */
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK && p != NULL);
+    LNV_CHECK(lnv_platform_clipboard_has_format(p, "application/x-teardown-check"));
+    LNV_CHECK_OK(lnv_platform_clipboard_get_data(p, "application/x-teardown-check", &got, &got_sz));
+    LNV_REQUIRE(got != NULL && got_sz == 3u && got[0] == 1u && got[1] == 2u && got[2] == 3u);
+    lnv_platform_clipboard_free(p, got);
+    got = NULL;
+    LNV_CHECK_OK(lnv_platform_clipboard_clear(p));
+    lnv_platform_destroy(p);
+    p = NULL;
+#endif
+
     lnv_context_destroy(ctx);
     {
         LnvAllocStats sf;
@@ -2288,22 +2386,7 @@ static void test_clipboard_mime_sdl3(void)
         LNV_CHECK_EQ_U64(sf.live_bytes, 0u);
     }
     lnv_tracking_allocator_destroy(&tr);
-
-    /* Restore previous developer clipboard text if any. */
-    if (saved.len != 0u) {
-        LnvContext *rctx = NULL;
-        LnvPlatform *rp = NULL;
-        LnvPlatformDesc rpd = lnv_platform_desc_default();
-        rpd.backend = LNV_PLATFORM_BACKEND_SDL3;
-        if (lnv_context_create(NULL, &rctx) == LNV_OK) {
-            if (lnv_platform_create(rctx, &rpd, &rp) == LNV_OK) {
-                (void)lnv_platform_clipboard_set_text(rp, lnv_strbuf_cstr(&saved));
-                lnv_platform_destroy(rp);
-            }
-            lnv_context_destroy(rctx);
-        }
-    }
-    lnv_strbuf_destroy(&saved);
+#endif
 }
 
 LNV_TEST_SUITE(platform_sdl3) = {

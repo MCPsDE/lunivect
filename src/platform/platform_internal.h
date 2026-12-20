@@ -163,7 +163,7 @@ struct LnvPlatform {
     /* Cross-window IME coordinator (RFC-0026 §2.3): single active window & monotonic session epoch */
     uint32_t active_text_input_window_id;
     uint64_t next_text_input_epoch;
-    uint32_t ime_cb_depth;             /* > 0 while inside backend/host text-input callback (KI-182) */
+    uint32_t host_cb_depth;            /* > 0 while inside ANY host/backend callback (KI-182 / KI-404) */
     /* event queue */
     LnvVec queue;                      /* LnvQueuedEvent_ */
     size_t head;
@@ -183,6 +183,9 @@ struct LnvPlatform {
     LnvRawInputState_ raw;
     /* tracked clipboard allocations returned by lnv_platform_clipboard_get_data (RFC-0026 §3.3) */
     LnvVec clip_allocs;                /* LnvClipAllocRec_ */
+#if defined(_WIN32)
+    void *win32_clip_hwnd;             /* lazy HWND_MESSAGE owner for native Win32 clipboard */
+#endif
 };
 
 /* ---- Common helpers for backends (platform.c) ------------------------------------------------ */
@@ -197,10 +200,14 @@ bool lnv_platform_ime_accept_backend_event_(LnvPlatform *p, LnvPlatformWindow *w
                                             bool *out_should_stop_stale);
 /* Multi-format MIME clipboard helpers (RFC-0026 §3.1 / §3.3). */
 bool lnv_platform_mime_canonicalize_(const char *mime, char out[LNV_CLIPBOARD_MAX_MIME_LEN + 1u], size_t *out_len);
+bool lnv_platform_mime_is_plain_utf8_(const char *canon);
 void *lnv_platform_clip_alloc_(LnvPlatform *p, size_t size, size_t align);
 LnvResult lnv_platform_clip_track_(LnvPlatform *p, void *ptr, size_t size, size_t align);
 void lnv_platform_clip_list_init_(LnvClipListBuilder_ *b, LnvStrBuf *out);
 LnvResult lnv_platform_clip_list_add_(LnvClipListBuilder_ *b, const char *mime);
+/* Host callback re-entrancy guards (covers all LnvPlatformHostServices callbacks; KI-182 / KI-404). */
+void lnv_platform_host_cb_enter_(LnvPlatform *p);
+void lnv_platform_host_cb_leave_(LnvPlatform *p);
 /* The wait used by backends without their own: sleeps until lnv_platform_wake or the timeout. */
 void lnv_platform_wait_wake_(LnvPlatform *p, int64_t timeout_ns);
 void lnv_platform_signal_wake_(LnvPlatform *p);
@@ -217,12 +224,27 @@ void lnv_platform_raw_input_on_event_(LnvPlatform *p, const LnvEvent *ev);
 #if defined(_WIN32)
 LnvResult lnv_platform_raw_input_win32_start_(LnvPlatform *p);
 void lnv_platform_raw_input_win32_stop_(LnvPlatform *p);
+/* Native Win32 clipboard (src/platform/clipboard_win32.c; zero SDL dependency; KI-404). */
+LnvResult lnv_win32_clipboard_set_text_(LnvPlatform *p, const char *utf8);
+LnvResult lnv_win32_clipboard_get_text_(LnvPlatform *p, LnvStrBuf *out);
+LnvResult lnv_win32_clipboard_set_data_(LnvPlatform *p, const LnvClipboardItem *items, uint32_t count);
+LnvResult lnv_win32_clipboard_get_data_(LnvPlatform *p, const char *mime_type, uint8_t **out_data, size_t *out_size);
+bool lnv_win32_clipboard_has_format_(LnvPlatform *p, const char *mime_type);
+LnvResult lnv_win32_clipboard_list_formats_(LnvPlatform *p, LnvStrBuf *out_nul_separated, uint32_t *out_count);
+LnvResult lnv_win32_clipboard_clear_(LnvPlatform *p);
+void lnv_win32_clipboard_destroy_(LnvPlatform *p);
 #endif
 
 /* ---- Backends ---------------------------------------------------------------------------------- */
 LnvResult lnv_platform_host_init_(LnvPlatform *p);
 #if defined(LNV_PLATFORM_HAS_SDL3) || defined(LNV_TEST_PLATFORM_SDL3)
 LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc);
+#  if defined(__APPLE__)
+/* Native Cocoa clipboard (src/platform/clipboard_cocoa.m; immediate NSPasteboardItem write; KI-404). */
+LnvResult lnv_cocoa_clipboard_set_data_(LnvPlatform *p, const LnvClipboardItem *items, uint32_t count);
+LnvResult lnv_cocoa_clipboard_list_formats_(LnvPlatform *p, LnvStrBuf *out_nul_separated, uint32_t *out_count);
+LnvResult lnv_cocoa_clipboard_clear_(LnvPlatform *p);
+#  endif
 /* Internal test hooks (not LNV_API; used only by tests/conformance/platform/test_platform_sdl3.c). */
 void lnv_sdl_set_scale_override_for_test_(LnvPlatformWindow *w, float coords_per_dip);
 /* bit 0 (1u): fail window_set_modal(false); bit 1 (2u): fail window_set_parent(NULL). */

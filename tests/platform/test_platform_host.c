@@ -2663,6 +2663,342 @@ static void test_host_clipboard_mime_syntax_limits_and_lifecycle(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+/* ==== KI-404: text/plain UTF-8/NUL validation & host callback re-entrancy protection ========== */
+
+typedef struct ClipReentHost_ {
+    LnvPlatform *p;
+    LnvContext *ctx;
+    int mode; /* 0 = normal, 1 = destroy platform, 2 = nested calls + destroy, 3 = alloc+destroy+fail */
+    int nested_depth;
+    bool saw_destroy_precond;
+    bool nested_ok;
+} ClipReentHost_;
+
+static bool reent_try_destroy_(ClipReentHost_ *h)
+{
+    const char *err;
+    lnv_context_clear_error(h->ctx);
+    lnv_platform_destroy(h->p);
+    err = lnv_context_last_error(h->ctx);
+    return err != NULL && strstr(err, "lnv_platform_destroy") != NULL;
+}
+
+static LnvResult reent_set_text_(void *user, const char *utf8)
+{
+    ClipReentHost_ *h = (ClipReentHost_ *)user;
+    LNV_UNUSED(utf8);
+    if (h->mode == 1) h->saw_destroy_precond = reent_try_destroy_(h);
+    return LNV_OK;
+}
+
+static LnvResult reent_get_text_(void *user, LnvStrBuf *out)
+{
+    ClipReentHost_ *h = (ClipReentHost_ *)user;
+    if (h->mode == 1) h->saw_destroy_precond = reent_try_destroy_(h);
+    return lnv_strbuf_append_cstr(out, "ok");
+}
+
+static LnvResult reent_set_cursor_(void *user, uint32_t win_id, LnvSystemCursor cursor)
+{
+    ClipReentHost_ *h = (ClipReentHost_ *)user;
+    LNV_UNUSED(win_id);
+    LNV_UNUSED(cursor);
+    if (h->mode == 1) h->saw_destroy_precond = reent_try_destroy_(h);
+    return LNV_OK;
+}
+
+static LnvResult reent_set_data_(void *user, const LnvClipboardItem *items, uint32_t count)
+{
+    ClipReentHost_ *h = (ClipReentHost_ *)user;
+    LNV_UNUSED(items);
+    LNV_UNUSED(count);
+    if (h->mode == 1) {
+        h->saw_destroy_precond = reent_try_destroy_(h);
+    } else if (h->mode == 2 && h->nested_depth == 0) {
+        h->nested_depth++;
+        {
+            bool has = lnv_platform_clipboard_has_format(h->p, "application/x-nested");
+            LnvResult cr = lnv_platform_clipboard_clear(h->p);
+            h->saw_destroy_precond = reent_try_destroy_(h);
+            h->nested_ok = (has && cr == LNV_OK);
+        }
+        h->nested_depth--;
+    }
+    return LNV_OK;
+}
+
+static LnvResult reent_get_data_(void *user, const char *mime_type, const LnvAllocator *alloc,
+                                 size_t max_bytes, uint8_t **out_data, size_t *out_size)
+{
+    ClipReentHost_ *h = (ClipReentHost_ *)user;
+    uint8_t *buf;
+    LNV_UNUSED(mime_type);
+    LNV_UNUSED(max_bytes);
+    if (h->mode == 1) {
+        h->saw_destroy_precond = reent_try_destroy_(h);
+    } else if (h->mode == 2 && h->nested_depth == 0) {
+        uint8_t *inner = NULL;
+        size_t inner_sz = 0u;
+        h->nested_depth++;
+        {
+            LnvResult nr = lnv_platform_clipboard_get_data(h->p, "application/x-inner", &inner, &inner_sz);
+            h->saw_destroy_precond = reent_try_destroy_(h);
+            h->nested_ok = (nr == LNV_OK && inner != NULL && inner_sz == 3u && memcmp(inner, "abc", 3u) == 0);
+            lnv_platform_clipboard_free(h->p, inner);
+        }
+        h->nested_depth--;
+    } else if (h->mode == 3) {
+        /* Allocate multiple temp buffers via wrapped allocator, attempt destroy, then fail. */
+        void *tmp1 = lnv_alloc(alloc, 128u, 1u);
+        void *tmp2 = lnv_alloc(alloc, 256u, 8u);
+        LNV_UNUSED(tmp1);
+        LNV_UNUSED(tmp2);
+        h->saw_destroy_precond = reent_try_destroy_(h);
+        return LNV_ERR_IO;
+    }
+    buf = (uint8_t *)lnv_alloc(alloc, 3u, 1u);
+    if (buf == NULL) return LNV_ERR_OUT_OF_MEMORY;
+    memcpy(buf, "abc", 3u);
+    *out_data = buf;
+    *out_size = 3u;
+    return LNV_OK;
+}
+
+static bool reent_has_fmt_(void *user, const char *mime_type)
+{
+    ClipReentHost_ *h = (ClipReentHost_ *)user;
+    LNV_UNUSED(mime_type);
+    if (h->mode == 1) h->saw_destroy_precond = reent_try_destroy_(h);
+    return true;
+}
+
+static LnvResult reent_list_fmts_(void *user, LnvStrBuf *out, uint32_t *out_count)
+{
+    ClipReentHost_ *h = (ClipReentHost_ *)user;
+    if (h->mode == 1) {
+        h->saw_destroy_precond = reent_try_destroy_(h);
+    } else if (h->mode == 2 && h->nested_depth == 0) {
+        uint8_t *inner = NULL;
+        size_t inner_sz = 0u;
+        h->nested_depth++;
+        {
+            LnvResult nr = lnv_platform_clipboard_get_data(h->p, "application/x-inner", &inner, &inner_sz);
+            h->saw_destroy_precond = reent_try_destroy_(h);
+            h->nested_ok = (nr == LNV_OK && inner != NULL && inner_sz == 3u);
+            lnv_platform_clipboard_free(h->p, inner);
+        }
+        h->nested_depth--;
+    } else if (h->mode == 3) {
+        (void)lnv_strbuf_append_cstr(out, "application/x-temp");
+        h->saw_destroy_precond = reent_try_destroy_(h);
+        return LNV_ERR_IO;
+    }
+    (void)lnv_strbuf_append(out, lnv_str_make("application/x-reent\0", 20u));
+    if (out_count != NULL) *out_count = 1u;
+    return LNV_OK;
+}
+
+static LnvResult reent_clear_(void *user)
+{
+    ClipReentHost_ *h = (ClipReentHost_ *)user;
+    if (h->mode == 1) h->saw_destroy_precond = reent_try_destroy_(h);
+    return LNV_OK;
+}
+
+static void test_host_clipboard_text_validation_and_reentrancy(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformHostServices hs = lnv_platform_host_services_init();
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    LnvPlatformWindow *w = NULL;
+    LnvPlatformWindowDesc wd;
+    ClipReentHost_ rh;
+    LnvStrBuf sb;
+    uint8_t *got = NULL;
+    size_t got_sz = 0u;
+    uint32_t fcnt = 0u;
+
+    memset(&rh, 0, sizeof(rh));
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tr, lnv_default_allocator()) == LNV_OK);
+    cd.allocator = &tr.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+
+    hs.user = &rh;
+    hs.set_clipboard_text = reent_set_text_;
+    hs.get_clipboard_text = reent_get_text_;
+    hs.set_cursor = reent_set_cursor_;
+    hs.set_clipboard_data = reent_set_data_;
+    hs.get_clipboard_data = reent_get_data_;
+    hs.has_clipboard_format = reent_has_fmt_;
+    hs.list_clipboard_formats = reent_list_fmts_;
+    hs.clear_clipboard = reent_clear_;
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    pd.host = &hs;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    rh.p = p;
+    rh.ctx = ctx;
+
+    memset(&wd, 0, sizeof(wd));
+    wd.size = (uint32_t)sizeof(wd);
+    wd.title = "Reent";
+    wd.width = 200;
+    wd.height = 150;
+    wd.host_surface.kind = LNV_NATIVE_SURFACE_WIN32;
+    wd.host_surface.window = (void *)(uintptr_t)0xC001;
+    wd.host_scale = 1.0f;
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK);
+
+    /* 1. text/plain (with or without charset=utf-8) rejects embedded NUL or invalid UTF-8
+     *    in platform.c BEFORE dispatching to any backend (RFC-0026 §3.1 / §3.3 erratum). */
+    {
+        static const uint8_t with_nul[5] = {'a', 'b', 0x00u, 'c', 'd'};
+        static const uint8_t bad_utf8[2] = {0xFFu, 0xFEu};
+        static const uint8_t overlong_utf8[2] = {0xC0u, 0xAFu};
+        static const uint8_t raw_bin[4] = {0x00u, 0xFFu, 0xFEu, 0x00u};
+        LnvClipboardItem it;
+
+        rh.mode = 1; /* if backend were called, saw_destroy_precond would flip true */
+        rh.saw_destroy_precond = false;
+
+        it.mime_type = "text/plain";
+        it.data = with_nul;
+        it.size = sizeof(with_nul);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_data(p, &it, 1u), LNV_ERR_INVALID_DATA);
+        LNV_CHECK(!rh.saw_destroy_precond);
+
+        it.mime_type = "text/plain;charset=utf-8";
+        it.data = with_nul;
+        it.size = sizeof(with_nul);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_data(p, &it, 1u), LNV_ERR_INVALID_DATA);
+        LNV_CHECK(!rh.saw_destroy_precond);
+
+        it.mime_type = "TEXT/PLAIN; CHARSET=UTF-8";
+        it.data = bad_utf8;
+        it.size = sizeof(bad_utf8);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_data(p, &it, 1u), LNV_ERR_INVALID_DATA);
+        LNV_CHECK(!rh.saw_destroy_precond);
+
+        it.mime_type = "text/plain; format=flowed";
+        it.data = overlong_utf8;
+        it.size = sizeof(overlong_utf8);
+        LNV_CHECK_EQ_INT(lnv_platform_clipboard_set_data(p, &it, 1u), LNV_ERR_INVALID_DATA);
+        LNV_CHECK(!rh.saw_destroy_precond);
+
+        /* 0-byte text/plain is valid empty UTF-8; non-UTF-8 MIME types allow arbitrary NUL/bytes. */
+        rh.mode = 0;
+        it.mime_type = "text/plain;charset=utf-8";
+        it.data = NULL;
+        it.size = 0u;
+        LNV_CHECK_OK(lnv_platform_clipboard_set_data(p, &it, 1u));
+
+        it.mime_type = "application/octet-stream";
+        it.data = raw_bin;
+        it.size = sizeof(raw_bin);
+        LNV_CHECK_OK(lnv_platform_clipboard_set_data(p, &it, 1u));
+
+        it.mime_type = "text/plain;charset=iso-8859-1";
+        it.data = raw_bin;
+        it.size = sizeof(raw_bin);
+        LNV_CHECK_OK(lnv_platform_clipboard_set_data(p, &it, 1u));
+    }
+
+    /* 2. Calling lnv_platform_destroy inside EVERY host clipboard / cursor callback is blocked
+     *    with LNV_ERR_PRECONDITION and leaves the platform intact (no UAF under ASan/LSan). */
+    lnv_strbuf_init(&sb, &tr.iface);
+    rh.mode = 1;
+
+    rh.saw_destroy_precond = false;
+    LNV_CHECK_OK(lnv_platform_clipboard_set_text(p, "hello"));
+    LNV_CHECK(rh.saw_destroy_precond);
+
+    rh.saw_destroy_precond = false;
+    lnv_strbuf_clear(&sb);
+    LNV_CHECK_OK(lnv_platform_clipboard_get_text(p, &sb));
+    LNV_CHECK(rh.saw_destroy_precond && strcmp(lnv_strbuf_cstr(&sb), "ok") == 0);
+
+    rh.saw_destroy_precond = false;
+    LNV_CHECK_OK(lnv_platform_window_set_cursor(w, LNV_CURSOR_POINTER));
+    LNV_CHECK(rh.saw_destroy_precond);
+
+    {
+        static const uint8_t ok_txt[] = "hi";
+        LnvClipboardItem it = {"text/plain", ok_txt, 2u};
+        rh.saw_destroy_precond = false;
+        LNV_CHECK_OK(lnv_platform_clipboard_set_data(p, &it, 1u));
+        LNV_CHECK(rh.saw_destroy_precond);
+    }
+
+    rh.saw_destroy_precond = false;
+    LNV_CHECK_OK(lnv_platform_clipboard_get_data(p, "application/x-reent", &got, &got_sz));
+    LNV_CHECK(rh.saw_destroy_precond && got != NULL && got_sz == 3u);
+    lnv_platform_clipboard_free(p, got);
+    got = NULL;
+
+    rh.saw_destroy_precond = false;
+    LNV_CHECK(lnv_platform_clipboard_has_format(p, "application/x-reent"));
+    LNV_CHECK(rh.saw_destroy_precond);
+
+    rh.saw_destroy_precond = false;
+    lnv_strbuf_clear(&sb);
+    LNV_CHECK_OK(lnv_platform_clipboard_list_formats(p, &sb, &fcnt));
+    LNV_CHECK(rh.saw_destroy_precond && fcnt == 1u);
+
+    rh.saw_destroy_precond = false;
+    LNV_CHECK_OK(lnv_platform_clipboard_clear(p));
+    LNV_CHECK(rh.saw_destroy_precond);
+
+    /* 3. Nested clipboard calls inside callbacks + destroy attempt at depth >= 1. */
+    rh.mode = 2;
+    {
+        static const uint8_t ok_txt[] = "nest";
+        LnvClipboardItem it = {"text/plain", ok_txt, 4u};
+        rh.saw_destroy_precond = false;
+        rh.nested_ok = false;
+        LNV_CHECK_OK(lnv_platform_clipboard_set_data(p, &it, 1u));
+        LNV_CHECK(rh.saw_destroy_precond && rh.nested_ok);
+    }
+
+    rh.saw_destroy_precond = false;
+    rh.nested_ok = false;
+    LNV_CHECK_OK(lnv_platform_clipboard_get_data(p, "application/x-outer", &got, &got_sz));
+    LNV_CHECK(rh.saw_destroy_precond && rh.nested_ok && got != NULL && got_sz == 3u);
+    lnv_platform_clipboard_free(p, got);
+    got = NULL;
+
+    rh.saw_destroy_precond = false;
+    rh.nested_ok = false;
+    lnv_strbuf_clear(&sb);
+    LNV_CHECK_OK(lnv_platform_clipboard_list_formats(p, &sb, &fcnt));
+    LNV_CHECK(rh.saw_destroy_precond && rh.nested_ok && fcnt == 1u);
+
+    /* 4. Host callback allocates via wrapped allocator, attempts destroy, then returns error ->
+     *    all temporary buffers cleaned up with zero leaks under tracking allocator + ASan/LSan. */
+    rh.mode = 3;
+    rh.saw_destroy_precond = false;
+    LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_data(p, "application/x-fail", &got, &got_sz), LNV_ERR_IO);
+    LNV_CHECK(rh.saw_destroy_precond && got == NULL && got_sz == 0u);
+
+    rh.saw_destroy_precond = false;
+    lnv_strbuf_clear(&sb);
+    LNV_CHECK_OK(lnv_strbuf_append_cstr(&sb, "KEEP"));
+    LNV_CHECK_EQ_INT(lnv_platform_clipboard_list_formats(p, &sb, &fcnt), LNV_ERR_IO);
+    LNV_CHECK(rh.saw_destroy_precond && strcmp(lnv_strbuf_cstr(&sb), "KEEP") == 0);
+
+    lnv_strbuf_destroy(&sb);
+    lnv_platform_window_destroy(w);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    {
+        LnvAllocStats sf;
+        lnv_tracking_allocator_stats(&tr, &sf);
+        LNV_CHECK_EQ_U64(sf.live_bytes, 0u);
+    }
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 LNV_TEST_SUITE(platform_host) = {
     {"platform.host.basics", test_host_basics},
     {"platform.host.events", test_host_events},
@@ -2682,5 +3018,6 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.ime_callback_reentrancy_and_destroy_safety", test_host_ime_callback_reentrancy_and_destroy_safety},
     {"platform.host.ime_backend_failure_propagation_and_retry", test_host_ime_backend_failure_propagation_and_retry},
     {"platform.host.clipboard_mime_syntax_limits_and_lifecycle", test_host_clipboard_mime_syntax_limits_and_lifecycle},
+    {"platform.host.clipboard_text_validation_and_reentrancy", test_host_clipboard_text_validation_and_reentrancy},
 };
 LNV_TEST_SUITE_COUNT(platform_host);
