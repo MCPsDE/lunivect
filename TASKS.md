@@ -201,7 +201,7 @@
 
 ## 当前任务队列（2026-12-14 扩大 1.0 范围与 `17-gaps.md` 归口后顺序，Neon）
 
-> 规格见 `docs/tasks/phase5-7-taskbook.md`（v0.2，含 §8 `17-gaps.md` 全量 27 项归口表）。活跃模块 ≤ 3，待审 PR ≤ 3。
+> 规格见 `docs/tasks/phase5-7-taskbook.md`（v0.2，含 §8 `17-gaps.md` 全量 27 项归口表）。活跃模块 ≤ 3，待审 PR ≤ 6。
 
 1. **安全与质量门禁**：`T5-QA-01`（Gemini 审查全批次核实修复与 `KNOWN_ISSUES` 逐条化迁移 `#248`）、`T5-SEC-01`（#220）与 `T4S-SEC-01` G-07 27/27（#240）均已 `done (CI)`；剩余 `T5-SEC-02`（OSV-Scanner、`clang-tidy`、MSVC `/analyze`、`.clang-format`、`CONTRIBUTING.md` DCO）；
 2. **Phase 6 3D 主线**：`T6-GPU-01`（#226、#268–#270）、`T6-GPU-02`（D3D12 #274–#277）、`T6-R3D-01/02`（#278–#284）、`T6-S3D-01`（Scene3D + `ModelImport` #285–#288）均已 `done (CI)`；剩余 `T6-VAL-01`（Viewport3D + Model Viewer + 3D 基准，待 `T5-UI-07` 完成）；
@@ -254,7 +254,7 @@
 | ID | 任务 | 依赖 | 状态 |
 |---|---|---|---|
 | T7-ADR-01 | `ADR-0020`：OpenGL ES 3.0 / 桌面 OpenGL 3.3 共用兼容后端与着色器策略 | T4S-GPU-01, T6-RFC-01 | done (CI)（PR #264，Accepted；配套 `RFC-0027` PR #304 亦已 Accepted） |
-| T7-RFC-01 | `RFC-0025`：移动端平台层（Android `GameActivity` / iOS `UIKit`）、多点触控手势与非 Windows 无障碍 API | — | not started |
+| T7-RFC-01 | `RFC-0025`：移动端平台层（Android `GameActivity` / iOS `UIKit`）、多点触控手势与非 Windows 无障碍 API | — | in progress (Neon, 2026-12-20；Draft PR 待审定) |
 | T7-GPU-01 | OpenGL ES 3.0 / 桌面 OpenGL 3.3 共用后端实现、`gpu_gles3.h` 与 Golden | T7-ADR-01, T6-GPU-01 | not started（前置 `ADR-0020` PR #264 与 `RFC-0027` PR #304 已 Accepted） |
 | T7-TOUCH-01 | 多点触控高级手势（Pinch/Rotate/Swipe）与 `ScrollView`/`ListView` 触控惯性滚动（`17-gaps.md` #10） | T7-RFC-01 | not started |
 | T7-AND-01 | Android 完整平台适配（`GameActivity`、IME/软键盘/方向/触觉、字体/断行、音频/媒体、Vulkan→GLES3 回退与 **Prefab AAR**） | T7-RFC-01, T7-GPU-01 | not started |
