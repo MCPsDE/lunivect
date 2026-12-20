@@ -844,7 +844,92 @@ static int run_suite_image_(void)
         ISO_CHECK(lnv_platform_clipboard_get_data(p, "image/bmp", &raw, &raw_sz) == LNV_ERR_INVALID_DATA);
     }
 
-    /* 7. Empty clipboard -> LNV_ERR_NOT_FOUND */
+    /* 7. BMP with 16-byte gap between header and pixels (bfOffBits > compact_off) must be
+     *    compacted when writing CF_DIB and record compact exact size in sidecar (PR #328 review);
+     *    40B BITMAPINFOHEADER + BI_BITFIELDS with bfOffBits == 54 (< 66) must fail INVALID_DATA. */
+    {
+        uint8_t gap_bmp[14 + 40 + 16 + 24];
+        static const uint8_t rows[24] = {
+            3u, 2u, 1u,  6u, 5u, 4u,  9u, 8u, 7u,  0x00u, 0x00u, 0x00u,
+            13u, 12u, 11u,  16u, 15u, 14u,  19u, 18u, 17u,  0x00u, 0x00u, 0x00u
+        };
+        static const uint8_t expect[24] = {
+            11u, 12u, 13u, 255u,  14u, 15u, 16u, 255u,  17u, 18u, 19u, 255u,
+            1u,  2u,  3u,  255u,  4u,  5u,  6u,  255u,  7u,  8u,  9u,  255u
+        };
+        LnvClipboardItem it;
+        HANDLE hMem;
+        uint8_t *raw = NULL;
+        size_t raw_sz = 0u;
+
+        memset(gap_bmp, 0, sizeof(gap_bmp));
+        gap_bmp[0] = (uint8_t)'B';
+        gap_bmp[1] = (uint8_t)'M';
+        iso_wr_u32_(gap_bmp + 2u, (uint32_t)sizeof(gap_bmp));
+        iso_wr_u32_(gap_bmp + 10u, 14u + 40u + 16u); /* bfOffBits = 70 (16-byte gap after 40B header) */
+        iso_wr_u32_(gap_bmp + 14u, 40u);
+        iso_wr_u32_(gap_bmp + 18u, 3u);
+        iso_wr_u32_(gap_bmp + 22u, 2u);
+        iso_wr_u16_(gap_bmp + 26u, 1u);
+        iso_wr_u16_(gap_bmp + 28u, 24u);
+        iso_wr_u32_(gap_bmp + 30u, BI_RGB);
+        iso_wr_u32_(gap_bmp + 34u, 24u);
+        memset(gap_bmp + 54u, 0x5Au, 16u); /* 16-byte gap filler that must be stripped */
+        memcpy(gap_bmp + 70u, rows, 24u);
+
+        it.mime_type = "image/bmp";
+        it.data = gap_bmp;
+        it.size = sizeof(gap_bmp);
+        ISO_CHECK(lnv_platform_clipboard_set_data(p, &it, 1u) == LNV_OK);
+
+        /* Inspect raw CF_DIB directly via Win32: first pixel row must begin immediately at offset 40. */
+        ISO_CHECK(iso_open_clipboard_retry_());
+        hMem = GetClipboardData(CF_DIB);
+        ISO_CHECK(hMem != NULL);
+        {
+            size_t dib_mem_sz = GlobalSize(hMem);
+            const uint8_t *dib_ptr = (const uint8_t *)GlobalLock(hMem);
+            ISO_CHECK(dib_ptr != NULL && dib_mem_sz >= 40u + 24u);
+            ISO_CHECK(memcmp(dib_ptr + 40u, rows, 24u) == 0);
+            GlobalUnlock(hMem);
+        }
+        CloseClipboard();
+
+        /* Compact BMP readback via get_data (sidecar records 78B, not 94B) and get_image_rgba8. */
+        ISO_CHECK(lnv_platform_clipboard_get_data(p, "image/bmp", &raw, &raw_sz) == LNV_OK);
+        ISO_CHECK(raw != NULL && raw_sz == 14u + 40u + 24u);
+        ISO_CHECK(raw[10] == 54u && raw[11] == 0u && raw[12] == 0u && raw[13] == 0u);
+        ISO_CHECK(memcmp(raw + 54u, rows, 24u) == 0);
+        lnv_platform_clipboard_free(p, raw);
+
+        ISO_CHECK(lnv_platform_clipboard_get_image_rgba8(p, &img) == LNV_OK);
+        ISO_CHECK(img.width == 3u && img.height == 2u && img.rgba8 != NULL);
+        ISO_CHECK(memcmp(img.rgba8, expect, sizeof(expect)) == 0);
+        lnv_platform_clipboard_free(p, img.rgba8);
+
+        /* 40B BITMAPINFOHEADER + BI_BITFIELDS with bfOffBits == 54 (missing 12B mask table) -> INVALID_DATA. */
+        {
+            uint8_t bad_bf[14 + 40 + 16];
+            memset(bad_bf, 0, sizeof(bad_bf));
+            bad_bf[0] = (uint8_t)'B';
+            bad_bf[1] = (uint8_t)'M';
+            iso_wr_u32_(bad_bf + 2u, (uint32_t)sizeof(bad_bf));
+            iso_wr_u32_(bad_bf + 10u, 54u); /* < compact_off = 66 */
+            iso_wr_u32_(bad_bf + 14u, 40u);
+            iso_wr_u32_(bad_bf + 18u, 2u);
+            iso_wr_u32_(bad_bf + 22u, 2u);
+            iso_wr_u16_(bad_bf + 26u, 1u);
+            iso_wr_u16_(bad_bf + 28u, 32u);
+            iso_wr_u32_(bad_bf + 30u, BI_BITFIELDS);
+            iso_wr_u32_(bad_bf + 34u, 16u);
+            it.mime_type = "image/bmp";
+            it.data = bad_bf;
+            it.size = sizeof(bad_bf);
+            ISO_CHECK(lnv_platform_clipboard_set_data(p, &it, 1u) == LNV_ERR_INVALID_DATA);
+        }
+    }
+
+    /* 8. Empty clipboard -> LNV_ERR_NOT_FOUND */
     ISO_CHECK(lnv_platform_clipboard_clear(p) == LNV_OK);
     ISO_CHECK(lnv_platform_clipboard_get_image_rgba8(p, &img) == LNV_ERR_NOT_FOUND);
     ISO_CHECK(img.width == 0u && img.height == 0u && img.rgba8 == NULL);
