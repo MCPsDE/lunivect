@@ -464,8 +464,12 @@ LnvResult lnv_win32_clipboard_set_data_(LnvPlatform *p, const LnvClipboardItem *
                                   (unsigned long)err);
     }
     for (i = 0u; i < prep_count; ++i) {
-        if (SetClipboardData(prepared[i].fmt, prepared[i].hmem) == NULL) {
-            DWORD err = GetLastError();
+        bool injected_fail = (p->win32_clip_fail_at_for_test != 0u && (i + 1u) == p->win32_clip_fail_at_for_test);
+        if (injected_fail || SetClipboardData(prepared[i].fmt, prepared[i].hmem) == NULL) {
+            DWORD err = injected_fail ? (DWORD)ERROR_GEN_FAILURE : GetLastError();
+            /* Clear any previously published formats from this batch so other processes never observe
+             * a partial clipboard without its sidecar (KI-404). */
+            (void)EmptyClipboard();
             CloseClipboard();
             lnv_win32_clip_free_prepared_(prepared, prep_count);
             return lnv_platform_fail_(p, LNV_ERR_IO,
@@ -479,7 +483,7 @@ LnvResult lnv_win32_clipboard_set_data_(LnvPlatform *p, const LnvClipboardItem *
     return LNV_OK;
 }
 
-static LnvResult lnv_win32_clip_read_text_open_(LnvPlatform *p, uint8_t **out_data, size_t *out_size)
+static LnvResult lnv_win32_clip_read_text_open_(LnvPlatform *p, uint8_t **out_data, size_t *out_size, bool fail_on_missing)
 {
     if (IsClipboardFormatAvailable(CF_UNICODETEXT)) {
         HANDLE hMem = GetClipboardData(CF_UNICODETEXT);
@@ -607,6 +611,11 @@ static LnvResult lnv_win32_clip_read_text_open_(LnvPlatform *p, uint8_t **out_da
         *out_size = (size_t)utf8_len;
         return LNV_OK;
     }
+    if (!fail_on_missing) {
+        *out_data = NULL;
+        *out_size = 0u;
+        return LNV_ERR_NOT_FOUND;
+    }
     return lnv_platform_fail_(p, LNV_ERR_NOT_FOUND, "lnv_platform_clipboard_get_data: text format is not on the clipboard");
 }
 
@@ -724,7 +733,7 @@ LnvResult lnv_win32_clipboard_get_data_(LnvPlatform *p, const char *mime_type, u
     if (r != LNV_OK) return r;
 
     if (lnv_platform_mime_is_plain_utf8_(canon)) {
-        r = lnv_win32_clip_read_text_open_(p, out_data, out_size);
+        r = lnv_win32_clip_read_text_open_(p, out_data, out_size, true);
         CloseClipboard();
         return r;
     }
@@ -889,11 +898,17 @@ LnvResult lnv_win32_clipboard_get_text_(LnvPlatform *p, LnvStrBuf *out)
 {
     uint8_t *data = NULL;
     size_t sz = 0u;
-    LnvResult r = lnv_win32_clipboard_get_data_(p, "text/plain;charset=utf-8", &data, &sz);
-    if (r == LNV_ERR_NOT_FOUND) {
-        /* Legacy get_text contract (RFC-0002): empty / non-text clipboard returns empty string. */
+    LnvResult r;
+    /* Legacy get_text contract (RFC-0002): empty / non-text clipboard returns LNV_OK without
+     * logging an error or overwriting lnv_context_last_error(). */
+    if (!IsClipboardFormatAvailable(CF_UNICODETEXT) && !IsClipboardFormatAvailable(CF_TEXT)) {
         return LNV_OK;
     }
+    r = lnv_win32_clip_open_(p, "lnv_platform_clipboard_get_text");
+    if (r != LNV_OK) return r;
+    r = lnv_win32_clip_read_text_open_(p, &data, &sz, false);
+    CloseClipboard();
+    if (r == LNV_ERR_NOT_FOUND) return LNV_OK;
     if (r != LNV_OK) return r;
     if (data != NULL && sz > 0u) {
         r = lnv_strbuf_append(out, lnv_str_make((const char *)data, sz));
@@ -910,6 +925,11 @@ void lnv_win32_clipboard_destroy_(LnvPlatform *p)
         (void)DestroyWindow((HWND)p->win32_clip_hwnd);
         p->win32_clip_hwnd = NULL;
     }
+}
+
+void lnv_win32_clip_set_fail_at_for_test_(LnvPlatform *p, uint32_t one_based_index)
+{
+    if (p != NULL) p->win32_clip_fail_at_for_test = one_based_index;
 }
 
 #endif /* _WIN32 */

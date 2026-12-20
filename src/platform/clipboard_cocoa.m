@@ -2,11 +2,12 @@
  * Lunivect Platform - native macOS Cocoa multi-format MIME clipboard (RFC-0026 §3, KI-404).
  * SPDX-License-Identifier: MIT
  *
- * Compiled with -fno-objc-arc (manual reference counting). Writes all MIME formats eagerly onto
- * [NSPasteboard generalPasteboard] via NSPasteboardItem setData:forType:, avoiding SDL3's lazy
- * Cocoa_PasteboardDataProvider (which can dangle after lnv_platform_destroy) and SDL3's
- * single-text userdata cast specialization. Payloads persist across lnv_platform_destroy and
- * process exit. Reads (get_data / has_format) continue to query NSPasteboard via SDL3.
+ * Compiled with -fno-objc-arc (manual reference counting) and weak-linked against
+ * UniformTypeIdentifiers (-weak_framework UniformTypeIdentifiers). Both writes and reads share
+ * one MIME -> UTI mapping (`typeWithTag:tagClass:UTTagClassMIMEType conformingToType:nil`,
+ * matching SDL's `UTTypeCreatePreferredIdentifierForTag(..., NULL)` so custom dynamic UTIs match
+ * across processes and SDL applications). When native pasteboard lookup finds no match, the
+ * caller falls back to SDL3 (preserving Finder file-URL -> `text/uri-list` synthesis).
  */
 #include "platform_internal.h"
 
@@ -22,7 +23,9 @@
 
 #include <string.h>
 
-/* Resolve a canonical MIME string to an autoreleased macOS UTI / NSPasteboardType matching SDL3. */
+/* Resolve a canonical MIME string to an autoreleased macOS UTI / NSPasteboardType.
+ * Uses `typeWithTag:tagClass:conformingToType:nil` (no supertype constraint) so custom dynamic
+ * UTIs match SDL3's `UTTypeCreatePreferredIdentifierForTag(kUTTagClassMIMEType, ..., NULL)`. */
 static NSString *lnv_cocoa_clip_uti_for_mime_(const char *canon, bool prefer_plain_text_uti)
 {
     NSString *nsMime;
@@ -42,9 +45,9 @@ static NSString *lnv_cocoa_clip_uti_for_mime_(const char *canon, bool prefer_pla
     nsMime = [NSString stringWithUTF8String:canon];
     if (nsMime == nil) return nil;
     if (@available(macOS 11.0, *)) {
-        UTType *ut = [UTType typeWithMIMEType:nsMime];
+        UTType *ut = [UTType typeWithTag:nsMime tagClass:UTTagClassMIMEType conformingToType:nil];
         if (ut == nil) {
-            ut = [UTType typeWithTag:nsMime tagClass:UTTagClassMIMEType conformingToType:nil];
+            ut = [UTType typeWithMIMEType:nsMime];
         }
         if (ut != nil && ut.identifier != nil) {
             return ut.identifier;
@@ -110,8 +113,7 @@ LnvResult lnv_cocoa_clipboard_set_data_(LnvPlatform *p, const LnvClipboardItem *
                                           "lnv_platform_clipboard_set_data: NSPasteboardItem setData:forType: failed for '%s'",
                                           canon);
             }
-            /* Ensure SDL3 Cocoa_GetClipboardData("text/plain") and Cocoa_GetClipboardData("text/plain;charset=utf-8")
-             * both resolve immediately even when the caller provided only one of the two aliases. */
+            /* Publish both public.utf8-plain-text and public.plain-text when only one alias was given. */
             if (lnv_platform_mime_is_plain_utf8_(canon) &&
                 !(strcmp(canon, "text/plain") == 0 && has_plain_utf8) &&
                 !(strcmp(canon, "text/plain") != 0 && has_plain_no_charset)) {
@@ -130,6 +132,130 @@ LnvResult lnv_cocoa_clipboard_set_data_(LnvPlatform *p, const LnvClipboardItem *
         [newItem release];
     }
     return result;
+}
+
+static LnvResult lnv_cocoa_clip_copy_nsdata_(LnvPlatform *p, NSData *nsData, uint8_t **out_data, size_t *out_size)
+{
+    size_t len = (size_t)[nsData length];
+    uint8_t *buf;
+    if (len > (size_t)LNV_CLIPBOARD_MAX_BYTES) {
+        return lnv_platform_fail_(p, LNV_ERR_LIMIT_EXCEEDED,
+                                  "lnv_platform_clipboard_get_data: payload (%zu bytes) exceeds %u byte limit",
+                                  len, (unsigned)LNV_CLIPBOARD_MAX_BYTES);
+    }
+    if (len == 0u) {
+        *out_data = NULL;
+        *out_size = 0u;
+        return LNV_OK;
+    }
+    buf = (uint8_t *)lnv_platform_clip_alloc_(p, len, 1u);
+    if (buf == NULL) {
+        return lnv_platform_fail_(p, LNV_ERR_OUT_OF_MEMORY, "lnv_platform_clipboard_get_data: out of memory");
+    }
+    [nsData getBytes:buf length:(NSUInteger)len];
+    *out_data = buf;
+    *out_size = len;
+    return LNV_OK;
+}
+
+LnvResult lnv_cocoa_clipboard_get_data_(LnvPlatform *p, const char *mime_type, uint8_t **out_data, size_t *out_size,
+                                        bool *out_found)
+{
+    LnvResult result = LNV_ERR_NOT_FOUND;
+    *out_found = false;
+    *out_data = NULL;
+    *out_size = 0u;
+    @autoreleasepool {
+        char canon[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
+        NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
+        if (pasteboard == nil || !lnv_platform_mime_canonicalize_(mime_type, canon, NULL)) {
+            return LNV_ERR_NOT_FOUND;
+        }
+        if (lnv_platform_mime_is_plain_utf8_(canon)) {
+            /* Use stringForType:NSPasteboardTypeString so AppKit handles UTF-16/UTF-8 conversion. */
+            NSString *str = [pasteboard stringForType:NSPasteboardTypeString];
+            if (str != nil) {
+                NSData *utf8Data = [str dataUsingEncoding:NSUTF8StringEncoding];
+                *out_found = true;
+                if (utf8Data == nil) {
+                    return lnv_platform_fail_(p, LNV_ERR_IO,
+                                              "lnv_platform_clipboard_get_data: UTF-8 encoding failed");
+                }
+                return lnv_cocoa_clip_copy_nsdata_(p, utf8Data, out_data, out_size);
+            }
+            /* Fallback: check raw item data for empty/plain-text pasteboard entries. */
+            {
+                NSString *plainUti = lnv_cocoa_clip_uti_for_mime_("text/plain", true);
+                NSArray<NSPasteboardItem *> *pbItems = [pasteboard pasteboardItems];
+                for (NSPasteboardItem *item in pbItems) {
+                    NSData *raw = [item dataForType:NSPasteboardTypeString];
+                    if (raw == nil && plainUti != nil) raw = [item dataForType:plainUti];
+                    if (raw != nil) {
+                        *out_found = true;
+                        return lnv_cocoa_clip_copy_nsdata_(p, raw, out_data, out_size);
+                    }
+                }
+            }
+            return LNV_ERR_NOT_FOUND;
+        }
+
+        {
+            NSString *uti = lnv_cocoa_clip_uti_for_mime_(canon, false);
+            NSArray<NSPasteboardItem *> *pbItems;
+            if (uti == nil) return LNV_ERR_NOT_FOUND;
+            pbItems = [pasteboard pasteboardItems];
+            for (NSPasteboardItem *item in pbItems) {
+                NSData *itemData = [item dataForType:uti];
+                if (itemData == nil) {
+                    NSString *avail = [item availableTypeFromArray:@[uti]];
+                    if (avail != nil) itemData = [item dataForType:avail];
+                }
+                if (itemData != nil) {
+                    *out_found = true;
+                    return lnv_cocoa_clip_copy_nsdata_(p, itemData, out_data, out_size);
+                }
+            }
+        }
+    }
+    return result;
+}
+
+bool lnv_cocoa_clipboard_has_format_(LnvPlatform *p, const char *mime_type)
+{
+    bool found = false;
+    LNV_UNUSED(p);
+    @autoreleasepool {
+        char canon[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
+        NSPasteboard *pasteboard = [NSPasteboard generalPasteboard];
+        if (pasteboard == nil || !lnv_platform_mime_canonicalize_(mime_type, canon, NULL)) {
+            return false;
+        }
+        if (lnv_platform_mime_is_plain_utf8_(canon)) {
+            NSString *plainUti = lnv_cocoa_clip_uti_for_mime_("text/plain", true);
+            NSArray<NSPasteboardType> *candidates =
+                (plainUti != nil) ? @[NSPasteboardTypeString, plainUti] : @[NSPasteboardTypeString];
+            if ([pasteboard availableTypeFromArray:candidates] != nil ||
+                [pasteboard canReadItemWithDataConformingToTypes:@[NSPasteboardTypeString]]) {
+                found = true;
+            }
+            return found;
+        }
+        {
+            NSString *uti = lnv_cocoa_clip_uti_for_mime_(canon, false);
+            NSArray<NSPasteboardItem *> *pbItems;
+            if (uti == nil) return false;
+            pbItems = [pasteboard pasteboardItems];
+            for (NSPasteboardItem *item in pbItems) {
+                if ([[item types] containsObject:uti]) {
+                    return true;
+                }
+            }
+            if ([pasteboard canReadItemWithDataConformingToTypes:@[uti]]) {
+                found = true;
+            }
+        }
+    }
+    return found;
 }
 
 LnvResult lnv_cocoa_clipboard_list_formats_(LnvPlatform *p, LnvStrBuf *out_nul_separated, uint32_t *out_count)

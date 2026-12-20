@@ -21,6 +21,7 @@ int main(void) { return 0; }
 #include <windows.h>
 
 #include "lunivect/platform.h"
+#include "platform_internal.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -592,8 +593,35 @@ static int run_suite_mime_(void)
     ISO_CHECK(GetClipboardSequenceNumber() == seq0);
     ISO_CHECK(iso_spawn_child_on_desktop_(desktop, L"--recv-external", &child_rc) && child_rc == 0u);
 
-    /* 5. Explicit clear empties clipboard. */
+    /* 5. Explicit clear + get_text on non-text clipboard (must return LNV_OK with NO error logged)
+     *    + partial SetClipboardData failure must EmptyClipboard() before closing. */
     ISO_CHECK(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+    {
+        static const uint8_t only_bin[4] = {0xAAu, 0xBBu, 0xCCu, 0xDDu};
+        LnvClipboardItem bin_only = {"application/x-only-bin", only_bin, sizeof(only_bin)};
+        LnvStrBuf text_sb;
+        ISO_CHECK(lnv_platform_clipboard_set_data(p, &bin_only, 1u) == LNV_OK);
+        lnv_context_clear_error(ctx);
+        lnv_strbuf_init(&text_sb, &tr.iface);
+        ISO_CHECK(lnv_platform_clipboard_get_text(p, &text_sb) == LNV_OK);
+        ISO_CHECK(text_sb.len == 0u);
+        ISO_CHECK(lnv_context_last_error(ctx)[0] == '\0');
+        lnv_strbuf_destroy(&text_sb);
+    }
+    {
+        static const uint8_t p1[3] = {1u, 2u, 3u};
+        static const uint8_t p2[3] = {4u, 5u, 6u};
+        LnvClipboardItem batch[2] = {
+            {"application/x-partial-1", p1, sizeof(p1)},
+            {"application/x-partial-2", p2, sizeof(p2)}
+        };
+        lnv_win32_clip_set_fail_at_for_test_(p, 2u);
+        ISO_CHECK(lnv_platform_clipboard_set_data(p, batch, 2u) == LNV_ERR_IO);
+        lnv_win32_clip_set_fail_at_for_test_(p, 0u);
+        ISO_CHECK(!lnv_platform_clipboard_has_format(p, "application/x-partial-1"));
+        ISO_CHECK(!lnv_platform_clipboard_has_format(p, "application/x-partial-2"));
+        ISO_CHECK(!lnv_platform_clipboard_has_format(p, "application/x-only-bin"));
+    }
     ISO_CHECK(lnv_platform_clipboard_clear(p) == LNV_OK);
     ISO_CHECK(!lnv_platform_clipboard_has_format(p, "text/plain"));
     ISO_CHECK(!lnv_platform_clipboard_has_format(p, "application/x-external-owner"));

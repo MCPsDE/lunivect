@@ -279,7 +279,7 @@ if(LNV_ENABLE_APP AND LNV_ENABLE_AUDIO AND NOT ANDROID)
         target_link_libraries(lnv_amal_full PUBLIC d3d11 dxgi dxguid dwrite comctl32 dwmapi ole32 oleaut32 uuid)
     elseif(APPLE)
         target_link_libraries(lnv_amal_full PUBLIC
-            "-framework AppKit" "-framework UniformTypeIdentifiers"
+            "-framework AppKit" "-weak_framework UniformTypeIdentifiers"
             "-framework Metal" "-framework QuartzCore" "-framework Foundation"
             "-framework CoreFoundation" "-framework CoreText" "-framework CoreAudio" "-framework AudioToolbox")
     else()

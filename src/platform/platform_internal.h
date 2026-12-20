@@ -185,6 +185,7 @@ struct LnvPlatform {
     LnvVec clip_allocs;                /* LnvClipAllocRec_ */
 #if defined(_WIN32)
     void *win32_clip_hwnd;             /* lazy HWND_MESSAGE owner for native Win32 clipboard */
+    uint32_t win32_clip_fail_at_for_test; /* 1-based SetClipboardData index to inject failure */
 #endif
 };
 
@@ -233,6 +234,7 @@ bool lnv_win32_clipboard_has_format_(LnvPlatform *p, const char *mime_type);
 LnvResult lnv_win32_clipboard_list_formats_(LnvPlatform *p, LnvStrBuf *out_nul_separated, uint32_t *out_count);
 LnvResult lnv_win32_clipboard_clear_(LnvPlatform *p);
 void lnv_win32_clipboard_destroy_(LnvPlatform *p);
+void lnv_win32_clip_set_fail_at_for_test_(LnvPlatform *p, uint32_t one_based_index);
 #endif
 
 /* ---- Backends ---------------------------------------------------------------------------------- */
@@ -240,8 +242,11 @@ LnvResult lnv_platform_host_init_(LnvPlatform *p);
 #if defined(LNV_PLATFORM_HAS_SDL3) || defined(LNV_TEST_PLATFORM_SDL3)
 LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc);
 #  if defined(__APPLE__)
-/* Native Cocoa clipboard (src/platform/clipboard_cocoa.m; immediate NSPasteboardItem write; KI-404). */
+/* Native Cocoa clipboard (src/platform/clipboard_cocoa.m; immediate NSPasteboardItem write & shared UTI read; KI-404). */
 LnvResult lnv_cocoa_clipboard_set_data_(LnvPlatform *p, const LnvClipboardItem *items, uint32_t count);
+LnvResult lnv_cocoa_clipboard_get_data_(LnvPlatform *p, const char *mime_type, uint8_t **out_data, size_t *out_size,
+                                        bool *out_found);
+bool lnv_cocoa_clipboard_has_format_(LnvPlatform *p, const char *mime_type);
 LnvResult lnv_cocoa_clipboard_list_formats_(LnvPlatform *p, LnvStrBuf *out_nul_separated, uint32_t *out_count);
 LnvResult lnv_cocoa_clipboard_clear_(LnvPlatform *p);
 #  endif

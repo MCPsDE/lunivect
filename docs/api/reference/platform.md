@@ -828,7 +828,8 @@ embedded NUL bytes (`LNV_ERR_INVALID_DATA`); all other MIME types are treated as
         LNV_ERR_INVALID_DATA (`text/plain` contains NUL or invalid UTF-8, or malformed `image/bmp`),
         LNV_ERR_LIMIT_EXCEEDED (> 64 formats or total > 64 MiB), LNV_ERR_OVERFLOW,
         LNV_ERR_BUSY (OS clipboard locked by another process), LNV_ERR_OUT_OF_MEMORY,
-        LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
+        LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO (on LNV_ERR_IO after acquiring
+        the OS clipboard, the clipboard may have been cleared to avoid leaving partial formats).
 @stability experimental
 
 #### `lnv_platform_clipboard_get_data`

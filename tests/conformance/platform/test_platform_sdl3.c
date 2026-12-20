@@ -2219,7 +2219,10 @@ static void test_clipboard_mime_sdl3(void)
     wd.title = "Lunivect MIME clipboard";
     wd.width = 100;
     wd.height = 100;
-    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &w) == LNV_OK && w != NULL);
+    if (lnv_platform_window_create(p, &wd, &w) != LNV_OK || w == NULL) {
+        lnv_test_fail(__FILE__, __LINE__, "lnv_platform_window_create(p, &wd, &w) == LNV_OK");
+        goto cleanup;
+    }
     {
         LnvEvent ev;
         while (lnv_platform_poll_event(p, &ev)) {
@@ -2249,7 +2252,13 @@ static void test_clipboard_mime_sdl3(void)
         char *src_txt = (char *)malloc(sizeof(expected_txt));
         char *src_mime = (char *)malloc(64u);
         LnvClipboardItem items[3];
-        LNV_REQUIRE(src_bin != NULL && src_txt != NULL && src_mime != NULL);
+        if (src_bin == NULL || src_txt == NULL || src_mime == NULL) {
+            free(src_bin);
+            free(src_txt);
+            free(src_mime);
+            lnv_test_fail(__FILE__, __LINE__, "malloc source buffers");
+            goto cleanup;
+        }
         memcpy(src_bin, expected_bin, sizeof(expected_bin));
         memcpy(src_txt, expected_txt, sizeof(expected_txt));
         memcpy(src_mime, "application/x-lunivect-nodes", strlen("application/x-lunivect-nodes") + 1u);
@@ -2281,14 +2290,12 @@ static void test_clipboard_mime_sdl3(void)
         LNV_CHECK(!lnv_platform_clipboard_has_format(p, "application/x-absent"));
 
         LNV_CHECK_OK(lnv_platform_clipboard_get_data(p, "application/x-lunivect-nodes", &got, &got_sz));
-        LNV_REQUIRE(got != NULL && got_sz == sizeof(expected_bin));
-        LNV_CHECK(memcmp(got, expected_bin, sizeof(expected_bin)) == 0);
+        LNV_CHECK(got != NULL && got_sz == sizeof(expected_bin) && memcmp(got, expected_bin, sizeof(expected_bin)) == 0);
         lnv_platform_clipboard_free(p, got);
         got = NULL;
 
         LNV_CHECK_OK(lnv_platform_clipboard_get_data(p, "text/plain;charset=utf-8", &got, &got_sz));
-        LNV_REQUIRE(got != NULL && got_sz == sizeof(expected_txt) - 1u);
-        LNV_CHECK(memcmp(got, expected_txt, got_sz) == 0);
+        LNV_CHECK(got != NULL && got_sz == sizeof(expected_txt) - 1u && memcmp(got, expected_txt, got_sz) == 0);
         lnv_platform_clipboard_free(p, got);
         got = NULL;
 
@@ -2296,6 +2303,7 @@ static void test_clipboard_mime_sdl3(void)
         got_sz = 99u;
         LNV_CHECK_OK(lnv_platform_clipboard_get_data(p, "application/x-empty", &got, &got_sz));
         LNV_CHECK(got == NULL && got_sz == 0u);
+        got = NULL;
 
         LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_data(p, "application/x-absent", &got, &got_sz), LNV_ERR_NOT_FOUND);
         LNV_CHECK(got == NULL && got_sz == 0u);
@@ -2323,7 +2331,7 @@ static void test_clipboard_mime_sdl3(void)
         LNV_CHECK_EQ_INT(lnv_platform_clipboard_get_data(p, "application/x-lunivect-nodes", &got, &got_sz),
                          LNV_ERR_NOT_FOUND);
         LNV_CHECK_OK(lnv_platform_clipboard_get_data(p, "application/x-second", &got, &got_sz));
-        LNV_REQUIRE(got != NULL && got_sz == sizeof(v2) && memcmp(got, v2, sizeof(v2)) == 0);
+        LNV_CHECK(got != NULL && got_sz == sizeof(v2) && memcmp(got, v2, sizeof(v2)) == 0);
         lnv_platform_clipboard_free(p, got);
         got = NULL;
 
@@ -2341,7 +2349,7 @@ static void test_clipboard_mime_sdl3(void)
         LNV_CHECK(lnv_platform_clipboard_has_format(p, "text/plain;charset=utf-8"));
         LNV_CHECK(lnv_platform_clipboard_has_format(p, "text/plain"));
         LNV_CHECK_OK(lnv_platform_clipboard_get_data(p, "text/plain;charset=utf-8", &got, &got_sz));
-        LNV_REQUIRE(got != NULL && got_sz == sizeof(single_txt) - 1u && memcmp(got, single_txt, got_sz) == 0);
+        LNV_CHECK(got != NULL && got_sz == sizeof(single_txt) - 1u && memcmp(got, single_txt, got_sz) == 0);
         lnv_platform_clipboard_free(p, got);
         got = NULL;
 
@@ -2350,6 +2358,7 @@ static void test_clipboard_mime_sdl3(void)
         got_sz = 42u;
         LNV_CHECK_OK(lnv_platform_clipboard_get_data(p, "text/plain;charset=utf-8", &got, &got_sz));
         LNV_CHECK(got == NULL && got_sz == 0u);
+        got = NULL;
     }
 
     /* 3. Leave clipboard populated across lnv_platform_destroy -> zero leaks under tracking allocator,
@@ -2362,23 +2371,30 @@ static void test_clipboard_mime_sdl3(void)
     }
 
     lnv_platform_window_destroy(w);
+    w = NULL;
     lnv_platform_destroy(p);
     p = NULL;
-    w = NULL;
 
 #if defined(__APPLE__)
     /* On macOS, native NSPasteboardItem write persists after lnv_platform_destroy without dangling provider. */
-    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK && p != NULL);
-    LNV_CHECK(lnv_platform_clipboard_has_format(p, "application/x-teardown-check"));
-    LNV_CHECK_OK(lnv_platform_clipboard_get_data(p, "application/x-teardown-check", &got, &got_sz));
-    LNV_REQUIRE(got != NULL && got_sz == 3u && got[0] == 1u && got[1] == 2u && got[2] == 3u);
-    lnv_platform_clipboard_free(p, got);
-    got = NULL;
-    LNV_CHECK_OK(lnv_platform_clipboard_clear(p));
-    lnv_platform_destroy(p);
-    p = NULL;
+    if (lnv_platform_create(ctx, &pd, &p) == LNV_OK && p != NULL) {
+        LNV_CHECK(lnv_platform_clipboard_has_format(p, "application/x-teardown-check"));
+        LNV_CHECK_OK(lnv_platform_clipboard_get_data(p, "application/x-teardown-check", &got, &got_sz));
+        LNV_CHECK(got != NULL && got_sz == 3u && got[0] == 1u && got[1] == 2u && got[2] == 3u);
+        lnv_platform_clipboard_free(p, got);
+        got = NULL;
+        LNV_CHECK_OK(lnv_platform_clipboard_clear(p));
+        lnv_platform_destroy(p);
+        p = NULL;
+    } else {
+        lnv_test_fail(__FILE__, __LINE__, "lnv_platform_create(ctx, &pd, &p) == LNV_OK (persistence check)");
+    }
 #endif
 
+cleanup:
+    if (got != NULL && p != NULL) lnv_platform_clipboard_free(p, got);
+    if (w != NULL) lnv_platform_window_destroy(w);
+    if (p != NULL) lnv_platform_destroy(p);
     lnv_context_destroy(ctx);
     {
         LnvAllocStats sf;

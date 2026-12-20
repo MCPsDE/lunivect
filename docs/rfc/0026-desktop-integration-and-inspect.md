@@ -182,7 +182,8 @@ LNV_API LnvResult lnv_platform_window_set_max_size(LnvPlatformWindow *window,
  * @thread platform-thread
  * @ownership Borrows `window` and `icons`; pixels are deep-copied before return.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OVERFLOW,
- *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
+ *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO
+ *         (on LNV_ERR_IO after acquiring the OS clipboard, the clipboard may have been cleared).
  * @stability experimental
  */
 LNV_API LnvResult lnv_platform_window_set_icon(LnvPlatformWindow *window,
@@ -372,8 +373,8 @@ LNV_API LnvResult lnv_platform_window_desktop_to_client(const LnvPlatformWindow 
   - 凡规范化 MIME 为 `text/plain` 或 `text/plain` 且无非 UTF-8 `charset` 参数（含 `text/plain;charset=utf-8` / `UTF-8`）的条目，若非空载荷含嵌入 NUL（`0x00`）或非法 UTF-8 字节序列，必须在公共层 `platform.c`、**调用任何后端之前**返回 `LNV_ERR_INVALID_DATA`，所有后端行为一致（避免误入平台文本特例或污染原生文本剪贴板）；0 字节允许；其他 MIME（含 `application/*`、`text/plain;charset=iso-8859-1` 等）按原始字节处理，允许嵌入 NUL。
 - **平台写路径与退出持久性（2026-12-20 勘误，Claude，PR #319）**：
   - `lnv_platform_destroy` **绝不清空系统剪贴板**（仅释放进程内状态/私有消息窗口，避免销毁外部应用或其他实例的剪贴板内容）。
-  - **Windows**：由原生 `src/platform/clipboard_win32.c`（不依赖 SDL）在 `OpenClipboard` 前预分配并校验全部 `HGLOBAL`（失败原子返回、不触碰原剪贴板），经进程私有的 `HWND_MESSAGE` 窗口有限次重试 `OpenClipboard`（持续占用返回 `LNV_ERR_BUSY`）并立即写入（`text/plain*` → `CF_UNICODETEXT` 含独立 LF→CRLF、`image/bmp` 剥离 14 字节文件头 → `CF_DIB`/`CF_DIBV5`、`image/png` → 注册格式 `PNG`、其余规范化 MIME → `RegisterClipboardFormatA`；0 字节与精确长度通过私有注册格式 `Lunivect.ClipboardLengths.v1` 记录，不对 `list_formats` 暴露）。`lnv_platform_destroy` 及进程退出后数据仍可粘贴。`text/html` 与系统 `HTML Format` 的转换登记为 `KI-185` 放后续 PR。
-  - **macOS**：由原生 `src/platform/clipboard_cocoa.m`（`-fno-objc-arc`）通过 `NSPasteboardItem setData:forType:` 立即写入（MIME↔UTI 映射与 SDL 一致，避免 SDL3 `Cocoa_PasteboardDataProvider` 在平台销毁后悬空及单项文本特例误读）；读路径继续走 SDL，`list_formats` / `clear` 直接访问 `[NSPasteboard generalPasteboard]`；`lnv_platform_destroy` 及进程退出后数据仍可粘贴。
+  - **Windows**：由原生 `src/platform/clipboard_win32.c`（不依赖 SDL）在 `OpenClipboard` 前预分配并校验全部 `HGLOBAL`（失败原子返回、不触碰原剪贴板），经进程私有的 `HWND_MESSAGE` 窗口有限次重试 `OpenClipboard`（持续占用返回 `LNV_ERR_BUSY`）并立即写入（`text/plain*` → `CF_UNICODETEXT` 含独立 LF→CRLF、`image/bmp` 剥离 14 字节文件头 → `CF_DIB`/`CF_DIBV5`、`image/png` → 注册格式 `PNG`、其余规范化 MIME → `RegisterClipboardFormatA`；0 字节与精确长度通过私有注册格式 `Lunivect.ClipboardLengths.v1` 记录，不对 `list_formats` 暴露）。`EmptyClipboard()` 之后若中途某项 `SetClipboardData` 失败，先再调一次 `EmptyClipboard()` 再关闭剪贴板，避免残留半份格式。`lnv_platform_destroy` 及进程退出后数据仍可粘贴。`text/html` 与系统 `HTML Format` 的转换登记为 `KI-185` 放后续 PR。
+  - **macOS**：由原生 `src/platform/clipboard_cocoa.m`（`-fno-objc-arc`，弱链接 `-weak_framework UniformTypeIdentifiers`）共用同一 MIME→UTI 映射函数（`typeWithTag:tagClass:UTTagClassMIMEType conformingToType:nil`，与 SDL 的 `UTTypeCreatePreferredIdentifierForTag(..., NULL)` 一致）完成 `set_data` / `get_data` / `has_format` / `list_formats` / `clear`（纯文本读取走 `stringForType:NSPasteboardTypeString`，0 字节返回 `NULL` / `0`）；原生查不到时回退 SDL3 以保留访达文件 URL 合成 `text/uri-list` 的能力；`lnv_platform_destroy` 及进程退出后数据仍可粘贴。
   - **Linux（X11 / Wayland）**：写路径继续走 SDL3 急切深拷贝快照；`SDL_VideoQuit` 经 `SDL_CancelClipboardData(0)` 单次释放快照且不清空系统剪贴板；平台销毁或进程退出后剪贴板内容能否保留取决于桌面剪贴板管理器（已在 `platform.h` 写明）。
 - **宿主回调重入寿命保护**：`LnvPlatformHostServices` 的全部回调执行期间均递增 `host_cb_depth`；在任意宿主回调内重入调用 `lnv_platform_destroy` 将记录 `LNV_ERR_PRECONDITION` 并直接返回，防止释放正在使用的平台与分配器。
 
@@ -432,7 +433,8 @@ typedef struct LnvClipboardImage {
  *         LNV_ERR_INVALID_DATA (text/plain contains NUL or invalid UTF-8, or malformed image/bmp),
  *         LNV_ERR_LIMIT_EXCEEDED (> 64 formats or total > 64 MiB), LNV_ERR_OVERFLOW,
  *         LNV_ERR_BUSY (OS clipboard locked by another application after retries),
- *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
+ *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO
+ *         (on LNV_ERR_IO after acquiring the OS clipboard, the clipboard may have been cleared).
  * @stability experimental
  */
 LNV_API LnvResult lnv_platform_clipboard_set_data(LnvPlatform *platform,
@@ -496,7 +498,8 @@ LNV_API LnvResult lnv_platform_clipboard_clear(LnvPlatform *platform);
  * @thread platform-thread
  * @ownership Borrows `platform` and `rgba8`.
  * @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_LIMIT_EXCEEDED, LNV_ERR_OVERFLOW,
- *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO.
+ *         LNV_ERR_OUT_OF_MEMORY, LNV_ERR_WRONG_THREAD, LNV_ERR_UNSUPPORTED, or LNV_ERR_IO
+ *         (on LNV_ERR_IO after acquiring the OS clipboard, the clipboard may have been cleared).
  * @stability experimental
  */
 LNV_API LnvResult lnv_platform_clipboard_set_image_rgba8(LnvPlatform *platform,

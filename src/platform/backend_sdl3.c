@@ -1524,7 +1524,13 @@ static const char *lnv_sdl_clipboard_resolve_mime_(const char *mime_type, char c
 
 static LnvResult lnv_sdl_clipboard_get_data(LnvPlatform *p, const char *mime_type, uint8_t **out_data, size_t *out_size)
 {
-#if !defined(__APPLE__)
+#if defined(__APPLE__)
+    {
+        bool found = false;
+        LnvResult cr = lnv_cocoa_clipboard_get_data_(p, mime_type, out_data, out_size, &found);
+        if (found) return cr;
+    }
+#else
     LnvSdl_ *s = lnv_sdl_(p);
 #endif
     char canon[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
@@ -1595,11 +1601,11 @@ static LnvResult lnv_sdl_clipboard_get_data(LnvPlatform *p, const char *mime_typ
 static bool lnv_sdl_clipboard_has_format(LnvPlatform *p, const char *mime_type)
 {
     char canon[LNV_CLIPBOARD_MAX_MIME_LEN + 1u];
-#if !defined(__APPLE__)
+#if defined(__APPLE__)
+    if (lnv_cocoa_clipboard_has_format_(p, mime_type)) return true;
+#else
     LnvSdl_ *s = lnv_sdl_(p);
     const char *canon_ptr = lnv_platform_mime_canonicalize_(mime_type, canon, NULL) ? canon : NULL;
-#else
-    LNV_UNUSED(p);
 #endif
     if (lnv_sdl_clipboard_resolve_mime_(mime_type, canon) != NULL) return true;
 #if !defined(__APPLE__)
