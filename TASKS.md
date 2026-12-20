@@ -227,6 +227,7 @@
 | T5-UI-06 | 虚拟化数据控件：`TreeView`、`TableView`（后台排序）、`PropertyGrid` | T5-UI-05 | done (CI)（Neon, 2026-12-16；PR #299、#300、#301、#302） |
 | T5-UI-07 | 工作区停靠系统：`DockSpace`（多面板、浮动窗、布局序列化与 `fuzz_dock_layout`） | T5-UI-06 | in progress (Neon, 2026-12-20；RFC-0023 Rev4 PR #303、前置 JSON PR #305、Step 1 PR #307、Step 2 布局 JSON 与 fuzz PR #309、Step 3 Part 1 单 UI 多视口 PR #311、Step 3 Part 2 原生浮窗宿主 PR #315 已合入；Step 3 Part 3 `load_layout` 浮动窗恢复 PR #318 待复审；剩余跨窗指针拖拽撕裂/拖回与次级浮动 HWND UIA) |
 | T5-UI-08 | 默认主题（Dark/Light）与专业控件高颜值视觉升级（Part 1 矢量图标与 `KI-400`；Part 2 主题层级与状态打磨；Part 3 专业控件与 Gallery 视觉升级；Part 4 多 DPI/RTL/焦点验收；纯内部不破 ABI） | T5-UI-06 | done (CI)（Neon, 2026-12-20；Part 1 PR #306、Part 2 PR #310、Part 3 PR #313、Part 4 125%/200% 多 DPI/RTL/Dark/Light Golden 与完整可见性验收 PR #317 均已合入；macOS conformance 偶发超时登记为 KI-402） |
+| T5-UI-08-P5 | `T5-UI-08` Part 5：默认外观再提一档（侧边栏左对齐矢量图标、强调色节制、1–2 px 单层行级焦点框且保留高对比度强度、`PropertyGrid` 按内容自适应列宽与拖动记忆、代码/数值等宽字体、标题栏基线对齐；纯内部不改公共 API） | T5-UI-08 | in progress (Neon, 2026-12-20) |
 | T5-EXT-01 | 扩展控件第一批：`CodeEditor`、`TerminalView`、`Timeline`、`WaveformView`、`SpectrumView` | T5-UI-05, T5-UI-06 | not started |
 | T5-EXT-02 | 逆向与图视图扩展：`HexView`（4 GB 映射）、`MemoryView`、`DisassemblyView`、`GraphView`、`NodeEditor` | T5-ADR-01, T5-UI-06 | not started |
 | T5-VAL-01 | `apps/binary-viewer` 验证应用与 Phase 5 基准套件 | T5-UI-07, T5-EXT-01, T5-EXT-02 | not started |

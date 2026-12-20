@@ -318,6 +318,7 @@ static void lnv_wsb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
                 tp.wrap = 0u;
                 tp.overflow = 1u;
                 tp.align = 0u;
+                tp.font_family_override = "monospace";
                 (void)lnv_w_text_cache_measure_(self->ui, n, &st->tc, &tp);
                 lnv_w_text_cache_draw_(
                     self->ui, canvas, &st->tc,

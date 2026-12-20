@@ -4854,6 +4854,172 @@ static void test_pro_property_grid_hover_full_name_and_desc_hit_bounds(void)
     LNV_CHECK(f.stats.live_allocs == 0);
 }
 
+typedef struct WpgFitSource_ {
+    LnvPropertySource base;
+    const char *name;
+    const char *val_str;
+} WpgFitSource_;
+
+static uint32_t wpg_fit_count_(const LnvPropertySource *s) { (void)s; return 1u; }
+
+static LnvResult wpg_fit_desc_(const LnvPropertySource *s, uint32_t idx, LnvPropertyEntry *out)
+{
+    const WpgFitSource_ *fs = (const WpgFitSource_ *)s;
+    if (idx >= 1u || out == NULL) return LNV_ERR_INVALID_ARGUMENT;
+    *out = lnv_property_entry_default();
+    out->id = 1u;
+    out->group_utf8 = "General";
+    out->name_utf8 = fs->name;
+    out->display_name_utf8 = fs->name;
+    out->description_utf8 = "Auto-fit & drag test property.";
+    out->type = LNV_VALUE_STRING;
+    return LNV_OK;
+}
+
+static LnvResult wpg_fit_get_(const LnvPropertySource *s, uint32_t id, LnvValue *out)
+{
+    const WpgFitSource_ *fs = (const WpgFitSource_ *)s;
+    if (id != 1u || out == NULL) return LNV_ERR_NOT_FOUND;
+    memset(out, 0, sizeof(*out));
+    out->type = LNV_VALUE_STRING;
+    out->u.str.ptr = fs->val_str;
+    out->u.str.len = strlen(fs->val_str);
+    return LNV_OK;
+}
+
+static LnvResult wpg_fit_set_(LnvPropertySource *s, uint32_t id, const LnvValue *v)
+{
+    (void)s; (void)id; (void)v;
+    return LNV_OK;
+}
+
+static const LnvPropertySourceVtbl g_wpg_fit_vtbl_ = {
+    (uint32_t)sizeof(LnvPropertySourceVtbl),
+    wpg_fit_count_,
+    wpg_fit_desc_,
+    wpg_fit_get_,
+    wpg_fit_set_,
+};
+
+static void test_pro_property_grid_auto_fit_and_user_drag(void)
+{
+    ProFx_ f;
+    LnvNode pg = {0u};
+    WpgFitSource_ short_src, long_src;
+    LnvRect wb;
+    LnvEvent ev;
+    LnvValue rv;
+    bool trunc_long = true, trunc_short = true;
+    int32_t hrow = -1;
+
+    pro_fx_init_(&f);
+    memset(&short_src, 0, sizeof(short_src));
+    short_src.base.vtbl = &g_wpg_fit_vtbl_;
+    short_src.name = "id";
+    short_src.val_str = "value";
+
+    memset(&long_src, 0, sizeof(long_src));
+    long_src.base.vtbl = &g_wpg_fit_vtbl_;
+    long_src.name = "accentColorHexValue";
+    long_src.val_str = "#2F6FEBFF";
+
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PROPERTY_GRID, &pg) == LNV_OK);
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, pg, LNV_PROP_WIDTH, lnv_length_dp(260.0f)));
+    LNV_CHECK_OK(lnv_node_set_length(f.ui, pg, LNV_PROP_HEIGHT, lnv_length_dp(140.0f)));
+    LNV_CHECK_OK(lnv_node_set_float(f.ui, pg, LNV_PROP_ROW_HEIGHT, 24.0f));
+    LNV_CHECK_OK(lnv_node_append(f.ui, lnv_ui_root(f.ui), pg));
+
+    /* 1. Content-fitted initial width: long name ("accentColorHexValue") fits without truncation at 260 DIP! */
+    LNV_CHECK_OK(lnv_property_grid_set_source(f.ui, pg, &long_src.base));
+    rt_step_(f.ui, 16 * LNV_NS_PER_MS);
+    wb = lnv_node_window_bounds(f.ui, pg);
+    memset(&ev, 0, sizeof(ev));
+    ev.type = LNV_EVENT_POINTER_MOVE;
+    ev.u.pointer.pointer_id = 1u;
+    ev.u.pointer.x = wb.x + 24.0f;
+    ev.u.pointer.y = wb.y + 34.0f; /* row 1: property row under "General" header */
+    LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+    rt_step_(f.ui, 32 * LNV_NS_PER_MS);
+    LNV_CHECK(lnv_wpg_hover_tip_for_test_(f.ui, pg, &hrow, &trunc_long, NULL, NULL));
+    LNV_CHECK_EQ_INT(hrow, 1);
+    LNV_CHECK(!trunc_long);
+
+    /* 2. Dragging the column divider sets user ratio and preserves it across refresh & source swap! */
+    {
+        /* Find current auto split by probing a sweep of pointer moves or dragging from the computed divider.
+         * At 260 DIP, "accentColorHexValue" needs ~150 DIP (ratio ~0.58). Probe in 2 DIP steps to locate divider. */
+        float split_probe_x = -1.0f;
+        float px;
+        for (px = 78.0f; px <= 190.0f; px += 2.0f) {
+            ev.type = LNV_EVENT_POINTER_MOVE;
+            ev.u.pointer.x = wb.x + px;
+            ev.u.pointer.y = wb.y + 34.0f;
+            LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+            rt_step_(f.ui, 40 * LNV_NS_PER_MS);
+            LNV_CHECK(lnv_wpg_hover_tip_for_test_(f.ui, pg, &hrow, NULL, NULL, NULL));
+            if (hrow == -1) {
+                /* hovered_row becomes -1 when pointer enters the divider hit zone! */
+                split_probe_x = px;
+                break;
+            }
+        }
+        LNV_REQUIRE(split_probe_x > 100.0f && split_probe_x < 190.0f);
+
+        /* Drag divider left to ~30% (x = 78 DIP) so long name truncates. */
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_POINTER_DOWN;
+        ev.u.pointer.pointer_id = 1u;
+        ev.u.pointer.button = LNV_BUTTON_LEFT;
+        ev.u.pointer.x = wb.x + split_probe_x;
+        ev.u.pointer.y = wb.y + 34.0f;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+        rt_step_(f.ui, 48 * LNV_NS_PER_MS);
+
+        ev.type = LNV_EVENT_POINTER_MOVE;
+        ev.u.pointer.x = wb.x + 78.0f;
+        ev.u.pointer.y = wb.y + 34.0f;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+        rt_step_(f.ui, 56 * LNV_NS_PER_MS);
+
+        ev.type = LNV_EVENT_POINTER_UP;
+        ev.u.pointer.button = LNV_BUTTON_LEFT;
+        ev.u.pointer.x = wb.x + 78.0f;
+        ev.u.pointer.y = wb.y + 34.0f;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+        rt_step_(f.ui, 64 * LNV_NS_PER_MS);
+
+        memset(&rv, 0, sizeof(rv));
+        LNV_CHECK_OK(lnv_node_get(f.ui, pg, LNV_PROP_NAME_COLUMN_RATIO, &rv));
+        LNV_CHECK(rv.type == LNV_VALUE_FLOAT && fabsf(rv.u.f - (78.0f / 260.0f)) < 0.02f);
+
+        /* Refresh and swap source: user-dragged ratio MUST persist (never reset back to auto-fit)! */
+        LNV_CHECK_OK(lnv_property_grid_refresh(f.ui, pg));
+        LNV_CHECK_OK(lnv_property_grid_set_source(f.ui, pg, &short_src.base));
+        rt_step_(f.ui, 72 * LNV_NS_PER_MS);
+        LNV_CHECK_OK(lnv_property_grid_set_source(f.ui, pg, &long_src.base));
+        rt_step_(f.ui, 80 * LNV_NS_PER_MS);
+
+        memset(&rv, 0, sizeof(rv));
+        LNV_CHECK_OK(lnv_node_get(f.ui, pg, LNV_PROP_NAME_COLUMN_RATIO, &rv));
+        LNV_CHECK(rv.type == LNV_VALUE_FLOAT && fabsf(rv.u.f - (78.0f / 260.0f)) < 0.02f);
+
+        /* Because user narrowed the column to 78 DIP, long name is now truncated. */
+        ev.type = LNV_EVENT_POINTER_MOVE;
+        ev.u.pointer.x = wb.x + 24.0f;
+        ev.u.pointer.y = wb.y + 34.0f;
+        LNV_CHECK_OK(lnv_ui_push_event(f.ui, &ev));
+        rt_step_(f.ui, 88 * LNV_NS_PER_MS);
+        LNV_CHECK(lnv_wpg_hover_tip_for_test_(f.ui, pg, &hrow, &trunc_short, NULL, NULL));
+        LNV_CHECK_EQ_INT(hrow, 1);
+        LNV_CHECK(trunc_short);
+    }
+
+    LNV_CHECK_OK(lnv_property_grid_set_source(f.ui, pg, NULL));
+    lnv_node_destroy(f.ui, pg);
+    pro_fx_destroy_(&f);
+    LNV_CHECK(f.stats.live_allocs == 0);
+}
+
 LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.text_area_edit_undo_utf8", test_pro_text_area_edit_undo_utf8},
     {"ui.pro.semantic_text_queries_and_password", test_pro_semantic_text_queries_and_password},
@@ -4889,5 +5055,6 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.t5_08_part3_ellipsis_alignment_rtl_and_dark_textarea", test_pro_t5_08_part3_ellipsis_alignment_rtl_and_dark_textarea},
     {"ui.pro.table_and_tree_bind_reentrancy_and_destroy", test_pro_table_and_tree_bind_reentrancy_and_destroy},
     {"ui.pro.property_grid_hover_full_name_and_desc_hit_bounds", test_pro_property_grid_hover_full_name_and_desc_hit_bounds},
+    {"ui.pro.property_grid_auto_fit_and_user_drag", test_pro_property_grid_auto_fit_and_user_drag},
 };
 LNV_TEST_SUITE_COUNT(ui_widgets_pro);

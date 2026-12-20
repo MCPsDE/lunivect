@@ -291,6 +291,10 @@ static LnvMeasureResult lnv_wb_button_measure_(const LnvWidgetSelf *self, LnvCon
             m = lnv_w_text_cache_measure_(self->ui, n, &st->label_cache, &tp);
             m.size.x = fmaxf(constraints.min_width, fminf(m.size.x, constraints.max_width));
             m.size.y = fmaxf(constraints.min_height, fminf(m.size.y, constraints.max_height));
+            /* Shift baseline to match vertical centering performed in lnv_wb_button_draw_. */
+            if (!isnan(m.baseline) && m.size.y > st->label_cache.measured_h) {
+                m.baseline += (m.size.y - st->label_cache.measured_h) * 0.5f;
+            }
             return m;
         }
     }
@@ -322,6 +326,26 @@ static void lnv_wb_button_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, Ln
         bool clip_it = (st->label_cache.measured_w > cr.w + 0.5f || st->label_cache.measured_h > cr.h + 0.5f);
         lnv_w_text_cache_draw_(self->ui, canvas, &st->label_cache, lnv_vec2(tx, ty), cr, clip_it,
                                lnv_w_effective_fg_(self->ui, n));
+    }
+
+    /* Crisp thin accent indicator for selected toggle/nav buttons (replaces heavy solid-blue fills). */
+    if (lnv_node_has_class(self->ui, self->node, "selected")) {
+        LnvColor8 acc = lnv_w_theme_color_(self->ui, n, "color.accent", lnv_color8(47u, 111u, 235u, 255u));
+        LnvPaint ap = lnv_paint_solid(acc);
+        if (lnv_node_has_class(self->ui, self->node, "nav")) {
+            bool is_rtl = (n->layout_cache.direction == 2u);
+            float bw = 2.5f;
+            float bx = is_rtl ? (bounds.x + bounds.w - bw - 1.0f) : (bounds.x + 1.0f);
+            float bh = fmaxf(6.0f, bounds.h - 10.0f);
+            lnv_canvas_fill_rounded_rect(canvas, lnv_rect(bx, bounds.y + (bounds.h - bh) * 0.5f, bw, bh),
+                                         lnv_corner_radii(1.25f), &ap);
+        } else {
+            float bh = 2.0f;
+            float bw = fmaxf(8.0f, bounds.w - 12.0f);
+            lnv_canvas_fill_rounded_rect(canvas, lnv_rect(bounds.x + (bounds.w - bw) * 0.5f,
+                                                          bounds.y + bounds.h - bh - 1.0f, bw, bh),
+                                         lnv_corner_radii(1.0f), &ap);
+        }
     }
 
     lnv_w_draw_focus_ring_(self->ui, n, canvas, bounds, radii);

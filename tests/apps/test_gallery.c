@@ -1118,6 +1118,104 @@ static void test_gallery_pro_widgets_hidpi_keyboard_focus_and_interaction(void)
     lnv_context_destroy(ctx);
 }
 
+static void gal_count_primary_buttons_(LnvUi *ui, LnvNode n, uint32_t *out_count)
+{
+    LnvNode c;
+    if (n.id == 0u) return;
+    if (lnv_node_widget(ui, n) == LNV_WIDGET_BUTTON) {
+        LnvValue v;
+        memset(&v, 0, sizeof(v));
+        if (lnv_node_get(ui, n, LNV_PROP_VARIANT, &v) == LNV_OK && v.type == LNV_VALUE_ENUM && v.u.bits == 0u) {
+            (*out_count)++;
+        }
+    }
+    for (c = lnv_node_first_child(ui, n); c.id != 0u; c = lnv_node_next_sibling(ui, c)) {
+        gal_count_primary_buttons_(ui, c, out_count);
+    }
+}
+
+/* T5-UI-08 Part 5: Verify titlebar text & header button baseline alignment, left-aligned sidebar
+ * nav rows with vector icons, and single primary accent CTA (Notify) on Pro Widgets page. */
+static void test_gallery_header_nav_and_accent_polish(void)
+{
+    LnvContext *ctx = NULL;
+    LnvTextEngine *te = NULL;
+    LnvUi *ui = NULL;
+    LnvUiDesc ud = lnv_ui_desc_default();
+    LnvGalleryOptions gopts;
+    LnvGalleryState gal;
+    LnvUiFrameInfo fi = lnv_ui_frame_info_default();
+    static const float scales[2] = {1.0f, 1.5f};
+    size_t si, i;
+
+    LNV_REQUIRE(lnv_context_create(NULL, &ctx) == LNV_OK);
+    LNV_REQUIRE(lnv_text_engine_create(ctx, NULL, &te) == LNV_OK);
+    ud.text = te;
+    LNV_REQUIRE(lnv_ui_create(ctx, &ud, &ui) == LNV_OK);
+
+    memset(&gopts, 0, sizeof(gopts));
+    gopts.initial_page = LNV_GAL_PAGE_PRO_WIDGETS;
+    gopts.initial_theme = LNV_BUILTIN_THEME_DARK;
+    gopts.initial_density = LNV_DENSITY_COMPACT;
+    LNV_REQUIRE(lnv_gallery_init(ctx, ui, NULL, &gopts, &gal) == LNV_OK);
+
+    for (si = 0u; si < 2u; ++si) {
+        LnvNode bar_main, title_node, btn0;
+        LnvRect r_title, r_btn0;
+        uint32_t primary_count = 0u;
+
+        fi.width = 640.0f;
+        fi.height = 420.0f;
+        fi.content_scale = scales[si];
+        fi.time_ns = (int64_t)((si + 1u) * 16u) * LNV_NS_PER_MS;
+        LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+        LNV_CHECK_OK(lnv_ui_update(ui));
+
+        /* 1. Single primary CTA on Pro Widgets page (only Notify; active nav/theme/density use .selected). */
+        gal_count_primary_buttons_(ui, gal.window_node, &primary_count);
+        LNV_CHECK_EQ_INT((int)primary_count, 1);
+        LNV_CHECK(lnv_node_has_class(ui, gal.nav_buttons[LNV_GAL_PAGE_PRO_WIDGETS], "selected"));
+        LNV_CHECK(lnv_node_has_class(ui, gal.theme_buttons[LNV_BUILTIN_THEME_DARK], "selected"));
+        LNV_CHECK(lnv_node_has_class(ui, gal.density_buttons[LNV_DENSITY_COMPACT], "selected"));
+
+        /* 2. Header title text vertically aligned inside button height on shared baseline (not top-pinned). */
+        btn0 = gal.theme_buttons[0];
+        bar_main = lnv_node_parent(ui, btn0);
+        LNV_REQUIRE(bar_main.id != 0u);
+        title_node = lnv_node_first_child(ui, bar_main);
+        LNV_REQUIRE(title_node.id != 0u && lnv_node_widget(ui, title_node) == LNV_WIDGET_TEXT);
+        r_title = lnv_node_window_bounds(ui, title_node);
+        r_btn0 = lnv_node_window_bounds(ui, btn0);
+        /* Previously CROSS_ALIGN=1 (start) pinned title to r_btn0.y; baseline alignment centers it within btn height. */
+        LNV_CHECK(r_title.y > r_btn0.y + 1.0f);
+        LNV_CHECK(fabsf((r_title.y + r_title.h * 0.5f) - (r_btn0.y + r_btn0.h * 0.5f)) <= 2.5f);
+
+        /* 3. Sidebar nav buttons have left-aligned Icon + Text children. */
+        for (i = 0u; i < (size_t)LNV_GAL_PAGE_COUNT; ++i) {
+            LnvNode nb = gal.nav_buttons[i];
+            LnvNode row = lnv_node_first_child(ui, nb);
+            LnvNode ico = row.id != 0u ? lnv_node_first_child(ui, row) : (LnvNode){0u};
+            LnvNode lbl = ico.id != 0u ? lnv_node_next_sibling(ui, ico) : (LnvNode){0u};
+            LnvRect r_nb = lnv_node_window_bounds(ui, nb);
+            LnvRect r_ico = lnv_node_window_bounds(ui, ico);
+            LnvRect r_lbl = lnv_node_window_bounds(ui, lbl);
+            LNV_REQUIRE(row.id != 0u && ico.id != 0u && lbl.id != 0u);
+            LNV_CHECK_EQ_INT((int)lnv_node_widget(ui, ico), (int)LNV_WIDGET_ICON);
+            LNV_CHECK_EQ_INT((int)lnv_node_widget(ui, lbl), (int)LNV_WIDGET_TEXT);
+            LNV_CHECK(lnv_node_has_class(ui, nb, "nav"));
+            /* Leading icon sits near left edge (within 18 DIP padding), label immediately to its right. */
+            LNV_CHECK(r_ico.x >= r_nb.x && (r_ico.x - r_nb.x) <= 18.0f);
+            LNV_CHECK(r_lbl.x >= r_ico.x + r_ico.w + 4.0f);
+        }
+    }
+
+    lnv_gallery_fini(&gal);
+    lnv_ui_destroy(ui);
+    lnv_text_engine_destroy(te);
+    LNV_CHECK_EQ_U64(lnv_context_live_objects(ctx), 0u);
+    lnv_context_destroy(ctx);
+}
+
 #if defined(LNV_GOLDEN_D3D11)
 static void test_gallery_golden_d3d11(void) { gal_run_golden_suite(LNV_GPU_BACKEND_D3D11); }
 #endif
@@ -1142,6 +1240,7 @@ LNV_TEST_SUITE(gallery_all) = {
     {"app.gallery.pro_widgets_sort_and_property_edit", test_gallery_pro_widgets_sort_and_property_edit},
     {"app.gallery.pro_widgets_hidpi_keyboard_focus_and_interaction",
      test_gallery_pro_widgets_hidpi_keyboard_focus_and_interaction},
+    {"app.gallery.header_nav_and_accent_polish", test_gallery_header_nav_and_accent_polish},
 #if defined(LNV_GOLDEN_D3D11) || defined(LNV_GOLDEN_VULKAN) || defined(LNV_GOLDEN_METAL)
     {"app.gallery.pro_widgets_rtl_text_alignment", test_gallery_pro_widgets_rtl_text_alignment},
 #endif
