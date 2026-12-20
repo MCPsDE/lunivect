@@ -2143,6 +2143,28 @@ static LnvResult lnv_sdl_display_info_ex(LnvPlatform *p, uint32_t index, LnvDisp
     return LNV_OK;
 }
 
+static bool lnv_sdl_window_get_borders_dip(const LnvPlatform *p, const LnvPlatformWindow *w,
+                                           float *out_top, float *out_left, float *out_bottom, float *out_right)
+{
+    int t = 0, l = 0, b = 0, r = 0;
+    float f;
+    LNV_UNUSED(p);
+    if ((w->flags & LNV_PLATFORM_WINDOW_BORDERLESS) != 0u) {
+        *out_top = *out_left = *out_bottom = *out_right = 0.0f;
+        return true;
+    }
+    if (lnv_sdl_is_wayland_() || lnv_sdl_is_headless_()) return false;
+    if (!SDL_GetWindowBordersSize(lnv_sdl_win_(w)->win, &t, &l, &b, &r)) return false;
+    if (t <= 0 && l <= 0 && b <= 0 && r <= 0) return false; /* unmapped X11 window without WM frame extents */
+    f = lnv_sdl_window_coords_per_dip_(lnv_sdl_win_(w));
+    if (!(f > 0.0f)) f = 1.0f;
+    *out_top = (t > 0) ? ((float)t / f) : 0.0f;
+    *out_left = (l > 0) ? ((float)l / f) : 0.0f;
+    *out_bottom = (b > 0) ? ((float)b / f) : 0.0f;
+    *out_right = (r > 0) ? ((float)r / f) : 0.0f;
+    return true;
+}
+
 static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     "sdl3",
     lnv_sdl_destroy,
@@ -2190,6 +2212,7 @@ static const LnvPlatformBackendIface lnv_sdl_iface_ = {
     lnv_sdl_clipboard_has_format,
     lnv_sdl_clipboard_list_formats,
     lnv_sdl_clipboard_clear,
+    lnv_sdl_window_get_borders_dip,
 };
 
 LnvResult lnv_platform_sdl3_init_(LnvPlatform *p, const LnvPlatformDesc *desc)

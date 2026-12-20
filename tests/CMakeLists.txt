@@ -820,7 +820,7 @@ endif()
 # carries the "conformance" label like conformance.platform.
 if(TARGET Lunivect::App)
     add_executable(lnv_app_tests app/app_main.c app/test_app.c unit/lnv_test_runner.c)
-    target_include_directories(lnv_app_tests PRIVATE unit)
+    target_include_directories(lnv_app_tests PRIVATE unit ${CMAKE_SOURCE_DIR}/src/app)
     target_link_libraries(lnv_app_tests PRIVATE Lunivect::App)
     if(TARGET SDL3::SDL3-static)
         target_compile_definitions(lnv_app_tests PRIVATE LNV_TEST_APP_SDL3=1)

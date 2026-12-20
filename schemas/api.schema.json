@@ -14771,7 +14771,7 @@
         {
           "name": "lnv_dock_space_float_panel",
           "header": "lunivect/ui_pro.h",
-          "signature": "LNV_API LnvResult lnv_dock_space_float_panel(LnvUi *ui, LnvNode dock, const char *panel_id, LnvRect placement_hint_dip);",
+          "signature": "LNV_API LnvResult lnv_dock_space_float_panel(LnvUi *ui, LnvNode dock, const char *panel_id, LnvRect placement_hint);",
           "stability": "experimental"
         },
         {

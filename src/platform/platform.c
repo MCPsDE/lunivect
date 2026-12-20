@@ -1519,6 +1519,34 @@ LnvResult lnv_platform_window_desktop_to_client(const LnvPlatformWindow *window,
     return LNV_OK;
 }
 
+bool lnv_platform_window_get_borders_dip_(const LnvPlatformWindow *window,
+                                          float *out_top_dip, float *out_left_dip,
+                                          float *out_bottom_dip, float *out_right_dip)
+{
+    float t = 0.0f, l = 0.0f, b = 0.0f, r = 0.0f;
+    if (window == NULL || window->platform == NULL || window->native_lost || window->deferred_destroy) {
+        return false;
+    }
+    if ((window->flags & LNV_PLATFORM_WINDOW_BORDERLESS) != 0u) {
+        if (out_top_dip != NULL) *out_top_dip = 0.0f;
+        if (out_left_dip != NULL) *out_left_dip = 0.0f;
+        if (out_bottom_dip != NULL) *out_bottom_dip = 0.0f;
+        if (out_right_dip != NULL) *out_right_dip = 0.0f;
+        return true;
+    }
+    if (window->platform->be == NULL || window->platform->be->window_get_borders_dip == NULL) {
+        return false;
+    }
+    if (!window->platform->be->window_get_borders_dip(window->platform, window, &t, &l, &b, &r)) {
+        return false;
+    }
+    if (out_top_dip != NULL) *out_top_dip = t;
+    if (out_left_dip != NULL) *out_left_dip = l;
+    if (out_bottom_dip != NULL) *out_bottom_dip = b;
+    if (out_right_dip != NULL) *out_right_dip = r;
+    return true;
+}
+
 /* ==== Clipboard, dialogs, displays, theme ======================================================= */
 
 LnvResult lnv_platform_clipboard_set_text(LnvPlatform *platform, const char *utf8)

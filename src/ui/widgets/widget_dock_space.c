@@ -15,8 +15,9 @@
 
 #define LNV_WDS_MIN_RATIO         0.05f
 #define LNV_WDS_MAX_RATIO         0.95f
+#define LNV_WDS_FLOAT_POS_MAX_DIP_ 32768.0
 #define LNV_WDS_FLOAT_MIN_DIP_    64.0f
-#define LNV_WDS_FLOAT_MAX_DIP_    4096.0f
+#define LNV_WDS_FLOAT_MAX_DIP_    16384.0f
 #define LNV_WDS_FLOAT_DEFAULT_W_  320.0f
 #define LNV_WDS_FLOAT_DEFAULT_H_  240.0f
 #define LNV_WDS_JSON_MIN_RATIO_        0.05
@@ -2067,8 +2068,51 @@ LnvResult lnv_dock_space_activate_panel(LnvUi *ui, LnvNode dock, const char *pan
     return lnv_wds_activate_panel_internal_(ui, dock, panel_id, false, LNV_FOCUS_PROGRAM);
 }
 
+static LnvRect lnv_wds_normalize_float_rect_(const LnvDockPanel_ *p, LnvRect hint)
+{
+    LnvRect r = hint;
+    float min_w = (p != NULL && isfinite(p->min_width_dip) && p->min_width_dip > 0.0f) ? p->min_width_dip : 0.0f;
+    float min_h = (p != NULL && isfinite(p->min_height_dip) && p->min_height_dip > 0.0f) ? p->min_height_dip : 0.0f;
+    if (r.x < -(float)LNV_WDS_FLOAT_POS_MAX_DIP_) r.x = -(float)LNV_WDS_FLOAT_POS_MAX_DIP_;
+    else if (r.x > (float)LNV_WDS_FLOAT_POS_MAX_DIP_) r.x = (float)LNV_WDS_FLOAT_POS_MAX_DIP_;
+    if (r.y < -(float)LNV_WDS_FLOAT_POS_MAX_DIP_) r.y = -(float)LNV_WDS_FLOAT_POS_MAX_DIP_;
+    else if (r.y > (float)LNV_WDS_FLOAT_POS_MAX_DIP_) r.y = (float)LNV_WDS_FLOAT_POS_MAX_DIP_;
+    if (min_w > LNV_WDS_FLOAT_MAX_DIP_) min_w = LNV_WDS_FLOAT_MAX_DIP_;
+    if (min_h > LNV_WDS_FLOAT_MAX_DIP_) min_h = LNV_WDS_FLOAT_MAX_DIP_;
+    r.w = (r.w > 0.0f) ? fmaxf(r.w, min_w) : fmaxf(LNV_WDS_FLOAT_DEFAULT_W_, min_w);
+    r.h = (r.h > 0.0f) ? fmaxf(r.h, min_h) : fmaxf(LNV_WDS_FLOAT_DEFAULT_H_, min_h);
+    if (r.w < LNV_WDS_FLOAT_MIN_DIP_) r.w = LNV_WDS_FLOAT_MIN_DIP_;
+    else if (r.w > LNV_WDS_FLOAT_MAX_DIP_) r.w = LNV_WDS_FLOAT_MAX_DIP_;
+    if (r.h < LNV_WDS_FLOAT_MIN_DIP_) r.h = LNV_WDS_FLOAT_MIN_DIP_;
+    else if (r.h > LNV_WDS_FLOAT_MAX_DIP_) r.h = LNV_WDS_FLOAT_MAX_DIP_;
+    return r;
+}
+
+static LnvRect lnv_wds_panel_effective_float_rect_(const LnvUi *ui, const LnvDockPanel_ *p)
+{
+    LnvRect eff = p->float_rect;
+    const LnvUiViewport_ *vp_slot =
+        (ui != NULL && p->floating && p->viewport_id != LNV_VIEWPORT_MAIN)
+            ? lnv_ui_viewport_find_(ui->self_mut, p->viewport_id)
+            : NULL;
+    if (vp_slot != NULL) {
+        if (vp_slot->has_effective_pos) {
+            eff.x = vp_slot->last_pos_x;
+            eff.y = vp_slot->last_pos_y;
+        }
+        if (vp_slot->metrics.width > 0.0f && vp_slot->metrics.height > 0.0f) {
+            eff.w = vp_slot->metrics.width;
+            eff.h = vp_slot->metrics.height;
+        } else if (vp_slot->last_nonzero_w > 0.0f && vp_slot->last_nonzero_h > 0.0f) {
+            eff.w = vp_slot->last_nonzero_w;
+            eff.h = vp_slot->last_nonzero_h;
+        }
+    }
+    return lnv_wds_normalize_float_rect_(p, eff);
+}
+
 LnvResult lnv_dock_space_float_panel(LnvUi *ui, LnvNode dock, const char *panel_id,
-                                     LnvRect placement_hint_dip)
+                                     LnvRect placement_hint)
 {
     LnvUiDockSpaceState_ *st = NULL;
     const LnvUiNode_ *n = NULL;
@@ -2090,9 +2134,9 @@ LnvResult lnv_dock_space_float_panel(LnvUi *ui, LnvNode dock, const char *panel_
     if (panel_id == NULL) return LNV_ERR_INVALID_ARGUMENT;
     id_len = strlen(panel_id);
     if (id_len == 0u || id_len > LNV_DOCK_MAX_PANEL_ID_BYTES) return LNV_ERR_INVALID_ARGUMENT;
-    if (!isfinite(placement_hint_dip.x) || !isfinite(placement_hint_dip.y) ||
-        !isfinite(placement_hint_dip.w) || !isfinite(placement_hint_dip.h) ||
-        placement_hint_dip.w < 0.0f || placement_hint_dip.h < 0.0f) {
+    if (!isfinite(placement_hint.x) || !isfinite(placement_hint.y) ||
+        !isfinite(placement_hint.w) || !isfinite(placement_hint.h) ||
+        placement_hint.w < 0.0f || placement_hint.h < 0.0f) {
         return LNV_ERR_INVALID_ARGUMENT;
     }
 
@@ -2113,23 +2157,7 @@ LnvResult lnv_dock_space_float_panel(LnvUi *ui, LnvNode dock, const char *panel_
         return LNV_ERR_LIMIT_EXCEEDED;
     }
 
-    req_rect = placement_hint_dip;
-    {
-        float min_w = (isfinite(st->panels[p_slot].min_width_dip) && st->panels[p_slot].min_width_dip > 0.0f)
-                          ? st->panels[p_slot].min_width_dip
-                          : 0.0f;
-        float min_h = (isfinite(st->panels[p_slot].min_height_dip) && st->panels[p_slot].min_height_dip > 0.0f)
-                          ? st->panels[p_slot].min_height_dip
-                          : 0.0f;
-        if (min_w > LNV_WDS_FLOAT_MAX_DIP_) min_w = LNV_WDS_FLOAT_MAX_DIP_;
-        if (min_h > LNV_WDS_FLOAT_MAX_DIP_) min_h = LNV_WDS_FLOAT_MAX_DIP_;
-        req_rect.w = (req_rect.w > 0.0f) ? fmaxf(req_rect.w, min_w) : fmaxf(LNV_WDS_FLOAT_DEFAULT_W_, min_w);
-        req_rect.h = (req_rect.h > 0.0f) ? fmaxf(req_rect.h, min_h) : fmaxf(LNV_WDS_FLOAT_DEFAULT_H_, min_h);
-        if (req_rect.w < LNV_WDS_FLOAT_MIN_DIP_) req_rect.w = LNV_WDS_FLOAT_MIN_DIP_;
-        else if (req_rect.w > LNV_WDS_FLOAT_MAX_DIP_) req_rect.w = LNV_WDS_FLOAT_MAX_DIP_;
-        if (req_rect.h < LNV_WDS_FLOAT_MIN_DIP_) req_rect.h = LNV_WDS_FLOAT_MIN_DIP_;
-        else if (req_rect.h > LNV_WDS_FLOAT_MAX_DIP_) req_rect.h = LNV_WDS_FLOAT_MAX_DIP_;
-    }
+    req_rect = lnv_wds_normalize_float_rect_(&st->panels[p_slot], placement_hint);
 
     content_h = st->panels[p_slot].content;
     expected_gen = st->state_gen;
@@ -2532,32 +2560,21 @@ LnvResult lnv_dock_space_save_layout(const LnvUi *ui, LnvNode dock, LnvStrBuf *o
         uint32_t i, emitted = 0u;
         for (i = 0u; i < st->panels_cap && r == LNV_OK; ++i) {
             const LnvDockPanel_ *p = &st->panels[i];
-            float eff_w, eff_h;
-            const LnvUiViewport_ *vp_slot;
+            LnvRect eff;
             if (!p->occupied || !p->floating) continue;
-            /* Use current effective viewport dimensions (synced from host/OS); while minimized
-             * (0x0 metrics), preserve last known non-zero size. x/y degrade to placement hint. */
-            eff_w = p->float_rect.w;
-            eff_h = p->float_rect.h;
-            vp_slot = lnv_ui_viewport_find_(ui->self_mut, p->viewport_id);
-            if (vp_slot != NULL) {
-                if (vp_slot->metrics.width > 0.0f && vp_slot->metrics.height > 0.0f) {
-                    eff_w = vp_slot->metrics.width;
-                    eff_h = vp_slot->metrics.height;
-                } else if (vp_slot->last_nonzero_w > 0.0f && vp_slot->last_nonzero_h > 0.0f) {
-                    eff_w = vp_slot->last_nonzero_w;
-                    eff_h = vp_slot->last_nonzero_h;
-                }
-            }
+            /* Use current effective viewport position/size (synced from host/OS); while minimized
+             * (0x0 metrics) preserve last known non-zero size/position; on Wayland/Host x/y degrade
+             * gracefully to the last placement hint (RFC-0023 §2.7). */
+            eff = lnv_wds_panel_effective_float_rect_(ui, p);
             if (emitted > 0u) r = lnv_strbuf_append_char(&tmp, ',');
             if (r == LNV_OK) r = lnv_strbuf_append_cstr(&tmp, "{\"x\":");
-            if (r == LNV_OK) r = lnv_json_write_f64(&tmp, (double)p->float_rect.x);
+            if (r == LNV_OK) r = lnv_json_write_f64(&tmp, (double)eff.x);
             if (r == LNV_OK) r = lnv_strbuf_append_cstr(&tmp, ",\"y\":");
-            if (r == LNV_OK) r = lnv_json_write_f64(&tmp, (double)p->float_rect.y);
+            if (r == LNV_OK) r = lnv_json_write_f64(&tmp, (double)eff.y);
             if (r == LNV_OK) r = lnv_strbuf_append_cstr(&tmp, ",\"w\":");
-            if (r == LNV_OK) r = lnv_json_write_f64(&tmp, (double)eff_w);
+            if (r == LNV_OK) r = lnv_json_write_f64(&tmp, (double)eff.w);
             if (r == LNV_OK) r = lnv_strbuf_append_cstr(&tmp, ",\"h\":");
-            if (r == LNV_OK) r = lnv_json_write_f64(&tmp, (double)eff_h);
+            if (r == LNV_OK) r = lnv_json_write_f64(&tmp, (double)eff.h);
             if (r == LNV_OK) r = lnv_strbuf_append_cstr(&tmp, ",\"root\":{\"type\":\"tabs\",\"panels\":[");
             if (r == LNV_OK) r = lnv_json_write_str(&tmp, p->panel_id, p->panel_id_len);
             if (r == LNV_OK) r = lnv_strbuf_append_cstr(&tmp, "],\"active\":0}}");
@@ -2583,6 +2600,14 @@ typedef struct LnvDockSeenId_ {
     uint32_t len;
 } LnvDockSeenId_;
 
+typedef struct LnvDockLoadFloatItem_ {
+    uint32_t panel_slot;
+    LnvRect req_rect;
+    bool reuse_existing;
+    LnvViewportId reuse_vp;
+    uint32_t staged_idx;
+} LnvDockLoadFloatItem_;
+
 typedef struct LnvDockLoadBuilder_ {
     const LnvAllocator *alloc;
     const LnvUiDockSpaceState_ *st;
@@ -2595,6 +2620,8 @@ typedef struct LnvDockLoadBuilder_ {
     uint32_t panels_cap;
     LnvDockSeenId_ seen_ids[LNV_DOCK_MAX_PANELS];
     uint32_t seen_count;
+    LnvDockLoadFloatItem_ float_items[LNV_DOCK_MAX_FLOATING];
+    uint32_t float_item_count;
 } LnvDockLoadBuilder_;
 
 static void lnv_wds_builder_destroy_(LnvDockLoadBuilder_ *b)
@@ -2740,7 +2767,8 @@ static LnvResult lnv_wds_builder_record_panel_id_(LnvDockLoadBuilder_ *b, const 
 }
 
 static LnvResult lnv_wds_load_node_rec_(LnvDockLoadBuilder_ *b, const LnvJsonVal *val,
-                                        uint32_t tree_depth, bool validate_only, int32_t *out_idx)
+                                        uint32_t tree_depth, bool validate_only, int32_t *out_idx,
+                                        int32_t *io_float_slot, uint32_t *io_float_hits)
 {
     const char *type_s = NULL;
     uint32_t type_len = 0u;
@@ -2781,9 +2809,11 @@ static LnvResult lnv_wds_load_node_rec_(LnvDockLoadBuilder_ *b, const LnvJsonVal
         v_second = lnv_json_obj_get(val, "second");
         if (v_first == NULL || v_second == NULL) return LNV_ERR_INVALID_DATA;
 
-        r = lnv_wds_load_node_rec_(b, v_first, tree_depth + 1u, validate_only, &idx_a);
+        r = lnv_wds_load_node_rec_(b, v_first, tree_depth + 1u, validate_only, &idx_a,
+                                   io_float_slot, io_float_hits);
         if (r != LNV_OK) return r;
-        r = lnv_wds_load_node_rec_(b, v_second, tree_depth + 1u, validate_only, &idx_b);
+        r = lnv_wds_load_node_rec_(b, v_second, tree_depth + 1u, validate_only, &idx_b,
+                                   io_float_slot, io_float_hits);
         if (r != LNV_OK) return r;
 
         if (validate_only) return LNV_OK;
@@ -2841,12 +2871,21 @@ static LnvResult lnv_wds_load_node_rec_(LnvDockLoadBuilder_ *b, const LnvJsonVal
         /* Pass 1: validate every panel_id, enforce global uniqueness, count registered hits. */
         for (i = 0u; i < v_panels->u.arr.count; ++i) {
             const LnvJsonVal *item = v_panels->u.arr.items[i];
+            int32_t found_slot;
             r = lnv_wds_json_check_clean_panel_id_(item);
             if (r != LNV_OK) return r;
             r = lnv_wds_builder_record_panel_id_(b, item->u.str.data, item->u.str.len);
             if (r != LNV_OK) return r;
-            if (!validate_only && lnv_wds_find_panel_(b->st, item->u.str.data, item->u.str.len) >= 0) {
-                matched_count++;
+            found_slot = lnv_wds_find_panel_(b->st, item->u.str.data, item->u.str.len);
+            if (found_slot >= 0) {
+                if (validate_only) {
+                    if (io_float_hits != NULL) {
+                        (*io_float_hits)++;
+                        if (*io_float_hits == 1u && io_float_slot != NULL) *io_float_slot = found_slot;
+                    }
+                } else {
+                    matched_count++;
+                }
             }
         }
 
@@ -2994,18 +3033,23 @@ LnvResult lnv_dock_space_load_layout(LnvUi *ui, LnvNode dock, const char *json, 
     }
 
     if (v_root->kind == LNV_JSON_OBJECT) {
-        r = lnv_wds_load_node_rec_(&b, v_root, 1u, false, &cand_root);
+        r = lnv_wds_load_node_rec_(&b, v_root, 1u, false, &cand_root, NULL, NULL);
         if (r != LNV_OK) goto fail;
     }
 
-    /* Validate optional floating array entries (Step 2 scope: schema/limits/uniqueness enforced;
-     * any registered panels referenced only inside floating fall back into default center below). */
+    /* Parse & validate optional floating array entries (T5-UI-07 Step 3, RFC-0023 §2.7):
+     * - Strict geometry bounds: finite x,y in [-32768, 32768], finite w,h in (0, 4096].
+     * - Unknown-only entries are ignored; single registered panel entries are restored as
+     *   floating secondary viewports; multi-panel nested floating containers return UNSUPPORTED
+     *   with full atomic rollback (never silently flattened). */
     if (v_floating != NULL) {
         for (i = 0u; i < v_floating->u.arr.count; ++i) {
             const LnvJsonVal *fi = v_floating->u.arr.items[i];
             const LnvJsonVal *f_root = NULL;
             double fx = 0.0, fy = 0.0, fw = 0.0, fh = 0.0;
             int32_t dummy_idx = -1;
+            int32_t float_slot = -1;
+            uint32_t float_hits = 0u;
             uint32_t k;
 
             r = lnv_wds_json_check_obj_(fi, 5u);
@@ -3028,7 +3072,9 @@ LnvResult lnv_dock_space_load_layout(LnvUi *ui, LnvNode dock, const char *json, 
                 !lnv_json_get_f64(lnv_json_obj_get(fi, "w"), &fw) ||
                 !lnv_json_get_f64(lnv_json_obj_get(fi, "h"), &fh) ||
                 !isfinite(fx) || !isfinite(fy) || !isfinite(fw) || !isfinite(fh) ||
-                fw <= 0.0 || fh <= 0.0) {
+                fabs(fx) > LNV_WDS_FLOAT_POS_MAX_DIP_ || fabs(fy) > LNV_WDS_FLOAT_POS_MAX_DIP_ ||
+                fw <= 0.0 || fh <= 0.0 ||
+                fw > (double)LNV_WDS_FLOAT_MAX_DIP_ || fh > (double)LNV_WDS_FLOAT_MAX_DIP_) {
                 r = LNV_ERR_INVALID_DATA;
                 goto fail;
             }
@@ -3037,8 +3083,25 @@ LnvResult lnv_dock_space_load_layout(LnvUi *ui, LnvNode dock, const char *json, 
                 r = LNV_ERR_INVALID_DATA;
                 goto fail;
             }
-            r = lnv_wds_load_node_rec_(&b, f_root, 1u, true, &dummy_idx);
+            r = lnv_wds_load_node_rec_(&b, f_root, 1u, true, &dummy_idx, &float_slot, &float_hits);
             if (r != LNV_OK) goto fail;
+            if (float_hits > 1u) {
+                r = LNV_ERR_UNSUPPORTED;
+                goto fail;
+            }
+            if (float_hits == 1u && float_slot >= 0) {
+                LnvDockLoadFloatItem_ *item;
+                if (b.float_item_count >= LNV_DOCK_MAX_FLOATING) {
+                    r = LNV_ERR_LIMIT_EXCEEDED;
+                    goto fail;
+                }
+                item = &b.float_items[b.float_item_count++];
+                memset(item, 0, sizeof(*item));
+                item->panel_slot = (uint32_t)float_slot;
+                item->req_rect = lnv_wds_normalize_float_rect_(
+                    &st->panels[float_slot], lnv_rect((float)fx, (float)fy, (float)fw, (float)fh));
+                if (b.panel_placed != NULL) b.panel_placed[float_slot] = true;
+            }
         }
     }
 
@@ -3075,116 +3138,411 @@ LnvResult lnv_dock_space_load_layout(LnvUi *ui, LnvNode dock, const char *json, 
         }
     }
 
-    /* Resolve active panel slot & ensure it is active in its own TABS group. */
+    /* Resolve active panel slot (docked or floating) & ensure docked active tab is selected. */
     if (v_active != NULL && v_active->kind == LNV_JSON_STRING) {
         int32_t a_slot = lnv_wds_find_panel_(st, v_active->u.str.data, v_active->u.str.len);
-        if (a_slot >= 0 && b.panel_group != NULL && b.panel_group[a_slot] >= 0) {
-            LnvDockTreeNode_ *ag = &b.nodes[b.panel_group[a_slot]];
-            uint32_t j;
-            for (j = 0u; j < ag->panel_count; ++j) {
-                if (ag->panel_slots[j] == (uint32_t)a_slot) {
-                    ag->active_tab = j;
-                    break;
+        if (a_slot >= 0) {
+            if (b.panel_group != NULL && b.panel_group[a_slot] >= 0) {
+                LnvDockTreeNode_ *ag = &b.nodes[b.panel_group[a_slot]];
+                uint32_t j;
+                for (j = 0u; j < ag->panel_count; ++j) {
+                    if (ag->panel_slots[j] == (uint32_t)a_slot) {
+                        ag->active_tab = j;
+                        break;
+                    }
+                }
+                cand_active_slot = a_slot;
+            } else {
+                uint32_t fi;
+                for (fi = 0u; fi < b.float_item_count; ++fi) {
+                    if (b.float_items[fi].panel_slot == (uint32_t)a_slot) {
+                        cand_active_slot = a_slot;
+                        break;
+                    }
                 }
             }
-            cand_active_slot = a_slot;
         }
     }
     if (cand_active_slot < 0 && cand_default_center >= 0 && b.nodes[cand_default_center].panel_count > 0u) {
         cand_active_slot = (int32_t)b.nodes[cand_default_center].panel_slots[b.nodes[cand_default_center].active_tab];
     }
+    if (cand_active_slot < 0 && b.float_item_count > 0u) {
+        cand_active_slot = (int32_t)b.float_items[0].panel_slot;
+    }
 
-    /* Infallible atomic swap into st: zero allocations past this point. */
+    /* Two-phase floating viewport staging BEFORE mutating `st` or existing viewports so any host
+     * rejection, viewport limit, OOM, or re-entrant callback rolls back with zero state corruption. */
     {
-        bool active_changed = (st->active_panel_slot != cand_active_slot);
-        bool need_refocus = false;
-        uint64_t expected_gen = 0ull;
-        LnvViewportId old_vps[LNV_DOCK_MAX_FLOATING];
-        uint32_t old_vp_count = 0u, vi;
-        char active_snap[LNV_DOCK_MAX_PANEL_ID_BYTES + 1u];
-        size_t active_snap_len = 0u;
-        bool has_active_snap = false;
+        LnvUiViewportStaged_ staged[LNV_DOCK_MAX_FLOATING];
+        LnvNode staged_orig_content[LNV_DOCK_MAX_FLOATING];
+        LnvViewportId retiring_vps[LNV_DOCK_MAX_FLOATING];
+        uint32_t staged_count = 0u;
+        uint32_t retiring_count = 0u;
+        uint32_t fi, si;
+        uint64_t pre_stage_gen = st->state_gen;
+        uint32_t create_count = 0u;
+        uint32_t other_vp_count = (ui->viewport_count >= st->floating_count)
+                                      ? (ui->viewport_count - st->floating_count)
+                                      : 0u;
 
-        if (st->nodes != NULL) {
-            for (i = 0u; i < st->nodes_cap; ++i) {
-                if (st->nodes[i].panel_slots != NULL) {
-                    lnv_free(ui->alloc, st->nodes[i].panel_slots,
-                             (size_t)st->nodes[i].panel_cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+        memset(staged, 0, sizeof(staged));
+        memset(staged_orig_content, 0, sizeof(staged_orig_content));
+        memset(retiring_vps, 0, sizeof(retiring_vps));
+
+        if (b.float_item_count > 0u) {
+            bool allow_floating = lnv_wds_bool_prop_(ui, n, LNV_PROP_ALLOW_FLOATING, true);
+            if (!allow_floating) {
+                r = LNV_ERR_PRECONDITION;
+                goto fail;
+            }
+            for (fi = 0u; fi < b.float_item_count; ++fi) {
+                const LnvDockPanel_ *p = &st->panels[b.float_items[fi].panel_slot];
+                if (!p->floatable) {
+                    r = LNV_ERR_PRECONDITION;
+                    goto fail;
+                }
+                staged_orig_content[fi] = p->content;
+            }
+            if (!ui->has_host || ui->host.create_floating_window == NULL) {
+                r = LNV_ERR_UNSUPPORTED;
+                goto fail;
+            }
+            if (ui->host.destroy_floating_window == NULL) {
+                r = LNV_ERR_PRECONDITION;
+                goto fail;
+            }
+            if (other_vp_count + b.float_item_count > LNV_UI_MAX_VIEWPORTS) {
+                r = LNV_ERR_LIMIT_EXCEEDED;
+                goto fail;
+            }
+
+            /* Reuse already-floating panels whose effective rect already matches (zero OS window
+             * churn on roundtrip and allows reloading even when at the 32-viewport cap). */
+            for (fi = 0u; fi < b.float_item_count; ++fi) {
+                LnvDockLoadFloatItem_ *item = &b.float_items[fi];
+                const LnvDockPanel_ *p = &st->panels[item->panel_slot];
+                if (p->floating && p->viewport_id != LNV_VIEWPORT_MAIN) {
+                    LnvRect eff = lnv_wds_panel_effective_float_rect_(ui, p);
+                    if (fabsf(eff.x - item->req_rect.x) < 0.5f &&
+                        fabsf(eff.y - item->req_rect.y) < 0.5f &&
+                        fabsf(eff.w - item->req_rect.w) < 0.5f &&
+                        fabsf(eff.h - item->req_rect.h) < 0.5f) {
+                        item->reuse_existing = true;
+                        item->reuse_vp = p->viewport_id;
+                        continue;
+                    }
+                }
+                create_count++;
+            }
+
+            uint32_t pre_retiring = 0u;
+            /* Count distinct live viewports owned by this DockSpace that will retire on commit. */
+            for (i = 0u; i < st->panels_cap; ++i) {
+                if (st->panels[i].occupied && st->panels[i].floating &&
+                    st->panels[i].viewport_id != LNV_VIEWPORT_MAIN &&
+                    lnv_ui_viewport_exists_(ui, st->panels[i].viewport_id)) {
+                    bool reused = false;
+                    for (fi = 0u; fi < b.float_item_count; ++fi) {
+                        if (b.float_items[fi].reuse_existing &&
+                            b.float_items[fi].reuse_vp == st->panels[i].viewport_id) {
+                            reused = true;
+                            break;
+                        }
+                    }
+                    if (!reused) pre_retiring++;
                 }
             }
-            lnv_free(ui->alloc, st->nodes, (size_t)st->nodes_cap * sizeof(LnvDockTreeNode_),
-                     LNV_ALIGNOF(LnvDockTreeNode_));
-        }
 
-        st->nodes = b.nodes;
-        st->nodes_cap = b.nodes_cap;
-        st->node_count = b.node_count;
-        st->root_node = cand_root;
-        st->default_center_node = cand_default_center;
-        st->active_panel_slot = cand_active_slot;
-        b.nodes = NULL;
-        b.nodes_cap = 0u;
-        b.node_count = 0u;
+            if (ui->viewport_count + ui->pending_vp_count + create_count > LNV_UI_MAX_VIEWPORTS + pre_retiring) {
+                r = LNV_ERR_LIMIT_EXCEEDED;
+                goto fail;
+            }
 
-        for (i = 0u; i < st->panels_cap; ++i) {
-            if (st->panels[i].occupied) {
-                if (st->panels[i].floating && st->panels[i].viewport_id != LNV_VIEWPORT_MAIN &&
-                    old_vp_count < LNV_DOCK_MAX_FLOATING) {
-                    old_vps[old_vp_count++] = st->panels[i].viewport_id;
+            for (fi = 0u; fi < b.float_item_count; ++fi) {
+                LnvDockLoadFloatItem_ *item = &b.float_items[fi];
+                const LnvDockPanel_ *p;
+                LnvNode content_h;
+                bool allow_existing_vp_root;
+                char title_snap[LNV_DOCK_MAX_TITLE_BYTES + 1u];
+
+                if (item->reuse_existing) continue;
+                p = &st->panels[item->panel_slot];
+                content_h = p->content;
+                allow_existing_vp_root = p->floating;
+                if (p->title_len > 0u) {
+                    memcpy(title_snap, p->title_utf8, p->title_len + 1u);
+                } else {
+                    memcpy(title_snap, p->panel_id, p->panel_id_len + 1u);
                 }
-                st->panels[i].floating = false;
-                st->panels[i].viewport_id = LNV_VIEWPORT_MAIN;
-                st->panels[i].tab_group_idx = b.panel_group[i];
-            } else {
-                st->panels[i].floating = false;
-                st->panels[i].viewport_id = LNV_VIEWPORT_MAIN;
-                st->panels[i].tab_group_idx = -1;
+
+                r = lnv_ui_viewport_stage_create_(ui, content_h, allow_existing_vp_root, pre_retiring,
+                                                  title_snap, item->req_rect, &staged[staged_count]);
+                if (r != LNV_OK) {
+                    for (si = staged_count; si > 0u; --si) {
+                        lnv_ui_viewport_stage_abort_(ui, &staged[si - 1u]);
+                    }
+                    goto fail;
+                }
+                item->staged_idx = staged_count;
+                staged_count++;
+
+                /* Re-validate DockSpace & panel after re-entrant host create_floating_window callback. */
+                if (lnv_wds_resolve_(ui, dock, &st, &n) != LNV_OK || st == NULL || n == NULL ||
+                    ui->ui_destroying || st->state_gen != pre_stage_gen ||
+                    item->panel_slot >= st->panels_cap || !st->panels[item->panel_slot].occupied ||
+                    st->panels[item->panel_slot].content.id != content_h.id ||
+                    !st->panels[item->panel_slot].floatable ||
+                    !lnv_wds_bool_prop_(ui, n, LNV_PROP_ALLOW_FLOATING, true)) {
+                    for (si = staged_count; si > 0u; --si) {
+                        lnv_ui_viewport_stage_abort_(ui, &staged[si - 1u]);
+                    }
+                    r = LNV_ERR_PRECONDITION;
+                    goto fail;
+                }
             }
         }
-        st->floating_count = 0u;
 
-        st->hovered_splitter_node = -1;
-        st->dragging_splitter_node = -1;
-        st->focused_splitter_node = -1;
-        st->drag_ratio_changed = false;
-        st->state_gen++;
-        expected_gen = st->state_gen;
+        /* Whole-batch final pre-commit validation AFTER all host create callbacks and BEFORE
+         * freeing/detaching any existing tree or viewports (KI-184 / KI-403): verifies every
+         * retiring viewport actually exists, assigns exact viewports[] commit slots for every
+         * staged candidate, and re-validates all candidate roots so commit is infallible. */
+        if (staged_count > 0u || b.float_item_count > 0u) {
+            bool valid = true;
+            LnvResult val_err = LNV_ERR_PRECONDITION;
+            uint32_t avail_slots[LNV_UI_MAX_VIEWPORTS];
+            uint32_t avail_count = 0u;
 
-        if (cand_active_slot >= 0 && (uint32_t)cand_active_slot < st->panels_cap &&
-            st->panels[cand_active_slot].occupied) {
-            active_snap_len = st->panels[cand_active_slot].panel_id_len;
-            memcpy(active_snap, st->panels[cand_active_slot].panel_id, active_snap_len + 1u);
-            has_active_snap = true;
+            if (lnv_wds_resolve_(ui, dock, &st, &n) != LNV_OK || st == NULL || n == NULL ||
+                ui->ui_destroying || st->state_gen != pre_stage_gen ||
+                !lnv_wds_bool_prop_(ui, n, LNV_PROP_ALLOW_FLOATING, true)) {
+                valid = false;
+            }
+            if (valid) {
+                for (i = 0u; i < st->panels_cap; ++i) {
+                    LnvViewportId rvp;
+                    bool reused = false, dup = false;
+                    uint32_t ri;
+                    if (!st->panels[i].occupied || !st->panels[i].floating) continue;
+                    rvp = st->panels[i].viewport_id;
+                    if (rvp == LNV_VIEWPORT_MAIN || !lnv_ui_viewport_exists_(ui, rvp)) continue;
+                    for (fi = 0u; fi < b.float_item_count; ++fi) {
+                        if (b.float_items[fi].reuse_existing && b.float_items[fi].reuse_vp == rvp) {
+                            reused = true;
+                            break;
+                        }
+                    }
+                    if (reused) continue;
+                    for (ri = 0u; ri < retiring_count; ++ri) {
+                        if (retiring_vps[ri] == rvp) {
+                            dup = true;
+                            break;
+                        }
+                    }
+                    if (!dup && retiring_count < LNV_DOCK_MAX_FLOATING) {
+                        retiring_vps[retiring_count++] = rvp;
+                    }
+                }
+                for (i = 0u; i < LNV_UI_MAX_VIEWPORTS; ++i) {
+                    bool will_be_free = !ui->viewports[i].active;
+                    if (!will_be_free) {
+                        uint32_t ri;
+                        for (ri = 0u; ri < retiring_count; ++ri) {
+                            if (ui->viewports[i].id == retiring_vps[ri]) {
+                                will_be_free = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (will_be_free) {
+                        avail_slots[avail_count++] = i;
+                    }
+                }
+                if (avail_count < staged_count) {
+                    valid = false;
+                    val_err = LNV_ERR_LIMIT_EXCEEDED;
+                } else {
+                    for (si = 0u; si < staged_count; ++si) {
+                        staged[si].commit_slot = avail_slots[si];
+                    }
+                }
+            }
+            for (fi = 0u; valid && fi < b.float_item_count; ++fi) {
+                const LnvDockLoadFloatItem_ *item = &b.float_items[fi];
+                if (item->panel_slot >= st->panels_cap || !st->panels[item->panel_slot].occupied ||
+                    !st->panels[item->panel_slot].floatable ||
+                    st->panels[item->panel_slot].content.id != staged_orig_content[fi].id) {
+                    valid = false;
+                    val_err = LNV_ERR_PRECONDITION;
+                    break;
+                }
+                if (item->reuse_existing) {
+                    if (!lnv_ui_viewport_exists_(ui, item->reuse_vp)) {
+                        valid = false;
+                        val_err = LNV_ERR_PRECONDITION;
+                        break;
+                    }
+                } else {
+                    const LnvUiViewportStaged_ *sp = &staged[item->staged_idx];
+                    if (!lnv_ui_viewport_stage_can_commit_(ui, sp, st->panels[item->panel_slot].floating,
+                                                           retiring_vps, retiring_count)) {
+                        valid = false;
+                        val_err = (lnv_ui_get_node_(ui, sp->root) == NULL) ? LNV_ERR_STALE_HANDLE
+                                                                           : LNV_ERR_PRECONDITION;
+                        break;
+                    }
+                }
+            }
+            if (!valid) {
+                for (si = staged_count; si > 0u; --si) {
+                    lnv_ui_viewport_stage_abort_(ui, &staged[si - 1u]);
+                }
+                r = val_err;
+                goto fail;
+            }
         }
 
-        lnv_wds_builder_destroy_(&b);
-        lnv_json_doc_destroy(&doc);
+        /* Infallible atomic commit into `st` and `ui->viewports[]`: zero allocations and zero
+         * callbacks until both `st` and `ui->viewports[]` are completely consistent. */
+        {
+            bool active_changed = (st->active_panel_slot != cand_active_slot);
+            bool need_refocus = false;
+            uint64_t expected_gen = 0ull;
+            LnvUiViewportDetached_ detached[LNV_DOCK_MAX_FLOATING];
+            uint32_t detached_count = 0u, vi;
+            LnvViewportId active_vp = LNV_VIEWPORT_MAIN;
+            char active_snap[LNV_DOCK_MAX_PANEL_ID_BYTES + 1u];
+            size_t active_snap_len = 0u;
+            bool has_active_snap = false;
 
-        need_refocus = lnv_wds_sync_visibility_(ui, st);
-        lnv_ui_mark_node_dirty_(ui, (LnvUiNode_ *)(uintptr_t)n,
-                                LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
-                                LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
-        lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(dock));
+            /* Identify & detach every previously floating viewport that is NOT reused. */
+            for (i = 0u; i < st->panels_cap; ++i) {
+                if (st->panels[i].occupied && st->panels[i].floating &&
+                    st->panels[i].viewport_id != LNV_VIEWPORT_MAIN) {
+                    bool reused = false;
+                    for (fi = 0u; fi < b.float_item_count; ++fi) {
+                        if (b.float_items[fi].reuse_existing &&
+                            b.float_items[fi].reuse_vp == st->panels[i].viewport_id) {
+                            reused = true;
+                            break;
+                        }
+                    }
+                    if (!reused && detached_count < LNV_DOCK_MAX_FLOATING) {
+                        if (lnv_ui_viewport_detach_no_callbacks_(ui, st->panels[i].viewport_id,
+                                                                 &detached[detached_count])) {
+                            detached_count++;
+                        }
+                    }
+                }
+            }
 
-        for (vi = 0u; vi < old_vp_count; ++vi) {
-            (void)lnv_ui_viewport_destroy_(ui, old_vps[vi], true);
-        }
-        if (lnv_wds_resolve_(ui, dock, &st, NULL) != LNV_OK || st == NULL || st->state_gen != expected_gen) {
-            return LNV_OK;
-        }
-        if (need_refocus) {
-            lnv_wds_move_focus_safely_(ui, dock, dock, LNV_FOCUS_PROGRAM, expected_gen);
-        }
-        if (lnv_wds_resolve_(ui, dock, &st, NULL) != LNV_OK || st == NULL || st->state_gen != expected_gen) {
-            return LNV_OK;
-        }
-        if (active_changed) {
-            lnv_wds_emit_event_(ui, dock, LNV_UI_EVENT_ACTIVE_PANEL_CHANGE,
-                                has_active_snap ? active_snap : NULL, active_snap_len);
-        }
-        if (lnv_wds_resolve_(ui, dock, &st, NULL) == LNV_OK && st != NULL && st->state_gen == expected_gen) {
-            lnv_wds_emit_event_(ui, dock, LNV_UI_EVENT_LAYOUT_CHANGE,
-                                has_active_snap ? active_snap : NULL, active_snap_len);
+            if (st->nodes != NULL) {
+                for (i = 0u; i < st->nodes_cap; ++i) {
+                    if (st->nodes[i].panel_slots != NULL) {
+                        lnv_free(ui->alloc, st->nodes[i].panel_slots,
+                                 (size_t)st->nodes[i].panel_cap * sizeof(uint32_t), LNV_ALIGNOF(uint32_t));
+                    }
+                }
+                lnv_free(ui->alloc, st->nodes, (size_t)st->nodes_cap * sizeof(LnvDockTreeNode_),
+                         LNV_ALIGNOF(LnvDockTreeNode_));
+            }
+
+            st->nodes = b.nodes;
+            st->nodes_cap = b.nodes_cap;
+            st->node_count = b.node_count;
+            st->root_node = cand_root;
+            st->default_center_node = cand_default_center;
+            st->active_panel_slot = cand_active_slot;
+            b.nodes = NULL;
+            b.nodes_cap = 0u;
+            b.node_count = 0u;
+
+            for (i = 0u; i < st->panels_cap; ++i) {
+                if (st->panels[i].occupied) {
+                    st->panels[i].floating = false;
+                    st->panels[i].viewport_id = LNV_VIEWPORT_MAIN;
+                    st->panels[i].tab_group_idx = b.panel_group[i];
+                } else {
+                    st->panels[i].floating = false;
+                    st->panels[i].viewport_id = LNV_VIEWPORT_MAIN;
+                    st->panels[i].tab_group_idx = -1;
+                }
+            }
+            st->floating_count = 0u;
+
+            /* Commit reused & newly staged floating viewports infallibly into `st` and `ui->viewports[]`.
+             * Pre-validation assigned exact commit slots and verified every candidate root; zero failure
+             * branches or host callbacks occur here (KI-403). */
+            for (fi = 0u; fi < b.float_item_count; ++fi) {
+                LnvDockLoadFloatItem_ *item = &b.float_items[fi];
+                LnvDockPanel_ *p = &st->panels[item->panel_slot];
+                LnvViewportId committed_vp = LNV_VIEWPORT_MAIN;
+                if (item->reuse_existing) {
+                    committed_vp = item->reuse_vp;
+                } else {
+                    LnvUiViewportStaged_ *sp = &staged[item->staged_idx];
+                    committed_vp = sp->id;
+                    lnv_ui_viewport_stage_commit_(ui, sp);
+                }
+                p->floating = true;
+                p->viewport_id = committed_vp;
+                p->float_rect = item->req_rect;
+                p->tab_group_idx = -1;
+                st->floating_count++;
+            }
+
+            st->hovered_splitter_node = -1;
+            st->dragging_splitter_node = -1;
+            st->focused_splitter_node = -1;
+            st->drag_ratio_changed = false;
+            st->state_gen++;
+            expected_gen = st->state_gen;
+
+            if (cand_active_slot >= 0 && (uint32_t)cand_active_slot < st->panels_cap &&
+                st->panels[cand_active_slot].occupied) {
+                active_snap_len = st->panels[cand_active_slot].panel_id_len;
+                memcpy(active_snap, st->panels[cand_active_slot].panel_id, active_snap_len + 1u);
+                has_active_snap = true;
+                if (st->panels[cand_active_slot].floating) {
+                    active_vp = st->panels[cand_active_slot].viewport_id;
+                }
+            }
+
+            lnv_wds_builder_destroy_(&b);
+            lnv_json_doc_destroy(&doc);
+
+            need_refocus = lnv_wds_sync_visibility_(ui, st);
+            lnv_ui_mark_node_dirty_(ui, (LnvUiNode_ *)(uintptr_t)n,
+                                    LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE |
+                                    LNV_UI_DIRTY_RENDER | LNV_UI_DIRTY_SEMANTICS);
+            lnv_uisem_notify_structure_(ui, lnv_semantic_id_node(dock));
+
+            /* Safe boundary: finalize detached viewports (callbacks + host.destroy_floating_window). */
+            for (vi = 0u; vi < detached_count; ++vi) {
+                lnv_ui_viewport_finalize_detached_(ui, &detached[vi], true);
+            }
+            if (lnv_wds_resolve_(ui, dock, &st, NULL) != LNV_OK || st == NULL || st->state_gen != expected_gen) {
+                return LNV_OK;
+            }
+            if (active_vp != LNV_VIEWPORT_MAIN) {
+                (void)lnv_ui_set_active_viewport(ui, active_vp);
+                if (lnv_wds_resolve_(ui, dock, &st, NULL) != LNV_OK || st == NULL || st->state_gen != expected_gen) {
+                    return LNV_OK;
+                }
+            }
+            if (need_refocus) {
+                lnv_wds_move_focus_safely_(ui, dock, dock, LNV_FOCUS_PROGRAM, expected_gen);
+            }
+            if (lnv_wds_resolve_(ui, dock, &st, NULL) != LNV_OK || st == NULL || st->state_gen != expected_gen) {
+                return LNV_OK;
+            }
+            if (active_changed) {
+                lnv_wds_emit_event_(ui, dock, LNV_UI_EVENT_ACTIVE_PANEL_CHANGE,
+                                    has_active_snap ? active_snap : NULL, active_snap_len);
+            }
+            if (lnv_wds_resolve_(ui, dock, &st, NULL) == LNV_OK && st != NULL && st->state_gen == expected_gen) {
+                lnv_wds_emit_event_(ui, dock, LNV_UI_EVENT_LAYOUT_CHANGE,
+                                    has_active_snap ? active_snap : NULL, active_snap_len);
+            }
         }
     }
     return LNV_OK;

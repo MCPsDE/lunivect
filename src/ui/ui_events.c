@@ -773,7 +773,7 @@ static void lnv_uiev_clear_pointer_(LnvUi *ui, LnvUiPointerTrack_ *pt)
     }
 }
 
-void lnv_uiev_on_viewport_destroy_(LnvUi *ui, LnvViewportId viewport)
+void lnv_uiev_clear_pointers_for_viewport_(LnvUi *ui, LnvViewportId viewport)
 {
     uint32_t i;
     if (ui == NULL || viewport == LNV_VIEWPORT_MAIN) return;
@@ -782,9 +782,21 @@ void lnv_uiev_on_viewport_destroy_(LnvUi *ui, LnvViewportId viewport)
             lnv_uiev_clear_pointer_(ui, &ui->pointers[i]);
         }
     }
+}
+
+void lnv_uiev_clear_hover_after_viewport_detach_(LnvUi *ui)
+{
+    if (ui == NULL || ui->hovered_node.id == 0u) return;
+    lnv_uiev_update_hover_(ui, lnv_uiev_null_node_(), ui->has_frame ? ui->frame.time_ns : 0,
+                           lnv_vec2(0.0f, 0.0f), NULL);
+}
+
+void lnv_uiev_on_viewport_destroy_(LnvUi *ui, LnvViewportId viewport)
+{
+    if (ui == NULL || viewport == LNV_VIEWPORT_MAIN) return;
+    lnv_uiev_clear_pointers_for_viewport_(ui, viewport);
     if (ui->hovered_node.id != 0u && lnv_ui_node_viewport_(ui, ui->hovered_node) == viewport) {
-        lnv_uiev_update_hover_(ui, lnv_uiev_null_node_(), ui->has_frame ? ui->frame.time_ns : 0,
-                               lnv_vec2(0.0f, 0.0f), NULL);
+        lnv_uiev_clear_hover_after_viewport_detach_(ui);
     }
 }
 
@@ -1107,6 +1119,11 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, const LnvUiQueuedEvent_ *
         }
         break;
     }
+    case LNV_EVENT_WINDOW_MOVED:
+        /* Secondary viewport positions are virtual desktop coordinates reported solely by LnvApp
+         * via lnv_ui_viewport_set_position_; LNV_EVENT_WINDOW_MOVED carries DIP coordinates and
+         * must not overwrite the virtual desktop position (RFC-0023 §2.7 erratum, KI-403). */
+        break;
     case LNV_EVENT_WINDOW_CLOSE_REQUESTED:
         if (viewport != LNV_VIEWPORT_MAIN) {
             lnv_dock_space_on_viewport_close_requested_(ui, viewport);

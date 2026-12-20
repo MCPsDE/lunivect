@@ -116,8 +116,10 @@ typedef struct LnvUiHostServices {
     LnvResult (*set_text_input)(void *user, bool enabled, LnvRect caret);   /* main viewport DIP */
     LnvResult (*open_url)(void *user, const char *url);
     void (*request_frame)(void *user);                                      /* [any-thread] */
-    /* Optional secondary-viewport callbacks (RFC-0023 §2.7 / §2.7.1; checked via LNV_DESC_HAS). */
-    LnvResult (*create_floating_window)(void *user, const char *title_utf8, LnvRect placement_hint_dip,
+    /* Optional secondary-viewport callbacks (RFC-0023 §2.7 / §2.7.1; checked via LNV_DESC_HAS).
+     * `placement_hint` carries `x`/`y` in RFC-0026 virtual desktop coordinates (may be negative)
+     * and `w`/`h` in DIP. */
+    LnvResult (*create_floating_window)(void *user, const char *title_utf8, LnvRect placement_hint,
                                         LnvViewportId viewport, uint64_t *out_host_win_id);
     void (*destroy_floating_window)(void *user, uint64_t host_win_id);
     LnvResult (*set_text_input_viewport)(void *user, LnvViewportId viewport, bool enabled, LnvRect caret_dip);

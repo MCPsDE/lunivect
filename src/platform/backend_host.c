@@ -417,6 +417,7 @@ static const LnvPlatformBackendIface lnv_host_iface_ = {
     lnv_host_clipboard_has_format,
     lnv_host_clipboard_list_formats,
     lnv_host_clipboard_clear,
+    NULL,   /* window_get_borders_dip */
 };
 
 LnvResult lnv_platform_host_init_(LnvPlatform *p)

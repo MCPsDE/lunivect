@@ -505,7 +505,7 @@
     - `@thread ui-thread`；`@ownership` 借用 `ui` 与 `panel_id`，移除面板并销毁其内容节点及关联浮动视口；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_NOT_FOUND`、`LNV_ERR_PRECONDITION`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_WRONG_THREAD`。
   - `LnvResult lnv_dock_space_activate_panel(LnvUi *ui, LnvNode dock, const char *panel_id)`
     - `@thread ui-thread`；`@ownership` 借用 `ui` 与 `panel_id`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_NOT_FOUND`、`LNV_ERR_PRECONDITION`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_WRONG_THREAD`。
-  - `LnvResult lnv_dock_space_float_panel(LnvUi *ui, LnvNode dock, const char *panel_id, LnvRect placement_hint_dip)`（`placement_hint_dip` 宽高作为初始尺寸请求，`x/y` 为可选放置提示；宿主未提供或拒绝浮动窗时返回 `LNV_ERR_UNSUPPORTED` 且面板保持原停靠位置）
+  - `LnvResult lnv_dock_space_float_panel(LnvUi *ui, LnvNode dock, const char *panel_id, LnvRect placement_hint)`（`placement_hint` 中 `x`/`y` 为 `RFC-0026` §2.2 虚拟桌面坐标［可为负；无全局定位平台如 Wayland/host 忽略］、`w`/`h` 为初始 DIP 尺寸请求；宿主未提供或拒绝浮动窗时返回 `LNV_ERR_UNSUPPORTED` 且面板保持原停靠位置）
     - `@thread ui-thread`；`@ownership` 借用 `ui` 与 `panel_id`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_NOT_FOUND`、`LNV_ERR_PRECONDITION`、`LNV_ERR_UNSUPPORTED`、`LNV_ERR_LIMIT_EXCEEDED`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_OUT_OF_MEMORY`、`LNV_ERR_WRONG_THREAD`。
   - `LnvResult lnv_dock_space_dock_panel(LnvUi *ui, LnvNode dock, const char *panel_id, const char *anchor_panel_id, LnvDockDropZone zone, float split_ratio)`（将已存在的停靠面板或浮动面板重新停靠/拖回至 `anchor_panel_id`；`anchor_panel_id == NULL` 指向默认中心组，主停靠树为空时创建首组，非 `NULL` 且找不到对应已注册面板时返回 `LNV_ERR_NOT_FOUND`；失败时面板保持原停靠或浮动状态不变）
     - `@thread ui-thread`；`@ownership` 借用 `ui`、`panel_id`、`anchor_panel_id`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_NOT_FOUND`、`LNV_ERR_PRECONDITION`、`LNV_ERR_LIMIT_EXCEEDED`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_OUT_OF_MEMORY`、`LNV_ERR_WRONG_THREAD`。
@@ -518,7 +518,7 @@
   - `LnvResult lnv_dock_space_save_layout(const LnvUi *ui, LnvNode dock, LnvStrBuf *out_json)`
     - `@thread ui-thread`；`@ownership` 借用 `ui`，写入调用方 `out_json`（失败时保持 `out_json` 原样）；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_LIMIT_EXCEEDED`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_OUT_OF_MEMORY`、`LNV_ERR_WRONG_THREAD`。
   - `LnvResult lnv_dock_space_load_layout(LnvUi *ui, LnvNode dock, const char *json, size_t len)`
-    - `@thread ui-thread`；`@ownership` 借用 `ui` 与 `json`，校验或不可变期失败时保持当前布局原样并返回 `LNV_ERR_INVALID_DATA` / `LNV_ERR_LIMIT_EXCEEDED` / `LNV_ERR_PRECONDITION`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_INVALID_DATA`、`LNV_ERR_LIMIT_EXCEEDED`、`LNV_ERR_PRECONDITION`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_OUT_OF_MEMORY`、`LNV_ERR_WRONG_THREAD`。
+    - `@thread ui-thread`；`@ownership` 借用 `ui` 与 `json`，校验、不可变期、宿主浮动窗拒绝、视口上限、OOM 或重入失败时保持当前停靠与浮动布局原样并返回对应错误码（含 `LNV_ERR_UNSUPPORTED` / 宿主错误）；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_INVALID_DATA`、`LNV_ERR_LIMIT_EXCEEDED`、`LNV_ERR_PRECONDITION`、`LNV_ERR_UNSUPPORTED`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_OUT_OF_MEMORY`、`LNV_ERR_WRONG_THREAD`。
 - **布局序列化格式、JSON 解析器归属与不可信输入契约（`fuzz_dock_layout`）**：
   - 采用 **UTF-8 版本化 JSON**（`{"version":1,"active":...,"default_center":...,"root":{...},"floating":[...]}`），便于用户检视、版本控制与错误诊断；其中可选 `"default_center"` 保存默认中心组内的稳定 `panel_id`（`null`、缺失或对应面板已不存在时确定性回退至首个叶组），确保左/上切分后重载仍保持原默认中心组归属；
   - **JSON 解析器来源与模块依赖方向（`AGENTS.md` §2 第 7 条）**：仓库内**不新写第二份 JSON 解析器**。将现有已经过 G-07 `lnvl_lsp` 长时 fuzz 且饱和的 `tools/lnvl-ls/lnvl_json.{h,c}`（受限 RFC 8259 DOM 解析与序列化器）提升为 **Core 内部组件**（如 `src/core/core_json_internal.{h,c}`，不进入 `include/lunivect/` 公共头，不暴露公共 ABI）：
@@ -532,10 +532,13 @@
   - **容错与原子性**：反序列化先在临时布局结构中完整解析并校验（含未知 `version` 拒绝、NaN/Inf/越界比例拒绝、重复键与重复 `panel_id` 拒绝），校验全部通过后再原子替换当前布局；若布局中引用已不存在的面板则忽略，若当前已注册面板未出现在布局中则回落到默认中心组（绝不丢失或泄漏内容 `LnvNode`）；解析失败时当前布局原样保持不变并返回 `LNV_ERR_INVALID_DATA`。
 - **多窗口浮动宿主协调、节点归属与跨平台定位降级（Revision 2 修订，见 §7.2 `Rev-OQ-1`）**：
   - **节点归属（解决 `LnvNode` 绑定单 `LnvUi` 的限制）**：按 §7.2 `Rev-OQ-1` 推荐方案 A，浮动面板的 `LnvNode` 子树始终保留在主 `LnvUi` 内（保持数据绑定、命令作用域、主题与句柄零迁移），由 `LnvUi` 新增次级视口布局/绘制/事件入口（以 `uint64_t viewport_id` 区分，主窗口为 `0`），不再构造独立 `sub_ui`；
-  - **跨平台窗口定位降级（Wayland / 嵌入 `host` 后端）**：Wayland `xdg_toplevel` 与 SDL3（`SDL_SetWindowPosition`）不支持顶层窗口自定位，且嵌入式 `host` 后端不具备多窗口能力。因此 `placement_hint_dip` 的 `x`/`y` 仅为可选放置提示（Wayland 仅采纳 `w`/`h` 并忽略坐标；同步在 `T5-UI-07` 为 `LnvPlatformWindowDesc` 尾部按 `LNV_DESC_HAS` 扩展可选 `has_position_hint` / `x_dip` / `y_dip` 提示字段）；当宿主未提供 `create_floating_window` 或其返回 `LNV_ERR_UNSUPPORTED` 时，浮动功能安全降级为禁用（`lnv_dock_space_float_panel` 返回 `LNV_ERR_UNSUPPORTED`，拖拽保持在主窗口内停靠）；
+  - **浮动窗口坐标单位与跨平台降级（2026-12-20 勘误，Claude 定案，PR #318）**：
+    - 布局 JSON `"floating"` 条目的 `x`/`y`、`lnv_dock_space_float_panel` 与 `LnvUiHostServices::create_floating_window` 的 `placement_hint.x`/`y` 统一为 **`RFC-0026` §2.2 虚拟桌面坐标**，且 **`x`/`y` 指客户区左上角**（与 `lnv_platform_window_get_position`/`set_position`、`client_to_desktop` 同一空间，可为负；原生标题栏与外框位于 `y` 上方与四周），`w`/`h` 仍为 **DIP**；`LnvApp` 保存与恢复时直接读写虚拟桌面坐标，不做比例乘除，跨比例移动时按目标屏 `content_scale` 重新应用 DIP `w`/`h`，并读回 `get_position` 最多修正两次以消除跨 DPI 标题栏高度变化造成的客户区漂移；
+    - 次级视口位置仅由 `LnvApp` 通过内部接口上报，`LNV_EVENT_WINDOW_MOVED` 携带 DIP 坐标、不用于更新次级视口桌面位置；可见判断检查外框标题栏 `[x - 左, x + w + 右) × [y - 上, y)` 是否与任意屏的 `usable_*` 达到最小可抓尺寸（目标屏按整个外框与各屏相交面积最大决定）；屏幕移除或标题栏落出可见区时，`LnvApp` 将整个外框拉回最近一块显示器的 `usable_*` 内，放不下时优先保证标题栏在内（`y >= usable_y + 上`）；跨两块屏摆放且标题栏可点到的窗口保持原坐标不变；
+    - **Wayland / 嵌入 `host` 后端降级**：无全局定位能力时，`placement_hint` 的 `x`/`y` 仅保留为最后一次提示值，`w`/`h` 正常生效；当宿主未提供 `create_floating_window` 或其返回 `LNV_ERR_UNSUPPORTED` 时，浮动功能安全降级为禁用（`lnv_dock_space_float_panel` 返回 `LNV_ERR_UNSUPPORTED`，拖拽保持在主窗口内停靠）；
   - 在 `LnvUiHostServices`（`include/lunivect/ui.h:89`，首字段 `uint32_t size`）末尾按 `RFC-0021` 追加三个可选回调（经 `LNV_DESC_HAS` 判定，旧宿主传 `NULL` 时安全退化为仅限单窗口停靠与主视口 IME，符合 `RFC-0021` §4.2）：
   ```c
-  LnvResult (*create_floating_window)(void *user, const char *title_utf8, LnvRect placement_hint_dip,
+  LnvResult (*create_floating_window)(void *user, const char *title_utf8, LnvRect placement_hint,
                                       LnvViewportId viewport, uint64_t *out_host_win_id);
   void (*destroy_floating_window)(void *user, uint64_t host_win_id);
   LnvResult (*set_text_input_viewport)(void *user, LnvViewportId viewport, bool enabled, LnvRect caret_dip);

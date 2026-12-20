@@ -71,6 +71,9 @@ typedef struct LnvPlatformBackendIface {
     bool (*clipboard_has_format)(LnvPlatform *p, const char *mime_type);
     LnvResult (*clipboard_list_formats)(LnvPlatform *p, LnvStrBuf *out_nul_separated, uint32_t *out_count);
     LnvResult (*clipboard_clear)(LnvPlatform *p);
+    /* Internal (not public API): query native outer-frame border insets in DIP (KI-403). */
+    bool (*window_get_borders_dip)(const LnvPlatform *p, const LnvPlatformWindow *w,
+                                   float *out_top, float *out_left, float *out_bottom, float *out_right);
 } LnvPlatformBackendIface;
 
 struct LnvPlatformWindow {
@@ -236,6 +239,13 @@ LnvResult lnv_win32_clipboard_clear_(LnvPlatform *p);
 void lnv_win32_clipboard_destroy_(LnvPlatform *p);
 void lnv_win32_clip_set_fail_at_for_test_(LnvPlatform *p, uint32_t one_based_index);
 #endif
+
+LNV_EXTERN_C_BEGIN
+/* Internal hook for LnvApp (not LNV_API): query native window outer-frame borders in DIP (KI-403). */
+bool lnv_platform_window_get_borders_dip_(const LnvPlatformWindow *window,
+                                          float *out_top_dip, float *out_left_dip,
+                                          float *out_bottom_dip, float *out_right_dip);
+LNV_EXTERN_C_END
 
 /* ---- Backends ---------------------------------------------------------------------------------- */
 LnvResult lnv_platform_host_init_(LnvPlatform *p);
