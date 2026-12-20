@@ -5,6 +5,37 @@
 
 ---
 
+## 2026-12-20 · Neon · 汇总：Phase 5 规范/主题升级/DockSpace/桌面平台 14 项 PR 合入（截至 `#317`）、Claude 接回审查与 `KNOWN_ISSUES.md` 快照刷新
+
+> 独立临时审查交接归档：`docs/handoff/2026-12-20-KI-402-review-handoff.md`；本汇总只记录 `main`（`714af5282`）已合并事实与当前待审队列真实状态。
+
+### 当前 `main` 已合并里程碑（截至 `714af5282`，自 2026-12-16 汇总以来共合入 15 项 PR：`#302`–`#311`、`#313`–`#317`）
+
+- **架构规范定案（`done (CI)`）**：
+  - `RFC-0023` Revision 4（`#303` `9677b3d10`：`DockSpace` 完整公共 API 与契约）；
+  - `RFC-0027`（`#304` `65a98d01c`：`gpu_gles3.h` GLES 3.0 / 桌面 GL 3.3 嵌入公共 API）；
+  - `RFC-0026`（`#308` `74530fc80`：桌面平台集成与 `Lunivect::Inspect`；负责人裁定 `OQ-1 = B` macOS 原生全局 `NSMenu` 纳入 1.0，`OQ-2/3/4 = A`）。
+- **`T5-UI-08` 默认主题与专业控件视觉升级全部完成（`done (CI)`，PR `#306`、`#310`、`#313`、`#317`）**：
+  - 矢量图标清理与 `KI-400` 修复（`#306`）、Dark/Light/高对比度与交互态对比度达标（`#310`）、Gallery Pro Widgets 视觉与真实交互（`#313`）、125%/200% 多 DPI + RTL + Dark/Light 四后端真实 Golden 与完整可见性验收（`#317`）；
+  - `#317` 首次 macOS CI 运行出现 `conformance.platform` / `conformance.app.idle_sleeps` 超时，同提交重跑通过，已登记 `KI-402`（`open`）持续跟踪。
+- **`T5-UI-07` `DockSpace` 主体步进（`in progress`，PR `#305`、`#307`、`#309`、`#311`、`#315` 已合入）**：
+  - 内部共享 JSON（`#305`）、布局树/生命周期/重入/键盘等价路径（`#307`）、布局 JSON 序列化原子回滚与 `fuzz_dock_layout`（`#309`）、单 `LnvUi` 多视口基础（`#311`）、`LnvApp` 原生浮窗宿主与独立交换链/关窗回停（`#315`）。
+- **`T5-PLAT-01` 桌面平台集成首批（`in progress`，PR `#314`、`#316` 已合入）**：
+  - Part 1 多窗口元数据、尺寸约束与混合 DPI 虚拟桌面坐标换算（`#314`）；
+  - Part 2 跨窗 IME 会话过滤、异倍 DPI 候选框重算、Host 重入与焦点恢复（`#316`；真机中日韩真实输入法验收归 `TR-VAL-01`）。
+- **其他收尾**：`T5-UI-06` 收尾汇总（`#302`）；本 PR 同步归档 `KI-402` 与 `2026-12-20-KI-402-review-handoff.md`，并经 `python tools/known_issues.py render` 重新生成 `KNOWN_ISSUES.md` 快照。
+
+### 待复审 PR 与外部 PR（均未合入 `main`）
+- **`#318`**（`T5-UI-07` Step 3 Part 3：`load_layout` 浮动窗恢复、`stage_commit_` 零失败预留槽位、浮动 `x`/`y` 统一虚拟桌面坐标与屏外拉回；已按 Claude 2026-12-20 复审定案修复并推送，携带 `KI-403` 修复）；
+- **`#319`**（`T5-PLAT-01` Part 3a：通用多格式 MIME 剪贴板、Windows/macOS 原生立即写入、`text/plain` 校验、全量宿主回调寿命保护与私有窗口站隔离测试；已按 Claude 2026-12-20 复审定案修复并推送，携带 `KI-404` 修复与 `KI-185` 登记；macOS `clipboard_cocoa.m` 未在本机测试，待 macOS CI 验证）；
+- **`#312`**（外部 fork Draft PR：Locale 方向切片；Neon 未触碰，由 Claude 统筹审查处理）。
+
+### 接下来工作方向
+1. 待 `#318`、`#319` 复审合并后，继续 `T5-UI-07`（跨窗指针拖拽撕裂/拖回与次级浮动 HWND UIA）与 `T5-PLAT-01`（Part 3b 图片 BMP 剪贴板与 `fuzz_clipboard_bmp`、对外拖放、托盘、系统偏好与 macOS `NSMenu`）。
+2. 推进 `T5-DEV-01`（`Lunivect::Inspect`）、`T5-SEC-02`、`T5-EXT-01/02` 与 `T7-GPU-01`（GLES 3.0 / GL 3.3 后端）。
+
+---
+
 ## 2026-12-16 · Neon · 汇总：`T5-UI-05` 专业控件首批、三后端 Golden 与 Windows UIA 富文本补齐完成
 
 ### 当前 `main` 已合并里程碑（截至 `ed18830c`，只记录已合并事实）
