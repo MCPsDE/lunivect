@@ -153,6 +153,7 @@ static const LnvPlatformBackendIface lnv_host_iface_ = {
     NULL,   /* display_info_ex */
     lnv_host_update_text_input_area,
     NULL,   /* now_ns: host uses lnv_time_now_ns() */
+    NULL,   /* window_get_borders_dip */
 };
 
 LnvResult lnv_platform_host_init_(LnvPlatform *p)

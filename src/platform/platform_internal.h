@@ -65,6 +65,9 @@ typedef struct LnvPlatformBackendIface {
     /* Optional additions (RFC-0026 §2.3): cross-window IME area refresh & backend-aligned clock. */
     LnvResult (*window_update_text_input_area)(LnvPlatform *p, LnvPlatformWindow *w, LnvRect caret);
     int64_t (*now_ns)(const LnvPlatform *p);
+    /* Internal (not public API): query native outer-frame border insets in DIP (KI-403). */
+    bool (*window_get_borders_dip)(const LnvPlatform *p, const LnvPlatformWindow *w,
+                                   float *out_top, float *out_left, float *out_bottom, float *out_right);
 } LnvPlatformBackendIface;
 
 struct LnvPlatformWindow {
@@ -191,6 +194,13 @@ void lnv_platform_raw_input_on_event_(LnvPlatform *p, const LnvEvent *ev);
 LnvResult lnv_platform_raw_input_win32_start_(LnvPlatform *p);
 void lnv_platform_raw_input_win32_stop_(LnvPlatform *p);
 #endif
+
+LNV_EXTERN_C_BEGIN
+/* Internal hook for LnvApp (not LNV_API): query native window outer-frame borders in DIP (KI-403). */
+bool lnv_platform_window_get_borders_dip_(const LnvPlatformWindow *window,
+                                          float *out_top_dip, float *out_left_dip,
+                                          float *out_bottom_dip, float *out_right_dip);
+LNV_EXTERN_C_END
 
 /* ---- Backends ---------------------------------------------------------------------------------- */
 LnvResult lnv_platform_host_init_(LnvPlatform *p);
