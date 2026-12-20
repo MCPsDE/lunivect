@@ -1232,6 +1232,10 @@ if(TARGET Lunivect::Image)
     set(LNV_FUZZ_LIB_image_png Lunivect::Image)
     set(LNV_FUZZ_LIB_image_jpeg Lunivect::Image)
 endif()
+if(TARGET Lunivect::Platform)
+    list(APPEND LNV_FUZZ_TARGETS clipboard_bmp)          # T5-PLAT-01
+    set(LNV_FUZZ_LIB_clipboard_bmp Lunivect::Platform)
+endif()
 if(TARGET Lunivect::Render2D)
     list(APPEND LNV_FUZZ_TARGETS r2d_path)               # T2-R2D-02
     set(LNV_FUZZ_LIB_r2d_path Lunivect::Render2D)

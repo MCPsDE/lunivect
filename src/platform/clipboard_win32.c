@@ -253,6 +253,15 @@ static LnvResult lnv_win32_clip_bmp_to_hglobal_(LnvPlatform *p, const uint8_t *b
                                   "lnv_platform_clipboard_set_data: image/bmp has invalid DIB header size %u",
                                   (unsigned)bi_size);
     }
+    {
+        uint32_t bf_off_bits = lnv_win32_clip_rd_u32_(bmp + 10u);
+        if ((size_t)bf_off_bits < LNV_WIN32_CLIP_BMP_FILE_HDR_SIZE_ + (size_t)bi_size ||
+            (size_t)bf_off_bits > bmp_size) {
+            return lnv_platform_fail_(p, LNV_ERR_INVALID_DATA,
+                                      "lnv_platform_clipboard_set_data: image/bmp has out-of-bounds bfOffBits %u",
+                                      (unsigned)bf_off_bits);
+        }
+    }
     *out_fmt = (bi_size >= LNV_WIN32_CLIP_DIBV5_HDR_SIZE_) ? (UINT)CF_DIBV5 : (UINT)CF_DIB;
     hMem = lnv_win32_clip_alloc_bytes_(bmp + LNV_WIN32_CLIP_BMP_FILE_HDR_SIZE_, dib_size, false);
     if (hMem == NULL) {
@@ -622,8 +631,9 @@ static LnvResult lnv_win32_clip_read_text_open_(LnvPlatform *p, uint8_t **out_da
 static LnvResult lnv_win32_clip_read_bmp_open_(LnvPlatform *p, uint8_t **out_data, size_t *out_size)
 {
     UINT fmt = 0u;
+    UINT alt_fmt = 0u;
     HANDLE hMem;
-    size_t mem_sz, dib_sz, bmp_sz = 0u, color_table_sz = 0u, off_bits = 0u;
+    size_t mem_sz, dib_sz, bmp_sz = 0u, mask_sz = 0u, pal_sz = 0u, color_table_sz = 0u, off_bits = 0u, rem = 0u;
     uint64_t sc_exact = 0ull;
     uint16_t sc_flags = 0u;
     bool has_sc = lnv_win32_clip_sidecar_lookup_("image/bmp", 9u, &sc_exact, &sc_flags);
@@ -633,24 +643,50 @@ static LnvResult lnv_win32_clip_read_bmp_open_(LnvPlatform *p, uint8_t **out_dat
     uint8_t *bmp;
 
     /* Windows auto-synthesizes CF_DIBV5 from CF_DIB (and vice versa). When our sidecar is present,
-     * prefer the exact DIB format that was originally written so exact-size metadata matches it. */
+     * prefer the exact DIB format that was originally written so exact-size metadata matches it.
+     * For external apps, pick whichever of CF_DIB / CF_DIBV5 appears first in EnumClipboardFormats
+     * (native format precedes synthesized format) to avoid lossy OS conversion. */
     if (has_sc) {
         UINT preferred = ((sc_flags & LNV_WIN32_CLIP_FLAG_DIBV5_) != 0u) ? (UINT)CF_DIBV5 : (UINT)CF_DIB;
         UINT fallback = (preferred == CF_DIBV5) ? (UINT)CF_DIB : (UINT)CF_DIBV5;
-        if (IsClipboardFormatAvailable(preferred)) fmt = preferred;
-        else if (IsClipboardFormatAvailable(fallback)) {
+        if (IsClipboardFormatAvailable(preferred)) {
+            fmt = preferred;
+            if (IsClipboardFormatAvailable(fallback)) alt_fmt = fallback;
+        } else if (IsClipboardFormatAvailable(fallback)) {
             fmt = fallback;
             has_sc = false;
         }
     } else {
-        if (IsClipboardFormatAvailable(CF_DIBV5)) fmt = CF_DIBV5;
-        else if (IsClipboardFormatAvailable(CF_DIB)) fmt = CF_DIB;
+        UINT cur = 0u;
+        uint32_t iters = 0u;
+        while (iters < LNV_WIN32_CLIP_MAX_ENUM_ && (cur = EnumClipboardFormats(cur)) != 0u) {
+            iters++;
+            if (cur == CF_DIBV5 || cur == CF_DIB) {
+                fmt = cur;
+                alt_fmt = (cur == CF_DIBV5) ? (UINT)CF_DIB : (UINT)CF_DIBV5;
+                if (!IsClipboardFormatAvailable(alt_fmt)) alt_fmt = 0u;
+                break;
+            }
+        }
+        if (fmt == 0u) {
+            if (IsClipboardFormatAvailable(CF_DIBV5)) {
+                fmt = CF_DIBV5;
+                if (IsClipboardFormatAvailable(CF_DIB)) alt_fmt = CF_DIB;
+            } else if (IsClipboardFormatAvailable(CF_DIB)) {
+                fmt = CF_DIB;
+            }
+        }
     }
     if (fmt == 0u) {
         return lnv_platform_fail_(p, LNV_ERR_NOT_FOUND, "lnv_platform_clipboard_get_data: image/bmp is not on the clipboard");
     }
 
     hMem = GetClipboardData(fmt);
+    if (hMem == NULL && alt_fmt != 0u) {
+        fmt = alt_fmt;
+        has_sc = false;
+        hMem = GetClipboardData(fmt);
+    }
     if (hMem == NULL) {
         return lnv_platform_fail_(p, LNV_ERR_IO, "lnv_platform_clipboard_get_data: GetClipboardData(DIB) failed");
     }
@@ -682,25 +718,72 @@ static LnvResult lnv_win32_clip_read_bmp_open_(LnvPlatform *p, uint8_t **out_dat
         GlobalUnlock(hMem);
         return lnv_platform_fail_(p, LNV_ERR_INVALID_DATA, "lnv_platform_clipboard_get_data: invalid DIB header size");
     }
-    if (bi_comp == BI_RGB) {
-        if (bi_bpp <= 8u) {
-            uint64_t colors = (bi_clr_used == 0u) ? (1ull << bi_bpp) : (uint64_t)bi_clr_used;
-            if (colors <= 65536ull) color_table_sz = (size_t)colors * 4u;
-        } else if (bi_clr_used != 0u && (size_t)bi_clr_used <= (dib_sz - (size_t)bi_size) / 4u) {
-            color_table_sz = (size_t)bi_clr_used * 4u;
+    rem = dib_sz - (size_t)bi_size;
+    if (bi_comp == BI_RGB || bi_comp == BI_RLE8 || bi_comp == BI_RLE4) {
+        if (bi_bpp == 1u || bi_bpp == 2u || bi_bpp == 4u || bi_bpp == 8u) {
+            size_t colors = (bi_clr_used == 0u) ? ((size_t)1u << bi_bpp) : (size_t)bi_clr_used;
+            if (lnv_mul_overflow_size(colors, 4u, &pal_sz)) {
+                GlobalUnlock(hMem);
+                return lnv_platform_fail_(p, LNV_ERR_INVALID_DATA, "lnv_platform_clipboard_get_data: DIB palette size overflow");
+            }
+        } else if (bi_bpp == 16u || bi_bpp == 24u || bi_bpp == 32u) {
+            if (bi_clr_used != 0u && lnv_mul_overflow_size((size_t)bi_clr_used, 4u, &pal_sz)) {
+                GlobalUnlock(hMem);
+                return lnv_platform_fail_(p, LNV_ERR_INVALID_DATA, "lnv_platform_clipboard_get_data: DIB palette size overflow");
+            }
+        } else {
+            GlobalUnlock(hMem);
+            return lnv_platform_fail_(p, LNV_ERR_INVALID_DATA, "lnv_platform_clipboard_get_data: invalid DIB bit count %u",
+                                      (unsigned)bi_bpp);
         }
     } else if (bi_comp == BI_BITFIELDS) {
-        /* Masks follow a 40-byte BITMAPINFOHEADER; BITMAPV2..V5 headers embed masks inside biSize. */
-        color_table_sz = (bi_size == LNV_WIN32_CLIP_DIB_MIN_HDR_SIZE_) ? 12u : 0u;
-    } else if (bi_comp == 6u /* BI_ALPHABITFIELDS */) {
-        color_table_sz = (bi_size == LNV_WIN32_CLIP_DIB_MIN_HDR_SIZE_) ? 16u : 0u;
-    } else {
-        if ((size_t)bi_clr_used <= (dib_sz - (size_t)bi_size) / 4u) {
-            color_table_sz = (size_t)bi_clr_used * 4u;
+        /* 3 DWORD masks follow a 40-byte BITMAPINFOHEADER; V2..V5 headers (>= 52B) embed masks inside biSize. */
+        if (bi_size == LNV_WIN32_CLIP_DIB_MIN_HDR_SIZE_) {
+            mask_sz = 12u;
+        } else if (bi_size < 52u) {
+            GlobalUnlock(hMem);
+            return lnv_platform_fail_(p, LNV_ERR_INVALID_DATA,
+                                      "lnv_platform_clipboard_get_data: BI_BITFIELDS DIB header size %u too small",
+                                      (unsigned)bi_size);
         }
+        if (bi_clr_used != 0u && lnv_mul_overflow_size((size_t)bi_clr_used, 4u, &pal_sz)) {
+            GlobalUnlock(hMem);
+            return lnv_platform_fail_(p, LNV_ERR_INVALID_DATA, "lnv_platform_clipboard_get_data: DIB palette size overflow");
+        }
+    } else if (bi_comp == 6u /* BI_ALPHABITFIELDS */) {
+        if (bi_size == LNV_WIN32_CLIP_DIB_MIN_HDR_SIZE_) {
+            mask_sz = 16u;
+        } else if (bi_size < 56u) {
+            GlobalUnlock(hMem);
+            return lnv_platform_fail_(p, LNV_ERR_INVALID_DATA,
+                                      "lnv_platform_clipboard_get_data: BI_ALPHABITFIELDS DIB header size %u too small",
+                                      (unsigned)bi_size);
+        }
+        if (bi_clr_used != 0u && lnv_mul_overflow_size((size_t)bi_clr_used, 4u, &pal_sz)) {
+            GlobalUnlock(hMem);
+            return lnv_platform_fail_(p, LNV_ERR_INVALID_DATA, "lnv_platform_clipboard_get_data: DIB palette size overflow");
+        }
+    } else if (bi_comp == BI_JPEG || bi_comp == BI_PNG) {
+        if (bi_clr_used != 0u && lnv_mul_overflow_size((size_t)bi_clr_used, 4u, &pal_sz)) {
+            GlobalUnlock(hMem);
+            return lnv_platform_fail_(p, LNV_ERR_INVALID_DATA, "lnv_platform_clipboard_get_data: DIB palette size overflow");
+        }
+    } else {
+        GlobalUnlock(hMem);
+        return lnv_platform_fail_(p, LNV_ERR_INVALID_DATA, "lnv_platform_clipboard_get_data: unknown DIB compression %u",
+                                  (unsigned)bi_comp);
     }
-    if (color_table_sz > dib_sz - (size_t)bi_size) color_table_sz = 0u;
-    off_bits = LNV_WIN32_CLIP_BMP_FILE_HDR_SIZE_ + (size_t)bi_size + color_table_sz;
+    if (lnv_add_overflow_size(mask_sz, pal_sz, &color_table_sz) || color_table_sz > rem) {
+        GlobalUnlock(hMem);
+        return lnv_platform_fail_(p, LNV_ERR_INVALID_DATA,
+                                  "lnv_platform_clipboard_get_data: DIB bitfields/palette exceeds payload bounds");
+    }
+    if (lnv_add_overflow_size(LNV_WIN32_CLIP_BMP_FILE_HDR_SIZE_ + (size_t)bi_size, color_table_sz, &off_bits) ||
+        off_bits > bmp_sz) {
+        GlobalUnlock(hMem);
+        return lnv_platform_fail_(p, LNV_ERR_INVALID_DATA,
+                                  "lnv_platform_clipboard_get_data: reconstructed BMP bfOffBits out of bounds");
+    }
 
     bmp = (uint8_t *)lnv_platform_clip_alloc_(p, bmp_sz, 1u);
     if (bmp == NULL) {
