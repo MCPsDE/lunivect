@@ -32,6 +32,16 @@ typedef struct FuzzBmpState_ {
 
 static FuzzBmpState_ g_fuzz_bmp_;
 
+static void fuzz_bmp_noop_log_(void *user, const LnvLogRecord *rec)
+{
+    LNV_UNUSED(user);
+    LNV_UNUSED(rec);
+}
+
+static const LnvLogSink g_fuzz_bmp_log_ = {
+    (uint32_t)sizeof(LnvLogSink), fuzz_bmp_noop_log_, NULL, LNV_LOG_OFF
+};
+
 static LnvResult fuzz_bmp_host_set_data_(void *user, const LnvClipboardItem *items, uint32_t count)
 {
     FuzzBmpState_ *s = (FuzzBmpState_ *)user;
@@ -112,6 +122,7 @@ static FuzzBmpState_ *fuzz_bmp_ensure_(void)
         LnvClipboardImage warm_img;
         if (lnv_tracking_allocator_init(&g_fuzz_bmp_.tr, lnv_default_allocator()) != LNV_OK) abort();
         cd.allocator = &g_fuzz_bmp_.tr.iface;
+        cd.log = &g_fuzz_bmp_log_;
         if (lnv_context_create(&cd, &g_fuzz_bmp_.ctx) != LNV_OK) abort();
         hs.user = &g_fuzz_bmp_;
         hs.set_clipboard_data = fuzz_bmp_host_set_data_;
