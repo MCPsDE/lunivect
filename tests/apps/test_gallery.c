@@ -580,19 +580,6 @@ static void test_gallery_system_fonts_smoke(void)
             }
         }
         LNV_CHECK(non_clear > 1000u);
-        if (k_pages[pi] == LNV_GAL_PAGE_PRO_WIDGETS) {
-            const char *dump_path = getenv("LNV_GALLERY_DUMP_PRO_SYSFONT");
-            if (dump_path != NULL && dump_path[0] != '\0') {
-                unsigned char *packed = (unsigned char *)malloc((size_t)W * (size_t)H * 4u);
-                if (packed != NULL) {
-                    for (y = 0u; y < H; ++y) {
-                        memcpy(packed + (size_t)y * (size_t)W * 4u, raw + (size_t)y * row_bytes, (size_t)W * 4u);
-                    }
-                    LNV_CHECK(golden_png_write(dump_path, packed, W, H));
-                    free(packed);
-                }
-            }
-        }
         free(raw);
         lnv_gpu_buffer_destroy(dev, readback);
         lnv_gpu_texture_destroy(dev, tex);
