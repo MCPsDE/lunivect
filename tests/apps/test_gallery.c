@@ -937,6 +937,32 @@ static void test_gallery_pro_widgets_rtl_text_alignment(void)
         LNV_CHECK(right_ink > 20u && left_ink < right_ink);
     }
 
+    /* 5. TreeView RTL "src" row: LTR label text must align next to the RIGHT chevron, not the left border. */
+    {
+        LnvRect r_tree = lnv_node_window_bounds(ui, gal.pro_tree);
+        uint32_t x0 = (uint32_t)(r_tree.x + 6.0f);
+        uint32_t xm = (uint32_t)(r_tree.x + 6.0f + (r_tree.w - 28.0f) * 0.5f);
+        uint32_t x1 = (uint32_t)(r_tree.x + r_tree.w - 22.0f);
+        uint32_t y0 = (uint32_t)(r_tree.y + 4.0f);
+        uint32_t y1 = (uint32_t)(r_tree.y + 20.0f);
+        uint32_t left_ink = gal_count_nonbg_pixels_(rgba, W, H, x0, y0, xm, y1, x0, y0);
+        uint32_t right_ink = gal_count_nonbg_pixels_(rgba, W, H, xm, y0, x1, y1, x0, y0);
+        LNV_CHECK(right_ink > 15u && left_ink == 0u);
+    }
+
+    /* 6. TableView RTL "Symbol" column (right column in RTL): row 1 ("ui_draw") aligns to the RIGHT start edge. */
+    {
+        LnvRect r_tbl = lnv_node_window_bounds(ui, gal.pro_table);
+        uint32_t col_x0 = (uint32_t)(r_tbl.x + r_tbl.w - 72.0f + 6.0f);
+        uint32_t col_x1 = (uint32_t)(r_tbl.x + r_tbl.w - 6.0f);
+        uint32_t col_xm = (col_x0 + col_x1) / 2u;
+        uint32_t y0 = (uint32_t)(r_tbl.y + 26.0f + 24.0f + 4.0f);
+        uint32_t y1 = (uint32_t)(r_tbl.y + 26.0f + 24.0f + 20.0f);
+        uint32_t left_ink = gal_count_nonbg_pixels_(rgba, W, H, col_x0, y0, col_xm, y1, col_x0, y0);
+        uint32_t right_ink = gal_count_nonbg_pixels_(rgba, W, H, col_xm, y0, col_x1, y1, col_x0, y0);
+        LNV_CHECK(right_ink > 15u && right_ink > left_ink);
+    }
+
     free(rgba);
     lnv_gpu_buffer_destroy(dev, readback);
     lnv_gpu_texture_destroy(dev, tex);

@@ -184,9 +184,6 @@ LnvMeasureResult lnv_w_measure_single_child_(const LnvWidgetSelf *self, LnvConst
         res.size.x = fmaxf(constraints.min_width, fminf(cm.size.x, constraints.max_width));
         res.size.y = fmaxf(constraints.min_height, fminf(cm.size.y, constraints.max_height));
         res.baseline = cm.baseline;
-        if (!isnan(res.baseline) && res.size.y > cm.size.y) {
-            res.baseline += (res.size.y - cm.size.y) * 0.5f;
-        }
     } else {
         res.size.x = isfinite(constraints.min_width) ? constraints.min_width : 0.0f;
         res.size.y = isfinite(constraints.min_height) ? constraints.min_height : 0.0f;

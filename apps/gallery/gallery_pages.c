@@ -1303,6 +1303,8 @@ static void gal_pro_tree_bind_item(LnvUi *ui, LnvNode item, const LnvTreeModel *
                                    uint32_t depth, bool expanded, bool has_children, void *user)
 {
     const char *label = "item";
+    LnvValue v_dir;
+    bool is_rtl = false;
     LNV_UNUSED(model);
     LNV_UNUSED(depth);
     LNV_UNUSED(expanded);
@@ -1319,6 +1321,12 @@ static void gal_pro_tree_bind_item(LnvUi *ui, LnvNode item, const LnvTreeModel *
     case 21ull: label = "ui_pro.h"; break;
     default: break;
     }
+    /* Keep LTR character order while aligning against the right chevron in RTL mode. */
+    if (lnv_node_get(ui, lnv_ui_root(ui), LNV_PROP_DIRECTION, &v_dir) == LNV_OK &&
+        v_dir.type == LNV_VALUE_ENUM && v_dir.u.bits == 2u) {
+        is_rtl = true;
+    }
+    (void)lnv_node_set_enum(ui, item, LNV_PROP_TEXT_ALIGN, is_rtl ? 2u : 0u);
     (void)lnv_node_set_string(ui, item, LNV_PROP_TEXT, label);
 }
 
@@ -1390,13 +1398,22 @@ static void gal_pro_tbl_bind_cell(LnvUi *ui, LnvNode cell, const LnvListModel *m
     const LnvGalleryProTableModel *tm = (const LnvGalleryProTableModel *)model;
     char buf[32];
     uint32_t sym_idx;
+    LnvValue v_dir;
+    bool is_rtl = false;
     LNV_UNUSED(user);
     if (tm == NULL || row_index >= 5u) return;
     sym_idx = tm->order[row_index];
     if (sym_idx >= 5u) sym_idx = 0u;
+    if (lnv_node_get(ui, lnv_ui_root(ui), LNV_PROP_DIRECTION, &v_dir) == LNV_OK &&
+        v_dir.type == LNV_VALUE_ENUM && v_dir.u.bits == 2u) {
+        is_rtl = true;
+    }
     if (column_id == 1u) {
+        /* Symbol column is START-aligned: keep LTR order while aligning to right edge in RTL. */
+        (void)lnv_node_set_enum(ui, cell, LNV_PROP_TEXT_ALIGN, is_rtl ? 2u : 0u);
         (void)lnv_node_set_string(ui, cell, LNV_PROP_TEXT, g_gal_pro_syms[sym_idx].name);
     } else {
+        (void)lnv_node_set_enum(ui, cell, LNV_PROP_TEXT_ALIGN, 0u);
         (void)snprintf(buf, sizeof(buf), "%u B", (unsigned)g_gal_pro_syms[sym_idx].bytes);
         (void)lnv_node_set_string(ui, cell, LNV_PROP_TEXT, buf);
     }
