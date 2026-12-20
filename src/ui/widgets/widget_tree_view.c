@@ -54,6 +54,7 @@ typedef struct LnvUiTreeViewState_ {
     uint64_t struct_version;
     int32_t hovered_row;
     bool tree_dirty;
+    uint8_t last_focus_ring_mode; /* 0=none, 1=row, 2=outer (for deterministic focus-ring tests) */
 } LnvUiTreeViewState_;
 
 static LnvResult lnv_wtv_resolve_(const LnvUi *ui, LnvNode node, LnvUiTreeViewState_ **out_st,
@@ -667,10 +668,20 @@ static void lnv_wtv_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
         border_s.width = 1.0f;
         border_s.align = LNV_STROKE_INSIDE;
         lnv_canvas_stroke_rounded_rect(canvas, bounds, rad, &border_s, &border_p);
-        if (!drew_row_focus && (st->row_count == 0u || st->primary_selected == 0ull)) {
+        if (focus_visible && !drew_row_focus) {
             lnv_w_draw_focus_ring_(self->ui, n, canvas, bounds, rad);
+            st->last_focus_ring_mode = 2u;
+        } else {
+            st->last_focus_ring_mode = drew_row_focus ? 1u : 0u;
         }
     }
+}
+
+uint8_t lnv_wtv_last_focus_ring_mode_for_test_(const LnvUi *ui, LnvNode node)
+{
+    LnvUiTreeViewState_ *st = NULL;
+    if (lnv_wtv_resolve_(ui, node, &st, NULL) != LNV_OK || st == NULL) return 0u;
+    return st->last_focus_ring_mode;
 }
 
 static bool lnv_wtv_event_(const LnvWidgetSelf *self, LnvUiEvent *event)

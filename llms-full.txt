@@ -551,6 +551,8 @@ Source: `include/lunivect/core/base.h`
 - `color.splitter` (`Color`): `"#2C3442FF"`
 - `color.splitter.hover` (`Color`): `"#60A5FAFF"`
 - `color.list.selected` (`Color`): `"#1E3250FF"`
+- `color.list.selectedHover` (`Color`): `"#274066FF"`
+- `color.list.selectedPressed` (`Color`): `"#172740FF"`
 - `color.list.hover` (`Color`): `"#242C3BFF"`
 - `color.surface.menu` (`Color`): `"#1E2430FF"`
 - `color.surface.dialog` (`Color`): `"#1C222CFF"`
@@ -588,6 +590,8 @@ Source: `include/lunivect/core/base.h`
 - `color.splitter` (`Color`): `"#FFFFFFFF"`
 - `color.splitter.hover` (`Color`): `"#1AEBFFFF"`
 - `color.list.selected` (`Color`): `"#004080FF"`
+- `color.list.selectedHover` (`Color`): `"#0055AAFF"`
+- `color.list.selectedPressed` (`Color`): `"#003060FF"`
 - `color.list.hover` (`Color`): `"#1A1A1AFF"`
 - `color.surface.menu` (`Color`): `"#000000FF"`
 - `color.surface.dialog` (`Color`): `"#000000FF"`
@@ -625,6 +629,8 @@ Source: `include/lunivect/core/base.h`
 - `color.splitter` (`Color`): `"#D8DEE8FF"`
 - `color.splitter.hover` (`Color`): `"#2563EBFF"`
 - `color.list.selected` (`Color`): `"#E3EEFCFF"`
+- `color.list.selectedHover` (`Color`): `"#D2E4FAFF"`
+- `color.list.selectedPressed` (`Color`): `"#BFD8F8FF"`
 - `color.list.hover` (`Color`): `"#EEF2F8FF"`
 - `color.surface.menu` (`Color`): `"#FFFFFFFF"`
 - `color.surface.dialog` (`Color`): `"#FFFFFFFF"`

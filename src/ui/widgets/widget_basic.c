@@ -328,26 +328,6 @@ static void lnv_wb_button_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, Ln
                                lnv_w_effective_fg_(self->ui, n));
     }
 
-    /* Crisp thin accent indicator for selected toggle/nav buttons (replaces heavy solid-blue fills). */
-    if (lnv_node_has_class(self->ui, self->node, "selected")) {
-        LnvColor8 acc = lnv_w_theme_color_(self->ui, n, "color.accent", lnv_color8(47u, 111u, 235u, 255u));
-        LnvPaint ap = lnv_paint_solid(acc);
-        if (lnv_node_has_class(self->ui, self->node, "nav")) {
-            bool is_rtl = (n->layout_cache.direction == 2u);
-            float bw = 2.5f;
-            float bx = is_rtl ? (bounds.x + bounds.w - bw - 1.0f) : (bounds.x + 1.0f);
-            float bh = fmaxf(6.0f, bounds.h - 10.0f);
-            lnv_canvas_fill_rounded_rect(canvas, lnv_rect(bx, bounds.y + (bounds.h - bh) * 0.5f, bw, bh),
-                                         lnv_corner_radii(1.25f), &ap);
-        } else {
-            float bh = 2.0f;
-            float bw = fmaxf(8.0f, bounds.w - 12.0f);
-            lnv_canvas_fill_rounded_rect(canvas, lnv_rect(bounds.x + (bounds.w - bw) * 0.5f,
-                                                          bounds.y + bounds.h - bh - 1.0f, bw, bh),
-                                         lnv_corner_radii(1.0f), &ap);
-        }
-    }
-
     lnv_w_draw_focus_ring_(self->ui, n, canvas, bounds, radii);
 }
 

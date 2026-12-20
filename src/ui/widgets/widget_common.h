@@ -49,6 +49,7 @@ const LnvTheme *lnv_w_node_theme_(const LnvUi *ui, const LnvUiNode_ *n);
 LnvColor8 lnv_w_theme_color_(const LnvUi *ui, const LnvUiNode_ *n, const char *token, LnvColor8 fallback);
 LnvCornerRadii lnv_w_theme_radii_(const LnvUi *ui, const LnvUiNode_ *n, const char *token, float fallback);
 float lnv_w_theme_float_(const LnvUi *ui, const LnvUiNode_ *n, const char *token, float fallback);
+const char *lnv_w_theme_string_(const LnvUi *ui, const LnvUiNode_ *n, const char *token, const char *fallback);
 
 /* Common node geometry & property queries. */
 LnvRect lnv_w_content_rect_(const LnvUiNode_ *n, LnvRect bounds);

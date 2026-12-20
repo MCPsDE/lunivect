@@ -546,6 +546,7 @@ static void gal_build_range_page(LnvGalleryState *st, LnvNode page)
     (void)lnv_node_append(ui, page, gal_make_card(ui, "Slider (Interactive, Disabled & Vertical)", &c_body));
     st->range_readout = gal_make_text(ui, "Linked value: 64%", 12.0f);
     (void)lnv_node_set_string(ui, st->range_readout, LNV_PROP_FONT_FAMILY, "monospace");
+    (void)lnv_node_set_enum(ui, st->range_readout, LNV_PROP_DIRECTION, 1u); /* LTR numeric readout */
     (void)lnv_node_append(ui, c_body, st->range_readout);
 
     if (lnv_node_create(ui, LNV_WIDGET_SLIDER, &sl) == LNV_OK) {
@@ -1289,6 +1290,7 @@ static LnvResult gal_pro_tree_create_item(LnvUi *ui, uint32_t view_type, void *u
     r = lnv_node_create(ui, LNV_WIDGET_TEXT, out_item);
     if (r == LNV_OK) {
         (void)lnv_node_set_string(ui, *out_item, LNV_PROP_FONT_FAMILY, "monospace");
+        (void)lnv_node_set_enum(ui, *out_item, LNV_PROP_DIRECTION, 1u); /* LTR file/code identifiers */
         (void)lnv_node_set_float(ui, *out_item, LNV_PROP_FONT_SIZE, 12.0f);
         (void)lnv_node_set_enum(ui, *out_item, LNV_PROP_TEXT_WRAP, 0u);
         (void)lnv_node_set_enum(ui, *out_item, LNV_PROP_TEXT_OVERFLOW, 1u);
@@ -1373,6 +1375,7 @@ static LnvResult gal_pro_tbl_create_cell(LnvUi *ui, uint32_t column_id, void *us
     r = lnv_node_create(ui, LNV_WIDGET_TEXT, out_cell);
     if (r == LNV_OK) {
         (void)lnv_node_set_string(ui, *out_cell, LNV_PROP_FONT_FAMILY, "monospace");
+        (void)lnv_node_set_enum(ui, *out_cell, LNV_PROP_DIRECTION, 1u); /* LTR symbols & byte counts */
         (void)lnv_node_set_float(ui, *out_cell, LNV_PROP_FONT_SIZE, 12.0f);
         (void)lnv_node_set_enum(ui, *out_cell, LNV_PROP_TEXT_WRAP, 0u);
         (void)lnv_node_set_enum(ui, *out_cell, LNV_PROP_TEXT_OVERFLOW, 1u);
@@ -1676,6 +1679,7 @@ static void gal_build_pro_widgets_page(LnvGalleryState *st, LnvNode parent)
             (void)lnv_node_set_length(ui, st->pro_textarea, LNV_PROP_WIDTH, lnv_length_dp(248.0f));
             (void)lnv_node_set_length(ui, st->pro_textarea, LNV_PROP_HEIGHT, lnv_length_dp(72.0f));
             (void)lnv_node_set_string(ui, st->pro_textarea, LNV_PROP_FONT_FAMILY, "monospace");
+            (void)lnv_node_set_enum(ui, st->pro_textarea, LNV_PROP_DIRECTION, 1u); /* LTR code editor content */
             (void)lnv_node_set_float(ui, st->pro_textarea, LNV_PROP_FONT_SIZE, 12.0f);
             (void)lnv_node_set_string(ui, st->pro_textarea, LNV_PROP_TEXT,
                                       "// Inspector notes\nratio = clamp(v, 0.05, 0.95);\nreconcile_layout(ui);");
@@ -1700,34 +1704,48 @@ static void gal_build_pro_widgets_page(LnvGalleryState *st, LnvNode parent)
 static void gal_sync_toolbar_variants(LnvGalleryState *st)
 {
     unsigned i;
+    LnvColor8 accent = (st->accent_color.a != 0u) ? st->accent_color : lnv_color8(47u, 111u, 235u, 255u);
+    LnvColor8 clear = lnv_color8(0u, 0u, 0u, 0u);
     /* Reserve solid primary fill exclusively for real primary actions (e.g. Notify);
-       active navigation & theme/density toggles use low-saturation tint + thin accent bar. */
+       active navigation & theme/density toggles use low-saturation tint (.selected) + Panel indicator bar. */
     for (i = 0u; i < (unsigned)LNV_GAL_PAGE_COUNT; ++i) {
+        bool active = (i == (unsigned)st->current_page);
         if (st->nav_buttons[i].id != 0u) {
             (void)lnv_node_set_enum(st->ui, st->nav_buttons[i], LNV_PROP_VARIANT, 2u); /* ghost */
-            if (i == (unsigned)st->current_page) {
+            if (active) {
                 (void)lnv_node_add_class(st->ui, st->nav_buttons[i], "selected");
             } else {
                 (void)lnv_node_remove_class(st->ui, st->nav_buttons[i], "selected");
             }
         }
+        if (st->nav_bars[i].id != 0u) {
+            gal_set_bg(st->ui, st->nav_bars[i], active ? accent : clear);
+        }
     }
     for (i = 0u; i < 3u; ++i) {
+        bool t_active = (i == (unsigned)st->current_theme);
+        bool d_active = (i == (unsigned)st->current_density);
         if (st->theme_buttons[i].id != 0u) {
             (void)lnv_node_set_enum(st->ui, st->theme_buttons[i], LNV_PROP_VARIANT, 1u); /* secondary */
-            if (i == (unsigned)st->current_theme) {
+            if (t_active) {
                 (void)lnv_node_add_class(st->ui, st->theme_buttons[i], "selected");
             } else {
                 (void)lnv_node_remove_class(st->ui, st->theme_buttons[i], "selected");
             }
         }
+        if (st->theme_bars[i].id != 0u) {
+            gal_set_bg(st->ui, st->theme_bars[i], t_active ? accent : clear);
+        }
         if (st->density_buttons[i].id != 0u) {
             (void)lnv_node_set_enum(st->ui, st->density_buttons[i], LNV_PROP_VARIANT, 1u); /* secondary */
-            if (i == (unsigned)st->current_density) {
+            if (d_active) {
                 (void)lnv_node_add_class(st->ui, st->density_buttons[i], "selected");
             } else {
                 (void)lnv_node_remove_class(st->ui, st->density_buttons[i], "selected");
             }
+        }
+        if (st->density_bars[i].id != 0u) {
+            gal_set_bg(st->ui, st->density_bars[i], d_active ? accent : clear);
         }
     }
 }
@@ -1798,6 +1816,12 @@ LnvResult lnv_gallery_apply_theme(LnvGalleryState *st, LnvBuiltinTheme theme, Ln
     to.density = density;
     r = lnv_theme_create_builtin(st->ctx, theme, &to, &th);
     if (r != LNV_OK) return r;
+    {
+        LnvValue av;
+        if (lnv_theme_token(th, "color.accent", &av) == LNV_OK && av.type == LNV_VALUE_COLOR) {
+            st->accent_color = av.u.color;
+        }
+    }
     r = lnv_ui_set_theme(st->ui, th);
     lnv_theme_release(th);
     if (r != LNV_OK) return r;
@@ -1910,7 +1934,7 @@ LnvResult lnv_gallery_init(LnvContext *ctx, LnvUi *ui, LnvRender2D *r2d, const L
             if (lnv_node_create(ui, LNV_WIDGET_ROW, &bar_main) == LNV_OK) {
                 LnvNode title_txt;
                 (void)lnv_node_set_float(ui, bar_main, LNV_PROP_GAP, 6.0f);
-                (void)lnv_node_set_enum(ui, bar_main, LNV_PROP_CROSS_ALIGN, 4u); /* baseline */
+                (void)lnv_node_set_enum(ui, bar_main, LNV_PROP_CROSS_ALIGN, 2u); /* center */
                 title_txt = gal_make_text(ui,
                                           out_state->opts.window_title != NULL ? out_state->opts.window_title
                                                                                : "Lunivect Gallery v1",
@@ -1919,18 +1943,61 @@ LnvResult lnv_gallery_init(LnvContext *ctx, LnvUi *ui, LnvRender2D *r2d, const L
                 (void)lnv_node_append(ui, bar_main, title_txt);
 
                 for (i = 0u; i < 3u; ++i) {
-                    LnvNode b = {0u};
+                    LnvNode b = {0u}, col = {0u}, bar = {0u};
                     if (lnv_node_create(ui, LNV_WIDGET_BUTTON, &b) == LNV_OK) {
                         (void)lnv_node_set_string(ui, b, LNV_PROP_TEXT, t_labels[i]);
+                        gal_set_padding(ui, b, 9.0f, 3.0f, 9.0f, 2.0f);
+                        if (lnv_node_create(ui, LNV_WIDGET_COLUMN, &col) == LNV_OK) {
+                            LnvNode lbl = gal_make_text(ui, t_labels[i], 0.0f);
+                            (void)lnv_node_set_float(ui, col, LNV_PROP_GAP, 2.0f);
+                            (void)lnv_node_set_enum(ui, col, LNV_PROP_CROSS_ALIGN, 0u); /* stretch */
+                            if (lbl.id != 0u) (void)lnv_node_append(ui, col, lbl);
+                            if (lnv_node_create(ui, LNV_WIDGET_PANEL, &bar) == LNV_OK) {
+                                (void)lnv_node_set_length(ui, bar, LNV_PROP_HEIGHT, lnv_length_dp(2.0f));
+                                gal_set_border(ui, bar, lnv_color8(0u, 0u, 0u, 0u), 0.0f, 1.0f);
+                                (void)lnv_node_append(ui, col, bar);
+                                out_state->theme_bars[i] = bar;
+                            }
+                            (void)lnv_node_append(ui, b, col);
+                        }
                         (void)lnv_node_on(ui, b, LNV_UI_EVENT_CLICK, 0u, gal_on_theme_click, out_state, NULL);
                         (void)lnv_node_append(ui, bar_main, b);
                         out_state->theme_buttons[i] = b;
                     }
                 }
+                /* Clear visual group separation between Theme and Density toggle groups. */
+                {
+                    LnvNode sep = {0u};
+                    if (lnv_node_create(ui, LNV_WIDGET_PANEL, &sep) == LNV_OK) {
+                        LnvValue mv;
+                        (void)lnv_node_set_length(ui, sep, LNV_PROP_WIDTH, lnv_length_dp(1.0f));
+                        (void)lnv_node_set_length(ui, sep, LNV_PROP_HEIGHT, lnv_length_dp(14.0f));
+                        gal_set_bg(ui, sep, lnv_color8(148u, 163u, 184u, 96u));
+                        memset(&mv, 0, sizeof(mv));
+                        mv.type = LNV_VALUE_THICKNESS;
+                        mv.u.thickness = lnv_thickness(6.0f, 0.0f, 6.0f, 0.0f);
+                        (void)lnv_node_set(ui, sep, LNV_PROP_MARGIN, &mv);
+                        (void)lnv_node_append(ui, bar_main, sep);
+                    }
+                }
                 for (i = 0u; i < 3u; ++i) {
-                    LnvNode b = {0u};
+                    LnvNode b = {0u}, col = {0u}, bar = {0u};
                     if (lnv_node_create(ui, LNV_WIDGET_BUTTON, &b) == LNV_OK) {
                         (void)lnv_node_set_string(ui, b, LNV_PROP_TEXT, d_labels[i]);
+                        gal_set_padding(ui, b, 9.0f, 3.0f, 9.0f, 2.0f);
+                        if (lnv_node_create(ui, LNV_WIDGET_COLUMN, &col) == LNV_OK) {
+                            LnvNode lbl = gal_make_text(ui, d_labels[i], 0.0f);
+                            (void)lnv_node_set_float(ui, col, LNV_PROP_GAP, 2.0f);
+                            (void)lnv_node_set_enum(ui, col, LNV_PROP_CROSS_ALIGN, 0u); /* stretch */
+                            if (lbl.id != 0u) (void)lnv_node_append(ui, col, lbl);
+                            if (lnv_node_create(ui, LNV_WIDGET_PANEL, &bar) == LNV_OK) {
+                                (void)lnv_node_set_length(ui, bar, LNV_PROP_HEIGHT, lnv_length_dp(2.0f));
+                                gal_set_border(ui, bar, lnv_color8(0u, 0u, 0u, 0u), 0.0f, 1.0f);
+                                (void)lnv_node_append(ui, col, bar);
+                                out_state->density_bars[i] = bar;
+                            }
+                            (void)lnv_node_append(ui, b, col);
+                        }
                         (void)lnv_node_on(ui, b, LNV_UI_EVENT_CLICK, 0u, gal_on_density_click, out_state, NULL);
                         (void)lnv_node_append(ui, bar_main, b);
                         out_state->density_buttons[i] = b;
@@ -1969,17 +2036,24 @@ LnvResult lnv_gallery_init(LnvContext *ctx, LnvUi *ui, LnvRender2D *r2d, const L
         if (lnv_node_create(ui, LNV_WIDGET_COLUMN, &nav_col) == LNV_OK) {
             (void)lnv_node_set_float(ui, nav_col, LNV_PROP_GAP, 3.0f);
             for (i = 0u; i < (unsigned)LNV_GAL_PAGE_COUNT; ++i) {
-                LnvNode b = {0u}, row = {0u}, ico = {0u}, lbl = {0u};
+                LnvNode b = {0u}, row = {0u}, bar = {0u}, ico = {0u}, lbl = {0u};
                 if (lnv_node_create(ui, LNV_WIDGET_BUTTON, &b) == LNV_OK) {
                     (void)lnv_node_set_length(ui, b, LNV_PROP_WIDTH, lnv_length_dp(138.0f));
                     (void)lnv_node_set_string(ui, b, LNV_PROP_TEXT, g_gal_pages[i].nav_label);
                     (void)lnv_node_set_enum(ui, b, LNV_PROP_VARIANT, 2u); /* ghost */
                     (void)lnv_node_add_class(ui, b, "nav");
-                    gal_set_padding(ui, b, 10.0f, 4.0f, 8.0f, 4.0f);
+                    gal_set_padding(ui, b, 5.0f, 4.0f, 8.0f, 4.0f);
                     if (lnv_node_create(ui, LNV_WIDGET_ROW, &row) == LNV_OK) {
                         (void)lnv_node_set_length(ui, row, LNV_PROP_WIDTH, lnv_length(100.0f, LNV_UNIT_PERCENT));
-                        (void)lnv_node_set_float(ui, row, LNV_PROP_GAP, 8.0f);
+                        (void)lnv_node_set_float(ui, row, LNV_PROP_GAP, 7.0f);
                         (void)lnv_node_set_enum(ui, row, LNV_PROP_CROSS_ALIGN, 2u); /* center */
+                        if (lnv_node_create(ui, LNV_WIDGET_PANEL, &bar) == LNV_OK) {
+                            (void)lnv_node_set_length(ui, bar, LNV_PROP_WIDTH, lnv_length_dp(2.5f));
+                            (void)lnv_node_set_length(ui, bar, LNV_PROP_HEIGHT, lnv_length_dp(14.0f));
+                            gal_set_border(ui, bar, lnv_color8(0u, 0u, 0u, 0u), 0.0f, 1.25f);
+                            (void)lnv_node_append(ui, row, bar);
+                            out_state->nav_bars[i] = bar;
+                        }
                         if (lnv_node_create(ui, LNV_WIDGET_ICON, &ico) == LNV_OK) {
                             (void)lnv_node_set_string(ui, ico, LNV_PROP_ICON_NAME, g_gal_pages[i].icon_name);
                             (void)lnv_node_set_float(ui, ico, LNV_PROP_ICON_SIZE, 14.0f);

@@ -60,6 +60,17 @@ float lnv_w_theme_float_(const LnvUi *ui, const LnvUiNode_ *n, const char *token
     return fallback;
 }
 
+const char *lnv_w_theme_string_(const LnvUi *ui, const LnvUiNode_ *n, const char *token, const char *fallback)
+{
+    const LnvTheme *th = lnv_w_node_theme_(ui, n);
+    LnvValue v;
+    if (th != NULL && token != NULL && lnv_theme_token(th, token, &v) == LNV_OK &&
+        v.type == LNV_VALUE_STRING && v.u.str.ptr != NULL && v.u.str.len > 0u) {
+        return v.u.str.ptr;
+    }
+    return fallback;
+}
+
 LnvRect lnv_w_content_rect_(const LnvUiNode_ *n, LnvRect bounds)
 {
     float x = bounds.x + n->layout_cache.inset.left;
@@ -173,6 +184,9 @@ LnvMeasureResult lnv_w_measure_single_child_(const LnvWidgetSelf *self, LnvConst
         res.size.x = fmaxf(constraints.min_width, fminf(cm.size.x, constraints.max_width));
         res.size.y = fmaxf(constraints.min_height, fminf(cm.size.y, constraints.max_height));
         res.baseline = cm.baseline;
+        if (!isnan(res.baseline) && res.size.y > cm.size.y) {
+            res.baseline += (res.size.y - cm.size.y) * 0.5f;
+        }
     } else {
         res.size.x = isfinite(constraints.min_width) ? constraints.min_width : 0.0f;
         res.size.y = isfinite(constraints.min_height) ? constraints.min_height : 0.0f;
@@ -247,12 +261,13 @@ LnvMeasureResult lnv_w_text_cache_measure_(LnvUi *ui, const LnvUiNode_ *n, LnvUi
             new_text_id = 0u;
         }
     }
-    if (eff_family_id == 0u && p->font_family_override != NULL && p->font_family_override[0] != '\0') {
+    if (!lnv_w_has_local_or_binding_(n, LNV_PROP_FONT_FAMILY) &&
+        p->font_family_override != NULL && p->font_family_override[0] != '\0') {
         if (lnv_uival_intern_(&ui->strings, p->font_family_override, strlen(p->font_family_override),
                               &eff_family_id) == LNV_OK) {
             owns_eff_family = true;
         } else {
-            eff_family_id = 0u;
+            eff_family_id = n->inherit_cache.font_family_str;
         }
     }
 

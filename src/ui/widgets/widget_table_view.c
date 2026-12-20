@@ -64,6 +64,7 @@ typedef struct LnvUiTableViewState_ {
     uint32_t pool_cap;
 
     uint64_t struct_version;
+    uint8_t last_focus_ring_mode; /* 0=none, 1=row, 2=outer (for deterministic focus-ring tests) */
     LnvNode self_node;
     LnvUi *self_ui;
 } LnvUiTableViewState_;
@@ -705,10 +706,20 @@ static void lnv_wtb_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
             LnvPaint p_outer = lnv_paint_solid(border_c);
             lnv_canvas_stroke_rounded_rect(canvas, bounds, rad, &outer_s, &p_outer);
         }
-        if (!drew_row_focus && (st->row_count == 0u || st->primary_selected >= st->row_count)) {
+        if (focus_visible && !drew_row_focus) {
             lnv_w_draw_focus_ring_(self->ui, n, canvas, bounds, rad);
+            st->last_focus_ring_mode = 2u;
+        } else {
+            st->last_focus_ring_mode = drew_row_focus ? 1u : 0u;
         }
     }
+}
+
+uint8_t lnv_wtb_last_focus_ring_mode_for_test_(const LnvUi *ui, LnvNode node)
+{
+    LnvUiTableViewState_ *st = NULL;
+    if (lnv_wtb_resolve_(ui, node, &st, NULL) != LNV_OK || st == NULL) return 0u;
+    return st->last_focus_ring_mode;
 }
 
 static bool lnv_wtb_event_(const LnvWidgetSelf *self, LnvUiEvent *event)

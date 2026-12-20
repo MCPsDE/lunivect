@@ -406,7 +406,7 @@ static void test_gallery_system_fonts_smoke(void)
     const uint32_t H = 420u;
     const size_t row_bytes = ((size_t)W * 4u + 255u) & ~(size_t)255u;
     const size_t total_bytes = row_bytes * (size_t)H;
-    static const LnvGalleryPageId k_pages[2] = {LNV_GAL_PAGE_OVERVIEW, LNV_GAL_PAGE_TEXT};
+    static const LnvGalleryPageId k_pages[3] = {LNV_GAL_PAGE_OVERVIEW, LNV_GAL_PAGE_TEXT, LNV_GAL_PAGE_PRO_WIDGETS};
     LnvContext *ctx = NULL;
     LnvGpuDevice *dev = NULL;
     LnvRender2D *r2d = NULL;
@@ -446,7 +446,51 @@ static void test_gallery_system_fonts_smoke(void)
     go.initial_density = LNV_DENSITY_REGULAR;
     LNV_REQUIRE(lnv_gallery_init(ctx, ui, r2d, &go, &gal) == LNV_OK);
 
-    for (pi = 0u; pi < 2u; ++pi) {
+#if defined(_WIN32)
+    /* Verify that theme token "font.mono" ("monospace") actually resolves to a fixed-width system font
+       (e.g. Consolas) on Windows, distinct from the proportional UI font. */
+    {
+        LnvTextStyle st_mono;
+        LnvTextStyle st_sans;
+        LnvTextLayoutDesc ld_i, ld_w;
+        LnvTextLayout *lay_i = NULL, *lay_w = NULL;
+        LnvTextMetrics mi, mw;
+        memset(&st_mono, 0, sizeof(st_mono));
+        st_mono.font.family = "monospace";
+        st_mono.font.weight = 400u;
+        st_mono.size = 14.0f;
+        st_mono.color = lnv_color8(255u, 255u, 255u, 255u);
+        memset(&ld_i, 0, sizeof(ld_i));
+        ld_i.size = (uint32_t)sizeof(ld_i);
+        ld_i.text = "iii";
+        ld_i.text_len = 3u;
+        ld_i.styles = &st_mono;
+        ld_i.style_count = 1u;
+        ld_w = ld_i;
+        ld_w.text = "WWW";
+        LNV_REQUIRE(lnv_text_layout_create(te, &ld_i, &lay_i) == LNV_OK);
+        LNV_REQUIRE(lnv_text_layout_create(te, &ld_w, &lay_w) == LNV_OK);
+        lnv_text_layout_metrics(lay_i, &mi);
+        lnv_text_layout_metrics(lay_w, &mw);
+        LNV_CHECK(mi.width > 5.0f && fabsf(mi.width - mw.width) < 0.1f);
+        lnv_text_layout_destroy(lay_i);
+        lnv_text_layout_destroy(lay_w);
+
+        st_sans = st_mono;
+        st_sans.font.family = "sans-serif";
+        ld_i.styles = &st_sans;
+        ld_w.styles = &st_sans;
+        LNV_REQUIRE(lnv_text_layout_create(te, &ld_i, &lay_i) == LNV_OK);
+        LNV_REQUIRE(lnv_text_layout_create(te, &ld_w, &lay_w) == LNV_OK);
+        lnv_text_layout_metrics(lay_i, &mi);
+        lnv_text_layout_metrics(lay_w, &mw);
+        LNV_CHECK(mw.width > mi.width * 1.4f);
+        lnv_text_layout_destroy(lay_i);
+        lnv_text_layout_destroy(lay_w);
+    }
+#endif
+
+    for (pi = 0u; pi < 3u; ++pi) {
         LnvUiFrameInfo fi = lnv_ui_frame_info_default();
         LnvGpuTextureDesc td;
         LnvGpuBufferDesc bd;
@@ -458,6 +502,11 @@ static void test_gallery_system_fonts_smoke(void)
         size_t non_clear = 0u;
         uint32_t y, x;
 
+        if (k_pages[pi] == LNV_GAL_PAGE_PRO_WIDGETS) {
+            LNV_CHECK_OK(lnv_gallery_apply_theme(&gal, LNV_BUILTIN_THEME_DARK, LNV_DENSITY_COMPACT));
+        } else {
+            LNV_CHECK_OK(lnv_gallery_apply_theme(&gal, LNV_BUILTIN_THEME_LIGHT, LNV_DENSITY_REGULAR));
+        }
         LNV_CHECK_OK(lnv_gallery_select_page(&gal, k_pages[pi]));
         fi.width = (float)W;
         fi.height = (float)H;
@@ -466,6 +515,19 @@ static void test_gallery_system_fonts_smoke(void)
         t_ms += 16;
         LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
         LNV_CHECK_OK(lnv_ui_update(ui));
+        if (k_pages[pi] == LNV_GAL_PAGE_PRO_WIDGETS && gal.pro_pgrid.id != 0u) {
+            LnvEvent ev;
+            LNV_CHECK_OK(lnv_node_focus(ui, gal.pro_pgrid, LNV_FOCUS_TAB));
+            memset(&ev, 0, sizeof(ev));
+            ev.type = LNV_EVENT_KEY_DOWN;
+            ev.timestamp_ns = t_ms * LNV_NS_PER_MS;
+            ev.u.key.key = LNV_KEY_DOWN;
+            LNV_CHECK_OK(lnv_ui_push_event(ui, &ev));
+            fi.time_ns = t_ms * LNV_NS_PER_MS;
+            t_ms += 16;
+            LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+            LNV_CHECK_OK(lnv_ui_update(ui));
+        }
 
         memset(&td, 0, sizeof(td));
         td.size = (uint32_t)sizeof(td);
@@ -518,6 +580,19 @@ static void test_gallery_system_fonts_smoke(void)
             }
         }
         LNV_CHECK(non_clear > 1000u);
+        if (k_pages[pi] == LNV_GAL_PAGE_PRO_WIDGETS) {
+            const char *dump_path = getenv("LNV_GALLERY_DUMP_PRO_SYSFONT");
+            if (dump_path != NULL && dump_path[0] != '\0') {
+                unsigned char *packed = (unsigned char *)malloc((size_t)W * (size_t)H * 4u);
+                if (packed != NULL) {
+                    for (y = 0u; y < H; ++y) {
+                        memcpy(packed + (size_t)y * (size_t)W * 4u, raw + (size_t)y * row_bytes, (size_t)W * 4u);
+                    }
+                    LNV_CHECK(golden_png_write(dump_path, packed, W, H));
+                    free(packed);
+                }
+            }
+        }
         free(raw);
         lnv_gpu_buffer_destroy(dev, readback);
         lnv_gpu_texture_destroy(dev, tex);
@@ -1190,21 +1265,30 @@ static void test_gallery_header_nav_and_accent_polish(void)
         LNV_CHECK(r_title.y > r_btn0.y + 1.0f);
         LNV_CHECK(fabsf((r_title.y + r_title.h * 0.5f) - (r_btn0.y + r_btn0.h * 0.5f)) <= 2.5f);
 
-        /* 3. Sidebar nav buttons have left-aligned Icon + Text children. */
+        /* 2b. Theme group and Density group have a clear visual gap (> 12 DIP) between them. */
+        {
+            LnvRect r_t2 = lnv_node_window_bounds(ui, gal.theme_buttons[2]);
+            LnvRect r_d0 = lnv_node_window_bounds(ui, gal.density_buttons[0]);
+            LNV_CHECK(r_d0.x - (r_t2.x + r_t2.w) >= 12.0f);
+        }
+
+        /* 3. Sidebar nav buttons have left-aligned [accent bar Panel, Icon, Text] children. */
         for (i = 0u; i < (size_t)LNV_GAL_PAGE_COUNT; ++i) {
             LnvNode nb = gal.nav_buttons[i];
             LnvNode row = lnv_node_first_child(ui, nb);
-            LnvNode ico = row.id != 0u ? lnv_node_first_child(ui, row) : (LnvNode){0u};
+            LnvNode bar = row.id != 0u ? lnv_node_first_child(ui, row) : (LnvNode){0u};
+            LnvNode ico = bar.id != 0u ? lnv_node_next_sibling(ui, bar) : (LnvNode){0u};
             LnvNode lbl = ico.id != 0u ? lnv_node_next_sibling(ui, ico) : (LnvNode){0u};
             LnvRect r_nb = lnv_node_window_bounds(ui, nb);
             LnvRect r_ico = lnv_node_window_bounds(ui, ico);
             LnvRect r_lbl = lnv_node_window_bounds(ui, lbl);
-            LNV_REQUIRE(row.id != 0u && ico.id != 0u && lbl.id != 0u);
+            LNV_REQUIRE(row.id != 0u && bar.id != 0u && ico.id != 0u && lbl.id != 0u);
+            LNV_CHECK_EQ_INT((int)lnv_node_widget(ui, bar), (int)LNV_WIDGET_PANEL);
             LNV_CHECK_EQ_INT((int)lnv_node_widget(ui, ico), (int)LNV_WIDGET_ICON);
             LNV_CHECK_EQ_INT((int)lnv_node_widget(ui, lbl), (int)LNV_WIDGET_TEXT);
             LNV_CHECK(lnv_node_has_class(ui, nb, "nav"));
-            /* Leading icon sits near left edge (within 18 DIP padding), label immediately to its right. */
-            LNV_CHECK(r_ico.x >= r_nb.x && (r_ico.x - r_nb.x) <= 18.0f);
+            /* Leading icon sits near left edge (within 22 DIP padding+bar), label immediately to its right. */
+            LNV_CHECK(r_ico.x >= r_nb.x && (r_ico.x - r_nb.x) <= 22.0f);
             LNV_CHECK(r_lbl.x >= r_ico.x + r_ico.w + 4.0f);
         }
     }

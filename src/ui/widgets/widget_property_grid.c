@@ -44,15 +44,16 @@ typedef struct LnvUiPropertyGridState_ {
     LnvUiTextCache_ desc_tc;
     LnvUiTextCache_ tip_tc;
 
-    /* Content-fitted initial name column ratio & interactive divider drag state (T5-UI-08 Part 5). */
-    float auto_ratio;
-    float auto_ratio_width;
-    float auto_ratio_font_size;
-    uint32_t auto_ratio_fonts_ver;
-    bool auto_ratio_valid;
+    /* Content-fitted initial name column measurement cache & divider drag state (T5-UI-08 Part 5). */
+    float cached_max_name_w;
+    float cached_max_val_w;
+    float cached_measure_font_size;
+    uint32_t cached_measure_fonts_ver;
+    char cached_measure_mono[64];
+    bool cached_measure_valid;
+    uint32_t auto_measure_runs;
+    uint8_t last_focus_ring_mode; /* 0=none, 1=row, 2=outer (for deterministic focus-ring tests) */
 
-    bool user_ratio_set;
-    float user_ratio;
     bool dragging_split;
     bool drag_moved;
     bool hovered_split;
@@ -328,7 +329,7 @@ static LnvResult lnv_wpg_reload_source_(LnvUi *ui, LnvUiPropertyGridState_ *st, 
                                              (size_t)next_gcount * sizeof(LnvWpgGroup_), LNV_ALIGNOF(LnvWpgGroup_));
     if (st->groups == NULL) st->groups = next_groups;
     st->group_count = next_gcount;
-    st->auto_ratio_valid = false;
+    st->cached_measure_valid = false;
 
     return lnv_wpg_rebuild_rows_(ui, st, n);
 }
@@ -345,12 +346,6 @@ static float lnv_wpg_effective_ratio_(LnvUi *ui, const LnvUiNode_ *n, LnvUiPrope
 {
     float r;
     if (st == NULL || n == NULL) return 0.42f;
-    if (st->user_ratio_set) {
-        r = st->user_ratio;
-        if (r < 0.15f) r = 0.15f;
-        if (r > 0.85f) r = 0.85f;
-        return r;
-    }
     if (lnv_w_has_local_or_binding_(n, LNV_PROP_NAME_COLUMN_RATIO)) {
         r = lnv_wpg_float_prop_(ui, n, LNV_PROP_NAME_COLUMN_RATIO, 0.42f);
         if (r < 0.15f) r = 0.15f;
@@ -361,8 +356,11 @@ static float lnv_wpg_effective_ratio_(LnvUi *ui, const LnvUiNode_ *n, LnvUiPrope
 
     {
         float fs = n->inherit_cache.font_size > 0.0f ? n->inherit_cache.font_size : 14.0f;
-        if (!st->auto_ratio_valid || fabsf(st->auto_ratio_width - bounds_w) > 1.0f ||
-            fabsf(st->auto_ratio_font_size - fs) > 0.01f || st->auto_ratio_fonts_ver != ui->fonts_version) {
+        const char *mono = lnv_w_theme_string_(ui, n, "font.mono", "monospace");
+        /* Measure content widths only when source/font/size/mono-token changes, never on resize. */
+        if (!st->cached_measure_valid || fabsf(st->cached_measure_font_size - fs) > 0.01f ||
+            st->cached_measure_fonts_ver != ui->fonts_version ||
+            strncmp(st->cached_measure_mono, mono, sizeof(st->cached_measure_mono) - 1u) != 0) {
             float max_name_w = 0.0f;
             float max_val_w = 0.0f;
             uint32_t i, lim = st->entry_count;
@@ -398,40 +396,42 @@ static float lnv_wpg_effective_ratio_(LnvUi *ui, const LnvUiNode_ *n, LnvUiPrope
                         tp.text_len = strlen(vbuf);
                         tp.max_width = 0.0f;
                         tp.max_lines = 1u;
-                        if (lnv_wpg_value_is_mono_(val.type)) tp.font_family_override = "monospace";
+                        if (lnv_wpg_value_is_mono_(val.type)) tp.font_family_override = mono;
                         mr = lnv_w_text_cache_measure_(ui, n, &probe_tc, &tp);
                         if (mr.size.x + extra > max_val_w) max_val_w = mr.size.x + extra;
                     }
                 }
             }
             lnv_w_text_cache_fini_(ui, &probe_tc);
+            st->cached_max_name_w = max_name_w;
+            st->cached_max_val_w = max_val_w;
+            st->cached_measure_font_size = fs;
+            st->cached_measure_fonts_ver = ui->fonts_version;
+            (void)snprintf(st->cached_measure_mono, sizeof(st->cached_measure_mono), "%s", mono);
+            st->cached_measure_valid = true;
+            st->auto_measure_runs++;
+        }
 
-            {
-                float need_name = max_name_w + 22.0f;
-                float need_val = max_val_w + 18.0f;
-                float chosen_name_w;
-                if (need_val < 56.0f) need_val = 56.0f;
-                if (need_name + need_val <= bounds_w) {
-                    /* Both columns fit completely: give names full needed width (at least 42%) without starving values. */
-                    chosen_name_w = fmaxf(need_name, bounds_w * 0.42f);
-                    if (chosen_name_w > bounds_w - need_val) chosen_name_w = bounds_w - need_val;
-                } else {
-                    /* Narrow container: reserve enough room for formatted values (e.g. #2F6FEBFF) up to 50% of width. */
-                    float val_share = fminf(need_val, bounds_w * 0.50f);
-                    chosen_name_w = bounds_w - val_share;
-                }
-                r = chosen_name_w / bounds_w;
-                if (r < 0.30f) r = 0.30f;
-                if (r > 0.72f) r = 0.72f;
+        {
+            float need_name = st->cached_max_name_w + 22.0f;
+            float need_val = st->cached_max_val_w + 18.0f;
+            float chosen_name_w;
+            if (need_val < 56.0f) need_val = 56.0f;
+            if (need_name + need_val <= bounds_w) {
+                /* Both columns fit completely: give names full needed width (at least 42%) without starving values. */
+                chosen_name_w = fmaxf(need_name, bounds_w * 0.42f);
+                if (chosen_name_w > bounds_w - need_val) chosen_name_w = bounds_w - need_val;
+            } else {
+                /* Narrow container: reserve enough room for formatted values (e.g. #2F6FEBFF) up to 50% of width. */
+                float val_share = fminf(need_val, bounds_w * 0.50f);
+                chosen_name_w = bounds_w - val_share;
             }
-            st->auto_ratio = r;
-            st->auto_ratio_width = bounds_w;
-            st->auto_ratio_font_size = fs;
-            st->auto_ratio_fonts_ver = ui->fonts_version;
-            st->auto_ratio_valid = true;
+            r = chosen_name_w / bounds_w;
+            if (r < 0.30f) r = 0.30f;
+            if (r > 0.72f) r = 0.72f;
         }
     }
-    return st->auto_ratio;
+    return r;
 }
 
 static void lnv_wpg_format_value_(const LnvPropertyEntry *e, const LnvValue *v, char *buf, size_t cap)
@@ -728,7 +728,9 @@ static void lnv_wpg_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
                     tp.max_lines = 1u;
                     tp.align = 0u;
                     tp.overflow = 1u;
-                    if (lnv_wpg_value_is_mono_(val.type)) tp.font_family_override = "monospace";
+                    if (lnv_wpg_value_is_mono_(val.type)) {
+                        tp.font_family_override = lnv_w_theme_string_(self->ui, n, "font.mono", "monospace");
+                    }
                     (void)lnv_w_text_cache_measure_(self->ui, n, &rw->val_tc, &tp);
                     lnv_w_text_cache_draw_(self->ui, canvas, &rw->val_tc,
                                            lnv_vec2(vx, ry + fmaxf(0.0f, (row_h - rw->val_tc.measured_h) * 0.5f)),
@@ -816,10 +818,27 @@ static void lnv_wpg_draw_(const LnvWidgetSelf *self, LnvCanvas *canvas, LnvRect 
         LnvPaint p_outer = lnv_paint_solid(border_c);
         lnv_canvas_stroke_rounded_rect(canvas, bounds, rad, &outer_s, &p_outer);
     }
-    /* Circle only the focused row when a row is active; fall back to container ring only if empty/unselected. */
-    if (!drew_row_focus && (st->selected_row < 0 || (uint32_t)st->selected_row >= st->row_count)) {
+    /* Circle only the focused row when drawn; if FOCUS_VISIBLE and no row focus was drawn (e.g. scrolled out of view), draw outer ring. */
+    if (focus_visible && !drew_row_focus) {
         lnv_w_draw_focus_ring_(self->ui, n, canvas, bounds, rad);
+        st->last_focus_ring_mode = 2u;
+    } else {
+        st->last_focus_ring_mode = drew_row_focus ? 1u : 0u;
     }
+}
+
+uint8_t lnv_wpg_last_focus_ring_mode_for_test_(const LnvUi *ui, LnvNode node)
+{
+    LnvUiPropertyGridState_ *st = NULL;
+    if (lnv_wpg_resolve_(ui, node, &st, NULL) != LNV_OK || st == NULL) return 0u;
+    return st->last_focus_ring_mode;
+}
+
+uint32_t lnv_wpg_auto_measure_runs_for_test_(const LnvUi *ui, LnvNode node)
+{
+    LnvUiPropertyGridState_ *st = NULL;
+    if (lnv_wpg_resolve_(ui, node, &st, NULL) != LNV_OK || st == NULL) return 0u;
+    return st->auto_measure_runs;
 }
 
 static void lnv_wpg_measure_hover_tip_(LnvUi *ui, const LnvUiNode_ *n, LnvUiPropertyGridState_ *st,
@@ -954,8 +973,6 @@ static bool lnv_wpg_event_(const LnvWidgetSelf *self, LnvUiEvent *event)
             if (new_r < 0.15f) new_r = 0.15f;
             if (new_r > 0.85f) new_r = 0.85f;
             if (st->drag_moved) {
-                st->user_ratio_set = true;
-                st->user_ratio = new_r;
                 (void)lnv_node_set_float(self->ui, self->node, LNV_PROP_NAME_COLUMN_RATIO, new_r);
                 n = lnv_ui_get_node_(self->ui, self->node);
                 if (n != NULL) {
