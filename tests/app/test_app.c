@@ -2325,25 +2325,45 @@ static void test_dock_space_floating_load_layout_and_position(void)
         lnv_strbuf_init(&saved, lnv_default_allocator());
         lnv_strbuf_init(&check_sb, lnv_default_allocator());
 
-        /* 1. Float inspector, push WINDOW_MOVED on its native window_id, save mixed layout. */
-        wd_step_("float inspector, push WINDOW_MOVED, save_layout");
-        LNV_CHECK_OK(lnv_dock_space_float_panel(ui, dock, "inspector", lnv_rect(90.0f, 70.0f, 320.0f, 220.0f)));
+        /* 1. Float inspector with negative origin (-240, 120) DIP, test 150% & 200% DPI metrics +
+         *    same-frame WINDOW_MOVED -> save_layout -> restore roundtrip (and Wayland degradation). */
+        wd_step_("float inspector, negative origin + 150%/200% + same-frame move/save/restore");
+        LNV_CHECK_OK(lnv_dock_space_float_panel(ui, dock, "inspector", lnv_rect(-240.0f, 120.0f, 320.0f, 220.0f)));
         poll_n(&f, 2);
         fl_id1 = find_floating_window_id_from_stats_(f.app, main_id, 0u);
         LNV_REQUIRE(fl_id1 != 0u);
         {
-            LnvEvent ev;
-            memset(&ev, 0, sizeof(ev));
-            ev.type = LNV_EVENT_WINDOW_MOVED;
-            ev.window_id = fl_id1;
-            ev.u.window.x = 240;
-            ev.u.window.y = 135;
-            LNV_CHECK_OK(lnv_platform_push_event(lnv_app_platform(f.app), &ev));
-            poll_n(&f, 1);
+            LnvPlatformCapsEx caps_ex = lnv_platform_caps_ex_default();
+            bool has_pos = (lnv_platform_caps_ex(lnv_app_platform(f.app), &caps_ex) == LNV_OK &&
+                            caps_ex.window_position);
+            LnvViewportId fl_vp = lnv_ui_active_viewport(ui);
+            float scales[2] = {1.5f, 2.0f};
+            int si;
+            LNV_REQUIRE(fl_vp != LNV_VIEWPORT_MAIN);
+            for (si = 0; si < 2; ++si) {
+                LnvUiViewportMetrics vm = lnv_ui_viewport_metrics_default();
+                LnvEvent ev;
+                vm.width = 360.0f;
+                vm.height = 240.0f;
+                vm.content_scale = scales[si];
+                LNV_CHECK_OK(lnv_ui_set_viewport_metrics(ui, fl_vp, &vm));
+                memset(&ev, 0, sizeof(ev));
+                ev.type = LNV_EVENT_WINDOW_MOVED;
+                ev.window_id = fl_id1;
+                ev.u.window.x = (si == 0) ? -180 : 240;
+                ev.u.window.y = (si == 0) ? 95 : 135;
+                LNV_CHECK_OK(lnv_platform_push_event(lnv_app_platform(f.app), &ev));
+                poll_n(&f, 1);
+                LNV_CHECK_OK(lnv_dock_space_save_layout(ui, dock, &saved));
+                LNV_CHECK(strstr(lnv_strbuf_cstr(&saved), "\"floating\":[{") != NULL);
+                LNV_CHECK(strstr(lnv_strbuf_cstr(&saved), "\"inspector\"") != NULL);
+                if (!has_pos) {
+                    /* Wayland/host without global positioning degrades gracefully to DIP event / hint. */
+                    const char *exp_xy = (si == 0) ? "\"x\":-180,\"y\":95" : "\"x\":240,\"y\":135";
+                    LNV_CHECK(strstr(lnv_strbuf_cstr(&saved), exp_xy) != NULL);
+                }
+            }
         }
-        LNV_CHECK_OK(lnv_dock_space_save_layout(ui, dock, &saved));
-        LNV_CHECK(strstr(lnv_strbuf_cstr(&saved), "\"floating\":[{") != NULL);
-        LNV_CHECK(strstr(lnv_strbuf_cstr(&saved), "\"inspector\"") != NULL);
 
         /* 2. Redock inspector so 0 floating windows exist, then restore via load_layout! */
         wd_step_("redock and restore floating window via load_layout");

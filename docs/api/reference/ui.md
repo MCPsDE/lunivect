@@ -4490,8 +4490,10 @@ Serialize the current DockSpace layout tree to a versioned UTF-8 JSON document (
 including `"active"`, optional `"default_center"`, `"root"`, and `"floating"`) into `out_json`
 (replacing its contents atomically on `LNV_OK`; leaving `out_json` unchanged on failure).
 For floating panels, `x`/`y`/`w`/`h` serialize the current effective viewport position and
-dimensions (preserving the last non-zero size/position while minimized; degrading `x`/`y` to the
-last placement hint on platforms without global window positioning such as Wayland/host).
+dimensions in DIP (normalized to `x`/`y` in `[-32768, 32768]` and `w`/`h` in `[64, 16384]` so
+every saved layout can be reloaded cleanly; preserving the last non-zero size/position while
+minimized; degrading `x`/`y` to the last placement hint on platforms without global window
+positioning such as Wayland/host).
 Safe to call during layout/draw (read-only).
 @thread ui-thread
 @ownership Borrows `ui` and `out_json`; writes UTF-8 JSON into caller-owned `out_json`.
@@ -4518,8 +4520,8 @@ fall back into the preserved `"default_center"` group (or deterministically the 
 omitted/missing, never losing or leaking content nodes). Existing floating viewports are torn
 down cleanly when panels return to the docked tree.
 Current scope (T5-UI-07 Step 3): optional `"floating"` entries in JSON are strictly validated
-(finite `x`/`y` in `[-32768, 32768]`, `w`/`h` in `(0, 4096]`, schema/depth/uniqueness limits);
-unknown-only entries are ignored, single-panel registered entries are restored as floating
+(finite `x`/`y` in `[-32768, 32768]` DIP, `w`/`h` in `(0, 16384]` DIP, schema/depth/uniqueness
+limits); unknown-only entries are ignored, single-panel registered entries are restored as floating
 secondary viewports (reusing matching live floating windows and staging new ones with full atomic
 rollback on host rejection, viewport cap, OOM, or re-entrancy), and multi-panel nested floating
 containers return `LNV_ERR_UNSUPPORTED` without mutating state.
