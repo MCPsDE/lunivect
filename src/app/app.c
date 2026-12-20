@@ -18,12 +18,14 @@
 #include <string.h>
 
 LNV_EXTERN_C_BEGIN
-/* Internal UI lifecycle probe (defined in src/ui/ui_tree.c; never exported in shared ABI):
- * reports whether `ui` is currently inside a synchronous callback/update/layout/draw stack so
- * lnv_window_destroy defers teardown even when invoked outside LnvApp's event loop (app->depth == 0). */
+/* Internal UI lifecycle & native-event boundary hooks (defined in src/ui/ui_tree.c & ui_events.c;
+ * never exported in shared ABI):
+ * - lnv_ui_is_in_callback_for_app_: detects direct non-App UI callback/update/layout/draw stacks.
+ * - lnv_ui_push_native_event_viewport_for_app_: marks native App/Platform text events with the
+ *   UI's active IME session generation so stale inputs are dropped at the boundary or before update. */
 bool lnv_ui_is_in_callback_for_app_(const LnvUi *ui);
-/* Internal UI viewport position sync (defined in src/ui/ui_tree.c; never exported in shared ABI). */
 void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float x_dip, float y_dip);
+LnvResult lnv_ui_push_native_event_viewport_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event);
 LNV_EXTERN_C_END
 
 #if defined(_WIN32)
@@ -688,7 +690,7 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
         if (w != NULL) {
             if (w->is_floating_aux) {
                 if (w->owner_window != NULL && !w->owner_window->dead && w->owner_window->ui != NULL) {
-                    (void)lnv_ui_push_event_viewport(w->owner_window->ui, w->viewport_id, ev);
+                    (void)lnv_ui_push_native_event_viewport_for_app_(w->owner_window->ui, w->viewport_id, ev);
                     if (ev->type == LNV_EVENT_WINDOW_CLOSE_REQUESTED) {
                         w->dirty = true;
                         w->owner_window->dirty = true;
@@ -696,14 +698,14 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
                     }
                 }
             } else if (w->ui != NULL) {
-                (void)lnv_ui_push_event(w->ui, ev);
+                (void)lnv_ui_push_native_event_viewport_for_app_(w->ui, LNV_VIEWPORT_MAIN, ev);
             }
         }
     } else {
         LnvWindow *it;
         for (it = app->windows; it != NULL; it = it->next) {
             if (!it->dead && !it->is_floating_aux && it->ui != NULL) {
-                (void)lnv_ui_push_event(it->ui, ev);
+                (void)lnv_ui_push_native_event_viewport_for_app_(it->ui, LNV_VIEWPORT_MAIN, ev);
             }
         }
     }

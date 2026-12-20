@@ -227,6 +227,8 @@ static void test_host_events(void)
     LNV_REQUIRE(w != NULL && other != NULL);
     id = lnv_platform_window_id(w);
     LNV_CHECK(!lnv_platform_poll_event(f.p, &got) && got.type == LNV_EVENT_NONE);
+    /* Enable text input on w so RFC-0026 §2.3 session gate accepts TEXT_INPUT / TEXT_EDITING. */
+    LNV_CHECK_OK(lnv_platform_window_set_text_input(w, true, lnv_rect(10.0f, 10.0f, 2.0f, 18.0f)));
 
     e = ev_of(LNV_EVENT_KEY_DOWN, id);
     e.u.key.key = 'a';
@@ -1528,6 +1530,573 @@ static void test_host_deep_chain_and_reparent_detach_failure(void)
     lnv_tracking_allocator_destroy(&tr);
 }
 
+/* ==== T5-PLAT-01 Part 2: Cross-window IME coordination (RFC-0026 §2.3 & §10) ================== */
+
+typedef struct ImeHostSpy_ {
+    int calls;
+    int start_calls;
+    int stop_calls;
+    uint32_t stop_calls_for_a;
+    uint32_t stop_calls_for_b;
+    uint32_t win_a_id;
+    uint32_t win_b_id;
+    uint32_t last_win_id;
+    bool last_enabled;
+    LnvRect last_caret;
+} ImeHostSpy_;
+
+static LnvResult ime_spy_set_text_input_(void *user, uint32_t window_id, bool enabled, LnvRect caret)
+{
+    ImeHostSpy_ *s = (ImeHostSpy_ *)user;
+    s->calls++;
+    s->last_win_id = window_id;
+    s->last_enabled = enabled;
+    s->last_caret = caret;
+    if (enabled) {
+        s->start_calls++;
+    } else {
+        s->stop_calls++;
+        if (window_id == s->win_a_id) s->stop_calls_for_a++;
+        if (window_id == s->win_b_id) s->stop_calls_for_b++;
+    }
+    return LNV_OK;
+}
+
+static void test_host_cross_window_ime_coordination(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContextDesc cd = lnv_context_desc_default();
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    LnvPlatformHostServices hs = lnv_platform_host_services_init();
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    LnvPlatformWindow *wa = NULL, *wb = NULL;
+    LnvPlatformWindowDesc wd;
+    ImeHostSpy_ spy;
+    LnvEvent ev, got;
+    uint32_t id_a, id_b;
+    uint64_t ep_a1, ep_a2, ep_a4;
+    int64_t t_a4_start;
+    uint32_t stops_a_before;
+
+    memset(&spy, 0, sizeof(spy));
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tr, lnv_default_allocator()) == LNV_OK);
+    cd.allocator = &tr.iface;
+    LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    hs.user = &spy;
+    hs.set_text_input = ime_spy_set_text_input_;
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    pd.host = &hs;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK);
+
+    memset(&wd, 0, sizeof(wd));
+    wd.size = (uint32_t)sizeof(wd);
+    wd.title = "IME Window A";
+    wd.width = 400;
+    wd.height = 300;
+    wd.host_surface.kind = LNV_NATIVE_SURFACE_WIN32;
+    wd.host_surface.window = (void *)(uintptr_t)0xA001;
+    wd.host_scale = 1.0f;
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &wa) == LNV_OK);
+    wd.title = "IME Window B";
+    wd.host_surface.window = (void *)(uintptr_t)0xB002;
+    wd.host_scale = 1.5f;
+    LNV_REQUIRE(lnv_platform_window_create(p, &wd, &wb) == LNV_OK);
+    id_a = lnv_platform_window_id(wa);
+    id_b = lnv_platform_window_id(wb);
+    spy.win_a_id = id_a;
+    spy.win_b_id = id_b;
+
+    /* 0. Inactive window drops TEXT_INPUT & TEXT_EDITING; invalid caret rejected atomically. */
+    ev = ev_of(LNV_EVENT_TEXT_INPUT, id_a);
+    ev.u.text.text = "inactive_drop";
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    LNV_CHECK(!lnv_platform_poll_event(p, &got));
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_text_input(wa, true, lnv_rect(NAN, 0.0f, 2.0f, 18.0f)),
+                     LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_text_input(wa, true, lnv_rect(0.0f, 0.0f, -1.0f, 18.0f)),
+                     LNV_ERR_INVALID_ARGUMENT);
+    LNV_CHECK(!wa->text_input_active);
+    LNV_CHECK_EQ_INT(spy.calls, 0);
+
+    /* 1. Single active IME window & caret update preserves epoch/started_ns. */
+    LNV_CHECK_OK(lnv_platform_window_set_text_input(wa, true, lnv_rect(10.0f, 20.0f, 2.0f, 18.0f)));
+    LNV_CHECK(wa->text_input_active && p->active_text_input_window_id == id_a);
+    ep_a1 = wa->text_input_epoch;
+    LNV_CHECK(ep_a1 >= 1ull);
+    LNV_CHECK_OK(lnv_platform_window_set_text_input(wa, true, lnv_rect(30.0f, 40.0f, 2.0f, 18.0f)));
+    LNV_CHECK_EQ_U64(wa->text_input_epoch, ep_a1);
+
+    /* 2. Commit cutoff: TEXT_INPUT queued BEFORE FOCUS_LOST(A) is delivered; TEXT_INPUT/TEXT_EDITING
+     *    queued AFTER FOCUS_LOST(A) are dropped and never bleed into B. */
+    ev = ev_of(LNV_EVENT_TEXT_INPUT, id_a);
+    ev.u.text.text = "before_cutoff";
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    ev = ev_of(LNV_EVENT_WINDOW_FOCUS_LOST, id_a);
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    ev = ev_of(LNV_EVENT_TEXT_EDITING, id_a);
+    ev.u.editing.text = "stale_comp_after_loss";
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    ev = ev_of(LNV_EVENT_TEXT_INPUT, id_a);
+    ev.u.text.text = "stale_commit_after_loss";
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+
+    LNV_REQUIRE(lnv_platform_poll_event(p, &got));
+    LNV_CHECK(got.type == LNV_EVENT_TEXT_INPUT && got.window_id == id_a &&
+              strcmp(got.u.text.text, "before_cutoff") == 0);
+    LNV_REQUIRE(lnv_platform_poll_event(p, &got));
+    LNV_CHECK(got.type == LNV_EVENT_WINDOW_FOCUS_LOST && got.window_id == id_a);
+    LNV_CHECK(!wa->text_input_active && p->active_text_input_window_id == 0u);
+    ep_a2 = wa->text_input_epoch;
+    LNV_CHECK(ep_a2 > ep_a1);
+    LNV_CHECK(!lnv_platform_poll_event(p, &got));
+
+    /* Late TEXT_INPUT for A after B activates must not deliver to A or bleed into B. */
+    LNV_CHECK_OK(lnv_platform_window_set_text_input(wb, true, lnv_rect(5.0f, 5.0f, 2.0f, 16.0f)));
+    LNV_CHECK(wb->text_input_active && p->active_text_input_window_id == id_b);
+    ev = ev_of(LNV_EVENT_TEXT_INPUT, id_a);
+    ev.u.text.text = "late_for_a_while_b_active";
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    ev = ev_of(LNV_EVENT_TEXT_INPUT, id_b);
+    ev.u.text.text = "valid_for_b";
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    LNV_REQUIRE(lnv_platform_poll_event(p, &got));
+    LNV_CHECK(got.type == LNV_EVENT_TEXT_INPUT && got.window_id == id_b &&
+              strcmp(got.u.text.text, "valid_for_b") == 0);
+    LNV_CHECK(!lnv_platform_poll_event(p, &got));
+
+    /* 3. Fast A -> B -> A transition:
+     *    - Stale queued TEXT_EDITING & TEXT_INPUT from A's older session (Boundary A)
+     *      and late host-pushed events predating A's new text_input_started_ns (Boundary B)
+     *      must be silently dropped WITHOUT calling set_text_input(A, false)! */
+    LNV_CHECK_OK(lnv_platform_window_set_text_input(wa, true, lnv_rect(12.0f, 24.0f, 2.0f, 18.0f)));
+    LNV_CHECK(!wb->text_input_active && wa->text_input_active && p->active_text_input_window_id == id_a);
+    ev = ev_of(LNV_EVENT_TEXT_EDITING, id_a);
+    ev.u.editing.text = "old_epoch_preedit";
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    ev = ev_of(LNV_EVENT_TEXT_INPUT, id_a);
+    ev.u.text.text = "old_epoch_commit";
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+
+    LNV_CHECK_OK(lnv_platform_window_set_text_input(wb, true, lnv_rect(1.0f, 1.0f, 2.0f, 16.0f)));
+    LNV_CHECK_OK(lnv_platform_window_set_text_input(wa, true, lnv_rect(50.0f, 60.0f, 2.0f, 20.0f)));
+    ep_a4 = wa->text_input_epoch;
+    t_a4_start = wa->text_input_started_ns;
+    LNV_CHECK(wa->text_input_active && p->active_text_input_window_id == id_a);
+    stops_a_before = spy.stop_calls_for_a;
+
+    /* Boundary B late events (timestamp predates A's fresh session start). */
+    ev = ev_of(LNV_EVENT_TEXT_EDITING, id_a);
+    ev.timestamp_ns = t_a4_start > 1000000 ? (t_a4_start - 1000000) : 1;
+    ev.u.editing.text = "late_ts_preedit";
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    ev = ev_of(LNV_EVENT_TEXT_INPUT, id_a);
+    ev.timestamp_ns = t_a4_start > 500000 ? (t_a4_start - 500000) : 1;
+    ev.u.text.text = "late_ts_commit";
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+
+    /* All stale events dropped silently; A MUST NOT be stopped! */
+    LNV_CHECK(!lnv_platform_poll_event(p, &got));
+    LNV_CHECK(wa->text_input_active && wa->text_input_epoch == ep_a4);
+    LNV_CHECK_EQ_U64(spy.stop_calls_for_a, stops_a_before);
+
+    /* Fresh composition + commit for A succeed normally. */
+    ev = ev_of(LNV_EVENT_TEXT_EDITING, id_a);
+    ev.u.editing.text = "nihao";
+    ev.u.editing.cursor = 5;
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    ev = ev_of(LNV_EVENT_TEXT_INPUT, id_a);
+    ev.u.text.text = "\xE4\xBD\xA0\xE5\xA5\xBD";
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    LNV_REQUIRE(lnv_platform_poll_event(p, &got));
+    LNV_CHECK(got.type == LNV_EVENT_TEXT_EDITING && strcmp(got.u.editing.text, "nihao") == 0);
+    LNV_REQUIRE(lnv_platform_poll_event(p, &got));
+    LNV_CHECK(got.type == LNV_EVENT_TEXT_INPUT && strcmp(got.u.text.text, "\xE4\xBD\xA0\xE5\xA5\xBD") == 0);
+
+    /* 4. SCALE_CHANGED & MOVED mid-composition refresh candidate area without breaking epoch. */
+    {
+        int calls_before = spy.start_calls;
+        ev = ev_of(LNV_EVENT_WINDOW_SCALE_CHANGED, id_a);
+        ev.u.window.scale = 2.0f;
+        LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+        ev = ev_of(LNV_EVENT_WINDOW_MOVED, id_a);
+        ev.u.window.x = 120;
+        ev.u.window.y = 80;
+        LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+        LNV_REQUIRE(lnv_platform_poll_event(p, &got) && got.type == LNV_EVENT_WINDOW_SCALE_CHANGED);
+        LNV_REQUIRE(lnv_platform_poll_event(p, &got) && got.type == LNV_EVENT_WINDOW_MOVED);
+        LNV_CHECK(spy.start_calls >= calls_before + 2);
+        LNV_CHECK(wa->text_input_active && wa->text_input_epoch == ep_a4);
+        LNV_CHECK_NEAR(spy.last_caret.x, 50.0, 1e-4);
+        LNV_CHECK_NEAR(spy.last_caret.y, 60.0, 1e-4);
+    }
+
+    /* 5. Out-of-order FOCUS_GAINED(B) closes A's active IME immediately. */
+    ev = ev_of(LNV_EVENT_WINDOW_FOCUS_GAINED, id_b);
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    LNV_REQUIRE(lnv_platform_poll_event(p, &got) && got.type == LNV_EVENT_WINDOW_FOCUS_GAINED);
+    LNV_CHECK(!wa->text_input_active && p->active_text_input_window_id == 0u);
+
+    /* 6. Destroying active IME window mid-composition stops IME & drops queued events (zero UAF). */
+    LNV_CHECK_OK(lnv_platform_window_set_text_input(wa, true, lnv_rect(10.0f, 10.0f, 2.0f, 18.0f)));
+    ev = ev_of(LNV_EVENT_TEXT_EDITING, id_a);
+    ev.u.editing.text = "mid_destroy";
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    stops_a_before = spy.stop_calls_for_a;
+    lnv_platform_window_destroy(wa);
+    LNV_CHECK_EQ_U64(spy.stop_calls_for_a, stops_a_before + 1u);
+    LNV_CHECK_EQ_U64(p->active_text_input_window_id, 0u);
+    LNV_CHECK(!lnv_platform_poll_event(p, &got));
+
+    lnv_platform_window_destroy(wb);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    {
+        LnvAllocStats sf;
+        lnv_tracking_allocator_stats(&tr, &sf);
+        LNV_CHECK_EQ_U64(sf.live_bytes, 0u);
+    }
+    lnv_tracking_allocator_destroy(&tr);
+}
+
+typedef enum HostImeReentAction_ {
+    HOST_IME_ACT_NONE = 0,
+    HOST_IME_ACT_REENT_CALLS,
+    HOST_IME_ACT_DESTROY_TARGET,
+    HOST_IME_ACT_DESTROY_SELF
+} HostImeReentAction_;
+
+typedef struct HostImeReentSpy_ {
+    LnvPlatform *p;
+    LnvPlatformWindow **slot_a;
+    LnvPlatformWindow **slot_b;
+    uint32_t id_a;
+    uint32_t id_b;
+    HostImeReentAction_ action;
+    bool trigger_on_enable;
+    bool trigger_on_disable;
+    uint32_t trigger_wid;
+    int calls;
+    int reent_checks;
+    LnvResult nested_set_res;
+    bool nested_poll_ok;
+    bool nested_wait_ok;
+    bool nested_destroy_rejected;
+    LnvResult fail_stop_res;
+    uint32_t fail_stop_wid;
+    LnvResult fail_start_res;
+    uint32_t fail_start_wid;
+    int start_calls_for_b;
+} HostImeReentSpy_;
+
+static LnvResult host_ime_reent_set_text_input_(void *user, uint32_t wid, bool enabled, LnvRect caret)
+{
+    HostImeReentSpy_ *s = (HostImeReentSpy_ *)user;
+    LNV_UNUSED(caret);
+    s->calls++;
+    if (enabled && wid == s->id_b) s->start_calls_for_b++;
+
+    if (!enabled && s->fail_stop_res != LNV_OK && (s->fail_stop_wid == 0u || s->fail_stop_wid == wid)) {
+        return s->fail_stop_res;
+    }
+    if (enabled && s->fail_start_res != LNV_OK && (s->fail_start_wid == 0u || s->fail_start_wid == wid)) {
+        return s->fail_start_res;
+    }
+
+    if (s->action != HOST_IME_ACT_NONE &&
+        ((enabled && s->trigger_on_enable) || (!enabled && s->trigger_on_disable)) &&
+        (s->trigger_wid == 0u || s->trigger_wid == wid)) {
+        HostImeReentAction_ act = s->action;
+        s->action = HOST_IME_ACT_NONE;
+        if (act == HOST_IME_ACT_REENT_CALLS) {
+            LnvEvent ev;
+            const char *err = NULL;
+            LnvPlatformWindow *cur = (wid == s->id_a && s->slot_a != NULL) ? *s->slot_a
+                                     : ((wid == s->id_b && s->slot_b != NULL) ? *s->slot_b : NULL);
+            s->reent_checks++;
+            s->nested_set_res = cur != NULL
+                                    ? lnv_platform_window_set_text_input(cur, !enabled, lnv_rect(0.0f, 0.0f, 1.0f, 1.0f))
+                                    : LNV_ERR_INVALID_ARGUMENT;
+            s->nested_poll_ok = lnv_platform_poll_event(s->p, &ev);
+            s->nested_wait_ok = lnv_platform_wait_event(s->p, 0, &ev);
+            lnv_context_clear_error(s->p->ctx);
+            lnv_platform_destroy(s->p);
+            err = lnv_context_last_error(s->p->ctx);
+            s->nested_destroy_rejected = (err != NULL && strstr(err, "lnv_platform_destroy") != NULL);
+        } else if (act == HOST_IME_ACT_DESTROY_SELF) {
+            if (wid == s->id_a && s->slot_a != NULL && *s->slot_a != NULL) {
+                lnv_platform_window_destroy(*s->slot_a);
+                *s->slot_a = NULL;
+            } else if (wid == s->id_b && s->slot_b != NULL && *s->slot_b != NULL) {
+                lnv_platform_window_destroy(*s->slot_b);
+                *s->slot_b = NULL;
+            }
+        } else if (act == HOST_IME_ACT_DESTROY_TARGET) {
+            if (s->slot_b != NULL && *s->slot_b != NULL) {
+                lnv_platform_window_destroy(*s->slot_b);
+                *s->slot_b = NULL;
+            }
+        }
+    }
+    return LNV_OK;
+}
+
+static LnvPlatformWindow *make_host_ime_win_(LnvPlatform *p, uintptr_t handle)
+{
+    LnvPlatformWindowDesc wd = lnv_platform_window_desc_default();
+    LnvPlatformWindow *w = NULL;
+    wd.width = 320;
+    wd.height = 240;
+    wd.host_surface.kind = LNV_NATIVE_SURFACE_WIN32;
+    wd.host_surface.window = (void *)handle;
+    wd.host_scale = 1.0f;
+    if (lnv_platform_window_create(p, &wd, &w) != LNV_OK) return NULL;
+    return w;
+}
+
+/* Regression for PR #316 review item 1 (KI-182):
+ * Host set_text_input callbacks must guard against nested set_text_input / poll / wait /
+ * platform_destroy and defer window_destroy safely across enable, disable, and caret re-push. */
+static void test_host_ime_callback_reentrancy_and_destroy_safety(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    LnvPlatformWindow *wa = NULL, *wb = NULL;
+    LnvPlatformHostServices hs = lnv_platform_host_services_init();
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    HostImeReentSpy_ spy;
+    LnvEvent ev, got;
+
+    memset(&spy, 0, sizeof(spy));
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tr, NULL) == LNV_OK);
+    {
+        LnvContextDesc cd = lnv_context_desc_default();
+        cd.allocator = &tr.iface;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    }
+    hs.user = &spy;
+    hs.set_text_input = host_ime_reent_set_text_input_;
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    pd.host = &hs;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK && p != NULL);
+    spy.p = p;
+    spy.slot_a = &wa;
+    spy.slot_b = &wb;
+
+    wa = make_host_ime_win_(p, 0xC101u);
+    wb = make_host_ime_win_(p, 0xC102u);
+    spy.id_a = lnv_platform_window_id(wa);
+    spy.id_b = lnv_platform_window_id(wb);
+
+    /* 1. Nested re-entrancy guards during enable, caret re-push, and disable. */
+    spy.action = HOST_IME_ACT_REENT_CALLS;
+    spy.trigger_on_enable = true;
+    spy.trigger_on_disable = false;
+    spy.trigger_wid = spy.id_a;
+    LNV_CHECK_OK(lnv_platform_window_set_text_input(wa, true, lnv_rect(10.0f, 10.0f, 2.0f, 16.0f)));
+    LNV_CHECK_EQ_INT(spy.reent_checks, 1);
+    LNV_CHECK_EQ_INT(spy.nested_set_res, LNV_ERR_PRECONDITION);
+    LNV_CHECK(!spy.nested_poll_ok);
+    LNV_CHECK(!spy.nested_wait_ok);
+    LNV_CHECK(spy.nested_destroy_rejected);
+    LNV_CHECK(wa->text_input_active && p->active_text_input_window_id == spy.id_a);
+
+    /* Caret re-push on SCALE_CHANGED. */
+    spy.action = HOST_IME_ACT_REENT_CALLS;
+    spy.trigger_on_enable = true;
+    spy.trigger_on_disable = false;
+    spy.trigger_wid = spy.id_a;
+    ev = ev_of(LNV_EVENT_WINDOW_SCALE_CHANGED, spy.id_a);
+    ev.u.window.scale = 1.5f;
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    LNV_REQUIRE(lnv_platform_poll_event(p, &got) && got.type == LNV_EVENT_WINDOW_SCALE_CHANGED);
+    LNV_CHECK_EQ_INT(spy.reent_checks, 2);
+    LNV_CHECK_EQ_INT(spy.nested_set_res, LNV_ERR_PRECONDITION);
+    LNV_CHECK(!spy.nested_poll_ok && !spy.nested_wait_ok && spy.nested_destroy_rejected);
+
+    /* Explicit disable. */
+    spy.action = HOST_IME_ACT_REENT_CALLS;
+    spy.trigger_on_enable = false;
+    spy.trigger_on_disable = true;
+    spy.trigger_wid = spy.id_a;
+    LNV_CHECK_OK(lnv_platform_window_set_text_input(wa, false, lnv_rect(0.0f, 0.0f, 0.0f, 0.0f)));
+    LNV_CHECK_EQ_INT(spy.reent_checks, 3);
+    LNV_CHECK_EQ_INT(spy.nested_set_res, LNV_ERR_PRECONDITION);
+    LNV_CHECK(!spy.nested_poll_ok && !spy.nested_wait_ok && spy.nested_destroy_rejected);
+    LNV_CHECK(!wa->text_input_active && p->active_text_input_window_id == 0u);
+
+    /* 2. Destroying self during enable(B): deferred reap, returns PRECONDITION, active == 0. */
+    spy.action = HOST_IME_ACT_DESTROY_SELF;
+    spy.trigger_on_enable = true;
+    spy.trigger_on_disable = false;
+    spy.trigger_wid = spy.id_b;
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_text_input(wb, true, lnv_rect(5.0f, 5.0f, 2.0f, 16.0f)),
+                     LNV_ERR_PRECONDITION);
+    LNV_CHECK(wb == NULL);
+    LNV_CHECK_EQ_U64(p->active_text_input_window_id, 0u);
+    LNV_CHECK(lnv_platform_window_from_id(p, spy.id_b) == NULL);
+
+    /* 3. Switch A -> B where A's disable callback destroys target B: B must never be started. */
+    wb = make_host_ime_win_(p, 0xC103u);
+    spy.id_b = lnv_platform_window_id(wb);
+    LNV_CHECK_OK(lnv_platform_window_set_text_input(wa, true, lnv_rect(10.0f, 10.0f, 2.0f, 16.0f)));
+    spy.start_calls_for_b = 0;
+    spy.action = HOST_IME_ACT_DESTROY_TARGET;
+    spy.trigger_on_enable = false;
+    spy.trigger_on_disable = true;
+    spy.trigger_wid = spy.id_a;
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_text_input(wb, true, lnv_rect(20.0f, 20.0f, 2.0f, 16.0f)),
+                     LNV_ERR_PRECONDITION);
+    LNV_CHECK_EQ_INT(spy.start_calls_for_b, 0);
+    LNV_CHECK(wb == NULL && !wa->text_input_active && p->active_text_input_window_id == 0u);
+
+    /* 4. Switch A -> B where A's disable callback destroys A itself: A reaped cleanly, B succeeds. */
+    wb = make_host_ime_win_(p, 0xC104u);
+    spy.id_b = lnv_platform_window_id(wb);
+    LNV_CHECK_OK(lnv_platform_window_set_text_input(wa, true, lnv_rect(10.0f, 10.0f, 2.0f, 16.0f)));
+    spy.action = HOST_IME_ACT_DESTROY_SELF;
+    spy.trigger_on_enable = false;
+    spy.trigger_on_disable = true;
+    spy.trigger_wid = spy.id_a;
+    LNV_CHECK_OK(lnv_platform_window_set_text_input(wb, true, lnv_rect(20.0f, 20.0f, 2.0f, 16.0f)));
+    LNV_CHECK(wa == NULL && wb->text_input_active && p->active_text_input_window_id == spy.id_b);
+
+    /* 5. Destroying self during caret re-push (WINDOW_MOVED) and during explicit disable. */
+    spy.action = HOST_IME_ACT_DESTROY_SELF;
+    spy.trigger_on_enable = true;
+    spy.trigger_on_disable = false;
+    spy.trigger_wid = spy.id_b;
+    ev = ev_of(LNV_EVENT_WINDOW_MOVED, spy.id_b);
+    ev.u.window.x = 50;
+    ev.u.window.y = 60;
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    LNV_REQUIRE(lnv_platform_poll_event(p, &got) && got.type == LNV_EVENT_WINDOW_MOVED);
+    LNV_CHECK(wb == NULL && p->active_text_input_window_id == 0u);
+
+    wa = make_host_ime_win_(p, 0xC105u);
+    spy.id_a = lnv_platform_window_id(wa);
+    LNV_CHECK_OK(lnv_platform_window_set_text_input(wa, true, lnv_rect(10.0f, 10.0f, 2.0f, 16.0f)));
+    spy.action = HOST_IME_ACT_DESTROY_SELF;
+    spy.trigger_on_enable = false;
+    spy.trigger_on_disable = true;
+    spy.trigger_wid = spy.id_a;
+    LNV_CHECK_OK(lnv_platform_window_set_text_input(wa, false, lnv_rect(0.0f, 0.0f, 0.0f, 0.0f)));
+    LNV_CHECK(wa == NULL && p->active_text_input_window_id == 0u);
+
+    /* 6. Destroying self re-entrantly inside window_destroy's own IME stop callback (no double-free). */
+    wa = make_host_ime_win_(p, 0xC106u);
+    spy.id_a = lnv_platform_window_id(wa);
+    LNV_CHECK_OK(lnv_platform_window_set_text_input(wa, true, lnv_rect(10.0f, 10.0f, 2.0f, 16.0f)));
+    spy.action = HOST_IME_ACT_DESTROY_SELF;
+    spy.trigger_on_enable = false;
+    spy.trigger_on_disable = true;
+    spy.trigger_wid = spy.id_a;
+    lnv_platform_window_destroy(wa);
+    wa = NULL;
+    LNV_CHECK_EQ_U64(p->active_text_input_window_id, 0u);
+
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    {
+        LnvAllocStats sf;
+        lnv_tracking_allocator_stats(&tr, &sf);
+        LNV_CHECK_EQ_U64(sf.live_bytes, 0u);
+    }
+    lnv_tracking_allocator_destroy(&tr);
+}
+
+/* Regression for PR #316 review item 2 (KI-182):
+ * Explicit IME switch must propagate A-stop failure (without starting B) and B-start failure,
+ * keeping retryable state; automatic FOCUS_LOST/destroy must log error and still force teardown. */
+static void test_host_ime_backend_failure_propagation_and_retry(void)
+{
+    LnvTrackingAllocator tr;
+    LnvContext *ctx = NULL;
+    LnvPlatform *p = NULL;
+    LnvPlatformWindow *wa = NULL, *wb = NULL;
+    LnvPlatformHostServices hs = lnv_platform_host_services_init();
+    LnvPlatformDesc pd = lnv_platform_desc_default();
+    HostImeReentSpy_ spy;
+    LnvEvent ev, got;
+    uint64_t ep_a;
+
+    memset(&spy, 0, sizeof(spy));
+    LNV_REQUIRE(lnv_tracking_allocator_init(&tr, NULL) == LNV_OK);
+    {
+        LnvContextDesc cd = lnv_context_desc_default();
+        cd.allocator = &tr.iface;
+        LNV_REQUIRE(lnv_context_create(&cd, &ctx) == LNV_OK);
+    }
+    hs.user = &spy;
+    hs.set_text_input = host_ime_reent_set_text_input_;
+    pd.backend = LNV_PLATFORM_BACKEND_HOST;
+    pd.host = &hs;
+    LNV_REQUIRE(lnv_platform_create(ctx, &pd, &p) == LNV_OK && p != NULL);
+    spy.p = p;
+    wa = make_host_ime_win_(p, 0xC201u);
+    wb = make_host_ime_win_(p, 0xC202u);
+    spy.id_a = lnv_platform_window_id(wa);
+    spy.id_b = lnv_platform_window_id(wb);
+
+    /* 1. A-stop fails during explicit switch A -> B: propagate error, NEVER start B, A stays active. */
+    LNV_CHECK_OK(lnv_platform_window_set_text_input(wa, true, lnv_rect(10.0f, 10.0f, 2.0f, 16.0f)));
+    ep_a = wa->text_input_epoch;
+    spy.start_calls_for_b = 0;
+    spy.fail_stop_res = LNV_ERR_IO;
+    spy.fail_stop_wid = spy.id_a;
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_text_input(wb, true, lnv_rect(20.0f, 20.0f, 2.0f, 16.0f)), LNV_ERR_IO);
+    LNV_CHECK_EQ_INT(spy.start_calls_for_b, 0);
+    LNV_CHECK(wa->text_input_active && wa->text_input_epoch == ep_a);
+    LNV_CHECK(!wb->text_input_active && p->active_text_input_window_id == spy.id_a);
+
+    /* Retry explicit disable(A) failing keeps A active & retryable. */
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_text_input(wa, false, lnv_rect(0.0f, 0.0f, 0.0f, 0.0f)), LNV_ERR_IO);
+    LNV_CHECK(wa->text_input_active && p->active_text_input_window_id == spy.id_a);
+
+    /* 2. A-stop succeeds, B-start fails: A is cleanly closed, B stays inactive, retry starts B. */
+    spy.fail_stop_res = LNV_OK;
+    spy.fail_start_res = LNV_ERR_IO;
+    spy.fail_start_wid = spy.id_b;
+    LNV_CHECK_EQ_INT(lnv_platform_window_set_text_input(wb, true, lnv_rect(20.0f, 20.0f, 2.0f, 16.0f)), LNV_ERR_IO);
+    LNV_CHECK(!wa->text_input_active && wa->text_input_epoch > ep_a);
+    LNV_CHECK(!wb->text_input_active && p->active_text_input_window_id == 0u);
+
+    spy.fail_start_res = LNV_OK;
+    LNV_CHECK_OK(lnv_platform_window_set_text_input(wb, true, lnv_rect(20.0f, 20.0f, 2.0f, 16.0f)));
+    LNV_CHECK(wb->text_input_active && p->active_text_input_window_id == spy.id_b);
+
+    /* 3. Automatic FOCUS_LOST when backend stop fails: forces logical teardown & drops stale events. */
+    spy.fail_stop_res = LNV_ERR_IO;
+    spy.fail_stop_wid = spy.id_b;
+    ev = ev_of(LNV_EVENT_WINDOW_FOCUS_LOST, spy.id_b);
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    ev = ev_of(LNV_EVENT_TEXT_INPUT, spy.id_b);
+    ev.u.text.text = "stale_after_fail";
+    LNV_CHECK_OK(lnv_platform_push_event(p, &ev));
+    LNV_REQUIRE(lnv_platform_poll_event(p, &got) && got.type == LNV_EVENT_WINDOW_FOCUS_LOST);
+    LNV_CHECK(!wb->text_input_active && p->active_text_input_window_id == 0u);
+    LNV_CHECK(!lnv_platform_poll_event(p, &got));
+
+    /* 4. Window destroy when backend stop fails: still forces logical teardown cleanly. */
+    spy.fail_stop_res = LNV_OK;
+    LNV_CHECK_OK(lnv_platform_window_set_text_input(wa, true, lnv_rect(10.0f, 10.0f, 2.0f, 16.0f)));
+    spy.fail_stop_res = LNV_ERR_IO;
+    spy.fail_stop_wid = spy.id_a;
+    lnv_platform_window_destroy(wa);
+    LNV_CHECK_EQ_U64(p->active_text_input_window_id, 0u);
+
+    lnv_platform_window_destroy(wb);
+    lnv_platform_destroy(p);
+    lnv_context_destroy(ctx);
+    {
+        LnvAllocStats sf;
+        lnv_tracking_allocator_stats(&tr, &sf);
+        LNV_CHECK_EQ_U64(sf.live_bytes, 0u);
+    }
+    lnv_tracking_allocator_destroy(&tr);
+}
+
 LNV_TEST_SUITE(platform_host) = {
     {"platform.host.basics", test_host_basics},
     {"platform.host.events", test_host_events},
@@ -1543,5 +2112,8 @@ LNV_TEST_SUITE(platform_host) = {
     {"platform.host.caps_ex_and_window_metadata", test_host_caps_ex_and_window_metadata},
     {"platform.host.parent_destroy_detach_failure_safety", test_host_parent_destroy_detach_failure_safety},
     {"platform.host.deep_chain_and_reparent_detach_failure", test_host_deep_chain_and_reparent_detach_failure},
+    {"platform.host.cross_window_ime_coordination", test_host_cross_window_ime_coordination},
+    {"platform.host.ime_callback_reentrancy_and_destroy_safety", test_host_ime_callback_reentrancy_and_destroy_safety},
+    {"platform.host.ime_backend_failure_propagation_and_retry", test_host_ime_backend_failure_propagation_and_retry},
 };
 LNV_TEST_SUITE_COUNT(platform_host);

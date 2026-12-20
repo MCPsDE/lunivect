@@ -334,6 +334,10 @@ typedef struct LnvUiQueuedEvent_ {
     uint32_t str_offset;
     uint32_t str_len;
     bool has_str;
+    bool native_text_session;   /* true when enqueued via LnvApp/Platform native boundary (KI-182) */
+    bool queued_vp_had_focus;   /* true when focused_node belonged to `viewport` at enqueue time */
+    uint64_t ime_session_gen;   /* snapshot of LnvUi::ime_session_gen at enqueue time */
+    LnvNode expected_focus;     /* snapshot of LnvUi::focused_node at enqueue time */
 } LnvUiQueuedEvent_;
 
 typedef struct LnvUiTimerEntry_ {
@@ -400,6 +404,10 @@ typedef struct LnvUiViewport_ {
     uint64_t host_win_id;
     bool has_host_win;
     bool ime_active;
+    bool ime_wanted;
+    bool window_focused;
+    LnvNode ime_node;
+    LnvRect ime_caret_local;
 } LnvUiViewport_;
 
 typedef struct LnvUiViewportStaged_ {
@@ -513,6 +521,11 @@ struct LnvUi {
     LnvViewportId active_viewport;
     LnvNode main_last_focused;
     bool main_ime_active;
+    bool main_ime_wanted;
+    bool main_window_focused;
+    LnvNode main_ime_node;
+    LnvRect main_ime_caret_local;
+    uint64_t ime_session_gen;    /* bumped on focus/viewport/IME-close transitions (KI-182) */
     bool ui_destroying;
     LnvViewportId in_event_viewport;
     bool has_in_event_viewport;
@@ -703,6 +716,7 @@ void lnv_ui_viewport_finalize_detached_(LnvUi *ui, const LnvUiViewportDetached_ 
 LNV_EXTERN_C_BEGIN
 bool lnv_ui_is_in_callback_for_app_(const LnvUi *ui);
 void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float x_dip, float y_dip);
+LnvResult lnv_ui_push_native_event_viewport_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event);
 LNV_EXTERN_C_END
 LnvUiViewport_ *lnv_ui_viewport_find_(LnvUi *ui, LnvViewportId viewport);
 const LnvUiViewport_ *lnv_ui_viewport_find_const_(const LnvUi *ui, LnvViewportId viewport);
