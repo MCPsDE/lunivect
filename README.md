@@ -10,32 +10,60 @@ Cross-platform Native Graphics &amp; Multimedia Framework</p>
 
 ---
 
-> **Status: Phase 4S (1.0 stabilization).** All Phase 1–4 development modules are implemented and tested in CI
-> across Windows x64 (D3D11/Vulkan), Linux x64 (Vulkan, X11/Wayland), macOS arm64 (Metal, Core Text),
-> and Android arm64 cross-builds: Core, Image, Platform, GPU, Render2D, Text, Animation, UI (20 built-in
-> widgets + Windows UIA), Layout (`.lnvl` / `.lnvlb` / `layoutc` / `lnvl-ls`), App, Audio (playback, DSP,
-> clock sync), plus `@stability experimental` Media (audio/video/subtitles) and Game2D.
-> See [docs/status/feature-matrix.md](docs/status/feature-matrix.md) and [specs/1.0-stable-scope.md](specs/1.0-stable-scope.md).
+> **Status: Phase 5 (`in progress`) &amp; Phase 6 core (`done (CI)`) toward 1.0.**
+> Phase 1–4S and Phase 6 core (`D3D12`, GPU 3D/compute extensions, `Render3D`, `Scene3D`, `Ext::ModelImport`) are
+> implemented and tested in CI across Windows x64 (D3D11/D3D12/Vulkan), Linux x64 (Vulkan, X11/Wayland),
+> macOS arm64 (Metal, Core Text), and Android arm64 cross-builds.
+> See [docs/status/feature-matrix.md](docs/status/feature-matrix.md), [ROADMAP.md](ROADMAP.md), and [TASKS.md](TASKS.md).
 
 ## What Lunivect is
 
-A modular native graphics and multimedia framework written in C17 (and clean C++17) with a frozen C ABI:
+A modular native graphics, UI, 3D, and multimedia framework written in C17 (and clean C++17) with a versioned C ABI:
 
-- **Standalone** — build complete native desktop applications (windows, retained-mode UI, themes, declarative `.lnvl` layouts, LSP tooling).
-- **Embedded** — drop `Render2D` or the full `UI` into an existing D3D11, Vulkan, or Metal program, Dear ImGui style, without taking over its window, message loop, threads, or GPU device.
+- **Standalone** — build native desktop applications and tool/IDE workspaces (retained-mode UI, themes, declarative `.lnvl` layouts, LSP tooling).
+- **Embedded** — drop `Render2D` or the full `UI` into an existing D3D11, D3D12, Vulkan, or Metal program without taking over its window, message loop, threads, or GPU device.
 - **Multimedia first** — audio, media, and display clocks are mapped explicitly (`LnvClockMap`), so UI animation, rhythm games, and A/V playback stay in sync.
-- **AI-native, correctness first** — one metadata source generates headers, schemas, widget docs, `SKILL.md`, `llms.txt`, and compiler checks so AI assistants build real native apps instead of web pages in a window.
+- **AI-native, correctness first** — one metadata source generates headers, schemas, widget docs, `SKILL.md`, `llms.txt`, and compiler checks so AI assistants build native apps instead of web pages in a window.
+
+## Implemented vs. In Progress / Not Started
+
+Counts and statuses below are derived from [metadata/widgets/](metadata/widgets/), [docs/api/reference/README.md](docs/api/reference/README.md), and [docs/status/feature-matrix.md](docs/status/feature-matrix.md):
+
+### Implemented (`done (CI)`)
+
+- **Core, Image, Platform & App** — allocators, generational handles, job executor, clocks, sandboxed FS, PNG/JPEG decode (Wuffs), SDL3 & Host platform backends, multi-window metadata/mixed-DPI coordinates, cross-window IME coordination, frame loop & device-loss recovery.
+- **GPU & 3D (`Phase 6` core)** — **D3D11**, **D3D12** (SM 6.0 DXIL, D3D12MA, `gpu_d3d12.h` embedding), **Vulkan**, and **Metal** backends with depth/stencil, MSAA resolve, cubemaps, `2D_ARRAY` render targets, compute & indirect draw; **Render3D** (PBR, IBL, CSM shadows, GPU skinning & morph targets, Bloom/FXAA post-processing, 3D particles, custom 3D shaders), **Scene3D** (hierarchy & clip blending), and **Ext::ModelImport** (glTF 2.0 via `cgltf` + OBJ/MTL with fuzzers).
+- **Render2D, Text & Animation** — batched 2D primitives, gradients, shadows, vector paths, custom 2D shaders; multi-script shaping/layout (HarfBuzz, FreeType, SheenBidi, libunibreak, DirectWrite / Core Text / fontconfig, COLRv1 color emoji); easings, springs, and Storyboard timelines.
+- **UI & Layout — 39 concrete built-in widgets (41 metadata classes incl. abstract `Node` and `Control`)**:
+  - *Layout (8)*: `Absolute`, `Column`, `Dock`, `Grid`, `Row`, `ScrollView`, `SplitView`, `Stack`
+  - *Basic & Input (10)*: `Button`, `CheckBox`, `ComboBox`, `MenuItem`, `RadioButton`, `Slider`, `SpinBox`, `Switch`, `TextArea`, `TextField`
+  - *Display (10)*: `Canvas`, `Icon`, `Image`, `MenuSeparator`, `ProgressBar`, `RichText`, `Text`, `Toast`, `Tooltip`, `VideoView`
+  - *Containers (7)*: `Dialog`, `DockSpace` (layout tree, JSON serialization, floating windows — cross-window drag tear-off/dock-back `in progress`), `Menu`, `Panel`, `Root`, `TabView`, `Window`
+  - *Virtualized Data & Inspector (4)*: `ListView` (1M-row virtualized), `TableView` (1M-row virtualized with background-thread sorting), `TreeView` (100k-node virtualized), `PropertyGrid`
+  - Dark / Light / High-Contrast built-in themes, Windows UIA (including `ITextProvider` / `ITextRangeProvider` rich text), and declarative Layout v1 (`.lnvl` / `.lnvlb` / `layoutc` / `lnvl-ls` LSP).
+- **Audio, Media & Game2D** — playback, `BITPERFECT` path, DSP (EQ, limiter, Signalsmith Stretch, FFT, BPM), audio/video decoding (Windows MF / macOS VideoToolbox zero-copy, `dav1d`, SRT/WebVTT subtitles), and `Game2D` (`.lnvpak`, fixed-step loop, tilemaps, particles).
+
+### Not Yet Finished (`in progress` / `not started` before 1.0)
+
+- **Desktop workbench controls & infra (`RFC-0028`)**: `MenuBar`, `ToolBar`, `StatusBar`, `CommandPalette`, two-chord keybindings, document undo stack, layered settings store, and document tab dirty/pin/MRU switching (`not started`).
+- **Desktop platform completion (`T5-PLAT-01`) & `DockSpace` completion (`T5-UI-07`)**: macOS native global `NSMenu`, BMP clipboard, outgoing OS drag-and-drop, system tray, OS preferences/locale, `DockSpace` cross-window drag tear-off/dock-back & floating `HWND` UIA (`in progress` / `not started`).
+- **Inspector, Pro Extensions & Validation Apps**: `Lunivect::Inspect`, extension widgets (`CodeEditor`, `TerminalView`, `HexView`, `DisassemblyView`, `GraphView`, `NodeEditor`, etc.), `Viewport3D` / `apps/model-viewer`, and `apps/binary-viewer` (`not started`).
+- **Phase 7 (Compatibility & Mobile)**: OpenGL ES 3.0 / desktop OpenGL 3.3 backend (`ADR-0020` / `RFC-0027` accepted, implementation `not started`), Android (`GameActivity`) & iOS (`UIKit`) mobile platform layers, multi-touch gestures, non-Windows accessibility bridges (macOS/iOS/Android), and Windows ARM64 (`not started`).
+- **Phase R (1.0 Release)**: full 1.0 API/ABI freeze across new modules, full fuzz/security closure, and hardware/interactive acceptance (`not started`).
 
 ## 中文简介
 
-Lunivect 是跨平台原生图形与多媒体开发框架：C17 实现、稳定 C ABI 接口、模块化可裁剪；既能开发独立桌面原生应用，也能像 Dear ImGui 一样嵌入既有 D3D11 / Vulkan / Metal 程序。当前处于 **Phase 4S（1.0 稳定化阶段）**：Core、Image、Platform、GPU（D3D11/Vulkan/Metal）、Render2D、Text（多脚本 + 彩色 Emoji + DirectWrite/Core Text/fontconfig）、Animation、UI（20 种控件 + Windows UIA）、Layout（`.lnvl`/`.lnvlb`/`layoutc`/`lnvl-ls`）、App、Audio 及试验性 Media / Game2D 均已实现并接入三桌面 CI。详见证照与状态矩阵：[docs/status/feature-matrix.md](docs/status/feature-matrix.md)。
+Lunivect 是跨平台原生图形、界面、3D 与多媒体开发框架：C17 实现（兼容 C++17）、版本化 C ABI、模块化可裁剪；既能开发独立桌面工具/IDE 应用，也能嵌入既有 D3D11 / D3D12 / Vulkan / Metal 程序。当前处于 **Phase 5 开发中、Phase 6 核心已接入 CI**：
+
+- **已有（`done (CI)`）**：Core、Image、Platform、App、GPU（D3D11 / **D3D12** / Vulkan / Metal，含深度/MSAA/Cube/计算/间接绘制）、Render2D、**Render3D / Scene3D / Ext::ModelImport（glTF 2.0 + OBJ）**、Text（多脚本 + COLRv1 彩色 Emoji）、Animation、Layout（`.lnvl`/`.lnvlb`/`layoutc`/`lnvl-ls`）、Audio、Media、Game2D，以及 UI **39 个实体内置控件**（`metadata/widgets/` 共 41 个类，含抽象基类 `Node`/`Control`；包含 100 万行虚拟化与后台排序 `TableView`、10 万节点 `TreeView`、`PropertyGrid`、`DockSpace`［布局树/序列化/浮动窗落地中］、`TextArea`、`ComboBox`、`SpinBox`、`RichText`、`Toast` 与 Windows UIA 富文本）。
+- **未完成（`in progress` / `not started`）**：工作台控件与基础设施（`RFC-0028`：`MenuBar`/`ToolBar`/`StatusBar`/`CommandPalette`/键位/撤销栈/设置存储）、macOS 原生全局菜单（`NSMenu`）与其余桌面集成、`Lunivect::Inspect`、扩展专业控件与验证应用、**OpenGL ES 3.0 / 桌面 GL 3.3 后端**、**Android/iOS 移动端适配**、非 Windows 无障碍桥与 Windows ARM64。详见 [docs/status/feature-matrix.md](docs/status/feature-matrix.md)。
 
 ## Where to start
 
 | You want to… | Read |
 |---|---|
 | Learn Lunivect 1.0 step by step | [docs/guides/README.md](docs/guides/README.md) |
-| Browse the generated C API reference (14 modules) | [docs/api/reference/README.md](docs/api/reference/README.md) |
+| Browse the generated C API reference (16 modules) | [docs/api/reference/README.md](docs/api/reference/README.md) |
 | Upgrade from 0.x to 1.0 | [docs/migration/0.x-to-1.0.md](docs/migration/0.x-to-1.0.md) |
 | Use Lunivect with an AI coding assistant | [SKILL.md](SKILL.md) · [llms.txt](llms.txt) · [llms-full.txt](llms-full.txt) |
 | Understand the architecture & 1.0 stable scope | [ARCHITECTURE.md](ARCHITECTURE.md) · [specs/1.0-stable-scope.md](specs/1.0-stable-scope.md) |
