@@ -1059,11 +1059,61 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, LnvViewportId viewport, c
     ui->has_in_event_viewport = true;
 
     switch (ev->type) {
-    case LNV_EVENT_WINDOW_FOCUS_GAINED:
+    case LNV_EVENT_WINDOW_FOCUS_GAINED: {
+        bool vp_focused = false;
+        bool vp_ime_active = false;
+        bool vp_ime_wanted = false;
+        LnvNode wanted_node = {0u};
+        LnvRect wanted_caret = lnv_rect(0.0f, 0.0f, 0.0f, 0.0f);
+        if (viewport == LNV_VIEWPORT_MAIN) {
+            ui->main_window_focused = true;
+        } else {
+            LnvUiViewport_ *slot = lnv_ui_viewport_find_(ui, viewport);
+            if (slot != NULL) slot->window_focused = true;
+        }
         (void)lnv_ui_set_active_viewport(ui, viewport);
+        /* Restore OS IME when a window regains focus and its already-focused text control still
+         * wants IME (RFC-0026 §2.3, KI-182), without emitting spurious LNV_UI_EVENT_FOCUS_GAINED
+         * and without stealing focus when unfocused or focused on a non-text widget. */
+        if (viewport == LNV_VIEWPORT_MAIN) {
+            vp_focused = ui->main_window_focused;
+            vp_ime_active = ui->main_ime_active;
+            vp_ime_wanted = ui->main_ime_wanted;
+            wanted_node = ui->main_ime_node;
+            wanted_caret = ui->main_ime_caret_local;
+        } else {
+            const LnvUiViewport_ *slot = lnv_ui_viewport_find_const_(ui, viewport);
+            if (slot != NULL) {
+                vp_focused = slot->window_focused;
+                vp_ime_active = slot->ime_active;
+                vp_ime_wanted = slot->ime_wanted;
+                wanted_node = slot->ime_node;
+                wanted_caret = slot->ime_caret_local;
+            }
+        }
+        if (vp_focused && !vp_ime_active && vp_ime_wanted &&
+            ui->focused_node.id != 0u && wanted_node.id == ui->focused_node.id &&
+            lnv_ui_node_viewport_(ui, ui->focused_node) == viewport) {
+            const LnvUiNode_ *fn = lnv_ui_get_node_(ui, ui->focused_node);
+            if (fn != NULL && lnv_uiev_node_is_focusable_(ui, fn)) {
+                LnvRect wb = lnv_node_window_bounds(ui, ui->focused_node);
+                LnvRect vp_caret = wanted_caret;
+                vp_caret.x += wb.x;
+                vp_caret.y += wb.y;
+                lnv_ui_viewport_set_ime_state_(ui, viewport, true, vp_caret);
+            }
+        }
         break;
+    }
     case LNV_EVENT_WINDOW_FOCUS_LOST: {
         uint32_t i;
+        bool vp_ime_active = false;
+        if (viewport == LNV_VIEWPORT_MAIN) {
+            ui->main_window_focused = false;
+        } else {
+            LnvUiViewport_ *slot = lnv_ui_viewport_find_(ui, viewport);
+            if (slot != NULL) slot->window_focused = false;
+        }
         for (i = 0u; i < LNV_UI_MAX_ACTIVE_POINTERS; ++i) {
             if (ui->pointers[i].active && ui->pointers[i].viewport == viewport) {
                 LnvNode cap = ui->pointers[i].capture_node;
@@ -1087,6 +1137,30 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, LnvViewportId viewport, c
         }
         if (ui->hovered_node.id != 0u && lnv_ui_node_viewport_(ui, ui->hovered_node) == viewport) {
             lnv_uiev_update_hover_(ui, lnv_uiev_null_node_(), ev->timestamp_ns, lnv_vec2(0.0f, 0.0f), ev);
+        }
+        /* Clear any uncommitted IME preedit on the focused node in this viewport while keeping
+         * logical focus and ime_wanted so regaining window focus restores IME cleanly (KI-182). */
+        if (ui->focused_node.id != 0u && lnv_ui_node_viewport_(ui, ui->focused_node) == viewport) {
+            LnvEvent clear_pre;
+            memset(&clear_pre, 0, sizeof(clear_pre));
+            clear_pre.type = LNV_EVENT_TEXT_EDITING;
+            clear_pre.window_id = ev->window_id;
+            clear_pre.timestamp_ns = ev->timestamp_ns;
+            clear_pre.u.editing.text = "";
+            clear_pre.u.editing.cursor = 0;
+            clear_pre.u.editing.selection_length = 0;
+            (void)lnv_uiev_dispatch_internal_(ui, ui->focused_node, LNV_UI_EVENT_TEXT_EDITING,
+                                              LNV_ROUTING_TUNNEL_BUBBLE, ev->timestamp_ns, false,
+                                              lnv_vec2(0.0f, 0.0f), &clear_pre, NULL);
+        }
+        if (viewport == LNV_VIEWPORT_MAIN) {
+            vp_ime_active = ui->main_ime_active;
+        } else {
+            const LnvUiViewport_ *slot = lnv_ui_viewport_find_const_(ui, viewport);
+            vp_ime_active = (slot != NULL && slot->ime_active);
+        }
+        if (vp_ime_active) {
+            lnv_ui_viewport_set_ime_state_(ui, viewport, false, lnv_rect(0.0f, 0.0f, 0.0f, 0.0f));
         }
         break;
     }
@@ -1337,14 +1411,18 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, LnvViewportId viewport, c
     }
 
     case LNV_EVENT_TEXT_INPUT: {
-        LnvNode target = ui->focused_node.id != 0u ? ui->focused_node : lnv_ui_viewport_root_(ui, ui->active_viewport);
+        LnvNode target = (ui->focused_node.id != 0u && lnv_ui_node_viewport_(ui, ui->focused_node) == viewport)
+                             ? ui->focused_node
+                             : lnv_ui_viewport_root_(ui, viewport);
         (void)lnv_uiev_dispatch_internal_(ui, target, LNV_UI_EVENT_TEXT_INPUT, LNV_ROUTING_TUNNEL_BUBBLE,
                                           ev->timestamp_ns, false, lnv_vec2(0.0f, 0.0f), ev, NULL);
         break;
     }
 
     case LNV_EVENT_TEXT_EDITING: {
-        LnvNode target = ui->focused_node.id != 0u ? ui->focused_node : lnv_ui_viewport_root_(ui, ui->active_viewport);
+        LnvNode target = (ui->focused_node.id != 0u && lnv_ui_node_viewport_(ui, ui->focused_node) == viewport)
+                             ? ui->focused_node
+                             : lnv_ui_viewport_root_(ui, viewport);
         (void)lnv_uiev_dispatch_internal_(ui, target, LNV_UI_EVENT_TEXT_EDITING, LNV_ROUTING_TUNNEL_BUBBLE,
                                           ev->timestamp_ns, false, lnv_vec2(0.0f, 0.0f), ev, NULL);
         break;
@@ -1536,6 +1614,16 @@ void lnv_uiev_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n)
         }
     }
     if (ui->focused_node.id == n->self_handle.id) ui->focused_node.id = 0u;
+    if (ui->main_ime_node.id == n->self_handle.id) {
+        ui->main_ime_wanted = false;
+        ui->main_ime_node.id = 0u;
+    }
+    for (i = 0u; i < LNV_UI_MAX_VIEWPORTS; ++i) {
+        if (ui->viewports[i].active && ui->viewports[i].ime_node.id == n->self_handle.id) {
+            ui->viewports[i].ime_wanted = false;
+            ui->viewports[i].ime_node.id = 0u;
+        }
+    }
     if (ui->hovered_node.id == n->self_handle.id) ui->hovered_node.id = 0u;
     if (ui->tooltip_target.id == n->self_handle.id) lnv_uiev_hide_tooltip_(ui);
     if (ui->tooltip_node.id == n->self_handle.id) {
@@ -2120,10 +2208,36 @@ void lnv_widget_set_text_input(const LnvWidgetSelf *self, bool enabled, LnvRect 
 {
     LnvRect vp_caret = caret;
     LnvViewportId vp;
+    bool vp_focused = true;
     if (self == NULL || self->ui == NULL) return;
     if (lnv_context_check_thread(self->ui->ctx) != LNV_OK) return;
     vp = lnv_ui_node_viewport_(self->ui, self->node);
+    if (vp == LNV_VIEWPORT_MAIN) {
+        vp_focused = self->ui->main_window_focused;
+        if (enabled) {
+            self->ui->main_ime_wanted = true;
+            self->ui->main_ime_node = self->node;
+            self->ui->main_ime_caret_local = caret;
+        } else if (!self->ui->main_ime_wanted || self->ui->main_ime_node.id == self->node.id) {
+            self->ui->main_ime_wanted = false;
+            self->ui->main_ime_node.id = 0u;
+        }
+    } else {
+        LnvUiViewport_ *slot = lnv_ui_viewport_find_(self->ui, vp);
+        if (slot != NULL) {
+            vp_focused = slot->window_focused;
+            if (enabled) {
+                slot->ime_wanted = true;
+                slot->ime_node = self->node;
+                slot->ime_caret_local = caret;
+            } else if (!slot->ime_wanted || slot->ime_node.id == self->node.id) {
+                slot->ime_wanted = false;
+                slot->ime_node.id = 0u;
+            }
+        }
+    }
     if (enabled) {
+        if (!vp_focused) return;
         LnvRect wb = lnv_node_window_bounds(self->ui, self->node);
         vp_caret.x += wb.x;
         vp_caret.y += wb.y;
@@ -2205,6 +2319,18 @@ LnvResult lnv_node_focus(LnvUi *ui, LnvNode node, LnvFocusReason reason)
                 lnv_uiev_set_managed_state_(ui, on, LNV_STATE_FOCUSED | LNV_STATE_FOCUS_VISIBLE, false);
                 (void)lnv_uiev_dispatch_internal_(ui, old_h, LNV_UI_EVENT_FOCUS_LOST, LNV_ROUTING_DIRECT, 0, false,
                                                   lnv_vec2(0.0f, 0.0f), NULL, &fa);
+            }
+            if (old_vp == LNV_VIEWPORT_MAIN) {
+                if (ui->main_ime_node.id == old_h.id) {
+                    ui->main_ime_wanted = false;
+                    ui->main_ime_node.id = 0u;
+                }
+            } else {
+                LnvUiViewport_ *os = lnv_ui_viewport_find_(ui, old_vp);
+                if (os != NULL && os->ime_node.id == old_h.id) {
+                    os->ime_wanted = false;
+                    os->ime_node.id = 0u;
+                }
             }
             /* If focus left an editable control or moved across viewports and IME was still active on old_vp,
                ensure IME is turned off cleanly (RFC-0023 §2.7.1 #5). */

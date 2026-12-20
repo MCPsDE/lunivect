@@ -395,6 +395,10 @@ typedef struct LnvUiViewport_ {
     uint64_t host_win_id;
     bool has_host_win;
     bool ime_active;
+    bool ime_wanted;
+    bool window_focused;
+    LnvNode ime_node;
+    LnvRect ime_caret_local;
 } LnvUiViewport_;
 
 /* ==== LnvUi Object =========================================================================== */
@@ -487,6 +491,10 @@ struct LnvUi {
     LnvViewportId active_viewport;
     LnvNode main_last_focused;
     bool main_ime_active;
+    bool main_ime_wanted;
+    bool main_window_focused;
+    LnvNode main_ime_node;
+    LnvRect main_ime_caret_local;
     bool ui_destroying;
     LnvViewportId in_event_viewport;
     bool has_in_event_viewport;

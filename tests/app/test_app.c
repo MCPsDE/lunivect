@@ -1435,6 +1435,251 @@ static void test_window_create_oom(void)
     fx_destroy_tracked_(&f, &tr);
 }
 
+typedef struct ImeFocusSpy_ {
+    int focus_gained_count;
+    int empty_preedit_count;
+    int non_empty_preedit_count;
+} ImeFocusSpy_;
+
+static void ime_focus_spy_cb_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    ImeFocusSpy_ *s = (ImeFocusSpy_ *)user;
+    LNV_UNUSED(ui);
+    if (ev->type == LNV_UI_EVENT_FOCUS_GAINED) {
+        s->focus_gained_count++;
+    } else if (ev->type == LNV_UI_EVENT_TEXT_EDITING && ev->input != NULL) {
+        const char *t = ev->input->u.editing.text;
+        if (t == NULL || t[0] == '\0') s->empty_preedit_count++;
+        else s->non_empty_preedit_count++;
+    }
+}
+
+static bool app_text_field_equals_(LnvUi *ui, LnvNode tf, const char *expected)
+{
+    LnvValue v;
+    memset(&v, 0, sizeof(v));
+    if (lnv_node_get(ui, tf, LNV_PROP_TEXT, &v) != LNV_OK) return false;
+    if (v.type != LNV_VALUE_STRING) return false;
+    if (expected == NULL || expected[0] == '\0') return v.u.str.len == 0u;
+    return v.u.str.len == strlen(expected) && memcmp(v.u.str.ptr, expected, v.u.str.len) == 0;
+}
+
+static LnvEvent app_ime_ev_(LnvEventType type, uint32_t wid)
+{
+    LnvEvent e;
+    memset(&e, 0, sizeof(e));
+    e.type = type;
+    e.window_id = wid;
+    return e;
+}
+
+/* Regression for PR #316 review item 3 (KI-182):
+ * Real App + Platform + UI + TextField event chain without manually calling set_text_input(true):
+ * 1. Same window FOCUS_LOST clears old preedit and closes OS IME; FOCUS_GAINED restores IME
+ *    without emitting spurious LNV_UI_EVENT_FOCUS_GAINED so subsequent text commits succeed.
+ * 2. Rapidly switching between two independent LnvUi windows (A <-> B) restores each window's
+ *    focused TextField IME cleanly with zero cross-bleed and old preedit cleared.
+ * 3. Unfocused window or window focused on a non-text Button never steals focus or enables IME. */
+static void test_cross_window_ime_focus_recovery(void)
+{
+    LnvTrackingAllocator tr;
+    AppFx f;
+    LnvWindowDesc wd = lnv_window_desc_default();
+    LnvWindow *wa = NULL, *wb = NULL, *wc = NULL;
+    LnvUi *uia = NULL, *uib = NULL, *uic = NULL;
+    LnvNode tfa = {0u}, tfb = {0u}, btnc = {0u};
+    ImeFocusSpy_ spya, spyb;
+    LnvPlatform *plat;
+    uint32_t ida, idb, idc;
+    LnvEvent ev;
+    int fg_a_before, fg_b_before, empty_a_before, empty_b_before;
+
+    memset(&spya, 0, sizeof(spya));
+    memset(&spyb, 0, sizeof(spyb));
+    if (!fx_init_tracked_(&f, &tr, "conformance.app.cross_window_ime_focus_recovery")) return;
+    plat = lnv_app_platform(f.app);
+
+    wd.title = "IME Win A";
+    wd.width = 320;
+    wd.height = 200;
+    wd.frame_mode = LNV_FRAME_ON_DEMAND;
+    wd.ui = true;
+    LNV_REQUIRE(lnv_window_create(f.app, &wd, &wa) == LNV_OK && wa != NULL);
+    wd.title = "IME Win B";
+    LNV_REQUIRE(lnv_window_create(f.app, &wd, &wb) == LNV_OK && wb != NULL);
+    wd.title = "IME Win C";
+    LNV_REQUIRE(lnv_window_create(f.app, &wd, &wc) == LNV_OK && wc != NULL);
+
+    uia = lnv_window_ui(wa);
+    uib = lnv_window_ui(wb);
+    uic = lnv_window_ui(wc);
+    ida = lnv_window_id(wa);
+    idb = lnv_window_id(wb);
+    idc = lnv_window_id(wc);
+
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(uia, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(uib, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(uic, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(uia, LNV_WIDGET_TEXT_FIELD, &tfa) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(uia, lnv_ui_root(uia), tfa) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(uib, LNV_WIDGET_TEXT_FIELD, &tfb) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(uib, lnv_ui_root(uib), tfb) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(uic, LNV_WIDGET_BUTTON, &btnc) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(uic, lnv_ui_root(uic), btnc) == LNV_OK);
+
+    LNV_CHECK_OK(lnv_node_on(uia, tfa, LNV_UI_EVENT_FOCUS_GAINED, 0u, ime_focus_spy_cb_, &spya, NULL));
+    LNV_CHECK_OK(lnv_node_on(uia, tfa, LNV_UI_EVENT_TEXT_EDITING, LNV_HANDLER_PREVIEW, ime_focus_spy_cb_, &spya, NULL));
+    LNV_CHECK_OK(lnv_node_on(uib, tfb, LNV_UI_EVENT_FOCUS_GAINED, 0u, ime_focus_spy_cb_, &spyb, NULL));
+    LNV_CHECK_OK(lnv_node_on(uib, tfb, LNV_UI_EVENT_TEXT_EDITING, LNV_HANDLER_PREVIEW, ime_focus_spy_cb_, &spyb, NULL));
+
+    /* Settle initial OS focus events, then establish clean focus on wA.tfa. */
+    poll_n(&f, 3);
+    ev = app_ime_ev_(LNV_EVENT_WINDOW_FOCUS_LOST, idb);
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    ev = app_ime_ev_(LNV_EVENT_WINDOW_FOCUS_LOST, idc);
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    ev = app_ime_ev_(LNV_EVENT_WINDOW_FOCUS_GAINED, ida);
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    poll_n(&f, 2);
+
+    LNV_CHECK_OK(lnv_node_focus(uia, tfa, LNV_FOCUS_POINTER));
+    poll_n(&f, 2);
+
+    /* Part 1: Single-window composition -> FOCUS_LOST -> FOCUS_GAINED recovery (no manual set_text_input). */
+    wd_step_("part 1: same-window FOCUS_LOST -> FOCUS_GAINED IME recovery");
+    ev = app_ime_ev_(LNV_EVENT_TEXT_INPUT, ida);
+    ev.u.text.text = "hi";
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    ev = app_ime_ev_(LNV_EVENT_TEXT_EDITING, ida);
+    ev.u.editing.text = "old_pre";
+    ev.u.editing.cursor = 7;
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    poll_n(&f, 2);
+    LNV_CHECK(app_text_field_equals_(uia, tfa, "hi"));
+    LNV_CHECK(spya.non_empty_preedit_count >= 1);
+
+    fg_a_before = spya.focus_gained_count;
+    empty_a_before = spya.empty_preedit_count;
+    ev = app_ime_ev_(LNV_EVENT_WINDOW_FOCUS_LOST, ida);
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    poll_n(&f, 2);
+    /* Old preedit MUST have been cleared on FOCUS_LOST; logical focus stays on tfa. */
+    LNV_CHECK(spya.empty_preedit_count > empty_a_before);
+    LNV_CHECK(lnv_ui_focused(uia).id == tfa.id);
+
+    /* Regain focus on the same window: must restore OS IME with 0 spurious FOCUS_GAINED. */
+    ev = app_ime_ev_(LNV_EVENT_WINDOW_FOCUS_GAINED, ida);
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    poll_n(&f, 2);
+    LNV_CHECK_EQ_INT(spya.focus_gained_count, fg_a_before);
+
+    ev = app_ime_ev_(LNV_EVENT_TEXT_INPUT, ida);
+    ev.u.text.text = "!";
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    poll_n(&f, 2);
+    LNV_CHECK(app_text_field_equals_(uia, tfa, "hi!"));
+
+    /* Part 2: Rapid A <-> B switching between two independent LnvUi windows. */
+    wd_step_("part 2: rapid A <-> B independent LnvUi switching");
+    ev = app_ime_ev_(LNV_EVENT_WINDOW_FOCUS_LOST, ida);
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    ev = app_ime_ev_(LNV_EVENT_WINDOW_FOCUS_GAINED, idb);
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    poll_n(&f, 2);
+    LNV_CHECK_OK(lnv_node_focus(uib, tfb, LNV_FOCUS_POINTER));
+    poll_n(&f, 2);
+    ev = app_ime_ev_(LNV_EVENT_TEXT_INPUT, idb);
+    ev.u.text.text = "B1";
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    ev = app_ime_ev_(LNV_EVENT_TEXT_EDITING, idb);
+    ev.u.editing.text = "b_pre";
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    poll_n(&f, 2);
+    LNV_CHECK(app_text_field_equals_(uib, tfb, "B1"));
+
+    fg_a_before = spya.focus_gained_count;
+    fg_b_before = spyb.focus_gained_count;
+    empty_b_before = spyb.empty_preedit_count;
+
+    /* Switch B -> A: old B preedit cleared, stale B commit dropped, A IME restored automatically. */
+    ev = app_ime_ev_(LNV_EVENT_WINDOW_FOCUS_LOST, idb);
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    ev = app_ime_ev_(LNV_EVENT_TEXT_INPUT, idb);
+    ev.u.text.text = "DROP_B";
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    ev = app_ime_ev_(LNV_EVENT_WINDOW_FOCUS_GAINED, ida);
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    poll_n(&f, 2);
+    LNV_CHECK(spyb.empty_preedit_count > empty_b_before);
+    LNV_CHECK_EQ_INT(spya.focus_gained_count, fg_a_before);
+
+    ev = app_ime_ev_(LNV_EVENT_TEXT_INPUT, ida);
+    ev.u.text.text = "A2";
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    poll_n(&f, 2);
+    LNV_CHECK(app_text_field_equals_(uia, tfa, "hi!A2"));
+    LNV_CHECK(app_text_field_equals_(uib, tfb, "B1"));
+
+    /* Switch A -> B -> A rapidly. */
+    ev = app_ime_ev_(LNV_EVENT_WINDOW_FOCUS_LOST, ida);
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    ev = app_ime_ev_(LNV_EVENT_WINDOW_FOCUS_GAINED, idb);
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    poll_n(&f, 2);
+    ev = app_ime_ev_(LNV_EVENT_TEXT_INPUT, idb);
+    ev.u.text.text = "B2";
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    poll_n(&f, 2);
+    LNV_CHECK(app_text_field_equals_(uib, tfb, "B1B2"));
+    LNV_CHECK_EQ_INT(spyb.focus_gained_count, fg_b_before);
+
+    ev = app_ime_ev_(LNV_EVENT_WINDOW_FOCUS_LOST, idb);
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    ev = app_ime_ev_(LNV_EVENT_WINDOW_FOCUS_GAINED, ida);
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    poll_n(&f, 2);
+    ev = app_ime_ev_(LNV_EVENT_TEXT_INPUT, ida);
+    ev.u.text.text = "A3";
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    poll_n(&f, 2);
+    LNV_CHECK(app_text_field_equals_(uia, tfa, "hi!A2A3"));
+
+    /* Part 3: Unfocused window and non-text Button window must NOT steal focus or enable IME. */
+    wd_step_("part 3: unfocused and button-focused windows do not steal focus or enable IME");
+    ev = app_ime_ev_(LNV_EVENT_WINDOW_FOCUS_LOST, ida);
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    ev = app_ime_ev_(LNV_EVENT_WINDOW_FOCUS_GAINED, idc);
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    poll_n(&f, 2);
+    LNV_CHECK_EQ_U64(lnv_ui_focused(uic).id, 0u);
+    ev = app_ime_ev_(LNV_EVENT_TEXT_INPUT, idc);
+    ev.u.text.text = "NOPE";
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    poll_n(&f, 2);
+    LNV_CHECK_EQ_U64(lnv_ui_focused(uic).id, 0u);
+
+    LNV_CHECK_OK(lnv_node_focus(uic, btnc, LNV_FOCUS_POINTER));
+    poll_n(&f, 2);
+    ev = app_ime_ev_(LNV_EVENT_WINDOW_FOCUS_LOST, idc);
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    ev = app_ime_ev_(LNV_EVENT_WINDOW_FOCUS_GAINED, idc);
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    poll_n(&f, 2);
+    LNV_CHECK_EQ_U64(lnv_ui_focused(uic).id, btnc.id);
+    /* Still no active text input on wA/wB while wC has a Button focused. */
+    ev = app_ime_ev_(LNV_EVENT_TEXT_INPUT, ida);
+    ev.u.text.text = "DROP_A";
+    LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+    poll_n(&f, 2);
+    LNV_CHECK(app_text_field_equals_(uia, tfa, "hi!A2A3"));
+
+    lnv_window_destroy(wc);
+    lnv_window_destroy(wb);
+    lnv_window_destroy(wa);
+    wd_step_("fx_destroy");
+    fx_destroy_tracked_(&f, &tr);
+}
+
 LNV_TEST_SUITE(app) = {
     {"app.args", test_app_args},
     {"app.oom.create_theme", test_app_create_oom_theme},
@@ -1453,5 +1698,6 @@ LNV_TEST_SUITE(app) = {
     {"conformance.app.ui_frame_overlay", test_ui_frame_overlay},
     {"conformance.app.set_theme_oom", test_set_theme_oom},
     {"conformance.app.window_create_oom", test_window_create_oom},
+    {"conformance.app.cross_window_ime_focus_recovery", test_cross_window_ime_focus_recovery},
 };
 LNV_TEST_SUITE_COUNT(app);
