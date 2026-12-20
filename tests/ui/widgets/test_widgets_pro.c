@@ -3354,15 +3354,26 @@ static void test_pro_dock_space_layout_json_roundtrip_and_fallback(void)
     LNV_CHECK_OK(lnv_dock_space_save_layout(f.ui, dock, &saved2));
     LNV_CHECK(saved1.len == saved2.len && memcmp(lnv_strbuf_cstr(&saved1), lnv_strbuf_cstr(&saved2), saved1.len) == 0);
 
-    /* Unknown panels ignored (pruning empty splits) + omitted registered panels fall back to default center. */
+    /* Unknown panels ignored (pruning empty splits) + omitted registered panels fall back to default center.
+     * On a host without create_floating_window, a floating entry referencing a registered panel fails
+     * atomically with LNV_ERR_UNSUPPORTED, while an unknown-only floating entry is ignored cleanly. */
     {
-        const char *partial_js =
+        const char *reg_float_js =
             "{\"version\":1,\"active\":\"ghost_active\","
             "\"root\":{\"type\":\"split\",\"vertical\":false,\"ratio\":0.4,"
             "\"first\":{\"type\":\"tabs\",\"panels\":[\"ghost_1\",\"editor\"],\"active\":1},"
             "\"second\":{\"type\":\"tabs\",\"panels\":[\"ghost_2\"],\"active\":0}},"
             "\"floating\":[{\"x\":10,\"y\":20,\"w\":300,\"h\":200,"
             "\"root\":{\"type\":\"tabs\",\"panels\":[\"console\"],\"active\":0}}]}";
+        const char *partial_js =
+            "{\"version\":1,\"active\":\"ghost_active\","
+            "\"root\":{\"type\":\"split\",\"vertical\":false,\"ratio\":0.4,"
+            "\"first\":{\"type\":\"tabs\",\"panels\":[\"ghost_1\",\"editor\"],\"active\":1},"
+            "\"second\":{\"type\":\"tabs\",\"panels\":[\"ghost_2\"],\"active\":0}},"
+            "\"floating\":[{\"x\":10,\"y\":20,\"w\":300,\"h\":200,"
+            "\"root\":{\"type\":\"tabs\",\"panels\":[\"ghost_float\"],\"active\":0}}]}";
+        LNV_CHECK_EQ_INT(lnv_dock_space_load_layout(f.ui, dock, reg_float_js, strlen(reg_float_js)),
+                         LNV_ERR_UNSUPPORTED);
         LNV_CHECK_OK(lnv_dock_space_load_layout(f.ui, dock, partial_js, strlen(partial_js)));
         rt_step_(f.ui, 48 * LNV_NS_PER_MS);
         LNV_CHECK_OK(lnv_dock_space_verify_for_test_(f.ui, dock));
@@ -3793,7 +3804,8 @@ static void test_pro_dock_space_layout_json_depth_30_31_32_and_33_reject(void)
             LNV_CHECK(saved1.len == check_sb.len &&
                       memcmp(lnv_strbuf_cstr(&saved1), lnv_strbuf_cstr(&check_sb), saved1.len) == 0);
 
-            /* Legal 32-layer floating subtree (31 nested splits + leaf tabs = 32 deep, JSON depth 36) succeeds. */
+            /* Legal 32-layer floating subtree (31 nested splits + leaf tabs = 32 deep, JSON depth 36) succeeds
+             * when referencing an unknown panel on a no-host UI (or restoring a registered panel with host). */
             lnv_strbuf_clear(&js);
             LNV_CHECK_OK(lnv_strbuf_append_cstr(&js,
                 "{\"version\":1,\"root\":null,\"floating\":[{\"x\":0,\"y\":0,\"w\":200,\"h\":150,\"root\":"));
@@ -3801,7 +3813,7 @@ static void test_pro_dock_space_layout_json_depth_30_31_32_and_33_reject(void)
                 LNV_CHECK_OK(lnv_strbuf_append_cstr(&js,
                     "{\"type\":\"split\",\"vertical\":false,\"ratio\":0.5,\"first\":{\"type\":\"tabs\",\"panels\":[]},\"second\":"));
             }
-            LNV_CHECK_OK(lnv_strbuf_append_cstr(&js, "{\"type\":\"tabs\",\"panels\":[\"d0\"]}"));
+            LNV_CHECK_OK(lnv_strbuf_append_cstr(&js, "{\"type\":\"tabs\",\"panels\":[\"ghost_d0\"]}"));
             for (k = 0u; k < 31u; ++k) LNV_CHECK_OK(lnv_strbuf_append_char(&js, '}'));
             LNV_CHECK_OK(lnv_strbuf_append_cstr(&js, "}]}"));
             LNV_CHECK_OK(lnv_dock_space_load_layout(f.ui, dock, lnv_strbuf_cstr(&js), js.len));
@@ -3926,7 +3938,12 @@ typedef struct DockFloatHostMock_ {
     bool last_ime_enabled;
     int ime_calls;
     LnvResult fail_create_with;
-    int reentrant_mode; /* 0=none, 1=remove panel, 2=destroy dock, 3=load_layout during create, 4=dock during destroy */
+    int fail_create_countdown; /* >0: decrement per create; fail when hitting 1 (0 = disabled) */
+    int reentrant_mode; /* 0=none, 1=remove panel, 2=destroy dock, 3=load_layout during create, 4=dock during destroy,
+                         * 5=other_dock float on 1st create, 6=destroy earlier root node on 2nd create */
+    LnvNode reentrant_other_dock;
+    LnvNode reentrant_destroy_node;
+    int reentrant_countdown;
     char reentrant_target[32];
     LnvRect last_create_hint;
 } DockFloatHostMock_;
@@ -3938,7 +3955,15 @@ static LnvResult dfh_create_(void *user, const char *title_utf8, LnvRect placeme
     LNV_UNUSED(title_utf8);
     h->last_create_hint = placement_hint_dip;
     h->create_calls++;
-    if (h->fail_create_with != LNV_OK) return h->fail_create_with;
+    if (h->fail_create_countdown > 0) {
+        if (h->fail_create_countdown == 1) {
+            h->fail_create_countdown = 0;
+            return (h->fail_create_with != LNV_OK) ? h->fail_create_with : LNV_ERR_UNSUPPORTED;
+        }
+        h->fail_create_countdown--;
+    } else if (h->fail_create_with != LNV_OK) {
+        return h->fail_create_with;
+    }
     if (h->reentrant_mode == 1) {
         h->reentrant_mode = 0;
         (void)lnv_dock_space_remove_panel(h->ui, h->dock, h->reentrant_target);
@@ -3949,6 +3974,17 @@ static LnvResult dfh_create_(void *user, const char *title_utf8, LnvRect placeme
         const char *js = "{\"version\":1,\"active\":null,\"root\":null,\"floating\":[]}";
         h->reentrant_mode = 0;
         (void)lnv_dock_space_load_layout(h->ui, h->dock, js, strlen(js));
+    } else if (h->reentrant_mode == 5) {
+        h->reentrant_mode = 0;
+        (void)lnv_dock_space_float_panel(h->ui, h->reentrant_other_dock, h->reentrant_target,
+                                         lnv_rect(10.0f, 10.0f, 160.0f, 120.0f));
+    } else if (h->reentrant_mode == 6) {
+        if (h->reentrant_countdown <= 1) {
+            h->reentrant_mode = 0;
+            lnv_node_destroy(h->ui, h->reentrant_destroy_node);
+        } else {
+            h->reentrant_countdown--;
+        }
     }
     h->next_id++;
     h->live_windows++;
@@ -4268,10 +4304,10 @@ static void test_pro_dock_space_floating_bounds_and_effective_size(void)
     LNV_CHECK_OK(lnv_dock_space_is_floating(f.ui, dock, "small", &is_fl));
     LNV_CHECK(!is_fl);
 
-    /* 2. FLT_MAX & min_width_dip=FLT_MAX are clamped safely in float space to <= 4096 DIP. */
+    /* 2. FLT_MAX & min_width_dip=FLT_MAX are clamped safely in float space to <= 16384 DIP. */
     LNV_CHECK_OK(lnv_dock_space_float_panel(f.ui, dock, "huge_min", lnv_rect(10.0f, 20.0f, FLT_MAX, 50000.0f)));
-    LNV_CHECK(hm.last_create_hint.w >= 64.0f && hm.last_create_hint.w <= 4096.0f);
-    LNV_CHECK(hm.last_create_hint.h >= 64.0f && hm.last_create_hint.h <= 4096.0f);
+    LNV_CHECK(hm.last_create_hint.w >= 64.0f && hm.last_create_hint.w <= 16384.0f);
+    LNV_CHECK(hm.last_create_hint.h >= 64.0f && hm.last_create_hint.h <= 16384.0f);
     LNV_CHECK_OK(lnv_dock_space_dock_panel(f.ui, dock, "huge_min", "ed", LNV_DOCK_DROP_RIGHT, 0.4f));
 
     /* 3. Zero size uses default (320x240); sub-minimum (< 64) clamps to 64. */
@@ -4309,6 +4345,740 @@ static void test_pro_dock_space_floating_bounds_and_effective_size(void)
     pro_fx_destroy_(&f);
     LNV_CHECK_EQ_INT(hm.live_windows, 0);
     LNV_CHECK(f.stats.live_allocs == 0);
+}
+
+typedef struct DockLoadEvCounter_ {
+    int layout_events;
+    int active_events;
+} DockLoadEvCounter_;
+
+static void dfh_on_layout_ev_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    DockLoadEvCounter_ *c = (DockLoadEvCounter_ *)user;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    c->layout_events++;
+}
+
+static void dfh_on_active_ev_(LnvUi *ui, LnvUiEvent *ev, void *user)
+{
+    DockLoadEvCounter_ *c = (DockLoadEvCounter_ *)user;
+    LNV_UNUSED(ui);
+    LNV_UNUSED(ev);
+    c->active_events++;
+}
+
+static void test_pro_dock_space_floating_load_layout_roundtrip_and_rollback(void)
+{
+    ProFx_ f;
+    DockFloatHostMock_ hm;
+    LnvUiHostServices host;
+    DockLoadEvCounter_ evc;
+    LnvNode dock = {0u}, p_ed = {0u}, p_ins = {0u}, p_con = {0u}, p_log = {0u}, p_pin = {0u};
+    LnvDockPanelDesc d;
+    LnvStrBuf saved_mixed, check_sb;
+    bool is_fl = false;
+    char act[64];
+
+    memset(&hm, 0, sizeof(hm));
+    memset(&host, 0, sizeof(host));
+    memset(&evc, 0, sizeof(evc));
+    host.size = (uint32_t)sizeof(host);
+    host.user = &hm;
+    host.create_floating_window = dfh_create_;
+    host.destroy_floating_window = dfh_destroy_;
+    host.set_text_input_viewport = dfh_ime_;
+    LNV_REQUIRE(pro_fx_init_host_text_(&f, &host, false));
+    hm.ui = f.ui;
+
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_DOCK_SPACE, &dock) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(f.ui, lnv_ui_root(f.ui), dock) == LNV_OK);
+    hm.dock = dock;
+    LNV_CHECK_OK(lnv_node_on(f.ui, dock, LNV_UI_EVENT_LAYOUT_CHANGE, LNV_PHASE_BUBBLE,
+                             dfh_on_layout_ev_, &evc, NULL));
+    LNV_CHECK_OK(lnv_node_on(f.ui, dock, LNV_UI_EVENT_ACTIVE_PANEL_CHANGE, LNV_PHASE_BUBBLE,
+                             dfh_on_active_ev_, &evc, NULL));
+
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &p_ed) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &p_ins) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &p_con) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &p_log) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &p_pin) == LNV_OK);
+
+    d = lnv_dock_panel_desc_default();
+    d.panel_id = "editor"; d.content = p_ed;
+    LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+    d = lnv_dock_panel_desc_default();
+    d.panel_id = "inspector"; d.content = p_ins;
+    LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, "editor", LNV_DOCK_DROP_RIGHT, 0.35f));
+    d = lnv_dock_panel_desc_default();
+    d.panel_id = "console"; d.content = p_con;
+    LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, "editor", LNV_DOCK_DROP_BOTTOM, 0.25f));
+    d = lnv_dock_panel_desc_default();
+    d.panel_id = "log"; d.content = p_log;
+    LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, "console", LNV_DOCK_DROP_CENTER, 0.5f));
+    d = lnv_dock_panel_desc_default();
+    d.panel_id = "pinned"; d.content = p_pin; d.floatable = false;
+    LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, "editor", LNV_DOCK_DROP_LEFT, 0.2f));
+
+    lnv_strbuf_init(&saved_mixed, &f.alloc);
+    lnv_strbuf_init(&check_sb, &f.alloc);
+
+    /* 1. Float inspector & console (incl. negative multi-monitor x), update inspector virtual desktop
+     *    position via LnvApp hook, save mixed docked+floating layout, verify effective coordinates serialized. */
+    LNV_CHECK_OK(lnv_dock_space_float_panel(f.ui, dock, "inspector", lnv_rect(60.0f, 80.0f, 360.0f, 240.0f)));
+    {
+        LnvViewportId ins_vp = hm.last_vp;
+        lnv_ui_viewport_set_position_(f.ui, ins_vp, -480.0f, 125.0f);
+        dfh_step_(&f, 960.0f, 640.0f, 16u);
+    }
+    LNV_CHECK_OK(lnv_dock_space_float_panel(f.ui, dock, "console", lnv_rect(420.0f, 140.0f, 410.0f, 260.0f)));
+    LNV_CHECK_EQ_INT(hm.live_windows, 2);
+
+    LNV_CHECK_OK(lnv_dock_space_save_layout(f.ui, dock, &saved_mixed));
+    LNV_CHECK(strstr(lnv_strbuf_cstr(&saved_mixed), "\"x\":-480,\"y\":125,\"w\":360,\"h\":240") != NULL);
+    LNV_CHECK(strstr(lnv_strbuf_cstr(&saved_mixed), "\"x\":420,\"y\":140,\"w\":410,\"h\":260") != NULL);
+    LNV_CHECK(strstr(lnv_strbuf_cstr(&saved_mixed), "\"active\":\"console\"") != NULL);
+
+    /* 2. Re-dock everything, then restore mixed docked+floating layout via load_layout! */
+    LNV_CHECK_OK(lnv_dock_space_dock_panel(f.ui, dock, "inspector", NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+    LNV_CHECK_OK(lnv_dock_space_dock_panel(f.ui, dock, "console", NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+    LNV_CHECK_EQ_INT(hm.live_windows, 0);
+
+    evc.layout_events = 0;
+    evc.active_events = 0;
+    LNV_CHECK_OK(lnv_dock_space_load_layout(f.ui, dock, lnv_strbuf_cstr(&saved_mixed), saved_mixed.len));
+    LNV_CHECK_OK(lnv_dock_space_verify_for_test_(f.ui, dock));
+    LNV_CHECK_EQ_INT(hm.live_windows, 2);
+    LNV_CHECK_EQ_INT(evc.layout_events, 1);
+    LNV_CHECK_OK(lnv_dock_space_is_floating(f.ui, dock, "inspector", &is_fl));
+    LNV_CHECK(is_fl);
+    LNV_CHECK_OK(lnv_dock_space_is_floating(f.ui, dock, "console", &is_fl));
+    LNV_CHECK(is_fl);
+    LNV_CHECK_OK(lnv_dock_space_is_floating(f.ui, dock, "editor", &is_fl));
+    LNV_CHECK(!is_fl);
+    LNV_CHECK_OK(lnv_dock_space_active_panel(f.ui, dock, act, sizeof(act), NULL));
+    LNV_CHECK(strcmp(act, "console") == 0);
+    LNV_CHECK_OK(lnv_dock_space_save_layout(f.ui, dock, &check_sb));
+    LNV_CHECK(saved_mixed.len == check_sb.len &&
+              memcmp(lnv_strbuf_cstr(&saved_mixed), lnv_strbuf_cstr(&check_sb), saved_mixed.len) == 0);
+
+    /* 3. Reloading identical mixed layout reuses existing floating windows (0 extra create/destroy calls);
+     *    changing an already-floating panel's geometry stages a replacement window and rolls back cleanly on host error. */
+    {
+        int prev_creates = hm.create_calls;
+        int prev_destroys = hm.destroy_calls;
+        const char *moved_ins_js =
+            "{\"version\":1,\"active\":\"console\","
+            "\"root\":{\"type\":\"tabs\",\"panels\":[\"editor\",\"log\",\"pinned\"],\"active\":0},"
+            "\"floating\":[{\"x\":220,\"y\":160,\"w\":480,\"h\":320,\"root\":{\"type\":\"tabs\",\"panels\":[\"inspector\"]}},"
+            "{\"x\":420,\"y\":140,\"w\":410,\"h\":260,\"root\":{\"type\":\"tabs\",\"panels\":[\"console\"]}}]}";
+        LNV_CHECK_OK(lnv_dock_space_load_layout(f.ui, dock, lnv_strbuf_cstr(&saved_mixed), saved_mixed.len));
+        LNV_CHECK_EQ_INT(hm.create_calls, prev_creates);
+        LNV_CHECK_EQ_INT(hm.destroy_calls, prev_destroys);
+        LNV_CHECK_EQ_INT(hm.live_windows, 2);
+
+        /* Host rejects replacement window -> inspector stays floating at old (-480, 125, 360, 240). */
+        hm.fail_create_with = LNV_ERR_IO;
+        LNV_CHECK_EQ_INT(lnv_dock_space_load_layout(f.ui, dock, moved_ins_js, strlen(moved_ins_js)), LNV_ERR_IO);
+        hm.fail_create_with = LNV_OK;
+        LNV_CHECK_EQ_INT(hm.live_windows, 2);
+        LNV_CHECK_OK(lnv_dock_space_save_layout(f.ui, dock, &check_sb));
+        LNV_CHECK(saved_mixed.len == check_sb.len &&
+                  memcmp(lnv_strbuf_cstr(&saved_mixed), lnv_strbuf_cstr(&check_sb), saved_mixed.len) == 0);
+
+        /* Host accepts -> only inspector is recreated (console reused!), live_windows stays 2. */
+        prev_creates = hm.create_calls;
+        prev_destroys = hm.destroy_calls;
+        LNV_CHECK_OK(lnv_dock_space_load_layout(f.ui, dock, moved_ins_js, strlen(moved_ins_js)));
+        LNV_CHECK_EQ_INT(hm.create_calls, prev_creates + 1);
+        LNV_CHECK_EQ_INT(hm.destroy_calls, prev_destroys + 1);
+        LNV_CHECK_EQ_INT(hm.live_windows, 2);
+        LNV_CHECK_OK(lnv_dock_space_save_layout(f.ui, dock, &check_sb));
+        LNV_CHECK(strstr(lnv_strbuf_cstr(&check_sb), "\"x\":220,\"y\":160,\"w\":480,\"h\":320") != NULL);
+
+        /* Restore saved_mixed for subsequent checks. */
+        LNV_CHECK_OK(lnv_dock_space_load_layout(f.ui, dock, lnv_strbuf_cstr(&saved_mixed), saved_mixed.len));
+        LNV_CHECK_EQ_INT(hm.live_windows, 2);
+    }
+
+    /* 4. Geometry range validation + multi-panel floating entry rejection + non-floatable precondition:
+     *    all must fail cleanly with atomic rollback (live_windows stays 2, layout byte-identical). */
+    {
+        static const struct {
+            const char *json;
+            LnvResult expected;
+        } bad_float_cases[] = {
+            {"{\"version\":1,\"root\":null,\"floating\":[{\"x\":100000,\"y\":0,\"w\":300,\"h\":200,\"root\":{\"type\":\"tabs\",\"panels\":[\"editor\"]}}]}", LNV_ERR_INVALID_DATA},
+            {"{\"version\":1,\"root\":null,\"floating\":[{\"x\":0,\"y\":-40000,\"w\":300,\"h\":200,\"root\":{\"type\":\"tabs\",\"panels\":[\"editor\"]}}]}", LNV_ERR_INVALID_DATA},
+            {"{\"version\":1,\"root\":null,\"floating\":[{\"x\":0,\"y\":0,\"w\":20000,\"h\":200,\"root\":{\"type\":\"tabs\",\"panels\":[\"editor\"]}}]}", LNV_ERR_INVALID_DATA},
+            {"{\"version\":1,\"root\":null,\"floating\":[{\"x\":0,\"y\":0,\"w\":300,\"h\":20000,\"root\":{\"type\":\"tabs\",\"panels\":[\"editor\"]}}]}", LNV_ERR_INVALID_DATA},
+            {"{\"version\":1,\"root\":null,\"floating\":[{\"x\":0,\"y\":0,\"w\":300,\"h\":200,\"root\":{\"type\":\"tabs\",\"panels\":[\"editor\",\"log\"]}}]}", LNV_ERR_UNSUPPORTED},
+            {"{\"version\":1,\"root\":null,\"floating\":[{\"x\":0,\"y\":0,\"w\":300,\"h\":200,\"root\":{\"type\":\"tabs\",\"panels\":[\"pinned\"]}}]}", LNV_ERR_PRECONDITION},
+        };
+        size_t bi;
+        for (bi = 0u; bi < sizeof(bad_float_cases) / sizeof(bad_float_cases[0]); ++bi) {
+            int prev_ev = evc.layout_events;
+            LNV_CHECK_EQ_INT(lnv_dock_space_load_layout(f.ui, dock, bad_float_cases[bi].json,
+                                                        strlen(bad_float_cases[bi].json)),
+                             bad_float_cases[bi].expected);
+            LNV_CHECK_EQ_INT(hm.live_windows, 2);
+            LNV_CHECK_EQ_INT(evc.layout_events, prev_ev);
+            LNV_CHECK_OK(lnv_dock_space_verify_for_test_(f.ui, dock));
+            LNV_CHECK_OK(lnv_dock_space_save_layout(f.ui, dock, &check_sb));
+            LNV_CHECK(saved_mixed.len == check_sb.len &&
+                      memcmp(lnv_strbuf_cstr(&saved_mixed), lnv_strbuf_cstr(&check_sb), saved_mixed.len) == 0);
+        }
+    }
+
+    /* 5. Host rejection on 2nd of 2 new floating windows rolls back 1st staged window atomically. */
+    {
+        const char *swap_js =
+            "{\"version\":1,\"active\":\"log\",\"root\":{\"type\":\"tabs\",\"panels\":[\"inspector\",\"console\",\"pinned\"],\"active\":0},"
+            "\"floating\":[{\"x\":10,\"y\":20,\"w\":300,\"h\":200,\"root\":{\"type\":\"tabs\",\"panels\":[\"editor\"]}},"
+            "{\"x\":40,\"y\":50,\"w\":320,\"h\":210,\"root\":{\"type\":\"tabs\",\"panels\":[\"log\"]}}]}";
+        int prev_ev = evc.layout_events;
+        hm.fail_create_with = LNV_ERR_UNSUPPORTED;
+        hm.fail_create_countdown = 2; /* 1st (editor) succeeds, 2nd (log) rejected -> roll back editor! */
+        LNV_CHECK_EQ_INT(lnv_dock_space_load_layout(f.ui, dock, swap_js, strlen(swap_js)), LNV_ERR_UNSUPPORTED);
+        hm.fail_create_with = LNV_OK;
+        hm.fail_create_countdown = 0;
+        LNV_CHECK_EQ_INT(hm.live_windows, 2);
+        LNV_CHECK_EQ_INT(evc.layout_events, prev_ev);
+        LNV_CHECK_OK(lnv_dock_space_verify_for_test_(f.ui, dock));
+        LNV_CHECK_OK(lnv_dock_space_save_layout(f.ui, dock, &check_sb));
+        LNV_CHECK(saved_mixed.len == check_sb.len &&
+                  memcmp(lnv_strbuf_cstr(&saved_mixed), lnv_strbuf_cstr(&check_sb), saved_mixed.len) == 0);
+
+        /* 6. Re-entrant load_layout, remove_panel, and dock destroy inside create_floating_window
+         *    all abort staged windows cleanly without leaks or UAF. */
+        hm.reentrant_mode = 3;
+        LNV_CHECK_EQ_INT(lnv_dock_space_load_layout(f.ui, dock, swap_js, strlen(swap_js)), LNV_ERR_PRECONDITION);
+        LNV_CHECK_OK(lnv_dock_space_verify_for_test_(f.ui, dock));
+        LNV_CHECK_EQ_INT(hm.live_windows, 0); /* inner re-entrant load docked all; outer staged window aborted */
+
+        /* Re-entrant remove_panel on a fresh dock during load_layout create_floating_window. */
+        {
+            LnvNode dock_r = {0u}, r1 = {0u}, r2 = {0u};
+            LnvNode saved_dock = hm.dock;
+            const char *fl_r2 =
+                "{\"version\":1,\"root\":{\"type\":\"tabs\",\"panels\":[\"r1\"]},"
+                "\"floating\":[{\"x\":10,\"y\":10,\"w\":200,\"h\":160,\"root\":{\"type\":\"tabs\",\"panels\":[\"r2\"]}}]}";
+            LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_DOCK_SPACE, &dock_r) == LNV_OK);
+            LNV_REQUIRE(lnv_node_append(f.ui, lnv_ui_root(f.ui), dock_r) == LNV_OK);
+            LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &r1) == LNV_OK);
+            LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &r2) == LNV_OK);
+            d = lnv_dock_panel_desc_default();
+            d.panel_id = "r1"; d.content = r1;
+            LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock_r, &d, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+            d.panel_id = "r2"; d.content = r2;
+            LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock_r, &d, "r1", LNV_DOCK_DROP_RIGHT, 0.5f));
+
+            hm.dock = dock_r;
+            hm.reentrant_mode = 1;
+            memcpy(hm.reentrant_target, "r2", 3u);
+            LNV_CHECK_EQ_INT(lnv_dock_space_load_layout(f.ui, dock_r, fl_r2, strlen(fl_r2)), LNV_ERR_STALE_HANDLE);
+            LNV_CHECK_EQ_INT(hm.live_windows, 0);
+            LNV_CHECK_OK(lnv_dock_space_verify_for_test_(f.ui, dock_r));
+
+            /* Re-entrant dock destroy during load_layout create_floating_window. */
+            hm.reentrant_mode = 2;
+            {
+                const char *fl_r1 =
+                    "{\"version\":1,\"root\":null,"
+                    "\"floating\":[{\"x\":10,\"y\":10,\"w\":200,\"h\":160,\"root\":{\"type\":\"tabs\",\"panels\":[\"r1\"]}}]}";
+                LNV_CHECK_EQ_INT(lnv_dock_space_load_layout(f.ui, dock_r, fl_r1, strlen(fl_r1)), LNV_ERR_STALE_HANDLE);
+            }
+            LNV_CHECK_EQ_INT(hm.live_windows, 0);
+            hm.dock = saved_dock;
+        }
+
+        /* Restore mixed layout cleanly, then test re-entrant destroy_floating_window during retirement. */
+        LNV_CHECK_OK(lnv_dock_space_load_layout(f.ui, dock, lnv_strbuf_cstr(&saved_mixed), saved_mixed.len));
+        LNV_CHECK_EQ_INT(hm.live_windows, 2);
+        hm.reentrant_mode = 4;
+        memcpy(hm.reentrant_target, "editor", 7u);
+        LNV_CHECK_OK(lnv_dock_space_load_layout(f.ui, dock, swap_js, strlen(swap_js)));
+        LNV_CHECK_OK(lnv_dock_space_verify_for_test_(f.ui, dock));
+        LNV_CHECK_EQ_INT(hm.live_windows, 2);
+        LNV_CHECK_OK(lnv_dock_space_is_floating(f.ui, dock, "editor", &is_fl));
+        LNV_CHECK(is_fl);
+        LNV_CHECK_OK(lnv_dock_space_is_floating(f.ui, dock, "log", &is_fl));
+        LNV_CHECK(is_fl);
+    }
+
+    /* 7. OOM sweep during mixed floating load_layout: every OOM leaves layout & live_windows intact. */
+    {
+        int k;
+        LnvStrBuf pre_oom;
+        lnv_strbuf_init(&pre_oom, &f.alloc);
+        LNV_CHECK_OK(lnv_dock_space_save_layout(f.ui, dock, &pre_oom));
+        for (k = 0; k < 48; ++k) {
+            LnvResult lr;
+            f.stats.fail_after = k;
+            lr = lnv_dock_space_load_layout(f.ui, dock, lnv_strbuf_cstr(&saved_mixed), saved_mixed.len);
+            f.stats.fail_after = -1;
+            LNV_CHECK_OK(lnv_dock_space_verify_for_test_(f.ui, dock));
+            if (lr == LNV_ERR_OUT_OF_MEMORY) {
+                LNV_CHECK_EQ_INT(hm.live_windows, 2);
+                LNV_CHECK_OK(lnv_dock_space_save_layout(f.ui, dock, &check_sb));
+                LNV_CHECK(pre_oom.len == check_sb.len &&
+                          memcmp(lnv_strbuf_cstr(&pre_oom), lnv_strbuf_cstr(&check_sb), pre_oom.len) == 0);
+            } else {
+                LNV_CHECK_OK(lr);
+                LNV_CHECK_EQ_INT(hm.live_windows, 2);
+                break;
+            }
+        }
+        lnv_strbuf_destroy(&pre_oom);
+    }
+
+    /* 8. Viewport cap exceeded when another DockSpace already occupies secondary viewports. */
+    {
+        LnvNode dock2 = {0u};
+        uint32_t fi;
+        const char *need_three_js =
+            "{\"version\":1,\"root\":{\"type\":\"tabs\",\"panels\":[\"pinned\"]},"
+            "\"floating\":[{\"x\":10,\"y\":10,\"w\":200,\"h\":160,\"root\":{\"type\":\"tabs\",\"panels\":[\"editor\"]}},"
+            "{\"x\":20,\"y\":20,\"w\":200,\"h\":160,\"root\":{\"type\":\"tabs\",\"panels\":[\"log\"]}},"
+            "{\"x\":30,\"y\":30,\"w\":200,\"h\":160,\"root\":{\"type\":\"tabs\",\"panels\":[\"inspector\"]}}]}";
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_DOCK_SPACE, &dock2) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(f.ui, lnv_ui_root(f.ui), dock2) == LNV_OK);
+        for (fi = 0u; fi < 30u; ++fi) {
+            LnvNode cp = {0u};
+            char pid[32];
+            snprintf(pid, sizeof(pid), "other_%u", (unsigned)fi);
+            LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &cp) == LNV_OK);
+            d = lnv_dock_panel_desc_default();
+            d.panel_id = pid; d.content = cp;
+            LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock2, &d, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+            LNV_CHECK_OK(lnv_dock_space_float_panel(f.ui, dock2, pid, lnv_rect(10.0f, 10.0f, 160.0f, 120.0f)));
+        }
+        /* Live viewports: 2 retiring (dock) + 30 (dock2) = 32. Requesting 3 floating windows exceeds cap 32! */
+        LNV_CHECK_EQ_INT(hm.live_windows, 32);
+        LNV_CHECK_EQ_INT(lnv_dock_space_load_layout(f.ui, dock, need_three_js, strlen(need_three_js)),
+                         LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_INT(hm.live_windows, 32);
+        LNV_CHECK_OK(lnv_dock_space_verify_for_test_(f.ui, dock));
+        LNV_CHECK_OK(lnv_dock_space_save_layout(f.ui, dock, &check_sb));
+        LNV_CHECK(saved_mixed.len == check_sb.len &&
+                  memcmp(lnv_strbuf_cstr(&saved_mixed), lnv_strbuf_cstr(&check_sb), saved_mixed.len) == 0);
+        lnv_node_destroy(f.ui, dock2);
+        LNV_CHECK_EQ_INT(hm.live_windows, 2);
+    }
+
+    lnv_strbuf_destroy(&saved_mixed);
+    lnv_strbuf_destroy(&check_sb);
+    pro_fx_destroy_(&f);
+    LNV_CHECK_EQ_INT(hm.live_windows, 0);
+    LNV_CHECK(f.stats.live_allocs == 0);
+
+    /* 9. No-host UI rejects floating restoration of registered panels with LNV_ERR_UNSUPPORTED,
+     *    while still ignoring floating entries that reference only unknown panel IDs. */
+    {
+        ProFx_ nf;
+        LnvNode ndock = {0u}, np = {0u};
+        const char *reg_fl =
+            "{\"version\":1,\"root\":null,\"floating\":[{\"x\":10,\"y\":20,\"w\":300,\"h\":200,\"root\":{\"type\":\"tabs\",\"panels\":[\"a\"]}}]}";
+        const char *ghost_fl =
+            "{\"version\":1,\"root\":{\"type\":\"tabs\",\"panels\":[\"a\"]},\"floating\":[{\"x\":10,\"y\":20,\"w\":300,\"h\":200,\"root\":{\"type\":\"tabs\",\"panels\":[\"ghost\"]}}]}";
+        LNV_REQUIRE(pro_fx_init_host_text_(&nf, NULL, false));
+        LNV_REQUIRE(lnv_node_create(nf.ui, LNV_WIDGET_DOCK_SPACE, &ndock) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(nf.ui, lnv_ui_root(nf.ui), ndock) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(nf.ui, LNV_WIDGET_PANEL, &np) == LNV_OK);
+        d = lnv_dock_panel_desc_default();
+        d.panel_id = "a"; d.content = np;
+        LNV_CHECK_OK(lnv_dock_space_add_panel(nf.ui, ndock, &d, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+
+        LNV_CHECK_EQ_INT(lnv_dock_space_load_layout(nf.ui, ndock, reg_fl, strlen(reg_fl)), LNV_ERR_UNSUPPORTED);
+        LNV_CHECK_OK(lnv_dock_space_load_layout(nf.ui, ndock, ghost_fl, strlen(ghost_fl)));
+        LNV_CHECK_OK(lnv_dock_space_verify_for_test_(nf.ui, ndock));
+        pro_fx_destroy_(&nf);
+        LNV_CHECK(nf.stats.live_allocs == 0);
+    }
+}
+
+/* Failing-first regressions for PR #318 review (KI-184):
+ * 1. Cross-DockSpace re-entrant viewport creation exhausting cap during a multi-window load_layout batch.
+ * 2. Later create_floating_window callback destroying an earlier staged candidate root in the same batch.
+ * 3. Same-frame stale queued WINDOW_MOVED ordering & minimized sentinel protection.
+ * 4. Save->load self-compatibility for ultrawide 5120 DIP, oversized 20000 DIP, tiny 24 DIP, and minimized 0x0. */
+static void test_pro_dock_space_floating_load_reentrant_cap_units_and_ultrawide(void)
+{
+    /* Part 1: Cross-DockSpace re-entrant viewport cap exhaustion (30 live on dockB; dockA loads 2;
+     * inside dockA's 1st create callback, dockB floats a 31st panel -> dockA's state_gen unchanged). */
+    {
+        ProFx_ f;
+        DockFloatHostMock_ hm;
+        LnvUiHostServices host;
+        LnvNode dockA = {0u}, dockB = {0u}, a1 = {0u}, a2 = {0u}, a3 = {0u};
+        LnvDockPanelDesc d;
+        LnvStrBuf before_a, after_a;
+        uint32_t i;
+        const char *load_two_a =
+            "{\"version\":1,\"root\":{\"type\":\"tabs\",\"panels\":[\"a3\"]},"
+            "\"floating\":[{\"x\":10,\"y\":10,\"w\":240,\"h\":180,\"root\":{\"type\":\"tabs\",\"panels\":[\"a1\"]}},"
+            "{\"x\":40,\"y\":40,\"w\":240,\"h\":180,\"root\":{\"type\":\"tabs\",\"panels\":[\"a2\"]}}]}";
+
+        memset(&hm, 0, sizeof(hm));
+        memset(&host, 0, sizeof(host));
+        host.size = (uint32_t)sizeof(host);
+        host.user = &hm;
+        host.create_floating_window = dfh_create_;
+        host.destroy_floating_window = dfh_destroy_;
+        LNV_REQUIRE(pro_fx_init_host_text_(&f, &host, false));
+        hm.ui = f.ui;
+
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_DOCK_SPACE, &dockA) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(f.ui, lnv_ui_root(f.ui), dockA) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_DOCK_SPACE, &dockB) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(f.ui, lnv_ui_root(f.ui), dockB) == LNV_OK);
+        hm.dock = dockA;
+        hm.reentrant_other_dock = dockB;
+
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &a1) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &a2) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &a3) == LNV_OK);
+        d = lnv_dock_panel_desc_default();
+        d.panel_id = "a1"; d.content = a1;
+        LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dockA, &d, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+        d.panel_id = "a2"; d.content = a2;
+        LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dockA, &d, "a1", LNV_DOCK_DROP_RIGHT, 0.5f));
+        d.panel_id = "a3"; d.content = a3;
+        LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dockA, &d, "a2", LNV_DOCK_DROP_BOTTOM, 0.5f));
+
+        /* Occupy 30 floating viewports on dockB + register 31st panel "b30" docked on dockB. */
+        for (i = 0u; i < 31u; ++i) {
+            LnvNode bp = {0u};
+            char pid[32];
+            snprintf(pid, sizeof(pid), "b%u", (unsigned)i);
+            LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &bp) == LNV_OK);
+            d = lnv_dock_panel_desc_default();
+            d.panel_id = pid; d.content = bp;
+            LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dockB, &d, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+            if (i < 30u) {
+                LNV_CHECK_OK(lnv_dock_space_float_panel(f.ui, dockB, pid, lnv_rect(10.0f, 10.0f, 160.0f, 120.0f)));
+            }
+        }
+        LNV_CHECK_EQ_INT(hm.live_windows, 30);
+
+        lnv_strbuf_init(&before_a, &f.alloc);
+        lnv_strbuf_init(&after_a, &f.alloc);
+        LNV_CHECK_OK(lnv_dock_space_save_layout(f.ui, dockA, &before_a));
+
+        /* Inside dockA's 1st create_floating_window, dockB steals slot #31!
+         * dockA MUST fail with LIMIT_EXCEEDED, abort its 1st staged host window, and keep dockA intact. */
+        hm.reentrant_mode = 5;
+        memcpy(hm.reentrant_target, "b30", 4u);
+        LNV_CHECK_EQ_INT(lnv_dock_space_load_layout(f.ui, dockA, load_two_a, strlen(load_two_a)),
+                         LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_INT(hm.live_windows, 31); /* only dockB's 31 live windows; 0 leaked from dockA */
+        LNV_CHECK_OK(lnv_dock_space_verify_for_test_(f.ui, dockA));
+        LNV_CHECK_OK(lnv_dock_space_verify_for_test_(f.ui, dockB));
+        LNV_CHECK_OK(lnv_dock_space_save_layout(f.ui, dockA, &after_a));
+        LNV_CHECK(before_a.len == after_a.len &&
+                  memcmp(lnv_strbuf_cstr(&before_a), lnv_strbuf_cstr(&after_a), before_a.len) == 0);
+
+        lnv_strbuf_destroy(&before_a);
+        lnv_strbuf_destroy(&after_a);
+        pro_fx_destroy_(&f);
+        LNV_CHECK_EQ_INT(hm.live_windows, 0);
+        LNV_CHECK(f.stats.live_allocs == 0);
+    }
+
+    /* Part 2: Later create_floating_window callback destroys an earlier staged candidate root directly
+     * (without bumping DockSpace::state_gen) -> whole batch must abort cleanly with 0 leaked windows. */
+    {
+        ProFx_ f;
+        DockFloatHostMock_ hm;
+        LnvUiHostServices host;
+        LnvNode dock = {0u}, p1 = {0u}, p2 = {0u}, p3 = {0u};
+        LnvDockPanelDesc d;
+        bool is_fl = true;
+        const char *load_two =
+            "{\"version\":1,\"root\":{\"type\":\"tabs\",\"panels\":[\"p3\"]},"
+            "\"floating\":[{\"x\":10,\"y\":10,\"w\":240,\"h\":180,\"root\":{\"type\":\"tabs\",\"panels\":[\"p1\"]}},"
+            "{\"x\":40,\"y\":40,\"w\":240,\"h\":180,\"root\":{\"type\":\"tabs\",\"panels\":[\"p2\"]}}]}";
+
+        memset(&hm, 0, sizeof(hm));
+        memset(&host, 0, sizeof(host));
+        host.size = (uint32_t)sizeof(host);
+        host.user = &hm;
+        host.create_floating_window = dfh_create_;
+        host.destroy_floating_window = dfh_destroy_;
+        LNV_REQUIRE(pro_fx_init_host_text_(&f, &host, false));
+        hm.ui = f.ui;
+
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_DOCK_SPACE, &dock) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(f.ui, lnv_ui_root(f.ui), dock) == LNV_OK);
+        hm.dock = dock;
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &p1) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &p2) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &p3) == LNV_OK);
+        d = lnv_dock_panel_desc_default();
+        d.panel_id = "p1"; d.content = p1;
+        LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+        d.panel_id = "p2"; d.content = p2;
+        LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, "p1", LNV_DOCK_DROP_RIGHT, 0.5f));
+        d.panel_id = "p3"; d.content = p3;
+        LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, "p2", LNV_DOCK_DROP_BOTTOM, 0.5f));
+
+        hm.reentrant_mode = 6;
+        hm.reentrant_countdown = 2; /* destroy p1 on the 2nd create_floating_window call (p2) */
+        hm.reentrant_destroy_node = p1;
+        LNV_CHECK(lnv_dock_space_load_layout(f.ui, dock, load_two, strlen(load_two)) != LNV_OK);
+        LNV_CHECK_EQ_INT(hm.live_windows, 0);
+        LNV_CHECK_OK(lnv_dock_space_is_floating(f.ui, dock, "p2", &is_fl));
+        LNV_CHECK(!is_fl);
+
+        pro_fx_destroy_(&f);
+        LNV_CHECK_EQ_INT(hm.live_windows, 0);
+        LNV_CHECK(f.stats.live_allocs == 0);
+    }
+
+    /* Part 3 & 4: Same-frame stale WINDOW_MOVED ordering + minimized protection + ultrawide 5120 /
+     * oversized 20000 / tiny 24 / minimized 0x0 save->load self-compatibility. */
+    {
+        ProFx_ f;
+        DockFloatHostMock_ hm;
+        LnvUiHostServices host;
+        LnvNode dock = {0u}, p1 = {0u}, p2 = {0u};
+        LnvDockPanelDesc d;
+        LnvUiViewportMetrics vm;
+        LnvStrBuf js, js2;
+        LnvEvent ev;
+        LnvViewportId vp;
+
+        memset(&hm, 0, sizeof(hm));
+        memset(&host, 0, sizeof(host));
+        host.size = (uint32_t)sizeof(host);
+        host.user = &hm;
+        host.create_floating_window = dfh_create_;
+        host.destroy_floating_window = dfh_destroy_;
+        LNV_REQUIRE(pro_fx_init_host_text_(&f, &host, false));
+        hm.ui = f.ui;
+
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_DOCK_SPACE, &dock) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(f.ui, lnv_ui_root(f.ui), dock) == LNV_OK);
+        hm.dock = dock;
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &p1) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &p2) == LNV_OK);
+        d = lnv_dock_panel_desc_default();
+        d.panel_id = "ed"; d.content = p1;
+        LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+        d = lnv_dock_panel_desc_default();
+        d.panel_id = "wide"; d.content = p2;
+        d.min_width_dip = 64.0f; d.min_height_dip = 64.0f;
+        LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dock, &d, "ed", LNV_DOCK_DROP_RIGHT, 0.4f));
+
+        LNV_CHECK_OK(lnv_dock_space_float_panel(f.ui, dock, "wide", lnv_rect(80.0f, 90.0f, 400.0f, 300.0f)));
+        vp = hm.last_vp;
+
+        lnv_strbuf_init(&js, &f.alloc);
+        lnv_strbuf_init(&js2, &f.alloc);
+
+        /* Same-frame stale queued WINDOW_MOVED(100,100) must NOT overwrite fresher authoritative (-480,125). */
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_WINDOW_MOVED;
+        ev.u.window.x = 100;
+        ev.u.window.y = 100;
+        LNV_CHECK_OK(lnv_ui_push_event_viewport(f.ui, vp, &ev));
+        lnv_ui_viewport_set_position_(f.ui, vp, -480.0f, 125.0f);
+        dfh_step_(&f, 960.0f, 640.0f, 16u);
+        LNV_CHECK_OK(lnv_dock_space_save_layout(f.ui, dock, &js));
+        LNV_CHECK(strstr(lnv_strbuf_cstr(&js), "\"x\":-480,\"y\":125") != NULL);
+
+        /* Ultrawide 5120x1440 DIP must save AND reload cleanly! */
+        vm = lnv_ui_viewport_metrics_default();
+        vm.width = 5120.0f;
+        vm.height = 1440.0f;
+        vm.content_scale = 1.5f;
+        LNV_CHECK_OK(lnv_ui_set_viewport_metrics(f.ui, vp, &vm));
+        LNV_CHECK_OK(lnv_dock_space_save_layout(f.ui, dock, &js));
+        LNV_CHECK(strstr(lnv_strbuf_cstr(&js), "\"w\":5120,\"h\":1440") != NULL);
+        LNV_CHECK_OK(lnv_dock_space_dock_panel(f.ui, dock, "wide", "ed", LNV_DOCK_DROP_RIGHT, 0.4f));
+        LNV_CHECK_OK(lnv_dock_space_load_layout(f.ui, dock, lnv_strbuf_cstr(&js), js.len));
+        LNV_CHECK_OK(lnv_dock_space_save_layout(f.ui, dock, &js2));
+        LNV_CHECK(js.len == js2.len && memcmp(lnv_strbuf_cstr(&js), lnv_strbuf_cstr(&js2), js.len) == 0);
+        vp = hm.last_vp;
+
+        /* Oversized 20000x1200 DIP must clamp on save so load_layout ALWAYS succeeds! */
+        vm.width = 20000.0f;
+        vm.height = 1200.0f;
+        LNV_CHECK_OK(lnv_ui_set_viewport_metrics(f.ui, vp, &vm));
+        LNV_CHECK_OK(lnv_dock_space_save_layout(f.ui, dock, &js));
+        LNV_CHECK_OK(lnv_dock_space_load_layout(f.ui, dock, lnv_strbuf_cstr(&js), js.len));
+        vp = hm.last_vp;
+
+        /* Tiny 24x28 DIP normalizes cleanly on save and reloads cleanly! */
+        vm.width = 24.0f;
+        vm.height = 28.0f;
+        LNV_CHECK_OK(lnv_ui_set_viewport_metrics(f.ui, vp, &vm));
+        LNV_CHECK_OK(lnv_dock_space_save_layout(f.ui, dock, &js));
+        LNV_CHECK_OK(lnv_dock_space_load_layout(f.ui, dock, lnv_strbuf_cstr(&js), js.len));
+        vp = hm.last_vp;
+
+        /* Minimized 0x0 metrics + sentinel WINDOW_MOVED(-32000,-32000) must preserve last valid size & pos! */
+        vm.width = 640.0f;
+        vm.height = 360.0f;
+        LNV_CHECK_OK(lnv_ui_set_viewport_metrics(f.ui, vp, &vm));
+        lnv_ui_viewport_set_position_(f.ui, vp, -320.0f, 150.0f);
+        vm.width = 0.0f;
+        vm.height = 0.0f;
+        LNV_CHECK_OK(lnv_ui_set_viewport_metrics(f.ui, vp, &vm));
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_WINDOW_MOVED;
+        ev.u.window.x = -32000;
+        ev.u.window.y = -32000;
+        LNV_CHECK_OK(lnv_ui_push_event_viewport(f.ui, vp, &ev));
+        dfh_step_(&f, 960.0f, 640.0f, 32u);
+        LNV_CHECK_OK(lnv_dock_space_save_layout(f.ui, dock, &js));
+        LNV_CHECK(strstr(lnv_strbuf_cstr(&js), "\"x\":-320,\"y\":150,\"w\":640,\"h\":360") != NULL);
+        LNV_CHECK_OK(lnv_dock_space_load_layout(f.ui, dock, lnv_strbuf_cstr(&js), js.len));
+
+        /* WINDOW_MOVED (DIP) on a non-minimized viewport must NOT overwrite authoritative virtual desktop pos! */
+        vp = hm.last_vp;
+        vm.width = 640.0f;
+        vm.height = 360.0f;
+        LNV_CHECK_OK(lnv_ui_set_viewport_metrics(f.ui, vp, &vm));
+        lnv_ui_viewport_set_position_(f.ui, vp, 2400.0f, 180.0f);
+        memset(&ev, 0, sizeof(ev));
+        ev.type = LNV_EVENT_WINDOW_MOVED;
+        ev.u.window.x = 1200;
+        ev.u.window.y = 90;
+        LNV_CHECK_OK(lnv_ui_push_event_viewport(f.ui, vp, &ev));
+        dfh_step_(&f, 960.0f, 640.0f, 48u);
+        LNV_CHECK_OK(lnv_dock_space_save_layout(f.ui, dock, &js));
+        LNV_CHECK(strstr(lnv_strbuf_cstr(&js), "\"x\":2400,\"y\":180") != NULL);
+
+        lnv_strbuf_destroy(&js2);
+        lnv_strbuf_destroy(&js);
+        pro_fx_destroy_(&f);
+        LNV_CHECK_EQ_INT(hm.live_windows, 0);
+        LNV_CHECK(f.stats.live_allocs == 0);
+    }
+
+    /* Part 5 (KI-403): Exact-fit retiring-slot reload succeeds (30 other + 2 retiring -> 2 new = 32/32);
+     * short-by-one (29 other + 2 retiring -> 3 new while other dock steals 1) returns LIMIT_EXCEEDED
+     * with original layout, active panel, and host window count completely preserved. */
+    {
+        ProFx_ f;
+        DockFloatHostMock_ hm;
+        LnvUiHostServices host;
+        LnvNode dockA = {0u}, dockB = {0u};
+        LnvNode a1 = {0u}, a2 = {0u}, a3 = {0u}, a4 = {0u};
+        LnvDockPanelDesc d;
+        LnvStrBuf before_a, after_a;
+        char active_buf[64];
+        size_t active_len = 0u;
+        uint32_t i;
+        const char *reload_two_moved =
+            "{\"version\":1,\"root\":{\"type\":\"tabs\",\"panels\":[\"a3\",\"a4\"]},"
+            "\"floating\":[{\"x\":2200,\"y\":120,\"w\":260,\"h\":190,\"root\":{\"type\":\"tabs\",\"panels\":[\"a1\"]}},"
+            "{\"x\":2520,\"y\":160,\"w\":260,\"h\":190,\"root\":{\"type\":\"tabs\",\"panels\":[\"a2\"]}}]}";
+        const char *reload_three_moved =
+            "{\"version\":1,\"root\":{\"type\":\"tabs\",\"panels\":[\"a4\"]},"
+            "\"floating\":[{\"x\":2210,\"y\":125,\"w\":260,\"h\":190,\"root\":{\"type\":\"tabs\",\"panels\":[\"a1\"]}},"
+            "{\"x\":2530,\"y\":165,\"w\":260,\"h\":190,\"root\":{\"type\":\"tabs\",\"panels\":[\"a2\"]}},"
+            "{\"x\":2850,\"y\":205,\"w\":260,\"h\":190,\"root\":{\"type\":\"tabs\",\"panels\":[\"a3\"]}}]}";
+
+        memset(&hm, 0, sizeof(hm));
+        memset(&host, 0, sizeof(host));
+        host.size = (uint32_t)sizeof(host);
+        host.user = &hm;
+        host.create_floating_window = dfh_create_;
+        host.destroy_floating_window = dfh_destroy_;
+        LNV_REQUIRE(pro_fx_init_host_text_(&f, &host, false));
+        hm.ui = f.ui;
+
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_DOCK_SPACE, &dockA) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(f.ui, lnv_ui_root(f.ui), dockA) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_DOCK_SPACE, &dockB) == LNV_OK);
+        LNV_REQUIRE(lnv_node_append(f.ui, lnv_ui_root(f.ui), dockB) == LNV_OK);
+        hm.dock = dockA;
+        hm.reentrant_other_dock = dockB;
+
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &a1) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &a2) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &a3) == LNV_OK);
+        LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &a4) == LNV_OK);
+        d = lnv_dock_panel_desc_default();
+        d.panel_id = "a1"; d.content = a1;
+        LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dockA, &d, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+        d.panel_id = "a2"; d.content = a2;
+        LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dockA, &d, "a1", LNV_DOCK_DROP_RIGHT, 0.5f));
+        d.panel_id = "a3"; d.content = a3;
+        LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dockA, &d, "a2", LNV_DOCK_DROP_BOTTOM, 0.5f));
+        d.panel_id = "a4"; d.content = a4;
+        LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dockA, &d, "a3", LNV_DOCK_DROP_CENTER, 0.5f));
+
+        /* dockA floats 2 panels; dockB floats 30 panels -> 32/32 full! */
+        LNV_CHECK_OK(lnv_dock_space_float_panel(f.ui, dockA, "a1", lnv_rect(10.0f, 10.0f, 240.0f, 180.0f)));
+        LNV_CHECK_OK(lnv_dock_space_float_panel(f.ui, dockA, "a2", lnv_rect(40.0f, 40.0f, 240.0f, 180.0f)));
+        LNV_CHECK_OK(lnv_dock_space_activate_panel(f.ui, dockA, "a1"));
+        for (i = 0u; i < 30u; ++i) {
+            LnvNode bp = {0u};
+            char pid[32];
+            snprintf(pid, sizeof(pid), "b%u", (unsigned)i);
+            LNV_REQUIRE(lnv_node_create(f.ui, LNV_WIDGET_PANEL, &bp) == LNV_OK);
+            d = lnv_dock_panel_desc_default();
+            d.panel_id = pid; d.content = bp;
+            LNV_CHECK_OK(lnv_dock_space_add_panel(f.ui, dockB, &d, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+            LNV_CHECK_OK(lnv_dock_space_float_panel(f.ui, dockB, pid, lnv_rect(10.0f, 10.0f, 160.0f, 120.0f)));
+        }
+        LNV_CHECK_EQ_INT(hm.live_windows, 32);
+
+        /* 5a. Exact fit (30 other + 2 retiring -> 2 new = 32/32): MUST succeed and keep live_windows == 32! */
+        LNV_CHECK_OK(lnv_dock_space_load_layout(f.ui, dockA, reload_two_moved, strlen(reload_two_moved)));
+        LNV_CHECK_EQ_INT(hm.live_windows, 32);
+        LNV_CHECK_OK(lnv_dock_space_verify_for_test_(f.ui, dockA));
+        LNV_CHECK_OK(lnv_dock_space_activate_panel(f.ui, dockA, "a1"));
+
+        lnv_strbuf_init(&before_a, &f.alloc);
+        lnv_strbuf_init(&after_a, &f.alloc);
+        LNV_CHECK_OK(lnv_dock_space_save_layout(f.ui, dockA, &before_a));
+        LNV_CHECK(strstr(lnv_strbuf_cstr(&before_a), "\"x\":2200,\"y\":120") != NULL);
+        LNV_CHECK(strstr(lnv_strbuf_cstr(&before_a), "\"x\":2520,\"y\":160") != NULL);
+
+        /* 5b. Short by one (30 other + 2 retiring -> 3 new = 33 > 32): MUST fail with LIMIT_EXCEEDED! */
+        LNV_CHECK_EQ_INT(lnv_dock_space_load_layout(f.ui, dockA, reload_three_moved, strlen(reload_three_moved)),
+                         LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_INT(hm.live_windows, 32);
+        LNV_CHECK_OK(lnv_dock_space_active_panel(f.ui, dockA, active_buf, sizeof(active_buf), &active_len));
+        LNV_CHECK(strcmp(active_buf, "a1") == 0);
+        LNV_CHECK_OK(lnv_dock_space_save_layout(f.ui, dockA, &after_a));
+        LNV_CHECK(before_a.len == after_a.len &&
+                  memcmp(lnv_strbuf_cstr(&before_a), lnv_strbuf_cstr(&after_a), before_a.len) == 0);
+
+        /* 5c. Short by one dynamically mid-staging: dockA redocks a1/a2 (0 retiring), dockB redocks b29
+         * (29 active -> 3 free slots); dockA starts loading 3 new candidates (needs 32 <= 32), and inside
+         * the 1st callback dockB re-floats b29 -> dockA hits LIMIT_EXCEEDED, aborts staged candidates,
+         * and preserves dockA layout, active panel, and exact host window count (30 on dockB, 0 on dockA)! */
+        LNV_CHECK_OK(lnv_dock_space_dock_panel(f.ui, dockA, "a1", "a3", LNV_DOCK_DROP_CENTER, 0.5f));
+        LNV_CHECK_OK(lnv_dock_space_dock_panel(f.ui, dockA, "a2", "a3", LNV_DOCK_DROP_CENTER, 0.5f));
+        LNV_CHECK_OK(lnv_dock_space_activate_panel(f.ui, dockA, "a1"));
+        LNV_CHECK_OK(lnv_dock_space_save_layout(f.ui, dockA, &before_a));
+        LNV_CHECK_OK(lnv_dock_space_dock_panel(f.ui, dockB, "b29", NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+        LNV_CHECK_EQ_INT(hm.live_windows, 29);
+        hm.reentrant_mode = 5;
+        memcpy(hm.reentrant_target, "b29", 4u);
+        LNV_CHECK_EQ_INT(lnv_dock_space_load_layout(f.ui, dockA, reload_three_moved, strlen(reload_three_moved)),
+                         LNV_ERR_LIMIT_EXCEEDED);
+        LNV_CHECK_EQ_INT(hm.live_windows, 30); /* 30 on dockB + 0 on dockA; 0 staged leaks */
+        LNV_CHECK_OK(lnv_dock_space_verify_for_test_(f.ui, dockA));
+        LNV_CHECK_OK(lnv_dock_space_verify_for_test_(f.ui, dockB));
+        LNV_CHECK_OK(lnv_dock_space_active_panel(f.ui, dockA, active_buf, sizeof(active_buf), &active_len));
+        LNV_CHECK(strcmp(active_buf, "a1") == 0);
+        LNV_CHECK_OK(lnv_dock_space_save_layout(f.ui, dockA, &after_a));
+        LNV_CHECK(before_a.len == after_a.len &&
+                  memcmp(lnv_strbuf_cstr(&before_a), lnv_strbuf_cstr(&after_a), before_a.len) == 0);
+
+        lnv_strbuf_destroy(&before_a);
+        lnv_strbuf_destroy(&after_a);
+        pro_fx_destroy_(&f);
+        LNV_CHECK_EQ_INT(hm.live_windows, 0);
+        LNV_CHECK(f.stats.live_allocs == 0);
+    }
 }
 
 static void t5_08_bind_text_cell_(LnvUi *ui, LnvNode cell_node, const LnvListModel *model,
@@ -4886,6 +5656,9 @@ LNV_TEST_SUITE(ui_widgets_pro) = {
     {"ui.pro.dock_space_layout_json_preserves_default_center_group", test_pro_dock_space_layout_json_preserves_default_center_group},
     {"ui.pro.dock_space_floating_lifecycle_and_rollback", test_pro_dock_space_floating_lifecycle_and_rollback},
     {"ui.pro.dock_space_floating_bounds_and_effective_size", test_pro_dock_space_floating_bounds_and_effective_size},
+    {"ui.pro.dock_space_floating_load_layout_roundtrip_and_rollback", test_pro_dock_space_floating_load_layout_roundtrip_and_rollback},
+    {"ui.pro.dock_space_floating_load_reentrant_cap_units_and_ultrawide",
+     test_pro_dock_space_floating_load_reentrant_cap_units_and_ultrawide},
     {"ui.pro.t5_08_part3_ellipsis_alignment_rtl_and_dark_textarea", test_pro_t5_08_part3_ellipsis_alignment_rtl_and_dark_textarea},
     {"ui.pro.table_and_tree_bind_reentrancy_and_destroy", test_pro_table_and_tree_bind_reentrancy_and_destroy},
     {"ui.pro.property_grid_hover_full_name_and_desc_hit_bounds", test_pro_property_grid_hover_full_name_and_desc_hit_bounds},

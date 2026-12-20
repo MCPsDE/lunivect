@@ -395,6 +395,9 @@ typedef struct LnvUiViewport_ {
     LnvUiViewportMetrics metrics;
     float last_nonzero_w;
     float last_nonzero_h;
+    bool has_effective_pos;
+    float last_pos_x;           /* RFC-0026 virtual desktop X (reported solely by LnvApp) */
+    float last_pos_y;           /* RFC-0026 virtual desktop Y (reported solely by LnvApp) */
     float last_layout_scale;
     uint32_t dirty;
     LnvNode last_focused;
@@ -406,6 +409,28 @@ typedef struct LnvUiViewport_ {
     LnvNode ime_node;
     LnvRect ime_caret_local;
 } LnvUiViewport_;
+
+typedef struct LnvUiViewportStaged_ {
+    bool active;
+    LnvViewportId id;
+    LnvNode root;
+    LnvUiViewportMetrics metrics;
+    LnvRect hint_rect;
+    uint64_t host_win_id;
+    bool has_host_win;
+    uint32_t commit_slot;        /* pre-assigned viewports[] slot verified during pre-commit (KI-403) */
+} LnvUiViewportStaged_;
+
+typedef struct LnvUiViewportDetached_ {
+    LnvViewportId id;
+    LnvNode root;
+    uint64_t host_win_id;
+    bool has_host_win;
+    bool was_active;
+    bool was_ime;
+    bool focus_was_in_vp;
+    bool hovered_was_in_vp;
+} LnvUiViewportDetached_;
 
 /* ==== LnvUi Object =========================================================================== */
 
@@ -490,7 +515,8 @@ struct LnvUi {
 
     /* Secondary viewports (RFC-0023 §2.7.1) */
     LnvUiViewport_ viewports[LNV_UI_MAX_VIEWPORTS];
-    LnvNode pending_vp_roots[LNV_UI_MAX_VIEWPORTS];
+    LnvNode pending_vp_roots[LNV_UI_MAX_VIEWPORTS * 2u];
+    LnvViewportId pending_vp_ids[LNV_UI_MAX_VIEWPORTS * 2u];
     uint32_t viewport_count;
     uint32_t pending_vp_count;
     uint64_t next_viewport_id;
@@ -679,11 +705,22 @@ void lnv_uitree_detach_internal_(LnvUi *ui, LnvNode child);
 void lnv_uitree_move_child_before_(LnvUi *ui, LnvNode parent, LnvNode child, LnvNode before);
 
 /* Secondary viewports (RFC-0023 §2.7.1; internal creation/destruction paired with DockSpace/tests) */
-LnvResult lnv_ui_viewport_create_(LnvUi *ui, LnvNode root_node, const char *title_utf8, LnvRect placement_hint_dip,
+LnvResult lnv_ui_viewport_create_(LnvUi *ui, LnvNode root_node, const char *title_utf8, LnvRect placement_hint,
                                   const LnvUiViewportMetrics *initial_metrics, LnvViewportId *out_viewport);
 LnvResult lnv_ui_viewport_destroy_(LnvUi *ui, LnvViewportId viewport, bool notify_host);
+LnvResult lnv_ui_viewport_stage_create_(LnvUi *ui, LnvNode root_node, bool allow_existing_vp_root,
+                                        uint32_t retiring_slots, const char *title_utf8, LnvRect placement_hint,
+                                        LnvUiViewportStaged_ *out_staged);
+void lnv_ui_viewport_stage_abort_(LnvUi *ui, LnvUiViewportStaged_ *staged);
+bool lnv_ui_viewport_stage_can_commit_(const LnvUi *ui, const LnvUiViewportStaged_ *staged,
+                                       bool allow_existing_vp_root,
+                                       const LnvViewportId *retiring_vps, uint32_t retiring_count);
+bool lnv_ui_viewport_detach_no_callbacks_(LnvUi *ui, LnvViewportId viewport, LnvUiViewportDetached_ *out_detached);
+void lnv_ui_viewport_stage_commit_(LnvUi *ui, LnvUiViewportStaged_ *staged);
+void lnv_ui_viewport_finalize_detached_(LnvUi *ui, const LnvUiViewportDetached_ *detached, bool notify_host);
 LNV_EXTERN_C_BEGIN
 bool lnv_ui_is_in_callback_for_app_(const LnvUi *ui);
+void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float desktop_x, float desktop_y);
 LnvResult lnv_ui_push_native_event_viewport_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event);
 LNV_EXTERN_C_END
 LnvUiViewport_ *lnv_ui_viewport_find_(LnvUi *ui, LnvViewportId viewport);
@@ -831,6 +868,8 @@ bool lnv_uipop_on_escape_(LnvUi *ui, LnvViewportId viewport);
 void lnv_uipop_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
 void lnv_uipop_close_for_viewport_(LnvUi *ui, LnvViewportId viewport);
 void lnv_uiev_on_viewport_destroy_(LnvUi *ui, LnvViewportId viewport);
+void lnv_uiev_clear_pointers_for_viewport_(LnvUi *ui, LnvViewportId viewport);
+void lnv_uiev_clear_hover_after_viewport_detach_(LnvUi *ui);
 bool lnv_uipop_is_open_(const LnvUi *ui, LnvNode content);
 LnvResult lnv_uipop_open_custom_(LnvUi *ui, const LnvPopupDesc *desc, bool has_point, LnvVec2 point,
                                  bool center_in_viewport);
