@@ -2016,6 +2016,161 @@ static void test_dock_space_direct_ui_cb_reentrancy_and_run_exit(void)
     fx_destroy_tracked_(&f, &tr);
 }
 
+/* T5-UI-07 Step 3 Part 3: real LnvApp native floating window restoration via lnv_dock_space_load_layout,
+ * effective moved position/size persistence (with Wayland/host degradation), and OOM atomic rollback. */
+static void test_dock_space_floating_load_layout_and_position(void)
+{
+    LnvTrackingAllocator tr;
+    AppFx f;
+    LnvWindowDesc wd = lnv_window_desc_default();
+    LnvWindow *w = NULL;
+    LnvUi *ui = NULL;
+    LnvNode dock = {0u}, p1 = {0u}, p2 = {0u}, p3 = {0u}, fl_btn = {0u};
+    LnvDockPanelDesc pd;
+    LnvStrBuf saved, check_sb;
+    uint32_t main_id = 0u, fl_id1 = 0u, fl_id2 = 0u;
+    bool is_fl = false;
+    int clicked = 0;
+    int k;
+
+    if (!fx_init_tracked_(&f, &tr, "conformance.app.dock_space_floating_load_layout_and_position")) return;
+
+    wd.title = "Lunivect Floating Load Layout";
+    wd.width = 480;
+    wd.height = 320;
+    wd.frame_mode = LNV_FRAME_ON_DEMAND;
+    wd.ui = true;
+    LNV_REQUIRE(lnv_window_create(f.app, &wd, &w) == LNV_OK && w != NULL);
+    main_id = lnv_window_id(w);
+    ui = lnv_window_ui(w);
+    LNV_REQUIRE(lnv_ui_register_builtin_widgets(
+        ui, LNV_WIDGETS_LAYOUT | LNV_WIDGETS_BASIC | LNV_WIDGETS_PRO) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_DOCK_SPACE, &dock) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, lnv_ui_root(ui), dock) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &p1) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &p2) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_PANEL, &p3) == LNV_OK);
+    LNV_REQUIRE(lnv_node_create(ui, LNV_WIDGET_BUTTON, &fl_btn) == LNV_OK);
+    LNV_REQUIRE(lnv_node_set_string(ui, fl_btn, LNV_PROP_TEXT, "Restored") == LNV_OK);
+    LNV_REQUIRE(lnv_node_set_length(ui, fl_btn, LNV_PROP_WIDTH, lnv_length_dp(120.0f)) == LNV_OK);
+    LNV_REQUIRE(lnv_node_set_length(ui, fl_btn, LNV_PROP_HEIGHT, lnv_length_dp(36.0f)) == LNV_OK);
+    LNV_REQUIRE(lnv_node_append(ui, p2, fl_btn) == LNV_OK);
+    {
+        DockFloatClickSpy_ spy = {0};
+        LNV_CHECK_OK(lnv_node_on(ui, fl_btn, LNV_UI_EVENT_CLICK, 0u, dock_float_btn_click_, &spy, NULL));
+        (void)clicked;
+
+        pd = lnv_dock_panel_desc_default();
+        pd.panel_id = "editor"; pd.content = p1;
+        LNV_CHECK_OK(lnv_dock_space_add_panel(ui, dock, &pd, NULL, LNV_DOCK_DROP_CENTER, 0.5f));
+        pd = lnv_dock_panel_desc_default();
+        pd.panel_id = "inspector"; pd.content = p2;
+        LNV_CHECK_OK(lnv_dock_space_add_panel(ui, dock, &pd, "editor", LNV_DOCK_DROP_RIGHT, 0.35f));
+        pd = lnv_dock_panel_desc_default();
+        pd.panel_id = "console"; pd.content = p3;
+        LNV_CHECK_OK(lnv_dock_space_add_panel(ui, dock, &pd, "editor", LNV_DOCK_DROP_BOTTOM, 0.3f));
+
+        lnv_strbuf_init(&saved, lnv_default_allocator());
+        lnv_strbuf_init(&check_sb, lnv_default_allocator());
+
+        /* 1. Float inspector, push WINDOW_MOVED on its native window_id, save mixed layout. */
+        wd_step_("float inspector, push WINDOW_MOVED, save_layout");
+        LNV_CHECK_OK(lnv_dock_space_float_panel(ui, dock, "inspector", lnv_rect(90.0f, 70.0f, 320.0f, 220.0f)));
+        poll_n(&f, 2);
+        fl_id1 = find_floating_window_id_from_stats_(f.app, main_id, 0u);
+        LNV_REQUIRE(fl_id1 != 0u);
+        {
+            LnvEvent ev;
+            memset(&ev, 0, sizeof(ev));
+            ev.type = LNV_EVENT_WINDOW_MOVED;
+            ev.window_id = fl_id1;
+            ev.u.window.x = 240;
+            ev.u.window.y = 135;
+            LNV_CHECK_OK(lnv_platform_push_event(lnv_app_platform(f.app), &ev));
+            poll_n(&f, 1);
+        }
+        LNV_CHECK_OK(lnv_dock_space_save_layout(ui, dock, &saved));
+        LNV_CHECK(strstr(lnv_strbuf_cstr(&saved), "\"floating\":[{") != NULL);
+        LNV_CHECK(strstr(lnv_strbuf_cstr(&saved), "\"inspector\"") != NULL);
+
+        /* 2. Redock inspector so 0 floating windows exist, then restore via load_layout! */
+        wd_step_("redock and restore floating window via load_layout");
+        LNV_CHECK_OK(lnv_dock_space_dock_panel(ui, dock, "inspector", "editor", LNV_DOCK_DROP_RIGHT, 0.35f));
+        poll_n(&f, 1);
+        LNV_CHECK_OK(lnv_dock_space_is_floating(ui, dock, "inspector", &is_fl));
+        LNV_CHECK(!is_fl);
+
+        /* 3. OOM sweep on native floating load_layout: every OOM leaves inspector docked with zero leaks. */
+        wd_step_("OOM sweep on native floating load_layout");
+        for (k = 0; k < 16; ++k) {
+            LnvResult lr;
+            lnv_tracking_allocator_fail_after(&tr, (size_t)k);
+            lr = lnv_dock_space_load_layout(ui, dock, lnv_strbuf_cstr(&saved), saved.len);
+            lnv_tracking_allocator_fail_after(&tr, SIZE_MAX);
+            if (lr == LNV_ERR_OUT_OF_MEMORY) {
+                LNV_CHECK_OK(lnv_dock_space_is_floating(ui, dock, "inspector", &is_fl));
+                LNV_CHECK(!is_fl);
+            } else {
+                LNV_CHECK_OK(lr);
+                break;
+            }
+        }
+        LNV_CHECK_OK(lnv_dock_space_is_floating(ui, dock, "inspector", &is_fl));
+        if (!is_fl) {
+            LNV_CHECK_OK(lnv_dock_space_load_layout(ui, dock, lnv_strbuf_cstr(&saved), saved.len));
+            LNV_CHECK_OK(lnv_dock_space_is_floating(ui, dock, "inspector", &is_fl));
+        }
+        LNV_CHECK(is_fl);
+        poll_n(&f, 2);
+        fl_id2 = find_floating_window_id_from_stats_(f.app, main_id, fl_id1);
+        LNV_REQUIRE(fl_id2 != 0u);
+
+        /* 4. Restored floating window genuinely receives pointer input and renders live! */
+        wd_step_("verify restored native floating window receives real click");
+        {
+            LnvPlatform *plat = lnv_app_platform(f.app);
+            LnvRect br = lnv_node_window_bounds(ui, fl_btn);
+            LnvEvent ev;
+            LNV_CHECK(br.w > 0.0f && br.h > 0.0f);
+            memset(&ev, 0, sizeof(ev));
+            ev.window_id = fl_id2;
+            ev.timestamp_ns = lnv_time_now_ns();
+            ev.type = LNV_EVENT_POINTER_DOWN;
+            ev.u.pointer.pointer_id = 1u;
+            ev.u.pointer.pointer_type = LNV_POINTER_MOUSE;
+            ev.u.pointer.button = LNV_BUTTON_LEFT;
+            ev.u.pointer.buttons = LNV_BUTTON_MASK(LNV_BUTTON_LEFT);
+            ev.u.pointer.x = br.x + br.w * 0.5f;
+            ev.u.pointer.y = br.y + br.h * 0.5f;
+            ev.u.pointer.clicks = 1u;
+            LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+            ev.type = LNV_EVENT_POINTER_UP;
+            ev.u.pointer.buttons = 0u;
+            LNV_CHECK_OK(lnv_platform_push_event(plat, &ev));
+            poll_n(&f, 3);
+            LNV_CHECK_EQ_INT(spy.clicks, 1);
+        }
+
+        /* 5. Reloading invalid JSON while floating keeps restored floating window alive and unchanged. */
+        {
+            const char *bad_fl =
+                "{\"version\":1,\"root\":null,\"floating\":[{\"x\":999999,\"y\":0,\"w\":300,\"h\":200,\"root\":{\"type\":\"tabs\",\"panels\":[\"editor\"]}}]}";
+            LNV_CHECK_OK(lnv_dock_space_save_layout(ui, dock, &check_sb));
+            LNV_CHECK_EQ_INT(lnv_dock_space_load_layout(ui, dock, bad_fl, strlen(bad_fl)), LNV_ERR_INVALID_DATA);
+            LNV_CHECK_OK(lnv_dock_space_is_floating(ui, dock, "inspector", &is_fl));
+            LNV_CHECK(is_fl);
+        }
+
+        lnv_strbuf_destroy(&check_sb);
+        lnv_strbuf_destroy(&saved);
+        lnv_window_destroy(w);
+        poll_n(&f, 1);
+    }
+
+    wd_step_("fx_destroy_tracked");
+    fx_destroy_tracked_(&f, &tr);
+}
+
 LNV_TEST_SUITE(app) = {
     {"app.args", test_app_args},
     {"app.oom.create_theme", test_app_create_oom_theme},
@@ -2038,5 +2193,6 @@ LNV_TEST_SUITE(app) = {
     {"conformance.app.dock_space_floating_direct_ui_callback_destroy_owner", test_dock_space_floating_direct_ui_callback_destroy_owner},
     {"conformance.app.dock_space_floating_owner_close_hide_restore", test_dock_space_floating_owner_close_hide_restore},
     {"conformance.app.dock_space_direct_ui_cb_reentrancy_and_run_exit", test_dock_space_direct_ui_cb_reentrancy_and_run_exit},
+    {"conformance.app.dock_space_floating_load_layout_and_position", test_dock_space_floating_load_layout_and_position},
 };
 LNV_TEST_SUITE_COUNT(app);

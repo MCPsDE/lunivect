@@ -391,6 +391,9 @@ typedef struct LnvUiViewport_ {
     LnvUiViewportMetrics metrics;
     float last_nonzero_w;
     float last_nonzero_h;
+    bool has_effective_pos;
+    float last_pos_x;
+    float last_pos_y;
     float last_layout_scale;
     uint32_t dirty;
     LnvNode last_focused;
@@ -398,6 +401,27 @@ typedef struct LnvUiViewport_ {
     bool has_host_win;
     bool ime_active;
 } LnvUiViewport_;
+
+typedef struct LnvUiViewportStaged_ {
+    bool active;
+    LnvViewportId id;
+    LnvNode root;
+    LnvUiViewportMetrics metrics;
+    LnvRect hint_rect;
+    uint64_t host_win_id;
+    bool has_host_win;
+} LnvUiViewportStaged_;
+
+typedef struct LnvUiViewportDetached_ {
+    LnvViewportId id;
+    LnvNode root;
+    uint64_t host_win_id;
+    bool has_host_win;
+    bool was_active;
+    bool was_ime;
+    bool focus_was_in_vp;
+    bool hovered_was_in_vp;
+} LnvUiViewportDetached_;
 
 /* ==== LnvUi Object =========================================================================== */
 
@@ -669,8 +693,16 @@ void lnv_uitree_move_child_before_(LnvUi *ui, LnvNode parent, LnvNode child, Lnv
 LnvResult lnv_ui_viewport_create_(LnvUi *ui, LnvNode root_node, const char *title_utf8, LnvRect placement_hint_dip,
                                   const LnvUiViewportMetrics *initial_metrics, LnvViewportId *out_viewport);
 LnvResult lnv_ui_viewport_destroy_(LnvUi *ui, LnvViewportId viewport, bool notify_host);
+LnvResult lnv_ui_viewport_stage_create_(LnvUi *ui, LnvNode root_node, bool allow_existing_vp_root,
+                                        const char *title_utf8, LnvRect placement_hint_dip,
+                                        LnvUiViewportStaged_ *out_staged);
+void lnv_ui_viewport_stage_abort_(LnvUi *ui, LnvUiViewportStaged_ *staged);
+bool lnv_ui_viewport_detach_no_callbacks_(LnvUi *ui, LnvViewportId viewport, LnvUiViewportDetached_ *out_detached);
+bool lnv_ui_viewport_stage_commit_(LnvUi *ui, LnvUiViewportStaged_ *staged);
+void lnv_ui_viewport_finalize_detached_(LnvUi *ui, const LnvUiViewportDetached_ *detached, bool notify_host);
 LNV_EXTERN_C_BEGIN
 bool lnv_ui_is_in_callback_for_app_(const LnvUi *ui);
+void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float x_dip, float y_dip);
 LNV_EXTERN_C_END
 LnvUiViewport_ *lnv_ui_viewport_find_(LnvUi *ui, LnvViewportId viewport);
 const LnvUiViewport_ *lnv_ui_viewport_find_const_(const LnvUi *ui, LnvViewportId viewport);
@@ -817,6 +849,8 @@ bool lnv_uipop_on_escape_(LnvUi *ui, LnvViewportId viewport);
 void lnv_uipop_on_node_destroy_(LnvUi *ui, LnvUiNode_ *n);
 void lnv_uipop_close_for_viewport_(LnvUi *ui, LnvViewportId viewport);
 void lnv_uiev_on_viewport_destroy_(LnvUi *ui, LnvViewportId viewport);
+void lnv_uiev_clear_pointers_for_viewport_(LnvUi *ui, LnvViewportId viewport);
+void lnv_uiev_clear_hover_after_viewport_detach_(LnvUi *ui);
 bool lnv_uipop_is_open_(const LnvUi *ui, LnvNode content);
 LnvResult lnv_uipop_open_custom_(LnvUi *ui, const LnvPopupDesc *desc, bool has_point, LnvVec2 point,
                                  bool center_in_viewport);

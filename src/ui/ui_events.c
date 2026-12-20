@@ -773,7 +773,7 @@ static void lnv_uiev_clear_pointer_(LnvUi *ui, LnvUiPointerTrack_ *pt)
     }
 }
 
-void lnv_uiev_on_viewport_destroy_(LnvUi *ui, LnvViewportId viewport)
+void lnv_uiev_clear_pointers_for_viewport_(LnvUi *ui, LnvViewportId viewport)
 {
     uint32_t i;
     if (ui == NULL || viewport == LNV_VIEWPORT_MAIN) return;
@@ -782,9 +782,21 @@ void lnv_uiev_on_viewport_destroy_(LnvUi *ui, LnvViewportId viewport)
             lnv_uiev_clear_pointer_(ui, &ui->pointers[i]);
         }
     }
+}
+
+void lnv_uiev_clear_hover_after_viewport_detach_(LnvUi *ui)
+{
+    if (ui == NULL || ui->hovered_node.id == 0u) return;
+    lnv_uiev_update_hover_(ui, lnv_uiev_null_node_(), ui->has_frame ? ui->frame.time_ns : 0,
+                           lnv_vec2(0.0f, 0.0f), NULL);
+}
+
+void lnv_uiev_on_viewport_destroy_(LnvUi *ui, LnvViewportId viewport)
+{
+    if (ui == NULL || viewport == LNV_VIEWPORT_MAIN) return;
+    lnv_uiev_clear_pointers_for_viewport_(ui, viewport);
     if (ui->hovered_node.id != 0u && lnv_ui_node_viewport_(ui, ui->hovered_node) == viewport) {
-        lnv_uiev_update_hover_(ui, lnv_uiev_null_node_(), ui->has_frame ? ui->frame.time_ns : 0,
-                               lnv_vec2(0.0f, 0.0f), NULL);
+        lnv_uiev_clear_hover_after_viewport_detach_(ui);
     }
 }
 
@@ -1061,6 +1073,11 @@ static void lnv_uiev_handle_platform_event_(LnvUi *ui, LnvViewportId viewport, c
     switch (ev->type) {
     case LNV_EVENT_WINDOW_FOCUS_GAINED:
         (void)lnv_ui_set_active_viewport(ui, viewport);
+        break;
+    case LNV_EVENT_WINDOW_MOVED:
+        if (viewport != LNV_VIEWPORT_MAIN) {
+            lnv_ui_viewport_set_position_(ui, viewport, (float)ev->u.window.x, (float)ev->u.window.y);
+        }
         break;
     case LNV_EVENT_WINDOW_CLOSE_REQUESTED:
         if (viewport != LNV_VIEWPORT_MAIN) {

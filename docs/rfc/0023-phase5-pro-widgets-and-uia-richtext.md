@@ -518,7 +518,7 @@
   - `LnvResult lnv_dock_space_save_layout(const LnvUi *ui, LnvNode dock, LnvStrBuf *out_json)`
     - `@thread ui-thread`；`@ownership` 借用 `ui`，写入调用方 `out_json`（失败时保持 `out_json` 原样）；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_LIMIT_EXCEEDED`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_OUT_OF_MEMORY`、`LNV_ERR_WRONG_THREAD`。
   - `LnvResult lnv_dock_space_load_layout(LnvUi *ui, LnvNode dock, const char *json, size_t len)`
-    - `@thread ui-thread`；`@ownership` 借用 `ui` 与 `json`，校验或不可变期失败时保持当前布局原样并返回 `LNV_ERR_INVALID_DATA` / `LNV_ERR_LIMIT_EXCEEDED` / `LNV_ERR_PRECONDITION`；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_INVALID_DATA`、`LNV_ERR_LIMIT_EXCEEDED`、`LNV_ERR_PRECONDITION`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_OUT_OF_MEMORY`、`LNV_ERR_WRONG_THREAD`。
+    - `@thread ui-thread`；`@ownership` 借用 `ui` 与 `json`，校验、不可变期、宿主浮动窗拒绝、视口上限、OOM 或重入失败时保持当前停靠与浮动布局原样并返回对应错误码（含 `LNV_ERR_UNSUPPORTED` / 宿主错误）；`@return` `LNV_OK`、`LNV_ERR_INVALID_ARGUMENT`、`LNV_ERR_INVALID_DATA`、`LNV_ERR_LIMIT_EXCEEDED`、`LNV_ERR_PRECONDITION`、`LNV_ERR_UNSUPPORTED`、`LNV_ERR_STALE_HANDLE`、`LNV_ERR_OUT_OF_MEMORY`、`LNV_ERR_WRONG_THREAD`。
 - **布局序列化格式、JSON 解析器归属与不可信输入契约（`fuzz_dock_layout`）**：
   - 采用 **UTF-8 版本化 JSON**（`{"version":1,"active":...,"default_center":...,"root":{...},"floating":[...]}`），便于用户检视、版本控制与错误诊断；其中可选 `"default_center"` 保存默认中心组内的稳定 `panel_id`（`null`、缺失或对应面板已不存在时确定性回退至首个叶组），确保左/上切分后重载仍保持原默认中心组归属；
   - **JSON 解析器来源与模块依赖方向（`AGENTS.md` §2 第 7 条）**：仓库内**不新写第二份 JSON 解析器**。将现有已经过 G-07 `lnvl_lsp` 长时 fuzz 且饱和的 `tools/lnvl-ls/lnvl_json.{h,c}`（受限 RFC 8259 DOM 解析与序列化器）提升为 **Core 内部组件**（如 `src/core/core_json_internal.{h,c}`，不进入 `include/lunivect/` 公共头，不暴露公共 ABI）：

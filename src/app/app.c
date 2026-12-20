@@ -22,6 +22,8 @@ LNV_EXTERN_C_BEGIN
  * reports whether `ui` is currently inside a synchronous callback/update/layout/draw stack so
  * lnv_window_destroy defers teardown even when invoked outside LnvApp's event loop (app->depth == 0). */
 bool lnv_ui_is_in_callback_for_app_(const LnvUi *ui);
+/* Internal UI viewport position sync (defined in src/ui/ui_tree.c; never exported in shared ABI). */
+void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float x_dip, float y_dip);
 LNV_EXTERN_C_END
 
 #if defined(_WIN32)
@@ -380,7 +382,8 @@ static LnvResult lnv_app_host_create_floating_window_(void *user, const char *ti
     LnvPlatformWindowDesc pd;
     LnvGpuSwapchainDesc sd;
     uint32_t fl_count = 0u;
-    int32_t req_w, req_h, pw = 0, ph = 0;
+    int32_t req_x = 0, req_y = 0, req_w, req_h, pw = 0, ph = 0;
+    bool has_pos_hint = false;
     LnvResult r;
 
     if (out_host_win_id != NULL) *out_host_win_id = 0ull;
@@ -408,12 +411,21 @@ static LnvResult lnv_app_host_create_floating_window_(void *user, const char *ti
     }
     {
         /* Clamp strictly in float space before converting to int32_t to prevent float-cast-overflow UB. */
+        float fx = placement_hint_dip.x;
+        float fy = placement_hint_dip.y;
         float fw = (placement_hint_dip.w > 0.0f) ? placement_hint_dip.w : 320.0f;
         float fh = (placement_hint_dip.h > 0.0f) ? placement_hint_dip.h : 240.0f;
+        if (fx < -32768.0f) fx = -32768.0f;
+        else if (fx > 32768.0f) fx = 32768.0f;
+        if (fy < -32768.0f) fy = -32768.0f;
+        else if (fy > 32768.0f) fy = 32768.0f;
         if (fw < 64.0f) fw = 64.0f;
         else if (fw > 4096.0f) fw = 4096.0f;
         if (fh < 64.0f) fh = 64.0f;
         else if (fh > 4096.0f) fh = 4096.0f;
+        req_x = (int32_t)((fx >= 0.0f) ? (fx + 0.5f) : (fx - 0.5f));
+        req_y = (int32_t)((fy >= 0.0f) ? (fy + 0.5f) : (fy - 0.5f));
+        has_pos_hint = true;
         req_w = (int32_t)(fw + 0.5f);
         req_h = (int32_t)(fh + 0.5f);
     }
@@ -434,6 +446,12 @@ static LnvResult lnv_app_host_create_floating_window_(void *user, const char *ti
     pd.flags = LNV_PLATFORM_WINDOW_RESIZABLE | (owner->visible ? 0u : LNV_PLATFORM_WINDOW_HIDDEN);
     r = lnv_platform_window_create(app->platform, &pd, &aux->pw);
     if (r == LNV_OK) {
+        if (has_pos_hint) {
+            LnvPlatformCapsEx caps_ex = lnv_platform_caps_ex_default();
+            if (lnv_platform_caps_ex(app->platform, &caps_ex) == LNV_OK && caps_ex.window_position) {
+                (void)lnv_platform_window_set_position(aux->pw, req_x, req_y);
+            }
+        }
         memset(&sd, 0, sizeof(sd));
         sd.size = (uint32_t)sizeof(sd);
         r = lnv_platform_window_native_surface(aux->pw, &sd.surface);
@@ -630,6 +648,13 @@ static void lnv_app_handle_event_(LnvApp *app, const LnvEvent *ev)
             w->blocked = false;
             w->dirty = true;
             break;
+        case LNV_EVENT_WINDOW_MOVED:
+            if (!w->minimized && w->is_floating_aux && w->owner_window != NULL &&
+                !w->owner_window->dead && w->owner_window->ui != NULL) {
+                lnv_ui_viewport_set_position_(w->owner_window->ui, w->viewport_id,
+                                              (float)ev->u.window.x, (float)ev->u.window.y);
+            }
+            break;
         case LNV_EVENT_WINDOW_EXPOSED:
         case LNV_EVENT_WINDOW_RESIZED:
         case LNV_EVENT_WINDOW_SCALE_CHANGED:
@@ -795,22 +820,32 @@ static void lnv_app_update_ui_(LnvApp *app, LnvWindow *owner, int64_t present_ti
     LnvResult r;
     if (owner == NULL || owner->dead || owner->ui == NULL) return;
 
-    for (aux = app->windows; aux != NULL; aux = aux->next) {
-        int32_t apw = 0, aph = 0, adw = 0, adh = 0;
-        float ascale;
-        LnvUiViewportMetrics vm;
-        if (aux->dead || !aux->is_floating_aux || aux->owner_window != owner || aux->pw == NULL) continue;
-        lnv_platform_window_pixel_size(aux->pw, &apw, &aph);
-        ascale = lnv_platform_window_content_scale(aux->pw);
-        if (ascale <= 0.0f) ascale = 1.0f;
-        lnv_platform_window_size(aux->pw, &adw, &adh);
-        if (adw <= 0 && apw > 0) adw = (int32_t)((float)apw / ascale + 0.5f);
-        if (adh <= 0 && aph > 0) adh = (int32_t)((float)aph / ascale + 0.5f);
-        vm = lnv_ui_viewport_metrics_default();
-        vm.width = adw > 0 ? (float)adw : 0.0f;
-        vm.height = adh > 0 ? (float)adh : 0.0f;
-        vm.content_scale = ascale;
-        (void)lnv_ui_set_viewport_metrics(owner->ui, aux->viewport_id, &vm);
+    {
+        LnvPlatformCapsEx caps_ex = lnv_platform_caps_ex_default();
+        bool can_pos = (lnv_platform_caps_ex(app->platform, &caps_ex) == LNV_OK && caps_ex.window_position);
+        for (aux = app->windows; aux != NULL; aux = aux->next) {
+            int32_t apw = 0, aph = 0, adw = 0, adh = 0;
+            float ascale;
+            LnvUiViewportMetrics vm;
+            if (aux->dead || !aux->is_floating_aux || aux->owner_window != owner || aux->pw == NULL) continue;
+            lnv_platform_window_pixel_size(aux->pw, &apw, &aph);
+            ascale = lnv_platform_window_content_scale(aux->pw);
+            if (ascale <= 0.0f) ascale = 1.0f;
+            lnv_platform_window_size(aux->pw, &adw, &adh);
+            if (adw <= 0 && apw > 0) adw = (int32_t)((float)apw / ascale + 0.5f);
+            if (adh <= 0 && aph > 0) adh = (int32_t)((float)aph / ascale + 0.5f);
+            vm = lnv_ui_viewport_metrics_default();
+            vm.width = adw > 0 ? (float)adw : 0.0f;
+            vm.height = adh > 0 ? (float)adh : 0.0f;
+            vm.content_scale = ascale;
+            (void)lnv_ui_set_viewport_metrics(owner->ui, aux->viewport_id, &vm);
+            if (can_pos && !aux->minimized && adw > 0 && adh > 0) {
+                int32_t ax = 0, ay = 0;
+                if (lnv_platform_window_get_position(aux->pw, &ax, &ay) == LNV_OK) {
+                    lnv_ui_viewport_set_position_(owner->ui, aux->viewport_id, (float)ax, (float)ay);
+                }
+            }
+        }
     }
 
     lnv_platform_window_pixel_size(owner->pw, &pw, &ph);

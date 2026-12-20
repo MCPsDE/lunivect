@@ -4489,9 +4489,9 @@ LNV_API LnvResult lnv_dock_space_save_layout(const LnvUi *ui, LnvNode dock, LnvS
 Serialize the current DockSpace layout tree to a versioned UTF-8 JSON document (`version: 1`,
 including `"active"`, optional `"default_center"`, `"root"`, and `"floating"`) into `out_json`
 (replacing its contents atomically on `LNV_OK`; leaving `out_json` unchanged on failure).
-For floating panels, `w`/`h` serialize the current effective viewport dimensions (preserving the
-last non-zero size while minimized), while `x`/`y` currently degrade to the initial placement
-hint until cross-window position tracking is added.
+For floating panels, `x`/`y`/`w`/`h` serialize the current effective viewport position and
+dimensions (preserving the last non-zero size/position while minimized; degrading `x`/`y` to the
+last placement hint on platforms without global window positioning such as Wayland/host).
 Safe to call during layout/draw (read-only).
 @thread ui-thread
 @ownership Borrows `ui` and `out_json`; writes UTF-8 JSON into caller-owned `out_json`.
@@ -4517,14 +4517,19 @@ completely unchanged. Unknown panel IDs in JSON are ignored; registered panels a
 fall back into the preserved `"default_center"` group (or deterministically the first leaf when
 omitted/missing, never losing or leaking content nodes). Existing floating viewports are torn
 down cleanly when panels return to the docked tree.
-Current scope (T5-UI-07 Step 3 Part 2): `"floating"` entries in JSON are schema-validated and
-counted against limits, while registered panels referenced there fall back into the default center
-group until floating-layout restoration is added in a follow-up PR.
-Returns `LNV_ERR_PRECONDITION` without mutating state if called during layout or draw.
+Current scope (T5-UI-07 Step 3): optional `"floating"` entries in JSON are strictly validated
+(finite `x`/`y` in `[-32768, 32768]`, `w`/`h` in `(0, 4096]`, schema/depth/uniqueness limits);
+unknown-only entries are ignored, single-panel registered entries are restored as floating
+secondary viewports (reusing matching live floating windows and staging new ones with full atomic
+rollback on host rejection, viewport cap, OOM, or re-entrancy), and multi-panel nested floating
+containers return `LNV_ERR_UNSUPPORTED` without mutating state.
+Returns `LNV_ERR_PRECONDITION` without mutating state if called during layout or draw, or when
+floating restoration is requested while `allowFloating` or a target panel's `floatable` is false.
 @thread ui-thread
 @ownership Borrows `ui` and `json[0..len)`.
 @return LNV_OK, LNV_ERR_INVALID_ARGUMENT, LNV_ERR_INVALID_DATA, LNV_ERR_LIMIT_EXCEEDED,
-        LNV_ERR_PRECONDITION, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY, or LNV_ERR_WRONG_THREAD.
+        LNV_ERR_PRECONDITION, LNV_ERR_UNSUPPORTED, LNV_ERR_STALE_HANDLE, LNV_ERR_OUT_OF_MEMORY,
+        LNV_ERR_WRONG_THREAD, or a host error propagated from `create_floating_window`.
 @stability experimental
 
 ## `lunivect/ui_widgets.h`
