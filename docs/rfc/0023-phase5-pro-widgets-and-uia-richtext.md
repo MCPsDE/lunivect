@@ -533,8 +533,8 @@
 - **多窗口浮动宿主协调、节点归属与跨平台定位降级（Revision 2 修订，见 §7.2 `Rev-OQ-1`）**：
   - **节点归属（解决 `LnvNode` 绑定单 `LnvUi` 的限制）**：按 §7.2 `Rev-OQ-1` 推荐方案 A，浮动面板的 `LnvNode` 子树始终保留在主 `LnvUi` 内（保持数据绑定、命令作用域、主题与句柄零迁移），由 `LnvUi` 新增次级视口布局/绘制/事件入口（以 `uint64_t viewport_id` 区分，主窗口为 `0`），不再构造独立 `sub_ui`；
   - **浮动窗口坐标单位与跨平台降级（2026-12-20 勘误，Claude 定案，PR #318）**：
-    - 布局 JSON `"floating"` 条目的 `x`/`y`、`lnv_dock_space_float_panel` 与 `LnvUiHostServices::create_floating_window` 的 `placement_hint.x`/`y` 统一为 **`RFC-0026` §2.2 虚拟桌面坐标**（与 `lnv_platform_window_get_position`/`set_position`、`client_to_desktop` 同一空间，可为负），`w`/`h` 仍为 **DIP**；`LnvApp` 保存与恢复时直接读写虚拟桌面坐标，不做比例乘除，若移动后窗口 `content_scale` 变化则按 DIP 重新应用 `w`/`h`；
-    - 次级视口位置仅由 `LnvApp` 通过内部接口上报，`LNV_EVENT_WINDOW_MOVED` 携带 DIP 坐标、不用于更新次级视口桌面位置；屏幕移除或提示坐标落在所有屏外时，`LnvApp` 将其拉回最近一块显示器的 `usable_*` 区域内以保证标题栏可点到；跨两块屏摆放且标题栏可点到的窗口保持原坐标不变；
+    - 布局 JSON `"floating"` 条目的 `x`/`y`、`lnv_dock_space_float_panel` 与 `LnvUiHostServices::create_floating_window` 的 `placement_hint.x`/`y` 统一为 **`RFC-0026` §2.2 虚拟桌面坐标**，且 **`x`/`y` 指客户区左上角**（与 `lnv_platform_window_get_position`/`set_position`、`client_to_desktop` 同一空间，可为负；原生标题栏与外框位于 `y` 上方与四周），`w`/`h` 仍为 **DIP**；`LnvApp` 保存与恢复时直接读写虚拟桌面坐标，不做比例乘除，跨比例移动时按目标屏 `content_scale` 重新应用 DIP `w`/`h`，并读回 `get_position` 最多修正两次以消除跨 DPI 标题栏高度变化造成的客户区漂移；
+    - 次级视口位置仅由 `LnvApp` 通过内部接口上报，`LNV_EVENT_WINDOW_MOVED` 携带 DIP 坐标、不用于更新次级视口桌面位置；可见判断检查外框标题栏 `[x - 左, x + w + 右) × [y - 上, y)` 是否与任意屏的 `usable_*` 达到最小可抓尺寸（目标屏按整个外框与各屏相交面积最大决定）；屏幕移除或标题栏落出可见区时，`LnvApp` 将整个外框拉回最近一块显示器的 `usable_*` 内，放不下时优先保证标题栏在内（`y >= usable_y + 上`）；跨两块屏摆放且标题栏可点到的窗口保持原坐标不变；
     - **Wayland / 嵌入 `host` 后端降级**：无全局定位能力时，`placement_hint` 的 `x`/`y` 仅保留为最后一次提示值，`w`/`h` 正常生效；当宿主未提供 `create_floating_window` 或其返回 `LNV_ERR_UNSUPPORTED` 时，浮动功能安全降级为禁用（`lnv_dock_space_float_panel` 返回 `LNV_ERR_UNSUPPORTED`，拖拽保持在主窗口内停靠）；
   - 在 `LnvUiHostServices`（`include/lunivect/ui.h:89`，首字段 `uint32_t size`）末尾按 `RFC-0021` 追加三个可选回调（经 `LNV_DESC_HAS` 判定，旧宿主传 `NULL` 时安全退化为仅限单窗口停靠与主视口 IME，符合 `RFC-0021` §4.2）：
   ```c

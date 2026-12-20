@@ -2384,11 +2384,14 @@ static void test_dock_space_floating_load_layout_and_position(void)
                      * without scale distortion (allow small WM frame decoration offset on X11, exact on Win32/macOS). */
                     char exp_xy[64];
                     snprintf(exp_xy, sizeof(exp_xy), "\"x\":%d,\"y\":%d", (int)target_x, (int)target_y);
+#if defined(_WIN32) || defined(__APPLE__)
+                    LNV_CHECK(strstr(lnv_strbuf_cstr(&saved), exp_xy) != NULL);
+#else
                     if (strstr(lnv_strbuf_cstr(&saved), exp_xy) == NULL) {
-                        /* Some X11 WMs adjust initial placement by frame insets; record actual saved JSON
-                         * and verify exact virtual desktop roundtrip below! */
+                        /* Some X11 WMs adjust initial placement by frame insets; verify roundtrip below. */
                         LNV_CHECK(strstr(lnv_strbuf_cstr(&saved), "\"x\":") != NULL);
                     }
+#endif
                 }
             }
         }
@@ -2439,8 +2442,13 @@ static void test_dock_space_floating_load_layout_and_position(void)
                     int sxv = 0, syv = 0, cxv = 0, cyv = 0;
                     LNV_REQUIRE(sscanf(sx, "\"x\":%d,\"y\":%d", &sxv, &syv) == 2);
                     LNV_REQUIRE(sscanf(cx, "\"x\":%d,\"y\":%d", &cxv, &cyv) == 2);
-                    /* Windows/macOS restore exact coordinates; X11 without a WM under Xvfb is also exact. */
+                    /* Windows/macOS restore exact coordinates; only X11 WMs may add minor frame offsets. */
+#if defined(_WIN32) || defined(__APPLE__)
+                    LNV_CHECK_EQ_INT(cxv, sxv);
+                    LNV_CHECK_EQ_INT(cyv, syv);
+#else
                     LNV_CHECK(abs(cxv - sxv) <= 2 && abs(cyv - syv) <= 2);
+#endif
                 }
             } else {
                 LNV_CHECK(strstr(lnv_strbuf_cstr(&check_sb), "\"x\":-240,\"y\":120") != NULL);
@@ -2665,12 +2673,17 @@ static LnvDisplayInfoEx mk_disp_(uint32_t id, int32_t x, int32_t y, int32_t w, i
 /* Pure placement unit test (RFC-0023 §2.7 erratum, KI-403): no windowing system required.
  * Covers: (1) 200% secondary / 100% primary bit-exact virtual desktop roundtrip;
  *         (2) left and top negative-origin monitors;
- *         (3) removed display / off-screen clamping to nearest display usable rect;
- *         (4) cross-display straddling preserved without snapping;
- *         (5) 100% -> 150% scale change preserving desktop x/y and DIP w/h. */
+ *         (3) removed display / off-screen clamping accounting for outer-frame borders (`y >= usable_y + top`);
+ *         (4) y = 0 with no upper screen -> clamped to top border; y = 0 with upper screen -> NOT clamped
+ *             and target display chosen by largest full-window intersection area;
+ *         (5) usable area starting at y = 40;
+ *         (6) cross-display straddling preserved without snapping;
+ *         (7) 100% -> 150% scale change preserving desktop x/y and DIP w/h. */
 static void test_floating_placement_mixed_dpi_and_clamp(void)
 {
     LnvAppFloatingPlacement_ pl;
+    const LnvAppWindowBordersDip_ b_default = {32.0f, 0.0f, 0.0f, 0.0f};
+    const LnvAppWindowBordersDip_ b_win = {30.0f, 8.0f, 8.0f, 8.0f};
 
     /* 1. Source screen 200% [1920, 5760) x [0, 2160), creation/primary screen 100% [0, 1920) x [0, 1080):
      *    desktop x=2400, y=200 must roundtrip bit-for-bit without being divided/multiplied by scale! */
@@ -2678,7 +2691,8 @@ static void test_floating_placement_mixed_dpi_and_clamp(void)
         LnvDisplayInfoEx ds[2];
         ds[0] = mk_disp_(1u, 0, 0, 1920, 1080, 0, 0, 1920, 1040, 1.0f, 1.0f, true);
         ds[1] = mk_disp_(2u, 1920, 0, 3840, 2160, 1920, 0, 3840, 2080, 2.0f, 2.0f, false);
-        lnv_app_resolve_floating_placement_(lnv_rect(2400.0f, 200.0f, 400.0f, 300.0f), 1.0f, 16384u, ds, 2u, &pl);
+        lnv_app_resolve_floating_placement_(lnv_rect(2400.0f, 200.0f, 400.0f, 300.0f), 1.0f, 16384u,
+                                            &b_win, ds, 2u, &pl);
         LNV_CHECK_EQ_INT(pl.desktop_x, 2400);
         LNV_CHECK_EQ_INT(pl.desktop_y, 200);
         LNV_CHECK_EQ_INT(pl.width_dip, 400);
@@ -2694,54 +2708,101 @@ static void test_floating_placement_mixed_dpi_and_clamp(void)
         ds[1] = mk_disp_(2u, -1920, 0, 1920, 1080, -1920, 0, 1920, 1040, 1.5f, 1.5f, false);
         ds[2] = mk_disp_(3u, 0, -1080, 1920, 1080, 0, -1080, 1920, 1080, 1.25f, 1.25f, false);
 
-        lnv_app_resolve_floating_placement_(lnv_rect(-1200.0f, 120.0f, 360.0f, 240.0f), 1.0f, 16384u, ds, 3u, &pl);
+        lnv_app_resolve_floating_placement_(lnv_rect(-1200.0f, 120.0f, 360.0f, 240.0f), 1.0f, 16384u,
+                                            &b_win, ds, 3u, &pl);
         LNV_CHECK_EQ_INT(pl.desktop_x, -1200);
         LNV_CHECK_EQ_INT(pl.desktop_y, 120);
         LNV_CHECK(!pl.clamped_to_display);
         LNV_CHECK(fabsf(pl.target_content_scale - 1.5f) < 1e-4f);
 
-        lnv_app_resolve_floating_placement_(lnv_rect(200.0f, -800.0f, 360.0f, 240.0f), 1.0f, 16384u, ds, 3u, &pl);
+        lnv_app_resolve_floating_placement_(lnv_rect(200.0f, -800.0f, 360.0f, 240.0f), 1.0f, 16384u,
+                                            &b_win, ds, 3u, &pl);
         LNV_CHECK_EQ_INT(pl.desktop_x, 200);
         LNV_CHECK_EQ_INT(pl.desktop_y, -800);
         LNV_CHECK(!pl.clamped_to_display);
         LNV_CHECK(fabsf(pl.target_content_scale - 1.25f) < 1e-4f);
     }
 
-    /* 3. Removed display / off-screen coordinates clamped into nearest display's usable rect with clickable titlebar. */
+    /* 3. Removed display / off-screen coordinates clamped into nearest display's usable rect with
+     *    outer-frame borders inside (`x >= usable_x + left`, `y >= usable_y + top`). */
     {
         LnvDisplayInfoEx ds[2];
         /* Secondary screen [1920, 5760) was unplugged; only primary [0, 1920)x[40, 1040) remains. */
         ds[0] = mk_disp_(1u, 0, 0, 1920, 1080, 0, 40, 1920, 1000, 1.0f, 1.0f, true);
-        lnv_app_resolve_floating_placement_(lnv_rect(3200.0f, 200.0f, 400.0f, 300.0f), 1.0f, 16384u, ds, 1u, &pl);
+        lnv_app_resolve_floating_placement_(lnv_rect(3200.0f, 200.0f, 400.0f, 300.0f), 1.0f, 16384u,
+                                            &b_default, ds, 1u, &pl);
         LNV_CHECK(pl.clamped_to_display);
         LNV_CHECK(pl.desktop_x >= 0 && pl.desktop_x + pl.width_dip <= 1920);
-        LNV_CHECK(pl.desktop_y >= 40 && pl.desktop_y + 32 <= 1040);
+        LNV_CHECK(pl.desktop_y >= 40 + 32 && pl.desktop_y + pl.height_dip <= 1040);
+
+        /* Usable area starting at y = 40: client y = 40 places titlebar [8, 40) above usable rect,
+         * so it must be pulled down to 40 + top_border (72). */
+        lnv_app_resolve_floating_placement_(lnv_rect(100.0f, 40.0f, 400.0f, 300.0f), 1.0f, 16384u,
+                                            &b_default, ds, 1u, &pl);
+        LNV_CHECK(pl.clamped_to_display);
+        LNV_CHECK_EQ_INT(pl.desktop_x, 100);
+        LNV_CHECK_EQ_INT(pl.desktop_y, 72);
 
         /* With two monitors (left [-1920, 0) and right [0, 1920)), an off-screen point far to the left
-         * (-4000, -500) must clamp onto the NEARER left monitor, not primary! */
+         * (-4000, -500) must clamp onto the NEARER left monitor with frame borders inside (`ux + left`, `uy + top`). */
         ds[1] = mk_disp_(2u, -1920, 0, 1920, 1080, -1920, 0, 1920, 1040, 1.0f, 1.0f, false);
-        lnv_app_resolve_floating_placement_(lnv_rect(-4000.0f, -500.0f, 320.0f, 240.0f), 1.0f, 16384u, ds, 2u, &pl);
+        lnv_app_resolve_floating_placement_(lnv_rect(-4000.0f, -500.0f, 320.0f, 240.0f), 1.0f, 16384u,
+                                            &b_win, ds, 2u, &pl);
         LNV_CHECK(pl.clamped_to_display);
-        LNV_CHECK_EQ_INT(pl.desktop_x, -1920);
-        LNV_CHECK_EQ_INT(pl.desktop_y, 0);
+        LNV_CHECK_EQ_INT(pl.desktop_x, -1912); /* -1920 + left(8) */
+        LNV_CHECK_EQ_INT(pl.desktop_y, 30);    /* 0 + top(30) */
     }
 
-    /* 4. Window straddling two monitors [0, 1920) and [1920, 3840) keeps its exact position. */
+    /* 4. Titlebar above client y=0:
+     *    (a) No screen above -> titlebar [-top, 0) is off-screen, clamped down to `top` border
+     *        (32 at 100%, 45 at 150% with 30 DIP titlebar, matching real Win32 150% measurements).
+     *    (b) Screen above -> titlebar lands on upper screen so NOT clamped (desktop_y == 0),
+     *        and target display is the lower screen (largest full-window intersection area, scale 1.0). */
+    {
+        LnvDisplayInfoEx d100 = mk_disp_(1u, 0, 0, 1920, 1080, 0, 0, 1920, 1040, 1.0f, 1.0f, true);
+        LnvDisplayInfoEx d150 = mk_disp_(1u, 0, 0, 2880, 1620, 0, 0, 2880, 1560, 1.5f, 1.5f, true);
+        LnvDisplayInfoEx stacked[2];
+
+        lnv_app_resolve_floating_placement_(lnv_rect(100.0f, 0.0f, 400.0f, 300.0f), 1.0f, 16384u,
+                                            &b_default, &d100, 1u, &pl);
+        LNV_CHECK(pl.clamped_to_display);
+        LNV_CHECK_EQ_INT(pl.desktop_x, 100);
+        LNV_CHECK_EQ_INT(pl.desktop_y, 32);
+
+        lnv_app_resolve_floating_placement_(lnv_rect(100.0f, 0.0f, 400.0f, 300.0f), 1.5f, 16384u,
+                                            &b_win, &d150, 1u, &pl);
+        LNV_CHECK(pl.clamped_to_display);
+        LNV_CHECK_EQ_INT(pl.desktop_x, 100);
+        LNV_CHECK_EQ_INT(pl.desktop_y, 45); /* round(30.0 * 1.5) */
+
+        stacked[0] = d100;
+        stacked[1] = mk_disp_(2u, 0, -1080, 1920, 1080, 0, -1080, 1920, 1080, 1.25f, 1.25f, false);
+        lnv_app_resolve_floating_placement_(lnv_rect(100.0f, 0.0f, 400.0f, 300.0f), 1.25f, 16384u,
+                                            &b_default, stacked, 2u, &pl);
+        LNV_CHECK(!pl.clamped_to_display);
+        LNV_CHECK_EQ_INT(pl.desktop_x, 100);
+        LNV_CHECK_EQ_INT(pl.desktop_y, 0);
+        LNV_CHECK(fabsf(pl.target_content_scale - 1.0f) < 1e-4f);
+    }
+
+    /* 5. Window straddling two monitors [0, 1920) and [1920, 3840) keeps its exact position. */
     {
         LnvDisplayInfoEx ds[2];
         ds[0] = mk_disp_(1u, 0, 0, 1920, 1080, 0, 0, 1920, 1040, 1.0f, 1.0f, true);
         ds[1] = mk_disp_(2u, 1920, 0, 1920, 1080, 1920, 0, 1920, 1040, 1.0f, 1.0f, false);
-        lnv_app_resolve_floating_placement_(lnv_rect(1800.0f, 120.0f, 400.0f, 300.0f), 1.0f, 16384u, ds, 2u, &pl);
+        lnv_app_resolve_floating_placement_(lnv_rect(1800.0f, 120.0f, 400.0f, 300.0f), 1.0f, 16384u,
+                                            &b_default, ds, 2u, &pl);
         LNV_CHECK_EQ_INT(pl.desktop_x, 1800);
         LNV_CHECK_EQ_INT(pl.desktop_y, 120);
         LNV_CHECK(!pl.clamped_to_display);
     }
 
-    /* 5. Display scale changed from 100% to 150% between save and reload: desktop x/y & DIP w/h preserved,
+    /* 6. Display scale changed from 100% to 150% between save and reload: desktop x/y & DIP w/h preserved,
      *    and ultrawide width respects GPU max_texture_2d / 1.5f. */
     {
         LnvDisplayInfoEx d150 = mk_disp_(1u, 0, 0, 2880, 1620, 0, 0, 2880, 1560, 1.5f, 1.5f, true);
-        lnv_app_resolve_floating_placement_(lnv_rect(300.0f, 180.0f, 500.0f, 320.0f), 1.0f, 16384u, &d150, 1u, &pl);
+        lnv_app_resolve_floating_placement_(lnv_rect(300.0f, 180.0f, 500.0f, 320.0f), 1.0f, 16384u,
+                                            &b_win, &d150, 1u, &pl);
         LNV_CHECK_EQ_INT(pl.desktop_x, 300);
         LNV_CHECK_EQ_INT(pl.desktop_y, 180);
         LNV_CHECK_EQ_INT(pl.width_dip, 500);
@@ -2749,15 +2810,99 @@ static void test_floating_placement_mixed_dpi_and_clamp(void)
         LNV_CHECK(!pl.clamped_to_display);
         LNV_CHECK(fabsf(pl.target_content_scale - 1.5f) < 1e-4f);
 
-        lnv_app_resolve_floating_placement_(lnv_rect(100.0f, 100.0f, 12000.0f, 1200.0f), 1.0f, 16384u, &d150, 1u, &pl);
+        lnv_app_resolve_floating_placement_(lnv_rect(100.0f, 100.0f, 12000.0f, 1200.0f), 1.0f, 16384u,
+                                            &b_win, &d150, 1u, &pl);
         LNV_CHECK_EQ_INT(pl.width_dip, 10922); /* floor(16384 / 1.5) */
         LNV_CHECK_EQ_INT(pl.height_dip, 1200);
     }
 }
 
+typedef struct FakeFloatApplyState_ {
+    int32_t cur_x;
+    int32_t cur_y;
+    int32_t cur_w;
+    int32_t cur_h;
+    int set_pos_calls;
+    int get_pos_calls;
+    int set_size_calls;
+    int32_t first_move_dy; /* simulates Win32 WM_DPICHANGED +31 px drift on 100% -> 200% */
+    bool stubborn_wm;      /* always ignores requested position (stays +10 px off) */
+} FakeFloatApplyState_;
+
+static LnvResult fake_float_set_pos_(void *user, int32_t x, int32_t y)
+{
+    FakeFloatApplyState_ *s = (FakeFloatApplyState_ *)user;
+    s->set_pos_calls++;
+    if (s->stubborn_wm) {
+        s->cur_x = x;
+        s->cur_y = y + 10;
+    } else if (s->set_pos_calls == 1 && s->first_move_dy != 0) {
+        s->cur_x = x;
+        s->cur_y = y + s->first_move_dy;
+    } else {
+        s->cur_x = x;
+        s->cur_y = y;
+    }
+    return LNV_OK;
+}
+
+static LnvResult fake_float_get_pos_(void *user, int32_t *out_x, int32_t *out_y)
+{
+    FakeFloatApplyState_ *s = (FakeFloatApplyState_ *)user;
+    s->get_pos_calls++;
+    *out_x = s->cur_x;
+    *out_y = s->cur_y;
+    return LNV_OK;
+}
+
+static LnvResult fake_float_set_size_(void *user, int32_t w_dip, int32_t h_dip)
+{
+    FakeFloatApplyState_ *s = (FakeFloatApplyState_ *)user;
+    s->set_size_calls++;
+    s->cur_w = w_dip;
+    s->cur_h = h_dip;
+    return LNV_OK;
+}
+
+/* Regression for PR #318 review round 3 (KI-403):
+ * Cross-DPI move (100% -> 200%) triggers WM_DPICHANGED frame-height expansion (+31 px client drift)
+ * without pumping platform events; lnv_app_apply_floating_geometry_ must resize based on
+ * target_scale != created_scale, read back position, correct drift to exact requested coordinates,
+ * and bound retries to at most 2 corrections if a WM refuses to move to exact coordinates. */
+static void test_floating_apply_geometry_dpi_drift_and_retry(void)
+{
+    static const LnvAppFloatingApplyOps_ ops = {
+        fake_float_set_pos_,
+        fake_float_get_pos_,
+        fake_float_set_size_
+    };
+    FakeFloatApplyState_ st;
+
+    /* 1. 100% -> 200% move lands +31 px too low on 1st set_position; resize runs and 1st correction lands exact. */
+    memset(&st, 0, sizeof(st));
+    st.first_move_dy = 31;
+    lnv_app_apply_floating_geometry_(&ops, &st, 2400, 200, 400, 300, 400, 300, 1.0f, 2.0f);
+    LNV_CHECK_EQ_INT(st.cur_x, 2400);
+    LNV_CHECK_EQ_INT(st.cur_y, 200);
+    LNV_CHECK_EQ_INT(st.cur_w, 400);
+    LNV_CHECK_EQ_INT(st.cur_h, 300);
+    LNV_CHECK_EQ_INT(st.set_size_calls, 1);
+    LNV_CHECK_EQ_INT(st.set_pos_calls, 2); /* initial move + 1 readback correction */
+    LNV_CHECK_EQ_INT(st.get_pos_calls, 2); /* sees drift, then verifies exact match */
+
+    /* 2. Stubborn WM always leaves window +10 px off -> stops after at most 2 correction retries (no infinite loop). */
+    memset(&st, 0, sizeof(st));
+    st.stubborn_wm = true;
+    lnv_app_apply_floating_geometry_(&ops, &st, 100, 100, 320, 240, 320, 240, 1.0f, 1.0f);
+    LNV_CHECK_EQ_INT(st.set_size_calls, 0); /* same scale and same size */
+    LNV_CHECK_EQ_INT(st.set_pos_calls, 3);  /* 1 initial + 2 retries max */
+    LNV_CHECK_EQ_INT(st.get_pos_calls, 2);
+}
+
 LNV_TEST_SUITE(app) = {
     {"app.args", test_app_args},
     {"app.args.floating_placement_mixed_dpi_and_clamp", test_floating_placement_mixed_dpi_and_clamp},
+    {"app.args.floating_apply_geometry_dpi_drift_and_retry", test_floating_apply_geometry_dpi_drift_and_retry},
     {"app.oom.create_theme", test_app_create_oom_theme},
     {"conformance.app.modes_requests_animation", test_modes_requests_animation},
     {"conformance.app.resize_follows", test_resize_follows},

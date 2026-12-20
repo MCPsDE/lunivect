@@ -9,8 +9,16 @@
 
 LNV_EXTERN_C_BEGIN
 
+/* Outer-frame border thicknesses in DIP around the client area (titlebar is `top` above client y). */
+typedef struct LnvAppWindowBordersDip_ {
+    float top;
+    float left;
+    float bottom;
+    float right;
+} LnvAppWindowBordersDip_;
+
 /* Resolved floating-window placement from a DockSpace hint (x/y = RFC-0026 virtual desktop
- * coordinates, w/h = DIP) and a display list (RFC-0023 §2.7 erratum, KI-403). */
+ * client-area top-left coordinates, w/h = DIP) and a display list (RFC-0023 §2.7 erratum, KI-403). */
 typedef struct LnvAppFloatingPlacement_ {
     int32_t desktop_x;
     int32_t desktop_y;
@@ -21,16 +29,36 @@ typedef struct LnvAppFloatingPlacement_ {
     bool clamped_to_display;
 } LnvAppFloatingPlacement_;
 
+/* Injectable windowing ops for testing move -> resize -> readback-correct without an OS window. */
+typedef struct LnvAppFloatingApplyOps_ {
+    LnvResult (*set_position)(void *user, int32_t x, int32_t y);
+    LnvResult (*get_position)(void *user, int32_t *out_x, int32_t *out_y);
+    LnvResult (*set_size)(void *user, int32_t w_dip, int32_t h_dip);
+} LnvAppFloatingApplyOps_;
+
 /**
- * Pure placement resolver (no OS/windowing calls): validates and clamps floating-window
- * coordinates against `displays[0..display_count-1]` so an off-screen or removed-display hint is
- * pulled back into the nearest display's usable area with a clickable titlebar, while preserving
- * exact virtual desktop coordinates for on-screen (including negative-origin, mixed-DPI, and
- * cross-display straddling) windows.
+ * Pure placement resolver (no OS/windowing calls): validates and clamps floating-window client-area
+ * coordinates against `displays[0..display_count-1]` accounting for outer-frame borders (`borders_dip`;
+ * NULL defaults to top=32, left/bottom/right=0) so an off-screen titlebar or removed-display hint is
+ * pulled back into the nearest display's usable area with its titlebar inside (`y >= usable_y + top`),
+ * while preserving exact virtual desktop coordinates for visible windows and choosing the target
+ * display by largest full-window intersection area.
  */
 void lnv_app_resolve_floating_placement_(LnvRect hint, float fallback_scale, uint32_t max_texture_2d,
+                                         const LnvAppWindowBordersDip_ *borders_dip,
                                          const LnvDisplayInfoEx *displays, uint32_t display_count,
                                          LnvAppFloatingPlacement_ *out);
+
+/**
+ * Apply resolved floating geometry: move to `(target_x, target_y)`, re-apply DIP size when
+ * `target_scale != created_scale` (or size changed), then read back `get_position` and issue at
+ * most 2 correction `set_position` calls if a cross-DPI frame change shifted the client origin.
+ */
+void lnv_app_apply_floating_geometry_(const LnvAppFloatingApplyOps_ *ops, void *user,
+                                      int32_t target_x, int32_t target_y,
+                                      int32_t target_w_dip, int32_t target_h_dip,
+                                      int32_t created_w_dip, int32_t created_h_dip,
+                                      float created_scale, float target_scale);
 
 LNV_EXTERN_C_END
 

@@ -28,6 +28,9 @@ LNV_EXTERN_C_BEGIN
 bool lnv_ui_is_in_callback_for_app_(const LnvUi *ui);
 void lnv_ui_viewport_set_position_(LnvUi *ui, LnvViewportId viewport, float desktop_x, float desktop_y);
 LnvResult lnv_ui_push_native_event_viewport_for_app_(LnvUi *ui, LnvViewportId viewport, const LnvEvent *event);
+bool lnv_platform_window_get_borders_dip_(const LnvPlatformWindow *window,
+                                          float *out_top_dip, float *out_left_dip,
+                                          float *out_bottom_dip, float *out_right_dip);
 LNV_EXTERN_C_END
 
 #if defined(_WIN32)
@@ -399,7 +402,14 @@ static void lnv_app_display_usable_rect_(const LnvDisplayInfoEx *d,
     }
 }
 
+static double lnv_app_sanitize_border_dip_(float v)
+{
+    if (!isfinite(v) || v <= 0.0f) return 0.0;
+    return (v > 256.0f) ? 256.0 : (double)v;
+}
+
 void lnv_app_resolve_floating_placement_(LnvRect hint, float fallback_scale, uint32_t max_texture_2d,
+                                         const LnvAppWindowBordersDip_ *borders_dip,
                                          const LnvDisplayInfoEx *displays, uint32_t display_count,
                                          LnvAppFloatingPlacement_ *out)
 {
@@ -407,6 +417,10 @@ void lnv_app_resolve_floating_placement_(LnvRect hint, float fallback_scale, uin
     double fh = (isfinite(hint.h) && hint.h > 0.0f) ? (double)hint.h : 240.0;
     double fx = isfinite(hint.x) ? (double)hint.x : 0.0;
     double fy = isfinite(hint.y) ? (double)hint.y : 0.0;
+    double b_top = (borders_dip != NULL) ? lnv_app_sanitize_border_dip_(borders_dip->top) : 32.0;
+    double b_left = (borders_dip != NULL) ? lnv_app_sanitize_border_dip_(borders_dip->left) : 0.0;
+    double b_bottom = (borders_dip != NULL) ? lnv_app_sanitize_border_dip_(borders_dip->bottom) : 0.0;
+    double b_right = (borders_dip != NULL) ? lnv_app_sanitize_border_dip_(borders_dip->right) : 0.0;
     int64_t hx, hy;
     float target_cs = (isfinite(fallback_scale) && fallback_scale > 0.0f) ? fallback_scale : 1.0f;
     float target_coord = target_cs;
@@ -430,58 +444,108 @@ void lnv_app_resolve_floating_placement_(LnvRect hint, float fallback_scale, uin
     if (displays != NULL && display_count > 0u) {
         uint32_t i;
         bool visible = false;
-        uint32_t vis_idx = 0u;
-        int64_t best_vis_area = -1;
+        uint32_t vis_fallback_idx = 0u;
 
+        /* Step 1: Visibility check against every display's usable rect.
+         * Native titlebar sits ABOVE client origin `hy`: [hx - left, hx + w + right) x [hy - top, hy).
+         * Borderless windows (`top == 0`) use a 32 DIP top drag strip inside the client rect. */
         for (i = 0u; i < display_count; ++i) {
             const LnvDisplayInfoEx *d = &displays[i];
             int64_t ux, uy, uw, uh;
             double cs = (isfinite(d->coord_scale) && d->coord_scale > 0.0f) ? (double)d->coord_scale : 1.0;
             int64_t w_desk = lnv_app_round_sym_i64_(fw * cs);
-            int64_t title_h = lnv_app_round_sym_i64_(32.0 * cs);
+            int64_t bt = lnv_app_round_sym_i64_(b_top * cs);
+            int64_t bl = lnv_app_round_sym_i64_(b_left * cs);
+            int64_t br = lnv_app_round_sym_i64_(b_right * cs);
+            int64_t tb_x0, tb_x1, tb_y0, tb_y1, tb_w, tb_h;
             int64_t min_grab_w = lnv_app_round_sym_i64_(48.0 * cs);
             int64_t min_grab_h = lnv_app_round_sym_i64_(16.0 * cs);
             int64_t ix0, iy0, ix1, iy1;
             if (w_desk < 1) w_desk = 1;
-            if (title_h < 1) title_h = 1;
+            if (bt > 0) {
+                tb_x0 = hx - bl;
+                tb_x1 = hx + w_desk + br;
+                tb_y0 = hy - bt;
+                tb_y1 = hy;
+            } else {
+                int64_t strip_h = lnv_app_round_sym_i64_(32.0 * cs);
+                if (strip_h < 1) strip_h = 1;
+                tb_x0 = hx;
+                tb_x1 = hx + w_desk;
+                tb_y0 = hy;
+                tb_y1 = hy + strip_h;
+            }
+            tb_w = tb_x1 - tb_x0;
+            tb_h = tb_y1 - tb_y0;
             if (min_grab_w < 1) min_grab_w = 1;
-            if (min_grab_w > w_desk) min_grab_w = w_desk;
+            if (min_grab_w > tb_w) min_grab_w = tb_w;
             if (min_grab_h < 1) min_grab_h = 1;
-            if (min_grab_h > title_h) min_grab_h = title_h;
+            if (min_grab_h > tb_h) min_grab_h = tb_h;
 
             lnv_app_display_usable_rect_(d, &ux, &uy, &uw, &uh);
             if (min_grab_w > uw) min_grab_w = uw;
             if (min_grab_h > uh) min_grab_h = uh;
 
-            ix0 = (hx > ux) ? hx : ux;
-            iy0 = (hy > uy) ? hy : uy;
-            ix1 = (hx + w_desk < ux + uw) ? (hx + w_desk) : (ux + uw);
-            iy1 = (hy + title_h < uy + uh) ? (hy + title_h) : (uy + uh);
-            if (ix1 > ix0 && iy1 > iy0 && hy >= uy && hy < uy + uh &&
-                (ix1 - ix0) >= min_grab_w && (iy1 - iy0) >= min_grab_h) {
-                int64_t area = (ix1 - ix0) * (iy1 - iy0);
-                if (!visible || area > best_vis_area) {
+            ix0 = (tb_x0 > ux) ? tb_x0 : ux;
+            iy0 = (tb_y0 > uy) ? tb_y0 : uy;
+            ix1 = (tb_x1 < ux + uw) ? tb_x1 : (ux + uw);
+            iy1 = (tb_y1 < uy + uh) ? tb_y1 : (uy + uh);
+            if (ix1 > ix0 && iy1 > iy0 && (ix1 - ix0) >= min_grab_w && (iy1 - iy0) >= min_grab_h) {
+                if (!visible) {
                     visible = true;
-                    vis_idx = i;
-                    best_vis_area = area;
+                    vis_fallback_idx = i;
                 }
             }
         }
 
         if (visible) {
-            const LnvDisplayInfoEx *d = &displays[vis_idx];
-            if (isfinite(d->content_scale) && d->content_scale > 0.0f) target_cs = d->content_scale;
-            target_coord = (isfinite(d->coord_scale) && d->coord_scale > 0.0f) ? d->coord_scale : target_cs;
+            /* Step 2: Pick target display by largest intersection area with the ENTIRE outer window frame. */
+            uint32_t best_idx = vis_fallback_idx;
+            int64_t best_area = -1;
+            for (i = 0u; i < display_count; ++i) {
+                const LnvDisplayInfoEx *d = &displays[i];
+                double cs = (isfinite(d->coord_scale) && d->coord_scale > 0.0f) ? (double)d->coord_scale : 1.0;
+                int64_t w_desk = lnv_app_round_sym_i64_(fw * cs);
+                int64_t h_desk = lnv_app_round_sym_i64_(fh * cs);
+                int64_t bt = lnv_app_round_sym_i64_(b_top * cs);
+                int64_t bl = lnv_app_round_sym_i64_(b_left * cs);
+                int64_t bb = lnv_app_round_sym_i64_(b_bottom * cs);
+                int64_t br = lnv_app_round_sym_i64_(b_right * cs);
+                int64_t ox0 = hx - bl, ox1 = hx + (w_desk > 0 ? w_desk : 1) + br;
+                int64_t oy0 = hy - bt, oy1 = hy + (h_desk > 0 ? h_desk : 1) + bb;
+                int64_t dx0 = (int64_t)d->desktop_x;
+                int64_t dy0 = (int64_t)d->desktop_y;
+                int64_t dx1 = dx0 + ((d->desktop_w > 0) ? (int64_t)d->desktop_w : 1);
+                int64_t dy1 = dy0 + ((d->desktop_h > 0) ? (int64_t)d->desktop_h : 1);
+                int64_t ix0 = (ox0 > dx0) ? ox0 : dx0;
+                int64_t iy0 = (oy0 > dy0) ? oy0 : dy0;
+                int64_t ix1 = (ox1 < dx1) ? ox1 : dx1;
+                int64_t iy1 = (oy1 < dy1) ? oy1 : dy1;
+                if (ix1 > ix0 && iy1 > iy0) {
+                    int64_t area = (ix1 - ix0) * (iy1 - iy0);
+                    if (area > best_area ||
+                        (area == best_area && d->primary && !displays[best_idx].primary)) {
+                        best_area = area;
+                        best_idx = i;
+                    }
+                }
+            }
+            {
+                const LnvDisplayInfoEx *d = &displays[best_idx];
+                if (isfinite(d->content_scale) && d->content_scale > 0.0f) target_cs = d->content_scale;
+                target_coord = (isfinite(d->coord_scale) && d->coord_scale > 0.0f) ? d->coord_scale : target_cs;
+            }
         } else {
-            /* Off-screen or removed display: pull into nearest display's usable rect so titlebar is clickable. */
+            /* Off-screen titlebar or removed display: pull the entire outer frame into the nearest
+             * display's usable rect (prioritizing titlebar visibility: client y >= usable_y + top). */
             uint32_t best_idx = 0u;
             double best_dist2 = -1.0;
             for (i = 0u; i < display_count; ++i) {
                 const LnvDisplayInfoEx *d = &displays[i];
                 int64_t ux, uy, uw, uh;
                 double cs = (isfinite(d->coord_scale) && d->coord_scale > 0.0f) ? (double)d->coord_scale : 1.0;
-                double cx = (double)hx + fw * cs * 0.5;
-                double cy = (double)hy + 16.0 * cs;
+                double cx = (double)hx + (fw + b_right - b_left) * cs * 0.5;
+                double cy = (double)hy + (fh + b_bottom - b_top) * cs * 0.5;
                 double dx = 0.0, dy = 0.0, dist2;
                 lnv_app_display_usable_rect_(d, &ux, &uy, &uw, &uh);
                 if (cx < (double)ux) dx = (double)ux - cx;
@@ -501,19 +565,23 @@ void lnv_app_resolve_floating_placement_(LnvRect hint, float fallback_scale, uin
                 double cs = (isfinite(d->coord_scale) && d->coord_scale > 0.0f) ? (double)d->coord_scale : 1.0;
                 int64_t w_desk = lnv_app_round_sym_i64_(fw * cs);
                 int64_t h_desk = lnv_app_round_sym_i64_(fh * cs);
-                int64_t title_h = lnv_app_round_sym_i64_(32.0 * cs);
-                int64_t max_x, max_y;
+                int64_t bt = lnv_app_round_sym_i64_(b_top * cs);
+                int64_t bl = lnv_app_round_sym_i64_(b_left * cs);
+                int64_t bb = lnv_app_round_sym_i64_(b_bottom * cs);
+                int64_t br = lnv_app_round_sym_i64_(b_right * cs);
+                int64_t min_x, max_x, min_y, max_y;
                 if (w_desk < 1) w_desk = 1;
                 if (h_desk < 1) h_desk = 1;
-                if (title_h < 1) title_h = 1;
                 lnv_app_display_usable_rect_(d, &ux, &uy, &uw, &uh);
-                max_x = (uw > w_desk) ? (ux + uw - w_desk) : ux;
-                if (uh > h_desk) max_y = uy + uh - h_desk;
-                else if (uh > title_h) max_y = uy + uh - title_h;
-                else max_y = uy;
-                if (hx < ux) hx = ux;
+                min_x = ux + bl;
+                max_x = ux + uw - w_desk - br;
+                if (max_x < min_x) max_x = min_x;
+                min_y = uy + bt;
+                max_y = uy + uh - h_desk - bb;
+                if (max_y < min_y) max_y = min_y;
+                if (hx < min_x) hx = min_x;
                 else if (hx > max_x) hx = max_x;
-                if (hy < uy) hy = uy;
+                if (hy < min_y) hy = min_y;
                 else if (hy > max_y) hy = max_y;
                 if (isfinite(d->content_scale) && d->content_scale > 0.0f) target_cs = d->content_scale;
                 target_coord = (float)cs;
@@ -536,6 +604,45 @@ void lnv_app_resolve_floating_placement_(LnvRect hint, float fallback_scale, uin
     out->target_content_scale = target_cs;
     out->target_coord_scale = target_coord;
     out->clamped_to_display = clamped;
+}
+
+void lnv_app_apply_floating_geometry_(const LnvAppFloatingApplyOps_ *ops, void *user,
+                                      int32_t target_x, int32_t target_y,
+                                      int32_t target_w_dip, int32_t target_h_dip,
+                                      int32_t created_w_dip, int32_t created_h_dip,
+                                      float created_scale, float target_scale)
+{
+    int attempt;
+    if (ops == NULL || ops->set_position == NULL) return;
+    (void)ops->set_position(user, target_x, target_y);
+    if (ops->set_size != NULL &&
+        (target_w_dip != created_w_dip || target_h_dip != created_h_dip ||
+         (isfinite(target_scale) && target_scale > 0.0f && isfinite(created_scale) && created_scale > 0.0f &&
+          fabsf(target_scale - created_scale) > 1e-3f))) {
+        (void)ops->set_size(user, target_w_dip, target_h_dip);
+    }
+    if (ops->get_position == NULL) return;
+    for (attempt = 0; attempt < 2; ++attempt) {
+        int32_t cur_x = 0, cur_y = 0;
+        if (ops->get_position(user, &cur_x, &cur_y) != LNV_OK) break;
+        if (cur_x == target_x && cur_y == target_y) break;
+        (void)ops->set_position(user, target_x, target_y);
+    }
+}
+
+static LnvResult lnv_app_plat_apply_set_pos_(void *user, int32_t x, int32_t y)
+{
+    return lnv_platform_window_set_position((LnvPlatformWindow *)user, x, y);
+}
+
+static LnvResult lnv_app_plat_apply_get_pos_(void *user, int32_t *out_x, int32_t *out_y)
+{
+    return lnv_platform_window_get_position((const LnvPlatformWindow *)user, out_x, out_y);
+}
+
+static LnvResult lnv_app_plat_apply_set_size_(void *user, int32_t w_dip, int32_t h_dip)
+{
+    return lnv_platform_window_set_size((LnvPlatformWindow *)user, w_dip, h_dip);
 }
 
 /* Query authoritative window origin in RFC-0026 virtual desktop coordinates.
@@ -586,16 +693,18 @@ static LnvResult lnv_app_host_create_floating_window_(void *user, const char *ti
         return lnv_context_fail(app->ctx, LNV_ERR_LIMIT_EXCEEDED, "%s: floating window limit exceeded", fn);
     }
 
+    LnvGpuCaps gcaps;
+    LnvDisplayInfoEx displays[32];
+    uint32_t disp_count = 0u;
+    float oscale = (owner->pw != NULL) ? lnv_platform_window_content_scale(owner->pw) : 1.0f;
+
     if (!isfinite(placement_hint.x) || !isfinite(placement_hint.y) ||
         !isfinite(placement_hint.w) || !isfinite(placement_hint.h) ||
         placement_hint.w < 0.0f || placement_hint.h < 0.0f) {
         return lnv_context_fail(app->ctx, LNV_ERR_INVALID_ARGUMENT, "%s: invalid placement_hint", fn);
     }
     {
-        float oscale = (owner->pw != NULL) ? lnv_platform_window_content_scale(owner->pw) : 1.0f;
-        LnvGpuCaps gcaps;
-        LnvDisplayInfoEx displays[32];
-        uint32_t disp_count = 0u, n_raw = lnv_platform_display_count(app->platform), di;
+        uint32_t n_raw = lnv_platform_display_count(app->platform), di;
         memset(&gcaps, 0, sizeof(gcaps));
         gcaps.size = (uint32_t)sizeof(gcaps);
         (void)lnv_gpu_device_caps(app->device, &gcaps);
@@ -606,7 +715,8 @@ static LnvResult lnv_app_host_create_floating_window_(void *user, const char *ti
                 displays[disp_count++] = dex;
             }
         }
-        lnv_app_resolve_floating_placement_(placement_hint, oscale, gcaps.max_texture_2d,
+        /* Preliminary resolution using default borders to obtain initial DIP dimensions for creation. */
+        lnv_app_resolve_floating_placement_(placement_hint, oscale, gcaps.max_texture_2d, NULL,
                                             disp_count > 0u ? displays : NULL, disp_count, &pl);
     }
 
@@ -627,17 +737,29 @@ static LnvResult lnv_app_host_create_floating_window_(void *user, const char *ti
     r = lnv_platform_window_create(app->platform, &pd, &aux->pw);
     if (r == LNV_OK) {
         LnvPlatformCapsEx caps_ex = lnv_platform_caps_ex_default();
+        LnvAppWindowBordersDip_ borders = {32.0f, 0.0f, 0.0f, 0.0f};
+        float created_scale = lnv_platform_window_content_scale(aux->pw);
+        if (!lnv_platform_window_get_borders_dip_(aux->pw, &borders.top, &borders.left,
+                                                  &borders.bottom, &borders.right)) {
+            borders.top = 32.0f;
+            borders.left = 0.0f;
+            borders.bottom = 0.0f;
+            borders.right = 0.0f;
+        }
+        /* Re-resolve using the window's actual outer-frame borders in DIP (KI-403). */
+        lnv_app_resolve_floating_placement_(placement_hint, created_scale, gcaps.max_texture_2d, &borders,
+                                            disp_count > 0u ? displays : NULL, disp_count, &pl);
         if (lnv_platform_caps_ex(app->platform, &caps_ex) == LNV_OK && caps_ex.window_position) {
-            float scale_before = lnv_platform_window_content_scale(aux->pw);
-            float scale_after;
-            (void)lnv_platform_window_set_position(aux->pw, pl.desktop_x, pl.desktop_y);
-            scale_after = lnv_platform_window_content_scale(aux->pw);
-            /* If moving onto the target display changed content_scale, re-apply DIP size so the
-             * physical window size matches the target display's DPI (RFC-0023 §2.7 erratum). */
-            if (isfinite(scale_after) && scale_after > 0.0f &&
-                fabsf(scale_after - scale_before) > 1e-3f) {
-                (void)lnv_platform_window_set_size(aux->pw, pl.width_dip, pl.height_dip);
-            }
+            static const LnvAppFloatingApplyOps_ ops = {
+                lnv_app_plat_apply_set_pos_,
+                lnv_app_plat_apply_get_pos_,
+                lnv_app_plat_apply_set_size_
+            };
+            lnv_app_apply_floating_geometry_(&ops, aux->pw, pl.desktop_x, pl.desktop_y,
+                                             pl.width_dip, pl.height_dip, pd.width, pd.height,
+                                             created_scale, pl.target_content_scale);
+        } else if (pl.width_dip != pd.width || pl.height_dip != pd.height) {
+            (void)lnv_platform_window_set_size(aux->pw, pl.width_dip, pl.height_dip);
         }
         memset(&sd, 0, sizeof(sd));
         sd.size = (uint32_t)sizeof(sd);
