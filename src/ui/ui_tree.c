@@ -572,8 +572,8 @@ void lnv_ui_destroy(LnvUi *ui)
     void *payload = NULL;
     if (ui == NULL) return;
     if (lnv_ui_enter_(ui, "lnv_ui_destroy") != LNV_OK) return;
-    if (ui->callback_depth > 0u || ui->in_update) {
-        LNV_ASSERT(ui->callback_depth == 0u && !ui->in_update);
+    if (ui->callback_depth > 0u || ui->in_update || ui->in_draw || ui->in_layout_depth > 0u) {
+        LNV_ASSERT(ui->callback_depth == 0u && !ui->in_update && !ui->in_draw && ui->in_layout_depth == 0u);
         (void)lnv_ui_fail_(ui, LNV_ERR_PRECONDITION, "lnv_ui_destroy: called re-entrantly");
         return;
     }
@@ -1961,6 +1961,10 @@ LnvResult lnv_ui_viewport_create_(LnvUi *ui, LnvNode root_node, const char *titl
     ui->viewports[free_idx].id = candidate_id;
     ui->viewports[free_idx].root = root_node;
     ui->viewports[free_idx].metrics = m;
+    if (m.width > 0.0f && m.height > 0.0f) {
+        ui->viewports[free_idx].last_nonzero_w = m.width;
+        ui->viewports[free_idx].last_nonzero_h = m.height;
+    }
     ui->viewports[free_idx].last_layout_scale = 0.0f; /* force fresh measure on first update */
     ui->viewports[free_idx].dirty = LNV_UI_DIRTY_ALL;
     ui->viewports[free_idx].host_win_id = host_win_id;
@@ -2068,6 +2072,12 @@ LnvResult lnv_ui_viewport_destroy_(LnvUi *ui, LnvViewportId viewport, bool notif
     return LNV_OK;
 }
 
+bool lnv_ui_is_in_callback_for_app_(const LnvUi *ui)
+{
+    if (ui == NULL) return false;
+    return ui->callback_depth > 0u || ui->in_update || ui->in_draw || ui->in_layout_depth > 0u;
+}
+
 LnvResult lnv_ui_set_viewport_metrics(LnvUi *ui, LnvViewportId viewport, const LnvUiViewportMetrics *metrics)
 {
     LnvResult r;
@@ -2101,6 +2111,10 @@ LnvResult lnv_ui_set_viewport_metrics(LnvUi *ui, LnvViewportId viewport, const L
             LnvUiNode_ *rn = lnv_ui_get_node_(ui, slot->root);
             slot->metrics = *metrics;
             slot->metrics.size = (uint32_t)sizeof(LnvUiViewportMetrics);
+            if (metrics->width > 0.0f && metrics->height > 0.0f) {
+                slot->last_nonzero_w = metrics->width;
+                slot->last_nonzero_h = metrics->height;
+            }
             slot->dirty |= LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER;
             if (rn != NULL) {
                 rn->dirty |= (uint16_t)(LNV_UI_DIRTY_MEASURE | LNV_UI_DIRTY_ARRANGE | LNV_UI_DIRTY_RENDER);

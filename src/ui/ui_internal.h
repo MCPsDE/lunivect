@@ -389,6 +389,8 @@ typedef struct LnvUiViewport_ {
     LnvViewportId id;
     LnvNode root;
     LnvUiViewportMetrics metrics;
+    float last_nonzero_w;
+    float last_nonzero_h;
     float last_layout_scale;
     uint32_t dirty;
     LnvNode last_focused;
@@ -667,6 +669,9 @@ void lnv_uitree_move_child_before_(LnvUi *ui, LnvNode parent, LnvNode child, Lnv
 LnvResult lnv_ui_viewport_create_(LnvUi *ui, LnvNode root_node, const char *title_utf8, LnvRect placement_hint_dip,
                                   const LnvUiViewportMetrics *initial_metrics, LnvViewportId *out_viewport);
 LnvResult lnv_ui_viewport_destroy_(LnvUi *ui, LnvViewportId viewport, bool notify_host);
+LNV_EXTERN_C_BEGIN
+bool lnv_ui_is_in_callback_for_app_(const LnvUi *ui);
+LNV_EXTERN_C_END
 LnvUiViewport_ *lnv_ui_viewport_find_(LnvUi *ui, LnvViewportId viewport);
 const LnvUiViewport_ *lnv_ui_viewport_find_const_(const LnvUi *ui, LnvViewportId viewport);
 LnvViewportId lnv_ui_node_viewport_(const LnvUi *ui, LnvNode node);
@@ -863,8 +868,9 @@ LnvRect lnv_wvv_compute_fit_rect_(LnvRect cr, float nat_w, float nat_h, uint32_t
 LnvResult lnv_text_area_set_undo_budget_for_test_(LnvUi *ui, LnvNode node, size_t max_bytes);
 LnvResult lnv_text_area_verify_for_test_(const LnvUi *ui, LnvNode node);
 
-/* widgets/widget_dock_space.c (internal test/fuzz invariant verifier, T5-UI-07) */
+/* widgets/widget_dock_space.c (internal test/fuzz invariant verifier + floating close hook, T5-UI-07) */
 LnvResult lnv_dock_space_verify_for_test_(const LnvUi *ui, LnvNode dock);
+void lnv_dock_space_on_viewport_close_requested_(LnvUi *ui, LnvViewportId viewport);
 
 /* ui_tree.c: built-in string override lookup (RFC-0023 §8.3) */
 const char *lnv_ui_get_builtin_str_(const LnvUi *ui, LnvUiStringId id);
