@@ -967,13 +967,61 @@ static void test_gallery_pro_widgets_hidpi_keyboard_focus_and_interaction(void)
             LNV_CHECK(r_tree.w > 100.0f && r_tree.h > 150.0f && r_tree.x >= 0.0f && r_tree.x + r_tree.w <= 640.5f);
             LNV_CHECK(r_table.w > 130.0f && r_table.h > 150.0f && r_table.x >= 0.0f && r_table.x + r_table.w <= 640.5f);
             LNV_CHECK(r_pgrid.w > 140.0f && r_pgrid.h > 150.0f && r_pgrid.x >= 0.0f && r_pgrid.x + r_pgrid.w <= 640.5f);
-            LNV_CHECK(r_ta.w > 200.0f && r_ta.h > 60.0f && r_ta.y + r_ta.h <= 420.5f);
+            LNV_CHECK(r_ta.w > 200.0f && r_ta.h > 55.0f && r_ta.y + r_ta.h <= 420.5f);
+            {
+                LnvRect r_toast = lnv_node_window_bounds(ui, gal.pro_toast);
+                LNV_CHECK(r_pgrid.y + r_pgrid.h <= r_ta.y + 0.5f);
+                LNV_CHECK(r_pgrid.y + r_pgrid.h <= r_toast.y + 0.5f);
+                LNV_CHECK(r_toast.y + r_toast.h <= 420.5f);
+            }
             if (!rtl) {
                 LNV_CHECK(r_tree.x + r_tree.w <= r_table.x + 0.5f);
                 LNV_CHECK(r_table.x + r_table.w <= r_pgrid.x + 0.5f);
             } else {
                 LNV_CHECK(r_pgrid.x + r_pgrid.w <= r_table.x + 0.5f);
                 LNV_CHECK(r_table.x + r_table.w <= r_tree.x + 0.5f);
+            }
+
+            /* 1b. PropertyGrid last row (`snapToPixelGrid`, row 5) MUST fit completely above the 46 DIP
+             *     description footer (no half-clipped bottom row) AND be clickable across all 4 scales & LTR/RTL. */
+            {
+                uint32_t pg_rows = 0u;
+                LnvValue rh_v;
+                float row_h = 24.0f;
+                float list_h = r_pgrid.h - 46.0f;
+                bool before_snap = gal.pro_prop_src.snap_grid;
+                LnvEvent pev;
+                LNV_CHECK_OK(lnv_property_grid_visible_count(ui, gal.pro_pgrid, &pg_rows));
+                LNV_REQUIRE(pg_rows == 6u);
+                memset(&rh_v, 0, sizeof(rh_v));
+                if (lnv_node_get(ui, gal.pro_pgrid, LNV_PROP_ROW_HEIGHT, &rh_v) == LNV_OK &&
+                    rh_v.type == LNV_VALUE_FLOAT && rh_v.u.f >= 16.0f) {
+                    row_h = rh_v.u.f;
+                }
+                LNV_CHECK((float)pg_rows * row_h <= list_h - 1.0f);
+                /* Click lower half of the last row (row index 5: y = 5*row_h + 0.75*row_h),
+                 * which was previously clipped behind the description footer, and verify toggle! */
+                memset(&pev, 0, sizeof(pev));
+                pev.type = LNV_EVENT_POINTER_DOWN;
+                pev.timestamp_ns = t_ms * LNV_NS_PER_MS;
+                pev.u.pointer.pointer_id = 1u;
+                pev.u.pointer.button = LNV_BUTTON_LEFT;
+                pev.u.pointer.x = r_pgrid.x + r_pgrid.w * 0.5f;
+                pev.u.pointer.y = r_pgrid.y + (float)(pg_rows - 1u) * row_h + row_h * 0.75f;
+                LNV_CHECK_OK(lnv_ui_push_event(ui, &pev));
+                fi.time_ns = t_ms * LNV_NS_PER_MS;
+                t_ms += 16;
+                LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+                LNV_CHECK_OK(lnv_ui_update(ui));
+                LNV_CHECK(gal.pro_prop_src.snap_grid == !before_snap);
+                /* Click again to restore original state. */
+                pev.timestamp_ns = t_ms * LNV_NS_PER_MS;
+                LNV_CHECK_OK(lnv_ui_push_event(ui, &pev));
+                fi.time_ns = t_ms * LNV_NS_PER_MS;
+                t_ms += 16;
+                LNV_CHECK_OK(lnv_ui_begin_frame(ui, &fi));
+                LNV_CHECK_OK(lnv_ui_update(ui));
+                LNV_CHECK(gal.pro_prop_src.snap_grid == before_snap);
             }
 
             /* 2. Real keyboard Tab traversal from SpinBox visits ComboBox, TreeView, TableView, PropertyGrid, TextArea

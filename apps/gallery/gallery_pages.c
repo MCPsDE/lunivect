@@ -1603,7 +1603,7 @@ static void gal_build_pro_widgets_page(LnvGalleryState *st, LnvNode parent)
         if (lnv_node_create(ui, LNV_WIDGET_TREE_VIEW, &st->pro_tree) == LNV_OK) {
             LnvTreeViewDelegate tdel = lnv_tree_view_delegate_default();
             (void)lnv_node_set_length(ui, st->pro_tree, LNV_PROP_WIDTH, lnv_length_dp(120.0f));
-            (void)lnv_node_set_length(ui, st->pro_tree, LNV_PROP_HEIGHT, lnv_length_dp(178.0f));
+            (void)lnv_node_set_length(ui, st->pro_tree, LNV_PROP_HEIGHT, lnv_length_dp(192.0f));
             (void)lnv_node_set_float(ui, st->pro_tree, LNV_PROP_ITEM_EXTENT, 24.0f);
             (void)lnv_node_set_float(ui, st->pro_tree, LNV_PROP_INDENT, 14.0f);
             st->pro_tree_model.base.vtbl = &g_gal_pro_tree_vtbl;
@@ -1620,7 +1620,7 @@ static void gal_build_pro_widgets_page(LnvGalleryState *st, LnvNode parent)
             LnvTableColumnDesc cols[2];
             LnvTableCellDelegate cdel = lnv_table_cell_delegate_default();
             (void)lnv_node_set_length(ui, st->pro_table, LNV_PROP_WIDTH, lnv_length_dp(150.0f));
-            (void)lnv_node_set_length(ui, st->pro_table, LNV_PROP_HEIGHT, lnv_length_dp(178.0f));
+            (void)lnv_node_set_length(ui, st->pro_table, LNV_PROP_HEIGHT, lnv_length_dp(192.0f));
             (void)lnv_node_set_float(ui, st->pro_table, LNV_PROP_ROW_HEIGHT, 24.0f);
             (void)lnv_node_set_float(ui, st->pro_table, LNV_PROP_HEADER_HEIGHT, 26.0f);
             cols[0] = lnv_table_column_desc_default();
@@ -1649,7 +1649,7 @@ static void gal_build_pro_widgets_page(LnvGalleryState *st, LnvNode parent)
 
         if (lnv_node_create(ui, LNV_WIDGET_PROPERTY_GRID, &st->pro_pgrid) == LNV_OK) {
             (void)lnv_node_set_length(ui, st->pro_pgrid, LNV_PROP_WIDTH, lnv_length_dp(166.0f));
-            (void)lnv_node_set_length(ui, st->pro_pgrid, LNV_PROP_HEIGHT, lnv_length_dp(178.0f));
+            (void)lnv_node_set_length(ui, st->pro_pgrid, LNV_PROP_HEIGHT, lnv_length_dp(192.0f));
             (void)lnv_node_set_float(ui, st->pro_pgrid, LNV_PROP_ROW_HEIGHT, 24.0f);
             (void)lnv_node_set_float(ui, st->pro_pgrid, LNV_PROP_NAME_COLUMN_RATIO, 0.50f);
             (void)lnv_node_set_bool(ui, st->pro_pgrid, LNV_PROP_SHOW_DESCRIPTIONS, true);
@@ -1670,7 +1670,7 @@ static void gal_build_pro_widgets_page(LnvGalleryState *st, LnvNode parent)
         if (lnv_node_create(ui, LNV_WIDGET_TEXT_AREA, &st->pro_textarea) == LNV_OK) {
             LnvTextRange sel = {27u, 47u};
             (void)lnv_node_set_length(ui, st->pro_textarea, LNV_PROP_WIDTH, lnv_length_dp(236.0f));
-            (void)lnv_node_set_length(ui, st->pro_textarea, LNV_PROP_HEIGHT, lnv_length_dp(76.0f));
+            (void)lnv_node_set_length(ui, st->pro_textarea, LNV_PROP_HEIGHT, lnv_length_dp(72.0f));
             (void)lnv_node_set_float(ui, st->pro_textarea, LNV_PROP_FONT_SIZE, 12.0f);
             (void)lnv_node_set_string(ui, st->pro_textarea, LNV_PROP_TEXT,
                                       "// Inspector notes\nratio = clamp(v, 0.05, 0.95);\nreconcile_layout(ui);");
@@ -1680,7 +1680,7 @@ static void gal_build_pro_widgets_page(LnvGalleryState *st, LnvNode parent)
         if (lnv_node_create(ui, LNV_WIDGET_TOAST, &st->pro_toast) == LNV_OK) {
             LnvToastDesc td = lnv_toast_desc_default();
             (void)lnv_node_set_length(ui, st->pro_toast, LNV_PROP_WIDTH, lnv_length_dp(204.0f));
-            (void)lnv_node_set_length(ui, st->pro_toast, LNV_PROP_HEIGHT, lnv_length_dp(76.0f));
+            (void)lnv_node_set_length(ui, st->pro_toast, LNV_PROP_HEIGHT, lnv_length_dp(72.0f));
             td.severity = LNV_TOAST_SUCCESS;
             td.message_utf8 = "Layout saved.";
             td.duration_ms = 0u;
